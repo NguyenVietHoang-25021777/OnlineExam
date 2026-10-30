@@ -20,22 +20,35 @@ import { useAuth } from '../../context/AuthContext';
 
 export type NavTab =
   | 'dashboard'
-  | 'documents'
-  | 'extraction_review'
-  | 'questions'
   | 'students'
   | 'classes'
   | 'subjects'
-  | 'assignments_exams'
+  | 'homework'
+  | 'examinations'
+  | 'questions'
+  | 'exam_generator'
+  | 'exam_monitoring'
+  | 'results'
   | 'analytics'
-  | 'permissions'
+  | 'weakness_analysis'
+  | 'personalized_practice'
+  | 'documents'
+  | 'settings'
   | 'student_dashboard'
+  | 'my_assignments'
+  | 'my_exams'
+  | 'my_results'
+  | 'my_learning_progress'
+  | 'my_knowledge_map'
+  | 'my_recommended_practice'
+  | 'my_practice_history'
+  | 'my_settings'
   | 'my_classes'
   | 'my_homework'
-  | 'my_exams'
   | 'my_practice'
   | 'my_analytics'
-  | 'my_profile';
+  | 'my_profile'
+  | 'permissions';
 
 interface SidebarProps {
   currentTab: NavTab;
@@ -65,55 +78,91 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const teacherNavItems = [
     {
       id: 'dashboard' as NavTab,
-      label: 'Tổng quan',
+      label: 'Dashboard (Tổng quan)',
       icon: LayoutDashboard,
       badge: null
     },
     {
-      id: 'analytics' as NavTab,
-      label: 'Phân tích & Lỗ hổng AI',
-      icon: Brain,
-      badge: 'AI Phase 4'
-    },
-    {
-      id: 'documents' as NavTab,
-      label: 'Tài liệu & Document AI',
-      icon: UploadCloud,
-      badge: documentsCount > 0 ? documentsCount : 'AI'
-    },
-    {
-      id: 'questions' as NavTab,
-      label: 'Ngân hàng câu hỏi',
-      icon: FileQuestion,
-      badge: questionsCount > 0 ? questionsCount : null
-    },
-    {
       id: 'students' as NavTab,
-      label: 'Quản lý học sinh',
+      label: 'Students (Học sinh)',
       icon: Users,
       badge: studentsCount > 0 ? studentsCount : null
     },
     {
       id: 'classes' as NavTab,
-      label: 'Quản lý lớp học',
+      label: 'Classes (Lớp học)',
       icon: School,
       badge: classesCount > 0 ? classesCount : null
     },
     {
       id: 'subjects' as NavTab,
-      label: 'Môn học & Kỹ năng',
+      label: 'Subjects (Môn & Kỹ năng)',
       icon: BookOpenCheck,
       badge: subjectsCount > 0 ? subjectsCount : null
     },
     {
-      id: 'assignments_exams' as NavTab,
-      label: 'Bài tập & Kỳ thi',
+      id: 'homework' as NavTab,
+      label: 'Homework (Bài tập)',
+      icon: FileText,
+      badge: null
+    },
+    {
+      id: 'examinations' as NavTab,
+      label: 'Examinations (Kỳ thi)',
       icon: Layers,
       badge: null
     },
     {
-      id: 'permissions' as NavTab,
-      label: 'Phân quyền & Bảo mật',
+      id: 'questions' as NavTab,
+      label: 'Question Bank (Ngân hàng câu hỏi)',
+      icon: FileQuestion,
+      badge: questionsCount > 0 ? questionsCount : null
+    },
+    {
+      id: 'exam_generator' as NavTab,
+      label: 'Exam Generator (Tạo đề ma trận)',
+      icon: Sparkles,
+      badge: 'Auto'
+    },
+    {
+      id: 'exam_monitoring' as NavTab,
+      label: 'Exam Monitoring (Giám sát thi)',
+      icon: ShieldCheck,
+      badge: 'Live'
+    },
+    {
+      id: 'results' as NavTab,
+      label: 'Results (Kết quả & Chấm thi)',
+      icon: Award,
+      badge: null
+    },
+    {
+      id: 'analytics' as NavTab,
+      label: 'Learning Analytics (Phân tích lớp)',
+      icon: Brain,
+      badge: 'Báo cáo'
+    },
+    {
+      id: 'weakness_analysis' as NavTab,
+      label: 'Weakness Analysis (Lỗ hổng AI)',
+      icon: AlertTriangle,
+      badge: 'AI'
+    },
+    {
+      id: 'personalized_practice' as NavTab,
+      label: 'Personalized Practice (Luyện tập)',
+      icon: Target,
+      badge: null
+    },
+    {
+      id: 'documents' as NavTab,
+      label: 'Documents (Document AI)',
+      icon: UploadCloud,
+      badge: documentsCount > 0 ? documentsCount : 'AI'
+    },
+    {
+      id: 'settings' as NavTab,
+      label: 'Settings (Cài đặt & Bảo mật)',
       icon: ShieldCheck,
       badge: null
     }
@@ -122,43 +171,55 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const studentNavItems = [
     {
       id: 'student_dashboard' as NavTab,
-      label: 'Bàn làm việc học tập',
+      label: 'Dashboard (Bàn làm việc)',
       icon: LayoutDashboard,
       badge: null
     },
     {
-      id: 'my_analytics' as NavTab,
-      label: 'Năng lực & Lỗ hổng AI',
-      icon: Brain,
-      badge: 'Phân tích'
-    },
-    {
-      id: 'my_practice' as NavTab,
-      label: 'Luyện tập cá nhân hóa',
-      icon: Target,
-      badge: 'Cá nhân hóa'
-    },
-    {
-      id: 'my_classes' as NavTab,
-      label: 'Lớp học của tôi',
-      icon: School,
-      badge: classesCount > 0 ? `${classesCount} lớp` : null
-    },
-    {
-      id: 'my_homework' as NavTab,
-      label: 'Bài tập về nhà',
+      id: 'my_assignments' as NavTab,
+      label: 'Assignments (Bài tập về nhà)',
       icon: FileText,
       badge: null
     },
     {
       id: 'my_exams' as NavTab,
-      label: 'Lịch sử bài thi',
+      label: 'Examinations (Kỳ thi trực tuyến)',
+      icon: Layers,
+      badge: null
+    },
+    {
+      id: 'my_results' as NavTab,
+      label: 'Results (Kết quả bài nộp)',
       icon: Award,
       badge: null
     },
     {
-      id: 'my_profile' as NavTab,
-      label: 'Hồ sơ học sinh',
+      id: 'my_learning_progress' as NavTab,
+      label: 'Learning Progress (Tiến độ học)',
+      icon: TrendingUp,
+      badge: 'Biểu đồ'
+    },
+    {
+      id: 'my_knowledge_map' as NavTab,
+      label: 'Knowledge Map (Bản đồ tri thức)',
+      icon: Brain,
+      badge: '4 Mức độ'
+    },
+    {
+      id: 'my_recommended_practice' as NavTab,
+      label: 'Recommended Practice (Luyện tập đề xuất)',
+      icon: Target,
+      badge: 'Gợi ý'
+    },
+    {
+      id: 'my_practice_history' as NavTab,
+      label: 'Practice History (Lịch sử luyện tập)',
+      icon: CheckCircle2,
+      badge: null
+    },
+    {
+      id: 'my_settings' as NavTab,
+      label: 'Account Settings (Hồ sơ học sinh)',
       icon: UserCheck,
       badge: null
     }

@@ -23,6 +23,8 @@ import { TeacherAnalyticsView } from './components/analytics/TeacherAnalyticsVie
 import { PracticeGeneratorModal } from './components/analytics/PracticeGeneratorModal';
 import { GeminiAnalysisModal } from './components/analytics/GeminiAnalysisModal';
 import { StudentPracticeSessionModal } from './components/analytics/StudentPracticeSessionModal';
+import { StudentAnalyticsDashboard } from './components/analytics/StudentAnalyticsDashboard';
+import { ClassAnalyticsDashboard } from './components/analytics/ClassAnalyticsDashboard';
 import {
   fetchStudents,
   createStudent,
@@ -334,31 +336,48 @@ const MainApp: React.FC = () => {
 
   // If role changes, ensure currentTab matches the role
   useEffect(() => {
+    const teacherOnlyTabs: NavTab[] = [
+      'dashboard',
+      'students',
+      'classes',
+      'subjects',
+      'homework',
+      'examinations',
+      'questions',
+      'exam_generator',
+      'exam_monitoring',
+      'results',
+      'analytics',
+      'weakness_analysis',
+      'personalized_practice',
+      'documents',
+      'settings',
+      'permissions'
+    ];
+
+    const studentOnlyTabs: NavTab[] = [
+      'student_dashboard',
+      'my_assignments',
+      'my_exams',
+      'my_results',
+      'my_learning_progress',
+      'my_knowledge_map',
+      'my_recommended_practice',
+      'my_practice_history',
+      'my_settings',
+      'my_classes',
+      'my_homework',
+      'my_practice',
+      'my_analytics',
+      'my_profile'
+    ];
+
     if (effectiveRole === 'student') {
-      if (
-        currentTab === 'dashboard' ||
-        currentTab === 'documents' ||
-        currentTab === 'extraction_review' ||
-        currentTab === 'questions' ||
-        currentTab === 'students' ||
-        currentTab === 'classes' ||
-        currentTab === 'subjects' ||
-        currentTab === 'assignments_exams' ||
-        currentTab === 'analytics' ||
-        currentTab === 'permissions'
-      ) {
+      if (teacherOnlyTabs.includes(currentTab)) {
         setCurrentTab('student_dashboard');
       }
     } else {
-      if (
-        currentTab === 'student_dashboard' ||
-        currentTab === 'my_classes' ||
-        currentTab === 'my_exams' ||
-        currentTab === 'my_homework' ||
-        currentTab === 'my_practice' ||
-        currentTab === 'my_analytics' ||
-        currentTab === 'my_profile'
-      ) {
+      if (studentOnlyTabs.includes(currentTab)) {
         setCurrentTab('dashboard');
       }
     }
@@ -819,8 +838,8 @@ const MainApp: React.FC = () => {
                 />
               )}
 
-              {/* Phase 3: Examinations & Homework View */}
-              {currentTab === 'assignments_exams' && (
+              {/* Phase 3 & 5: Teacher Views */}
+              {(currentTab === 'assignments_exams' || currentTab === 'examinations') && (
                 <AssignmentsExamsView
                   teacherId={teacherId}
                   examinations={examinations}
@@ -842,12 +861,119 @@ const MainApp: React.FC = () => {
                 />
               )}
 
-              {currentTab === 'permissions' && (
+              {currentTab === 'homework' && (
+                <AssignmentsExamsView
+                  teacherId={teacherId}
+                  examinations={examinations}
+                  subjects={subjects}
+                  topics={topics}
+                  skills={skills}
+                  classes={classes}
+                  students={students}
+                  bankQuestions={questions}
+                  onCreateExam={handleCreateExam}
+                  onUpdateExam={handleUpdateExam}
+                  onDeleteExam={handleDeleteExam}
+                  onDuplicateExam={handleDuplicateExam}
+                  onGenerateExam={handleGenerateExam}
+                  onSeedSampleData={handleSeedPhase3}
+                  isGenerating={isGeneratingExam}
+                  isSeeding={isSeeding}
+                  showToast={showToast}
+                />
+              )}
+
+              {currentTab === 'exam_generator' && (
+                <AssignmentsExamsView
+                  teacherId={teacherId}
+                  examinations={examinations}
+                  subjects={subjects}
+                  topics={topics}
+                  skills={skills}
+                  classes={classes}
+                  students={students}
+                  bankQuestions={questions}
+                  onCreateExam={handleCreateExam}
+                  onUpdateExam={handleUpdateExam}
+                  onDeleteExam={handleDeleteExam}
+                  onDuplicateExam={handleDuplicateExam}
+                  onGenerateExam={handleGenerateExam}
+                  onSeedSampleData={handleSeedPhase3}
+                  isGenerating={isGeneratingExam}
+                  isSeeding={isSeeding}
+                  showToast={showToast}
+                />
+              )}
+
+              {currentTab === 'exam_monitoring' && (
+                <AssignmentsExamsView
+                  teacherId={teacherId}
+                  examinations={examinations}
+                  subjects={subjects}
+                  topics={topics}
+                  skills={skills}
+                  classes={classes}
+                  students={students}
+                  bankQuestions={questions}
+                  onCreateExam={handleCreateExam}
+                  onUpdateExam={handleUpdateExam}
+                  onDeleteExam={handleDeleteExam}
+                  onDuplicateExam={handleDuplicateExam}
+                  onGenerateExam={handleGenerateExam}
+                  onSeedSampleData={handleSeedPhase3}
+                  isGenerating={isGeneratingExam}
+                  isSeeding={isSeeding}
+                  showToast={showToast}
+                />
+              )}
+
+              {currentTab === 'results' && (
+                <AssignmentsExamsView
+                  teacherId={teacherId}
+                  examinations={examinations}
+                  subjects={subjects}
+                  topics={topics}
+                  skills={skills}
+                  classes={classes}
+                  students={students}
+                  bankQuestions={questions}
+                  onCreateExam={handleCreateExam}
+                  onUpdateExam={handleUpdateExam}
+                  onDeleteExam={handleDeleteExam}
+                  onDuplicateExam={handleDuplicateExam}
+                  onGenerateExam={handleGenerateExam}
+                  onSeedSampleData={handleSeedPhase3}
+                  isGenerating={isGeneratingExam}
+                  isSeeding={isSeeding}
+                  showToast={showToast}
+                />
+              )}
+
+              {(currentTab === 'settings' || currentTab === 'permissions') && (
                 <SecurityPermissionsView />
               )}
 
-              {/* Phase 4: Teacher Analytics & Weakness Detection View */}
+              {/* Phase 5: Class Analytics & Learning Diagnostics */}
               {currentTab === 'analytics' && (
+                <ClassAnalyticsDashboard
+                  students={students}
+                  classes={classes}
+                  subjects={subjects}
+                  topics={topics}
+                  examinations={examinations}
+                  topicStats={topicStats}
+                  weaknesses={weaknesses}
+                  practiceSets={practiceSets}
+                  questionBank={questions}
+                  onGeneratePractice={(w) => setActivePracticeModal(w)}
+                  onAssignPractice={handleAssignPractice}
+                  onRequestGeminiAnalysis={(stu) => handleRequestGeminiAnalysis(stu)}
+                  onSeedAnalytics={handleSeedPhase4}
+                  isSeeding={isSeeding}
+                />
+              )}
+
+              {(currentTab === 'weakness_analysis' || currentTab === 'personalized_practice') && (
                 <TeacherAnalyticsView
                   students={students}
                   classes={classes}
@@ -872,13 +998,13 @@ const MainApp: React.FC = () => {
                   assignments={assignments}
                   onNavigateTab={setCurrentTab}
                   onStartExam={exam => setTakingExam(exam)}
-                  onViewHomework={() => setCurrentTab('my_homework')}
+                  onViewHomework={() => setCurrentTab('my_assignments')}
                 />
               )}
 
-              {/* Phase 4: Student Learning Analytics View */}
-              {currentTab === 'my_analytics' && (
-                <LearningAnalyticsOverview
+              {/* Phase 5: Student Learning Analytics, Progress & Knowledge Map */}
+              {(currentTab === 'my_analytics' || currentTab === 'my_learning_progress' || currentTab === 'my_knowledge_map') && (
+                <StudentAnalyticsDashboard
                   studentName={currentStudent.fullName}
                   topicStats={topicStats.filter(t => t.studentId === currentStudent.id).length > 0
                     ? topicStats.filter(t => t.studentId === currentStudent.id)
@@ -886,19 +1012,21 @@ const MainApp: React.FC = () => {
                   weaknesses={weaknesses.filter(w => w.studentId === currentStudent.id).length > 0
                     ? weaknesses.filter(w => w.studentId === currentStudent.id)
                     : weaknesses}
+                  examAttempts={examAttempts.filter(a => a.studentId === currentStudent.id)}
                   practiceSets={practiceSets.filter(p => p.studentId === currentStudent.id)}
                   onGeneratePractice={(w) => setActivePracticeModal(w)}
                   onRequestAiExplanation={() => handleRequestGeminiAnalysis(currentStudent)}
+                  onStartPractice={(prac) => setActivePracticeSession(prac)}
                   isAiLoading={loadingGeminiModal}
                 />
               )}
 
-              {/* Phase 4: Student Personalized Practice View */}
-              {currentTab === 'my_practice' && (
+              {/* Phase 5: Recommended Practice & Practice History */}
+              {(currentTab === 'my_practice' || currentTab === 'my_recommended_practice' || currentTab === 'my_practice_history') && (
                 <div className="space-y-6">
                   <div className="p-6 rounded-3xl bg-slate-900 text-white flex items-center justify-between">
                     <div>
-                      <h2 className="text-xl font-bold">Bộ Đề Luyện Tập Cá Nhân Hóa Của Tôi</h2>
+                      <h2 className="text-xl font-bold">Bộ Đề Luyện Tập Thích Ứng Của Tôi</h2>
                       <p className="text-xs text-slate-400 mt-1">
                         Hệ thống tự động sinh bài luyện tập dựa trên lỗ hổng kiến thức để nâng cao năng lực học tập.
                       </p>
@@ -921,7 +1049,7 @@ const MainApp: React.FC = () => {
                               <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
                                 prac.status === 'completed' ? 'bg-emerald-100 text-emerald-800' : 'bg-blue-100 text-blue-800'
                               }`}>
-                                {prac.status === 'completed' ? 'Đã hoàn thành' : 'Đang mở luyện tập'}
+                                {prac.status === 'completed' ? '✓ Đã hoàn thành' : 'Đang mở luyện tập'}
                               </span>
                             </div>
                             <h3 className="text-sm font-bold text-slate-900">{prac.title}</h3>
@@ -950,22 +1078,14 @@ const MainApp: React.FC = () => {
                 </div>
               )}
 
-              {currentTab === 'my_classes' && (
-                <StudentClassesView
-                  classes={classes}
-                  students={students}
-                  subjects={subjects}
-                />
-              )}
-
-              {currentTab === 'my_homework' && (
+              {(currentTab === 'my_assignments' || currentTab === 'my_homework') && (
                 <StudentHomeworkView
                   student={currentStudent}
                   showToast={showToast}
                 />
               )}
 
-              {currentTab === 'my_exams' && (
+              {(currentTab === 'my_exams' || currentTab === 'my_results') && (
                 <StudentExamsView
                   students={students}
                   examinations={examinations}
@@ -974,8 +1094,15 @@ const MainApp: React.FC = () => {
                 />
               )}
 
-              {currentTab === 'my_profile' && (
+              {(currentTab === 'my_profile' || currentTab === 'my_settings') && (
                 <StudentProfileView students={students} classes={classes} />
+              )}
+              {currentTab === 'my_classes' && (
+                <StudentClassesView
+                  classes={classes}
+                  students={students}
+                  subjects={subjects}
+                />
               )}
 
               {/* Phase 4 Modals */}

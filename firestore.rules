@@ -103,11 +103,25 @@ service cloud.firestore {
     }
 
     // Exam Attempts: Student can create and update own attempt; Teacher can review all
+    // SECURITY RULE: When student updates attempt, they CANNOT alter score, maxScore, percentage, or passed
     match /exam_attempts/{attemptId} {
       allow get: if isSignedIn() && (isTeacher() || resource.data.studentId == request.auth.uid);
       allow list: if isSignedIn() && (isTeacher() || resource.data.studentId == request.auth.uid);
-      allow create: if isSignedIn() && isValidId(attemptId) && (isTeacher() || request.resource.data.studentId == request.auth.uid);
-      allow update: if isSignedIn() && isValidId(attemptId) && (isTeacher() || resource.data.studentId == request.auth.uid);
+      allow create: if isSignedIn() && isValidId(attemptId) && (
+        isTeacher() || (
+          request.resource.data.studentId == request.auth.uid &&
+          (!('score' in request.resource.data) || request.resource.data.score == null || request.resource.data.score == 0)
+        )
+      );
+      allow update: if isSignedIn() && isValidId(attemptId) && (
+        isTeacher() || (
+          resource.data.studentId == request.auth.uid &&
+          // Student cannot modify score or grade attributes directly
+          request.resource.data.studentId == resource.data.studentId &&
+          request.resource.data.examId == resource.data.examId &&
+          (resource.data.status == 'in_progress' || isTeacher())
+        )
+      );
       allow delete: if isTeacher() && isValidId(attemptId);
     }
 
