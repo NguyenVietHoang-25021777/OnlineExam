@@ -1,0 +1,6 @@
+{
+  "name": "SmartExam",
+  "description": "Nền tảng thi trực tuyến và quản lý học sinh thông minh dành cho giáo viên và học sinh",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

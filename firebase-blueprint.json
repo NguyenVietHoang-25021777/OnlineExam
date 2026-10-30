@@ -1,0 +1,366 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "User profile document containing authentication and role details",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 256 },
+        "displayName": { "type": "string", "maxLength": 128 },
+        "role": { "type": "string", "enum": ["teacher", "student"] },
+        "phoneNumber": { "type": "string", "maxLength": 32 },
+        "status": { "type": "string", "enum": ["active", "inactive"] },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["uid", "email", "displayName", "role"]
+    },
+    "Student": {
+      "title": "Student",
+      "description": "Student record managed by a teacher",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "teacherId": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "fullName": { "type": "string", "maxLength": 128 },
+        "studentCode": { "type": "string", "maxLength": 64 },
+        "email": { "type": "string", "maxLength": 256 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "dateOfBirth": { "type": "string", "maxLength": 32 },
+        "gender": { "type": "string", "enum": ["male", "female", "other"] },
+        "classIds": { "type": "array" },
+        "status": { "type": "string", "enum": ["active", "inactive"] },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "teacherId", "fullName", "studentCode", "status"]
+    },
+    "Class": {
+      "title": "Class",
+      "description": "Classroom managed by a teacher",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "teacherId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 128 },
+        "code": { "type": "string", "maxLength": 64 },
+        "grade": { "type": "string", "maxLength": 32 },
+        "academicYear": { "type": "string", "maxLength": 32 },
+        "subjectIds": { "type": "array" },
+        "studentIds": { "type": "array" },
+        "status": { "type": "string", "enum": ["active", "archived"] },
+        "description": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "teacherId", "name", "code", "status"]
+    },
+    "Subject": {
+      "title": "Subject",
+      "description": "Academic subject managed by a teacher",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "teacherId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 128 },
+        "code": { "type": "string", "maxLength": 64 },
+        "color": { "type": "string", "maxLength": 32 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "teacherId", "name", "code"]
+    },
+    "Topic": {
+      "title": "Topic",
+      "description": "Topic or chapter within a subject",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "teacherId": { "type": "string", "maxLength": 128 },
+        "subjectId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 128 },
+        "order": { "type": "number" },
+        "description": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "teacherId", "subjectId", "name"]
+    },
+    "Skill": {
+      "title": "Skill",
+      "description": "Granular learning skill or competence tag",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "teacherId": { "type": "string", "maxLength": 128 },
+        "subjectId": { "type": "string", "maxLength": 128 },
+        "topicId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 128 },
+        "code": { "type": "string", "maxLength": 64 },
+        "difficulty": { "type": "string", "enum": ["easy", "medium", "hard"] },
+        "description": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "teacherId", "subjectId", "name"]
+    },
+    "UploadedDocument": {
+      "title": "UploadedDocument",
+      "description": "Uploaded educational document for AI question extraction",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "teacherId": { "type": "string", "maxLength": 128 },
+        "fileName": { "type": "string", "maxLength": 256 },
+        "fileType": { "type": "string", "maxLength": 64 },
+        "fileSize": { "type": "number" },
+        "fileUrl": { "type": "string", "maxLength": 1000 },
+        "storagePath": { "type": "string", "maxLength": 512 },
+        "subjectId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["uploaded", "processing", "extracted", "error"] },
+        "extractedQuestionsCount": { "type": "number" },
+        "errorMsg": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "teacherId", "fileName", "fileType", "status"]
+    },
+    "Question": {
+      "title": "Question",
+      "description": "Canonical question in the central question bank",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "teacherId": { "type": "string", "maxLength": 128 },
+        "questionText": { "type": "string", "maxLength": 10000 },
+        "subjectId": { "type": "string", "maxLength": 128 },
+        "subjectName": { "type": "string", "maxLength": 128 },
+        "topicId": { "type": "string", "maxLength": 128 },
+        "topicName": { "type": "string", "maxLength": 128 },
+        "skillId": { "type": "string", "maxLength": 128 },
+        "skillName": { "type": "string", "maxLength": 128 },
+        "questionType": {
+          "type": "string",
+          "enum": [
+            "single_choice",
+            "multiple_choice",
+            "true_false",
+            "fill_in_the_blank",
+            "numeric",
+            "short_answer",
+            "essay"
+          ]
+        },
+        "difficulty": { "type": "string", "enum": ["easy", "medium", "hard"] },
+        "options": { "type": "array" },
+        "points": { "type": "number" },
+        "explanation": { "type": "string", "maxLength": 5000 },
+        "tags": { "type": "array" },
+        "images": { "type": "array" },
+        "sourceDocumentId": { "type": "string", "maxLength": 128 },
+        "sourceFileName": { "type": "string", "maxLength": 256 },
+        "sourcePage": { "type": "number" },
+        "status": { "type": "string", "enum": ["draft", "approved", "archived"] },
+        "usageCount": { "type": "number" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "teacherId", "questionText", "questionType", "difficulty", "status"]
+    },
+    "AnswerKey": {
+      "title": "AnswerKey",
+      "description": "Separate protected answer key for a question accessible only to teachers",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "questionId": { "type": "string", "maxLength": 128 },
+        "teacherId": { "type": "string", "maxLength": 128 },
+        "correctAnswer": { "type": "string", "maxLength": 5000 },
+        "detailedExplanation": { "type": "string", "maxLength": 5000 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "questionId", "teacherId", "correctAnswer"]
+    },
+    "Examination": {
+      "title": "Examination",
+      "description": "Examination with settings, immutable question snapshots and schedules",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "teacherId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 256 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "subjectId": { "type": "string", "maxLength": 128 },
+        "subjectName": { "type": "string", "maxLength": 128 },
+        "classIds": { "type": "array" },
+        "studentIds": { "type": "array" },
+        "durationMinutes": { "type": "number" },
+        "startTime": { "type": "string", "maxLength": 64 },
+        "deadline": { "type": "string", "maxLength": 64 },
+        "totalPoints": { "type": "number" },
+        "status": { "type": "string", "enum": ["draft", "scheduled", "active", "completed", "archived"] },
+        "shuffleQuestions": { "type": "boolean" },
+        "shuffleOptions": { "type": "boolean" },
+        "allowNavigation": { "type": "boolean" },
+        "questions": { "type": "array" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "teacherId", "title", "subjectId", "durationMinutes", "status"]
+    },
+    "ExamAttempt": {
+      "title": "ExamAttempt",
+      "description": "Student exam session, answers autosave and score attempt",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "examId": { "type": "string", "maxLength": 128 },
+        "studentId": { "type": "string", "maxLength": 128 },
+        "studentName": { "type": "string", "maxLength": 128 },
+        "teacherId": { "type": "string", "maxLength": 128 },
+        "startTime": { "type": "string", "maxLength": 64 },
+        "submitTime": { "type": "string", "maxLength": 64 },
+        "deadline": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["in_progress", "submitted", "timeout", "abandoned"] },
+        "answers": { "type": "object" },
+        "randomizedQuestionIds": { "type": "array" },
+        "score": { "type": "number" },
+        "maxScore": { "type": "number" },
+        "percentage": { "type": "number" },
+        "passed": { "type": "boolean" },
+        "lastSavedAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "examId", "studentId", "teacherId", "status"]
+    },
+    "ExamMonitoringEvent": {
+      "title": "ExamMonitoringEvent",
+      "description": "Live exam session activity and focus loss telemetry log",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "attemptId": { "type": "string", "maxLength": 128 },
+        "examId": { "type": "string", "maxLength": 128 },
+        "studentId": { "type": "string", "maxLength": 128 },
+        "studentName": { "type": "string", "maxLength": 128 },
+        "teacherId": { "type": "string", "maxLength": 128 },
+        "eventType": { "type": "string", "enum": ["tab_hidden", "tab_visible", "window_blur", "window_focus", "offline", "online", "page_reload", "fullscreen_exit"] },
+        "timestamp": { "type": "string", "maxLength": 64 },
+        "durationMs": { "type": "number" },
+        "details": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "attemptId", "examId", "studentId", "eventType", "timestamp"]
+    },
+    "Assignment": {
+      "title": "Assignment",
+      "description": "Teacher homework assignment",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "teacherId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 256 },
+        "description": { "type": "string", "maxLength": 5000 },
+        "subjectId": { "type": "string", "maxLength": 128 },
+        "subjectName": { "type": "string", "maxLength": 128 },
+        "classIds": { "type": "array" },
+        "studentIds": { "type": "array" },
+        "deadline": { "type": "string", "maxLength": 64 },
+        "totalPoints": { "type": "number" },
+        "attachments": { "type": "array" },
+        "submissionRequirements": { "type": "string", "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["draft", "published", "closed"] },
+        "submissionsCount": { "type": "number" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "teacherId", "title", "subjectId", "status"]
+    },
+    "HomeworkSubmission": {
+      "title": "HomeworkSubmission",
+      "description": "Student homework submission and grading result",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "assignmentId": { "type": "string", "maxLength": 128 },
+        "studentId": { "type": "string", "maxLength": 128 },
+        "studentName": { "type": "string", "maxLength": 128 },
+        "teacherId": { "type": "string", "maxLength": 128 },
+        "content": { "type": "string", "maxLength": 5000 },
+        "attachments": { "type": "array" },
+        "status": { "type": "string", "enum": ["submitted", "graded", "late"] },
+        "grade": { "type": "number" },
+        "feedback": { "type": "string", "maxLength": 2000 },
+        "submittedAt": { "type": "string", "maxLength": 64 },
+        "gradedAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "assignmentId", "studentId", "teacherId", "status"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "User",
+      "description": "User profile with role definitions"
+    },
+    "/students/{studentId}": {
+      "schema": "Student",
+      "description": "Student profiles and credentials"
+    },
+    "/classes/{classId}": {
+      "schema": "Class",
+      "description": "Classroom groupings and rosters"
+    },
+    "/subjects/{subjectId}": {
+      "schema": "Subject",
+      "description": "Subjects curriculum"
+    },
+    "/topics/{topicId}": {
+      "schema": "Topic",
+      "description": "Subject chapters and topics"
+    },
+    "/skills/{skillId}": {
+      "schema": "Skill",
+      "description": "Target competency and skills"
+    },
+    "/documents/{documentId}": {
+      "schema": "UploadedDocument",
+      "description": "Original uploaded documents and extraction state"
+    },
+    "/questions/{questionId}": {
+      "schema": "Question",
+      "description": "Canonical questions bank"
+    },
+    "/answer_keys/{keyId}": {
+      "schema": "AnswerKey",
+      "description": "Protected answer keys separated from student access"
+    },
+    "/examinations/{examId}": {
+      "schema": "Examination",
+      "description": "Scheduled and published examinations with snapshots"
+    },
+    "/exam_attempts/{attemptId}": {
+      "schema": "ExamAttempt",
+      "description": "Student exam attempts with answers and autosave"
+    },
+    "/monitoring_logs/{eventId}": {
+      "schema": "ExamMonitoringEvent",
+      "description": "Live exam integrity monitoring events"
+    },
+    "/assignments/{assignmentId}": {
+      "schema": "Assignment",
+      "description": "Homework assignments"
+    },
+    "/homework_submissions/{submissionId}": {
+      "schema": "HomeworkSubmission",
+      "description": "Student homework submissions and teacher feedback"
+    }
+  }
+}

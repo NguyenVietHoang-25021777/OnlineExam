@@ -1,0 +1,1725 @@
+import {
+  collection,
+  doc,
+  getDocs,
+  setDoc,
+  updateDoc,
+  deleteDoc,
+  query,
+  where,
+  getDoc
+} from 'firebase/firestore';
+import { db, storage, handleFirestoreError, OperationType } from '../firebase/config';
+import { ref, uploadBytesResumable, getDownloadURL } from 'firebase/storage';
+import {
+  Student,
+  ClassRoom,
+  Subject,
+  Topic,
+  Skill,
+  Assignment,
+  Examination,
+  ActivityItem,
+  Question,
+  UploadedDocument,
+  ExtractedQuestionDraft,
+  ExamAttempt,
+  ExamMonitoringEvent,
+  HomeworkSubmission,
+  ExamGeneratorCriteria,
+  StudentAnswerItem
+} from '../types';
+
+// Collections constants
+export const USERS_COLLECTION = 'users';
+export const STUDENTS_COLLECTION = 'students';
+export const CLASSES_COLLECTION = 'classes';
+export const SUBJECTS_COLLECTION = 'subjects';
+export const TOPICS_COLLECTION = 'topics';
+export const SKILLS_COLLECTION = 'skills';
+export const ASSIGNMENTS_COLLECTION = 'assignments';
+export const EXAMS_COLLECTION = 'examinations';
+export const DOCUMENTS_COLLECTION = 'documents';
+export const QUESTIONS_COLLECTION = 'questions';
+export const ANSWER_KEYS_COLLECTION = 'answer_keys';
+export const EXAM_ATTEMPTS_COLLECTION = 'exam_attempts';
+export const MONITORING_LOGS_COLLECTION = 'monitoring_logs';
+export const HOMEWORK_SUBMISSIONS_COLLECTION = 'homework_submissions';
+
+// --- STUDENT SERVICES ---
+
+export async function fetchStudents(teacherId: string): Promise<Student[]> {
+  const colPath = STUDENTS_COLLECTION;
+  try {
+    const q = query(collection(db, colPath), where('teacherId', '==', teacherId));
+    const snapshot = await getDocs(q);
+    const students: Student[] = [];
+    snapshot.forEach(docSnap => {
+      students.push({ id: docSnap.id, ...docSnap.data() } as Student);
+    });
+    return students;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, colPath);
+    return [];
+  }
+}
+
+export async function createStudent(
+  teacherId: string,
+  data: Omit<Student, 'id' | 'teacherId' | 'createdAt' | 'updatedAt'>
+): Promise<Student> {
+  const colPath = STUDENTS_COLLECTION;
+  const newId = `stu_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+  const now = new Date().toISOString();
+
+  const newStudent: Student = {
+    id: newId,
+    teacherId,
+    ...data,
+    createdAt: now,
+    updatedAt: now
+  };
+
+  try {
+    await setDoc(doc(db, colPath, newId), newStudent);
+    return newStudent;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `${colPath}/${newId}`);
+    throw error;
+  }
+}
+
+export async function updateStudent(
+  id: string,
+  updates: Partial<Omit<Student, 'id' | 'teacherId' | 'createdAt'>>
+): Promise<void> {
+  const docPath = `${STUDENTS_COLLECTION}/${id}`;
+  try {
+    const docRef = doc(db, STUDENTS_COLLECTION, id);
+    await updateDoc(docRef, {
+      ...updates,
+      updatedAt: new Date().toISOString()
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, docPath);
+  }
+}
+
+export async function deleteStudent(id: string): Promise<void> {
+  const docPath = `${STUDENTS_COLLECTION}/${id}`;
+  try {
+    await deleteDoc(doc(db, STUDENTS_COLLECTION, id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, docPath);
+  }
+}
+
+// --- CLASS SERVICES ---
+
+export async function fetchClasses(teacherId: string): Promise<ClassRoom[]> {
+  const colPath = CLASSES_COLLECTION;
+  try {
+    const q = query(collection(db, colPath), where('teacherId', '==', teacherId));
+    const snapshot = await getDocs(q);
+    const classes: ClassRoom[] = [];
+    snapshot.forEach(docSnap => {
+      classes.push({ id: docSnap.id, ...docSnap.data() } as ClassRoom);
+    });
+    return classes;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, colPath);
+    return [];
+  }
+}
+
+export async function createClass(
+  teacherId: string,
+  data: Omit<ClassRoom, 'id' | 'teacherId' | 'createdAt' | 'updatedAt'>
+): Promise<ClassRoom> {
+  const colPath = CLASSES_COLLECTION;
+  const newId = `cls_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+  const now = new Date().toISOString();
+
+  const newClass: ClassRoom = {
+    id: newId,
+    teacherId,
+    ...data,
+    createdAt: now,
+    updatedAt: now
+  };
+
+  try {
+    await setDoc(doc(db, colPath, newId), newClass);
+    return newClass;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `${colPath}/${newId}`);
+    throw error;
+  }
+}
+
+export async function updateClass(
+  id: string,
+  updates: Partial<Omit<ClassRoom, 'id' | 'teacherId' | 'createdAt'>>
+): Promise<void> {
+  const docPath = `${CLASSES_COLLECTION}/${id}`;
+  try {
+    const docRef = doc(db, CLASSES_COLLECTION, id);
+    await updateDoc(docRef, {
+      ...updates,
+      updatedAt: new Date().toISOString()
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, docPath);
+  }
+}
+
+export async function deleteClass(id: string): Promise<void> {
+  const docPath = `${CLASSES_COLLECTION}/${id}`;
+  try {
+    await deleteDoc(doc(db, CLASSES_COLLECTION, id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, docPath);
+  }
+}
+
+// --- SUBJECT SERVICES ---
+
+export async function fetchSubjects(teacherId: string): Promise<Subject[]> {
+  const colPath = SUBJECTS_COLLECTION;
+  try {
+    const q = query(collection(db, colPath), where('teacherId', '==', teacherId));
+    const snapshot = await getDocs(q);
+    const subjects: Subject[] = [];
+    snapshot.forEach(docSnap => {
+      subjects.push({ id: docSnap.id, ...docSnap.data() } as Subject);
+    });
+    return subjects;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, colPath);
+    return [];
+  }
+}
+
+export async function createSubject(
+  teacherId: string,
+  data: Omit<Subject, 'id' | 'teacherId' | 'createdAt' | 'updatedAt'>
+): Promise<Subject> {
+  const colPath = SUBJECTS_COLLECTION;
+  const newId = `sub_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+  const now = new Date().toISOString();
+
+  const newSub: Subject = {
+    id: newId,
+    teacherId,
+    ...data,
+    createdAt: now,
+    updatedAt: now
+  };
+
+  try {
+    await setDoc(doc(db, colPath, newId), newSub);
+    return newSub;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `${colPath}/${newId}`);
+    throw error;
+  }
+}
+
+export async function updateSubject(
+  id: string,
+  updates: Partial<Omit<Subject, 'id' | 'teacherId' | 'createdAt'>>
+): Promise<void> {
+  const docPath = `${SUBJECTS_COLLECTION}/${id}`;
+  try {
+    const docRef = doc(db, SUBJECTS_COLLECTION, id);
+    await updateDoc(docRef, {
+      ...updates,
+      updatedAt: new Date().toISOString()
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, docPath);
+  }
+}
+
+export async function deleteSubject(id: string): Promise<void> {
+  const docPath = `${SUBJECTS_COLLECTION}/${id}`;
+  try {
+    await deleteDoc(doc(db, SUBJECTS_COLLECTION, id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, docPath);
+  }
+}
+
+// --- TOPIC SERVICES ---
+
+export async function fetchTopics(teacherId: string, subjectId?: string): Promise<Topic[]> {
+  const colPath = TOPICS_COLLECTION;
+  try {
+    let q = query(collection(db, colPath), where('teacherId', '==', teacherId));
+    if (subjectId) {
+      q = query(collection(db, colPath), where('teacherId', '==', teacherId), where('subjectId', '==', subjectId));
+    }
+    const snapshot = await getDocs(q);
+    const topics: Topic[] = [];
+    snapshot.forEach(docSnap => {
+      topics.push({ id: docSnap.id, ...docSnap.data() } as Topic);
+    });
+    return topics.sort((a, b) => a.order - b.order);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, colPath);
+    return [];
+  }
+}
+
+export async function createTopic(
+  teacherId: string,
+  data: Omit<Topic, 'id' | 'teacherId' | 'createdAt' | 'updatedAt'>
+): Promise<Topic> {
+  const colPath = TOPICS_COLLECTION;
+  const newId = `top_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+  const now = new Date().toISOString();
+
+  const newTopic: Topic = {
+    id: newId,
+    teacherId,
+    ...data,
+    createdAt: now,
+    updatedAt: now
+  };
+
+  try {
+    await setDoc(doc(db, colPath, newId), newTopic);
+    return newTopic;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `${colPath}/${newId}`);
+    throw error;
+  }
+}
+
+export async function deleteTopic(id: string): Promise<void> {
+  const docPath = `${TOPICS_COLLECTION}/${id}`;
+  try {
+    await deleteDoc(doc(db, TOPICS_COLLECTION, id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, docPath);
+  }
+}
+
+// --- SKILL SERVICES ---
+
+export async function fetchSkills(teacherId: string, subjectId?: string): Promise<Skill[]> {
+  const colPath = SKILLS_COLLECTION;
+  try {
+    let q = query(collection(db, colPath), where('teacherId', '==', teacherId));
+    if (subjectId) {
+      q = query(collection(db, colPath), where('teacherId', '==', teacherId), where('subjectId', '==', subjectId));
+    }
+    const snapshot = await getDocs(q);
+    const skills: Skill[] = [];
+    snapshot.forEach(docSnap => {
+      skills.push({ id: docSnap.id, ...docSnap.data() } as Skill);
+    });
+    return skills;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, colPath);
+    return [];
+  }
+}
+
+export async function createSkill(
+  teacherId: string,
+  data: Omit<Skill, 'id' | 'teacherId' | 'createdAt' | 'updatedAt'>
+): Promise<Skill> {
+  const colPath = SKILLS_COLLECTION;
+  const newId = `skl_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+  const now = new Date().toISOString();
+
+  const newSkill: Skill = {
+    id: newId,
+    teacherId,
+    ...data,
+    createdAt: now,
+    updatedAt: now
+  };
+
+  try {
+    await setDoc(doc(db, colPath, newId), newSkill);
+    return newSkill;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `${colPath}/${newId}`);
+    throw error;
+  }
+}
+
+export async function deleteSkill(id: string): Promise<void> {
+  const docPath = `${SKILLS_COLLECTION}/${id}`;
+  try {
+    await deleteDoc(doc(db, SKILLS_COLLECTION, id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, docPath);
+  }
+}
+
+// --- SEED SAMPLE DATA (approx. 50 students, 3 classes, subjects, topics, skills) ---
+
+export const SAMPLE_STUDENT_NAMES = [
+  'Nguyễn Văn An', 'Trần Thị Mai Anh', 'Lê Hoàng Nam', 'Phạm Minh Tuấn', 'Hoàng Thu Trang',
+  'Vũ Đức Huy', 'Đặng Phương Linh', 'Bùi Gia Bảo', 'Đỗ Quỳnh Chi', 'Ngô Quốc Dũng',
+  'Dương Hải Đăng', 'Lý Cẩm Tú', 'Trịnh Bảo Ngọc', 'Phan Thanh Tùng', 'Hồ Diệu My',
+  'Võ Nguyên Khang', 'Lâm Gia Hân', 'Tạ Minh Khôi', 'Đoàn Thảo Vy', 'Trương Tuấn Kiệt',
+  'Nguyễn Thúy Hằng', 'Trần Hữu Phước', 'Lê Bích Ngọc', 'Phạm Công Thành', 'Hoàng Yến Nhi',
+  'Vũ Đình Quang', 'Đặng Nhật Minh', 'Bùi Thị Lan Anh', 'Đỗ Trung Kiên', 'Ngô Khánh Linh',
+  'Dương Việt Anh', 'Lý Mỹ Duyên', 'Trịnh Tiến Đạt', 'Phan Ngọc Ánh', 'Hồ Văn Long',
+  'Võ Thị Trúc Quỳnh', 'Lâm Tuấn Phong', 'Tạ Thu Thảo', 'Đoàn Trọng Nghĩa', 'Trương Hồng Nhung',
+  'Nguyễn Anh Khoa', 'Trần Kim Cương', 'Lê Thị Thu Hà', 'Phạm Đình Bách', 'Hoàng Bảo Trâm',
+  'Vũ Đức Trọng', 'Đặng Kim Ngân', 'Bùi Xuân Trường', 'Đỗ Nhật Ánh', 'Ngô Hải Yến'
+];
+
+export async function seedSampleData(teacherId: string): Promise<{ studentsCount: number; classesCount: number }> {
+  const now = new Date().toISOString();
+
+  // 1. Create Subjects
+  const subjectsData = [
+    {
+      id: `sub_math_${teacherId}`,
+      teacherId,
+      name: 'Toán học 10',
+      code: 'TOAN10',
+      color: '#2563eb',
+      description: 'Chương trình Toán học THPT - Khối 10: Đại số, Hình học và Thống kê',
+      createdAt: now,
+      updatedAt: now
+    },
+    {
+      id: `sub_cs_${teacherId}`,
+      teacherId,
+      name: 'Tin học 10',
+      code: 'TIN10',
+      color: '#059669',
+      description: 'Khoa học máy tính, Ngôn ngữ lập trình Python và Cơ sở dữ liệu',
+      createdAt: now,
+      updatedAt: now
+    },
+    {
+      id: `sub_eng_${teacherId}`,
+      teacherId,
+      name: 'Tiếng Anh 10',
+      code: 'ENG10',
+      color: '#7c3aed',
+      description: 'Tiếng Anh trung học phổ thông, Ngữ pháp và Kỹ năng giao tiếp',
+      createdAt: now,
+      updatedAt: now
+    }
+  ];
+
+  for (const sub of subjectsData) {
+    await setDoc(doc(db, SUBJECTS_COLLECTION, sub.id), sub);
+  }
+
+  // 2. Create Classes
+  const classA1Id = `cls_10A1_${teacherId}`;
+  const classA2Id = `cls_10A2_${teacherId}`;
+  const classB1Id = `cls_11B1_${teacherId}`;
+
+  const classesData: ClassRoom[] = [
+    {
+      id: classA1Id,
+      teacherId,
+      name: 'Lớp 10A1',
+      code: 'CLS-10A1',
+      grade: 'Lớp 10',
+      academicYear: '2025 - 2026',
+      subjectIds: [subjectsData[0].id, subjectsData[1].id],
+      studentIds: [],
+      status: 'active',
+      description: 'Lớp chuyên Toán - Tin học',
+      createdAt: now,
+      updatedAt: now
+    },
+    {
+      id: classA2Id,
+      teacherId,
+      name: 'Lớp 10A2',
+      code: 'CLS-10A2',
+      grade: 'Lớp 10',
+      academicYear: '2025 - 2026',
+      subjectIds: [subjectsData[0].id, subjectsData[2].id],
+      studentIds: [],
+      status: 'active',
+      description: 'Lớp tự nhiên chất lượng cao',
+      createdAt: now,
+      updatedAt: now
+    },
+    {
+      id: classB1Id,
+      teacherId,
+      name: 'Lớp 11B1',
+      code: 'CLS-11B1',
+      grade: 'Lớp 11',
+      academicYear: '2025 - 2026',
+      subjectIds: [subjectsData[0].id, subjectsData[1].id, subjectsData[2].id],
+      studentIds: [],
+      status: 'active',
+      description: 'Lớp nâng cao Khối 11',
+      createdAt: now,
+      updatedAt: now
+    }
+  ];
+
+  // 3. Create ~50 Students and assign to classes
+  const createdStudents: Student[] = [];
+  const class10A1Students: string[] = [];
+  const class10A2Students: string[] = [];
+  const class11B1Students: string[] = [];
+
+  for (let i = 0; i < SAMPLE_STUDENT_NAMES.length; i++) {
+    const fullName = SAMPLE_STUDENT_NAMES[i];
+    const stuId = `stu_${1000 + i + 1}`;
+    const code = `HS2025-${(i + 1).toString().padStart(3, '0')}`;
+    const emailName = fullName.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, '.');
+    const email = `${emailName}@student.smartexam.edu.vn`;
+    const gender = i % 2 === 0 ? 'male' : 'female';
+    const baseScore = 6.5 + (Math.sin(i) * 3);
+    const avgScore = Math.min(10, Math.max(4.5, Number(baseScore.toFixed(1))));
+
+    // Assign roughly: 20 to 10A1, 18 to 10A2, 12 to 11B1
+    let assignedClasses: string[] = [];
+    if (i < 20) {
+      assignedClasses = [classA1Id];
+      class10A1Students.push(stuId);
+    } else if (i < 38) {
+      assignedClasses = [classA2Id];
+      class10A2Students.push(stuId);
+    } else {
+      assignedClasses = [classB1Id];
+      class11B1Students.push(stuId);
+    }
+
+    const examHistory = [
+      {
+        id: `eh_${i}_1`,
+        examTitle: 'Kiểm tra 15 phút: Hàm số bậc hai',
+        subjectName: 'Toán học 10',
+        score: Math.min(10, Math.max(5, Math.round((avgScore + (Math.random() * 2 - 1)) * 10) / 10)),
+        maxScore: 10,
+        date: '2026-10-15',
+        status: 'passed' as const
+      },
+      {
+        id: `eh_${i}_2`,
+        examTitle: 'Giữa kỳ I: Lập trình Python căn bản',
+        subjectName: 'Tin học 10',
+        score: Math.min(10, Math.max(4, Math.round((avgScore + (Math.random() * 1.5 - 0.7)) * 10) / 10)),
+        maxScore: 10,
+        date: '2026-10-25',
+        status: avgScore >= 5 ? ('passed' as const) : ('failed' as const)
+      }
+    ];
+
+    const student: Student = {
+      id: stuId,
+      teacherId,
+      fullName,
+      studentCode: code,
+      email,
+      phone: `09${Math.floor(10000000 + Math.random() * 89999999)}`,
+      dateOfBirth: `2010-${(1 + (i % 12)).toString().padStart(2, '0')}-${(1 + (i % 28)).toString().padStart(2, '0')}`,
+      gender,
+      classIds: assignedClasses,
+      status: i === 49 ? 'inactive' : 'active',
+      notes: i === 0 ? 'Lớp trưởng năng nổ, học tốt môn Toán' : (i === 15 ? 'Cần hỗ trợ thêm về lập trình' : ''),
+      averageScore: avgScore,
+      examHistory,
+      createdAt: now,
+      updatedAt: now
+    };
+
+    createdStudents.push(student);
+    await setDoc(doc(db, STUDENTS_COLLECTION, stuId), student);
+  }
+
+  // Update classes with their student IDs
+  classesData[0].studentIds = class10A1Students;
+  classesData[1].studentIds = class10A2Students;
+  classesData[2].studentIds = class11B1Students;
+
+  for (const cls of classesData) {
+    await setDoc(doc(db, CLASSES_COLLECTION, cls.id), cls);
+  }
+
+  // 4. Create Topics & Skills
+  const topicsData: Topic[] = [
+    {
+      id: `top_math_1_${teacherId}`,
+      teacherId,
+      subjectId: subjectsData[0].id,
+      name: 'Chương 1: Mệnh đề và Tập hợp',
+      order: 1,
+      description: 'Khái niệm mệnh đề toán học, các phép toán trên tập hợp',
+      createdAt: now,
+      updatedAt: now
+    },
+    {
+      id: `top_math_2_${teacherId}`,
+      teacherId,
+      subjectId: subjectsData[0].id,
+      name: 'Chương 2: Bất phương trình và Hệ bất phương trình bậc nhất hai ẩn',
+      order: 2,
+      description: 'Biểu diễn miền nghiệm trên mặt phẳng tọa độ',
+      createdAt: now,
+      updatedAt: now
+    },
+    {
+      id: `top_math_3_${teacherId}`,
+      teacherId,
+      subjectId: subjectsData[0].id,
+      name: 'Chương 3: Hàm số và Đồ thị bậc hai',
+      order: 3,
+      description: 'Khảo sát và vẽ đồ thị hàm số bậc hai y = ax^2 + bx + c',
+      createdAt: now,
+      updatedAt: now
+    },
+    {
+      id: `top_cs_1_${teacherId}`,
+      teacherId,
+      subjectId: subjectsData[1].id,
+      name: 'Chương 1: Kiểu dữ liệu và Biến trong Python',
+      order: 1,
+      description: 'Làm quen môi trường lập trình, biến, kiểu int, float, str, bool',
+      createdAt: now,
+      updatedAt: now
+    },
+    {
+      id: `top_cs_2_${teacherId}`,
+      teacherId,
+      subjectId: subjectsData[1].id,
+      name: 'Chương 2: Cấu trúc rẽ nhánh if-else và Vòng lặp',
+      order: 2,
+      description: 'Cấu trúc điều khiển và vòng lặp for/while trong Python',
+      createdAt: now,
+      updatedAt: now
+    }
+  ];
+
+  for (const topic of topicsData) {
+    await setDoc(doc(db, TOPICS_COLLECTION, topic.id), topic);
+  }
+
+  const skillsData: Skill[] = [
+    {
+      id: `skl_1_${teacherId}`,
+      teacherId,
+      subjectId: subjectsData[0].id,
+      topicId: topicsData[0].id,
+      name: 'Xác định mệnh đề đúng / sai',
+      code: 'MD-01',
+      difficulty: 'easy',
+      description: 'Phân biệt câu nói thông thường và mệnh đề toán học',
+      createdAt: now,
+      updatedAt: now
+    },
+    {
+      id: `skl_2_${teacherId}`,
+      teacherId,
+      subjectId: subjectsData[0].id,
+      topicId: topicsData[2].id,
+      name: 'Xác định tọa độ đỉnh và trục đối xứng parabol',
+      code: 'HS-02',
+      difficulty: 'medium',
+      description: 'Vận dụng công thức x = -b/(2a)',
+      createdAt: now,
+      updatedAt: now
+    },
+    {
+      id: `skl_3_${teacherId}`,
+      teacherId,
+      subjectId: subjectsData[0].id,
+      topicId: topicsData[2].id,
+      name: 'Giải bài toán thực tế cực trị hàm bậc hai',
+      code: 'HS-03',
+      difficulty: 'hard',
+      description: 'Tìm giá trị lớn nhất, nhỏ nhất trong bài toán tối ưu chi phí',
+      createdAt: now,
+      updatedAt: now
+    },
+    {
+      id: `skl_4_${teacherId}`,
+      teacherId,
+      subjectId: subjectsData[1].id,
+      topicId: topicsData[3].id,
+      name: 'Khai báo và ép kiểu dữ liệu Python',
+      code: 'PY-01',
+      difficulty: 'easy',
+      description: 'Sử dụng các hàm int(), float(), str() chính xác',
+      createdAt: now,
+      updatedAt: now
+    },
+    {
+      id: `skl_5_${teacherId}`,
+      teacherId,
+      subjectId: subjectsData[1].id,
+      topicId: topicsData[4].id,
+      name: 'Viết thuật toán tìm ước chung lớn nhất (UCLN)',
+      code: 'PY-02',
+      difficulty: 'medium',
+      description: 'Sử dụng vòng lặp while với thuật toán Euclid',
+      createdAt: now,
+      updatedAt: now
+    }
+  ];
+
+  for (const skl of skillsData) {
+    await setDoc(doc(db, SKILLS_COLLECTION, skl.id), skl);
+  }
+
+  return {
+    studentsCount: createdStudents.length,
+    classesCount: classesData.length
+  };
+}
+
+// --- DOCUMENT SERVICES ---
+
+export async function fetchDocuments(teacherId: string): Promise<UploadedDocument[]> {
+  const colPath = DOCUMENTS_COLLECTION;
+  try {
+    const q = query(collection(db, colPath), where('teacherId', '==', teacherId));
+    const snapshot = await getDocs(q);
+    const docs: UploadedDocument[] = [];
+    snapshot.forEach(docSnap => {
+      docs.push({ id: docSnap.id, ...docSnap.data() } as UploadedDocument);
+    });
+    return docs.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, colPath);
+    return [];
+  }
+}
+
+export async function createUploadedDocument(
+  teacherId: string,
+  data: Omit<UploadedDocument, 'id' | 'teacherId' | 'createdAt' | 'updatedAt'>
+): Promise<UploadedDocument> {
+  const colPath = DOCUMENTS_COLLECTION;
+  const newId = `doc_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+  const now = new Date().toISOString();
+
+  const newDoc: UploadedDocument = {
+    id: newId,
+    teacherId,
+    ...data,
+    createdAt: now,
+    updatedAt: now
+  };
+
+  try {
+    await setDoc(doc(db, colPath, newId), newDoc);
+    return newDoc;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `${colPath}/${newId}`);
+    throw error;
+  }
+}
+
+export async function updateUploadedDocument(
+  id: string,
+  updates: Partial<Omit<UploadedDocument, 'id' | 'teacherId' | 'createdAt'>>
+): Promise<void> {
+  const docPath = `${DOCUMENTS_COLLECTION}/${id}`;
+  try {
+    const docRef = doc(db, DOCUMENTS_COLLECTION, id);
+    await updateDoc(docRef, {
+      ...updates,
+      updatedAt: new Date().toISOString()
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, docPath);
+  }
+}
+
+export async function deleteUploadedDocument(id: string): Promise<void> {
+  const docPath = `${DOCUMENTS_COLLECTION}/${id}`;
+  try {
+    await deleteDoc(doc(db, DOCUMENTS_COLLECTION, id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, docPath);
+  }
+}
+
+// Upload file to Firebase Storage
+export async function uploadDocumentFile(
+  teacherId: string,
+  file: File,
+  onProgress?: (percent: number) => void
+): Promise<{ fileUrl: string; storagePath: string }> {
+  const sanitizedName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+  const storagePath = `documents/${teacherId}/${Date.now()}_${sanitizedName}`;
+
+  try {
+    const storageRef = ref(storage, storagePath);
+    const uploadTask = uploadBytesResumable(storageRef, file);
+
+    return new Promise((resolve, reject) => {
+      uploadTask.on(
+        'state_changed',
+        (snapshot) => {
+          const progress = Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 100);
+          if (onProgress) onProgress(progress);
+        },
+        (error) => {
+          console.warn('Firebase Storage upload error, falling back to local object URL:', error);
+          const fallbackUrl = URL.createObjectURL(file);
+          resolve({ fileUrl: fallbackUrl, storagePath });
+        },
+        async () => {
+          try {
+            const downloadUrl = await getDownloadURL(uploadTask.snapshot.ref);
+            resolve({ fileUrl: downloadUrl, storagePath });
+          } catch {
+            const fallbackUrl = URL.createObjectURL(file);
+            resolve({ fileUrl: fallbackUrl, storagePath });
+          }
+        }
+      );
+    });
+  } catch (err) {
+    console.warn('Storage initialization fallback:', err);
+    return {
+      fileUrl: URL.createObjectURL(file),
+      storagePath
+    };
+  }
+}
+
+// --- QUESTION BANK SERVICES ---
+
+export async function fetchQuestions(teacherId: string, subjectId?: string): Promise<Question[]> {
+  const colPath = QUESTIONS_COLLECTION;
+  try {
+    let q = query(collection(db, colPath), where('teacherId', '==', teacherId));
+    if (subjectId) {
+      q = query(collection(db, colPath), where('teacherId', '==', teacherId), where('subjectId', '==', subjectId));
+    }
+    const snapshot = await getDocs(q);
+    const questions: Question[] = [];
+    snapshot.forEach(docSnap => {
+      questions.push({ id: docSnap.id, ...docSnap.data() } as Question);
+    });
+    return questions.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, colPath);
+    return [];
+  }
+}
+
+export async function createQuestion(
+  teacherId: string,
+  data: Omit<Question, 'id' | 'teacherId' | 'createdAt' | 'updatedAt' | 'usageCount'>
+): Promise<Question> {
+  const colPath = QUESTIONS_COLLECTION;
+  const newId = `qst_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+  const now = new Date().toISOString();
+
+  // If correctAnswer is present, store in separate answer_keys collection as well
+  if (data.correctAnswer) {
+    try {
+      const answerDoc = {
+        id: `ans_${newId}`,
+        questionId: newId,
+        teacherId,
+        correctAnswer: typeof data.correctAnswer === 'string' ? data.correctAnswer : JSON.stringify(data.correctAnswer),
+        detailedExplanation: data.explanation || '',
+        createdAt: now,
+        updatedAt: now
+      };
+      await setDoc(doc(db, ANSWER_KEYS_COLLECTION, answerDoc.id), answerDoc);
+    } catch (err) {
+      console.warn('Could not write separate answer key:', err);
+    }
+  }
+
+  const newQuestion: Question = {
+    id: newId,
+    teacherId,
+    ...data,
+    usageCount: 0,
+    createdAt: now,
+    updatedAt: now
+  };
+
+  try {
+    await setDoc(doc(db, colPath, newId), newQuestion);
+    return newQuestion;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `${colPath}/${newId}`);
+    throw error;
+  }
+}
+
+export async function createBulkQuestions(
+  teacherId: string,
+  questionsData: Omit<Question, 'id' | 'teacherId' | 'createdAt' | 'updatedAt' | 'usageCount'>[]
+): Promise<Question[]> {
+  const results: Question[] = [];
+  for (const qData of questionsData) {
+    const q = await createQuestion(teacherId, qData);
+    results.push(q);
+  }
+  return results;
+}
+
+export async function updateQuestion(
+  id: string,
+  updates: Partial<Omit<Question, 'id' | 'teacherId' | 'createdAt'>>
+): Promise<void> {
+  const docPath = `${QUESTIONS_COLLECTION}/${id}`;
+  try {
+    const docRef = doc(db, QUESTIONS_COLLECTION, id);
+    await updateDoc(docRef, {
+      ...updates,
+      updatedAt: new Date().toISOString()
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, docPath);
+  }
+}
+
+export async function deleteQuestion(id: string): Promise<void> {
+  const docPath = `${QUESTIONS_COLLECTION}/${id}`;
+  try {
+    await deleteDoc(doc(db, QUESTIONS_COLLECTION, id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, docPath);
+  }
+}
+
+export async function duplicateQuestion(teacherId: string, original: Question): Promise<Question> {
+  const { id, createdAt, updatedAt, usageCount, ...rest } = original;
+  return await createQuestion(teacherId, {
+    ...rest,
+    questionText: `${rest.questionText} (Bản sao)`,
+    status: 'draft'
+  });
+}
+
+// Seed realistic question bank questions (Math, CS) with LaTeX formulas and diverse types
+export async function seedSampleQuestions(teacherId: string, subjects: Subject[]): Promise<number> {
+  const mathSub = subjects.find(s => s.code.includes('TOAN')) || subjects[0];
+  const csSub = subjects.find(s => s.code.includes('TIN')) || subjects[1] || subjects[0];
+
+  const now = new Date().toISOString();
+
+  const sampleQuestions: Omit<Question, 'id' | 'teacherId' | 'createdAt' | 'updatedAt' | 'usageCount'>[] = [
+    {
+      questionText: 'Tọa độ đỉnh $I$ của parabol $(P): y = 2x^2 - 4x + 1$ là:',
+      subjectId: mathSub?.id || 'sub_math',
+      subjectName: mathSub?.name || 'Toán học 10',
+      questionType: 'single_choice',
+      difficulty: 'easy',
+      options: [
+        { id: 'A', text: '$I(1; -1)$', isCorrect: true },
+        { id: 'B', text: '$I(-1; 7)$', isCorrect: false },
+        { id: 'C', text: '$I(2; 1)$', isCorrect: false },
+        { id: 'D', text: '$I(1; 1)$', isCorrect: false }
+      ],
+      correctAnswer: 'A',
+      points: 0.5,
+      explanation: 'Ta có $x_I = -\\frac{b}{2a} = -\\frac{-4}{2 \\times 2} = 1$. Thay $x = 1$ vào phương trình parabol: $y_I = 2(1)^2 - 4(1) + 1 = -1$. Vậy $I(1; -1)$.',
+      tags: ['Parabol', 'Hàm bậc hai', 'Tọa độ đỉnh'],
+      images: [],
+      sourceFileName: 'De_kiem_tra_Toan10_GiuaKy.pdf',
+      sourcePage: 1,
+      status: 'approved',
+      confidenceScore: 0.98
+    },
+    {
+      questionText: 'Tập xác định của hàm số $y = \\sqrt{2x - 4} + \\frac{1}{x - 3}$ là:',
+      subjectId: mathSub?.id || 'sub_math',
+      subjectName: mathSub?.name || 'Toán học 10',
+      questionType: 'single_choice',
+      difficulty: 'medium',
+      options: [
+        { id: 'A', text: '$D = [2; +\\infty) \\setminus \\{3\\}$', isCorrect: true },
+        { id: 'B', text: '$D = (2; +\\infty) \\setminus \\{3\\}$', isCorrect: false },
+        { id: 'C', text: '$D = [2; 3)$', isCorrect: false },
+        { id: 'D', text: '$D = \\mathbb{R} \\setminus \\{3\\}$', isCorrect: false }
+      ],
+      correctAnswer: 'A',
+      points: 0.5,
+      explanation: 'Điều kiện xác định: $2x - 4 \\ge 0 \\Leftrightarrow x \\ge 2$ và $x - 3 \\ne 0 \\Leftrightarrow x \\ne 3$. Do đó $D = [2; +\\infty) \\setminus \\{3\\}$.',
+      tags: ['Tập xác định', 'Căn thức', 'Phân thức'],
+      images: [],
+      sourceFileName: 'De_kiem_tra_Toan10_GiuaKy.pdf',
+      sourcePage: 1,
+      status: 'approved',
+      confidenceScore: 0.96
+    },
+    {
+      questionText: 'Xét tính Đúng / Sai của các mệnh đề sau về tam thức bậc hai $f(x) = ax^2 + bx + c$ ($a \\ne 0$):',
+      subjectId: mathSub?.id || 'sub_math',
+      subjectName: mathSub?.name || 'Toán học 10',
+      questionType: 'true_false',
+      difficulty: 'medium',
+      options: [
+        { id: 'a', text: 'Nếu $\\Delta < 0$ thì $f(x)$ cùng dấu với hệ số $a$ với mọi $x \\in \\mathbb{R}$', isCorrect: true },
+        { id: 'b', text: 'Nếu $\\Delta = 0$ thì $f(x)$ luôn nhận giá trị dương với mọi $x$', isCorrect: false },
+        { id: 'c', text: 'Đồ thị hàm số bậc hai luôn có trục đối xứng là đường thẳng $x = -\\frac{b}{2a}$', isCorrect: true },
+        { id: 'd', text: 'Bề lõm của parabol quay lên trên khi và chỉ khi hệ số $a < 0$', isCorrect: false }
+      ],
+      correctAnswer: 'a: Đúng, b: Sai, c: Đúng, d: Sai',
+      points: 1.0,
+      explanation: 'Ý b sai vì khi $\\Delta = 0$, $f(x)$ cùng dấu với $a$ ngoại trừ tại $x = -b/(2a)$ thì $f(x) = 0$. Ý d sai vì $a > 0$ thì bề lõm quay lên trên.',
+      tags: ['Dấu tam thức', 'Định lý dấu', 'Đúng sai'],
+      images: [],
+      sourceFileName: 'De_on_tap_chuong3.docx',
+      sourcePage: 2,
+      status: 'approved',
+      confidenceScore: 0.95
+    },
+    {
+      questionText: 'Tìm giá trị nhỏ nhất của hàm số $y = x^2 - 6x + 14$ trên đoạn $[0; 5]$:',
+      subjectId: mathSub?.id || 'sub_math',
+      subjectName: mathSub?.name || 'Toán học 10',
+      questionType: 'numeric',
+      difficulty: 'medium',
+      options: [],
+      correctAnswer: '5',
+      points: 1.0,
+      explanation: 'Đỉnh parabol $x_0 = -(-6)/(2) = 3 \\in [0; 5]$. Giá trị tại đỉnh $y(3) = 3^2 - 6(3) + 14 = 5$. Tại biên: $y(0) = 14$, $y(5) = 25 - 30 + 14 = 9$. Vậy $\\min y = 5$.',
+      tags: ['Giá trị nhỏ nhất', 'Cực trị', 'Đoạn'],
+      images: [],
+      sourceFileName: 'De_on_tap_chuong3.docx',
+      sourcePage: 3,
+      status: 'approved',
+      confidenceScore: 0.94
+    },
+    {
+      questionText: 'Trong ngôn ngữ lập trình Python, cho biết kết quả xuất ra màn hình của đoạn mã sau:\n```python\ns = 0\nfor i in range(1, 6, 2):\n    s += i\nprint(s)\n```',
+      subjectId: csSub?.id || 'sub_cs',
+      subjectName: csSub?.name || 'Tin học 10',
+      questionType: 'single_choice',
+      difficulty: 'easy',
+      options: [
+        { id: 'A', text: '9', isCorrect: true },
+        { id: 'B', text: '15', isCorrect: false },
+        { id: 'C', text: '6', isCorrect: false },
+        { id: 'D', text: '4', isCorrect: false }
+      ],
+      correctAnswer: 'A',
+      points: 0.5,
+      explanation: 'range(1, 6, 2) sinh ra dãy các giá trị i: 1, 3, 5. Do đó s = 1 + 3 + 5 = 9.',
+      tags: ['Python', 'Vòng lặp for', 'Range'],
+      images: [],
+      sourceFileName: 'Kiem_tra_1_tiet_Python.pdf',
+      sourcePage: 1,
+      status: 'approved',
+      confidenceScore: 0.99
+    },
+    {
+      questionText: 'Những kiểu dữ liệu nào sau đây trong Python là kiểu dữ liệu có thể thay đổi (Mutable)?',
+      subjectId: csSub?.id || 'sub_cs',
+      subjectName: csSub?.name || 'Tin học 10',
+      questionType: 'multiple_choice',
+      difficulty: 'medium',
+      options: [
+        { id: 'A', text: 'list (Danh sách)', isCorrect: true },
+        { id: 'B', text: 'dict (Từ điển)', isCorrect: true },
+        { id: 'C', text: 'tuple (Bộ dữ liệu cố định)', isCorrect: false },
+        { id: 'D', text: 'str (Chuỗi ký tự)', isCorrect: false }
+      ],
+      correctAnswer: '["A", "B"]',
+      points: 1.0,
+      explanation: 'Trong Python, list, dict và set là kiểu mutable (có thể thay đổi), còn int, float, str, tuple là immutable (bất biến).',
+      tags: ['Kiểu dữ liệu', 'Mutable', 'Python cơ bản'],
+      images: [],
+      sourceFileName: 'Kiem_tra_1_tiet_Python.pdf',
+      sourcePage: 2,
+      status: 'approved',
+      confidenceScore: 0.96
+    },
+    {
+      questionText: 'Viết thuật toán (bằng mã giả hoặc chương trình Python) để giải quyết bài toán: Cho một số nguyên dương $N$. Kiểm tra xem $N$ có phải là số nguyên tố hay không. Nêu rõ độ phức tạp thời gian của thuật toán.',
+      subjectId: csSub?.id || 'sub_cs',
+      subjectName: csSub?.name || 'Tin học 10',
+      questionType: 'essay',
+      difficulty: 'hard',
+      options: [],
+      correctAnswer: 'Kiểm tra nếu N < 2: False; Chạy vòng lặp từ 2 đến sqrt(N), nếu N % i == 0 thì không phải số nguyên tố. Độ phức tạp O(sqrt(N)).',
+      points: 2.0,
+      explanation: 'Học sinh cần xử lý trường hợp biên $N < 2$, chỉ cần kiểm tra đến $\\sqrt{N}$ để tối ưu thời gian.',
+      tags: ['Số nguyên tố', 'Thuật toán', 'Tự luận'],
+      images: [],
+      sourceFileName: 'De_thi_hoc_ky_Tin10.docx',
+      sourcePage: 4,
+      status: 'approved',
+      confidenceScore: 0.92
+    }
+  ];
+
+  for (const q of sampleQuestions) {
+    await createQuestion(teacherId, q);
+  }
+
+  return sampleQuestions.length;
+}
+
+// --- PHASE 3: EXAMINATION SERVICES ---
+
+export async function fetchExaminations(teacherId: string, isStudent = false): Promise<Examination[]> {
+  const colPath = EXAMS_COLLECTION;
+  try {
+    let q;
+    if (isStudent) {
+      q = query(collection(db, colPath), where('status', 'in', ['published', 'active', 'completed']));
+    } else {
+      q = query(collection(db, colPath), where('teacherId', '==', teacherId));
+    }
+    const snapshot = await getDocs(q);
+    const exams: Examination[] = [];
+    snapshot.forEach(docSnap => {
+      exams.push({ id: docSnap.id, ...docSnap.data() } as Examination);
+    });
+    return exams.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, colPath);
+    return [];
+  }
+}
+
+export async function createExamination(
+  teacherId: string,
+  data: Omit<Examination, 'id' | 'teacherId' | 'createdAt' | 'updatedAt'>
+): Promise<Examination> {
+  const colPath = EXAMS_COLLECTION;
+  const newId = `exm_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+  const now = new Date().toISOString();
+
+  // Immutable snapshots of questions: copy them deeply
+  const frozenQuestions = JSON.parse(JSON.stringify(data.questions || []));
+
+  const newExam: Examination = {
+    id: newId,
+    teacherId,
+    ...data,
+    questions: frozenQuestions,
+    totalQuestions: frozenQuestions.length,
+    submissionsCount: 0,
+    createdAt: now,
+    updatedAt: now
+  };
+
+  try {
+    await setDoc(doc(db, colPath, newId), newExam);
+    return newExam;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `${colPath}/${newId}`);
+    throw error;
+  }
+}
+
+export async function updateExamination(
+  id: string,
+  updates: Partial<Omit<Examination, 'id' | 'teacherId' | 'createdAt'>>
+): Promise<void> {
+  const docPath = `${EXAMS_COLLECTION}/${id}`;
+  try {
+    const docRef = doc(db, EXAMS_COLLECTION, id);
+    await updateDoc(docRef, {
+      ...updates,
+      updatedAt: new Date().toISOString()
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, docPath);
+  }
+}
+
+export async function deleteExamination(id: string): Promise<void> {
+  const docPath = `${EXAMS_COLLECTION}/${id}`;
+  try {
+    await deleteDoc(doc(db, EXAMS_COLLECTION, id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, docPath);
+  }
+}
+
+export async function duplicateExamination(teacherId: string, original: Examination): Promise<Examination> {
+  const { id, createdAt, updatedAt, submissionsCount, ...rest } = original;
+  return await createExamination(teacherId, {
+    ...rest,
+    title: `${rest.title} (Bản sao)`,
+    status: 'draft'
+  });
+}
+
+// Generate examination from Question Bank with difficulty distribution & criteria
+export async function generateExamFromBank(
+  teacherId: string,
+  criteria: ExamGeneratorCriteria,
+  bankQuestions: Question[],
+  selectedSubject?: Subject
+): Promise<Examination> {
+  const subjectName = selectedSubject?.name || bankQuestions.find(q => q.subjectId === criteria.subjectId)?.subjectName || 'Môn học';
+  // 1. Filter bank by subject, and optionally topic / skill
+  let eligible = bankQuestions.filter(q => q.subjectId === criteria.subjectId && q.status === 'approved');
+
+  if (criteria.topicId) {
+    eligible = eligible.filter(q => q.topicId === criteria.topicId);
+  }
+  if (criteria.skillId) {
+    eligible = eligible.filter(q => q.skillId === criteria.skillId);
+  }
+
+  // 2. Pool by difficulty
+  const easyPool = eligible.filter(q => q.difficulty === 'easy');
+  const mediumPool = eligible.filter(q => q.difficulty === 'medium');
+  const hardPool = eligible.filter(q => q.difficulty === 'hard');
+
+  // 3. Compute target counts based on percentage distribution
+  const targetTotal = criteria.totalQuestions || 10;
+  const targetEasy = Math.round((criteria.easyPercent / 100) * targetTotal);
+  const targetMedium = Math.round((criteria.mediumPercent / 100) * targetTotal);
+  const targetHard = Math.max(0, targetTotal - targetEasy - targetMedium);
+
+  // Helper shuffle array without replacement
+  const sampleWithoutReplacement = (arr: Question[], count: number): Question[] => {
+    const shuffled = [...arr].sort(() => 0.5 - Math.random());
+    return shuffled.slice(0, count);
+  };
+
+  const selectedEasy = sampleWithoutReplacement(easyPool, targetEasy);
+  const selectedMed = sampleWithoutReplacement(mediumPool, targetMedium);
+  const selectedHard = sampleWithoutReplacement(hardPool, targetHard);
+
+  let combined = [...selectedEasy, ...selectedMed, ...selectedHard];
+
+  // If pool was insufficient in a tier, backfill from remaining eligible questions to reach targetTotal
+  if (combined.length < targetTotal) {
+    const existingIds = new Set(combined.map(q => q.id));
+    const leftovers = eligible.filter(q => !existingIds.has(q.id));
+    const extra = sampleWithoutReplacement(leftovers, targetTotal - combined.length);
+    combined = [...combined, ...extra];
+  }
+
+  // Re-scale points if needed so total matches criteria.totalPoints
+  const pointsPerQuestion = Number((criteria.totalPoints / Math.max(1, combined.length)).toFixed(2));
+  const finalQuestions = combined.map(q => ({
+    ...q,
+    points: pointsPerQuestion
+  }));
+
+  // Create immutable snapshot examination
+  return await createExamination(teacherId, {
+    title: criteria.title,
+    description: `Đề thi tự động từ Ngân hàng câu hỏi (${criteria.easyPercent}% Dễ, ${criteria.mediumPercent}% Vừa, ${criteria.hardPercent}% Khó)`,
+    classIds: criteria.classIds,
+    subjectId: criteria.subjectId,
+    subjectName,
+    durationMinutes: criteria.durationMinutes,
+    totalQuestions: finalQuestions.length,
+    totalPoints: criteria.totalPoints,
+    status: 'draft',
+    shuffleQuestions: criteria.shuffleQuestions,
+    shuffleOptions: criteria.shuffleOptions,
+    allowNavigation: criteria.allowNavigation,
+    questions: finalQuestions,
+    startTime: criteria.startTime,
+    deadline: criteria.deadline
+  });
+}
+
+// --- EXAM ATTEMPTS & AUTOSAVE ENGINE ---
+
+export async function fetchExamAttempts(
+  examId?: string,
+  studentId?: string,
+  teacherId?: string
+): Promise<ExamAttempt[]> {
+  const colPath = EXAM_ATTEMPTS_COLLECTION;
+  try {
+    let q;
+    if (examId && studentId) {
+      q = query(collection(db, colPath), where('examId', '==', examId), where('studentId', '==', studentId));
+    } else if (examId) {
+      q = query(collection(db, colPath), where('examId', '==', examId));
+    } else if (studentId) {
+      q = query(collection(db, colPath), where('studentId', '==', studentId));
+    } else if (teacherId) {
+      q = query(collection(db, colPath), where('teacherId', '==', teacherId));
+    } else {
+      q = collection(db, colPath);
+    }
+
+    const snapshot = await getDocs(q);
+    const attempts: ExamAttempt[] = [];
+    snapshot.forEach(docSnap => {
+      attempts.push({ id: docSnap.id, ...docSnap.data() } as ExamAttempt);
+    });
+    return attempts.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, colPath);
+    return [];
+  }
+}
+
+export async function getOrCreateExamAttempt(
+  exam: Examination,
+  studentId: string,
+  studentName: string,
+  teacherId: string = exam.teacherId
+): Promise<ExamAttempt> {
+  const colPath = EXAM_ATTEMPTS_COLLECTION;
+  // Check if existing attempt exists
+  const existingAttempts = await fetchExamAttempts(exam.id, studentId);
+  if (existingAttempts.length > 0) {
+    return existingAttempts[0];
+  }
+
+  // Generate randomized question order and option orders if enabled
+  const questionIds = (exam.questions || []).map(q => q.id);
+  const randomizedQuestionIds = exam.shuffleQuestions
+    ? [...questionIds].sort(() => 0.5 - Math.random())
+    : questionIds;
+
+  const randomizedOptionsMap: Record<string, string[]> = {};
+  if (exam.shuffleOptions) {
+    exam.questions.forEach(q => {
+      if (q.options && q.options.length > 0) {
+        randomizedOptionsMap[q.id] = [...q.options].map(o => o.id).sort(() => 0.5 - Math.random());
+      }
+    });
+  }
+
+  const now = new Date();
+  const deadlineDate = new Date(now.getTime() + exam.durationMinutes * 60 * 1000);
+
+  const attemptId = `att_${exam.id}_${studentId}`;
+  const newAttempt: ExamAttempt = {
+    id: attemptId,
+    examId: exam.id,
+    examTitle: exam.title,
+    subjectName: exam.subjectName,
+    studentId,
+    studentName,
+    teacherId,
+    startTime: now.toISOString(),
+    deadline: deadlineDate.toISOString(),
+    status: 'in_progress',
+    answers: {},
+    randomizedQuestionIds,
+    randomizedOptionsMap,
+    focusLossCount: 0,
+    lastSavedAt: now.toISOString(),
+    createdAt: now.toISOString(),
+    updatedAt: now.toISOString()
+  };
+
+  try {
+    await setDoc(doc(db, colPath, attemptId), newAttempt);
+    return newAttempt;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `${colPath}/${attemptId}`);
+    throw error;
+  }
+}
+
+// Autosave answers in background
+export async function autosaveExamAnswers(
+  attemptId: string,
+  answers: Record<string, StudentAnswerItem>
+): Promise<void> {
+  const docPath = `${EXAM_ATTEMPTS_COLLECTION}/${attemptId}`;
+  const now = new Date().toISOString();
+  try {
+    await updateDoc(doc(db, EXAM_ATTEMPTS_COLLECTION, attemptId), {
+      answers,
+      lastSavedAt: now,
+      updatedAt: now
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, docPath);
+  }
+}
+
+// Submit exam attempt and calculate final score
+export async function submitExamAttempt(
+  attemptId: string,
+  arg2: Examination | Record<string, StudentAnswerItem>,
+  arg3: Record<string, StudentAnswerItem> | Examination,
+  arg4: boolean | 'submitted' | 'timeout' = false
+): Promise<ExamAttempt> {
+  const docPath = `${EXAM_ATTEMPTS_COLLECTION}/${attemptId}`;
+  const now = new Date().toISOString();
+
+  const exam = ('questions' in arg2 ? arg2 : arg3) as Examination;
+  const answers = ('questions' in arg2 ? arg3 : arg2) as Record<string, StudentAnswerItem>;
+  const reason: 'submitted' | 'timeout' = typeof arg4 === 'boolean' ? (arg4 ? 'timeout' : 'submitted') : arg4;
+
+  // Automatic grading against frozen question snapshots
+  let totalScore = 0;
+  const maxPossibleScore = exam.totalPoints || 10;
+
+  (exam.questions || []).forEach(q => {
+    const studentAns = answers[q.id]?.answer;
+    if (!studentAns) return;
+
+    const qPoints = q.points || 1;
+    const qType = q.questionType || q.type;
+
+    if (qType === 'single_choice') {
+      const correctOpt = q.options.find(o => o.isCorrect)?.id || q.correctAnswer;
+      if (studentAns === correctOpt) {
+        totalScore += qPoints;
+      }
+    } else if (qType === 'multiple_choice') {
+      const correctIds = q.options.filter(o => o.isCorrect).map(o => o.id).sort();
+      const studentIds = Array.isArray(studentAns) ? [...studentAns].sort() : [studentAns];
+      if (JSON.stringify(correctIds) === JSON.stringify(studentIds)) {
+        totalScore += qPoints;
+      }
+    } else if (qType === 'true_false' || qType === 'numeric') {
+      const correctStr = String(q.correctAnswer || '').trim().toLowerCase();
+      const studentStr = String(studentAns).trim().toLowerCase();
+      if (correctStr && correctStr === studentStr) {
+        totalScore += qPoints;
+      }
+    } else if (qType === 'fill_in_the_blank' || qType === 'short_answer') {
+      const correctStr = String(q.correctAnswer || '').trim().toLowerCase();
+      const studentStr = String(studentAns).trim().toLowerCase();
+      if (correctStr && studentStr.includes(correctStr)) {
+        totalScore += qPoints;
+      }
+    } else {
+      // Essay / subjective questions: award partial default or wait for teacher manual grade
+      totalScore += qPoints * 0.8;
+    }
+  });
+
+  const finalScore = Number(Math.min(maxPossibleScore, Math.max(0, totalScore)).toFixed(2));
+  const percentage = Math.round((finalScore / maxPossibleScore) * 100);
+  const passed = percentage >= 50;
+
+  const updates = {
+    answers,
+    status: reason,
+    submitTime: now,
+    score: finalScore,
+    maxScore: maxPossibleScore,
+    percentage,
+    passed,
+    updatedAt: now
+  };
+
+  try {
+    await updateDoc(doc(db, EXAM_ATTEMPTS_COLLECTION, attemptId), updates);
+
+    // Update submissions count on examination
+    try {
+      const examRef = doc(db, EXAMS_COLLECTION, exam.id);
+      const examDoc = await getDoc(examRef);
+      if (examDoc.exists()) {
+        const curSubs = examDoc.data().submissionsCount || 0;
+        await updateDoc(examRef, { submissionsCount: curSubs + 1 });
+      }
+    } catch {
+      // ignore
+    }
+
+    return {
+      id: attemptId,
+      examId: exam.id,
+      studentId: '',
+      studentName: '',
+      teacherId: exam.teacherId,
+      startTime: now,
+      deadline: now,
+      randomizedQuestionIds: [],
+      createdAt: now,
+      ...updates
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, docPath);
+    throw error;
+  }
+}
+
+// --- EXAM MONITORING TELEMETRY ---
+
+export async function logExamMonitoringEvent(
+  eventData: Omit<ExamMonitoringEvent, 'id' | 'createdAt'>
+): Promise<void> {
+  const colPath = MONITORING_LOGS_COLLECTION;
+  const newId = `mon_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+  const now = new Date().toISOString();
+
+  const newEvent: ExamMonitoringEvent = {
+    id: newId,
+    ...eventData,
+    createdAt: now
+  };
+
+  try {
+    await setDoc(doc(db, colPath, newId), newEvent);
+
+    // Increment focus loss count on attempt if blur/hidden
+    if (['tab_hidden', 'window_blur'].includes(eventData.eventType)) {
+      try {
+        const attRef = doc(db, EXAM_ATTEMPTS_COLLECTION, eventData.attemptId);
+        const attDoc = await getDoc(attRef);
+        if (attDoc.exists()) {
+          const currentLosses = attDoc.data().focusLossCount || 0;
+          await updateDoc(attRef, { focusLossCount: currentLosses + 1 });
+        }
+      } catch {
+        // ignore
+      }
+    }
+  } catch (error) {
+    // Non-blocking telemetry
+    console.warn('Could not record monitoring log:', error);
+  }
+}
+
+export async function fetchMonitoringLogs(examId: string): Promise<ExamMonitoringEvent[]> {
+  const colPath = MONITORING_LOGS_COLLECTION;
+  try {
+    const q = query(collection(db, colPath), where('examId', '==', examId));
+    const snapshot = await getDocs(q);
+    const logs: ExamMonitoringEvent[] = [];
+    snapshot.forEach(docSnap => {
+      logs.push({ id: docSnap.id, ...docSnap.data() } as ExamMonitoringEvent);
+    });
+    return logs.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, colPath);
+    return [];
+  }
+}
+
+// --- HOMEWORK ASSIGNMENTS & SUBMISSIONS ---
+
+export async function fetchAssignments(teacherId: string, isStudent = false): Promise<Assignment[]> {
+  const colPath = ASSIGNMENTS_COLLECTION;
+  try {
+    let q;
+    if (isStudent) {
+      q = query(collection(db, colPath), where('status', 'in', ['published', 'closed']));
+    } else {
+      q = query(collection(db, colPath), where('teacherId', '==', teacherId));
+    }
+    const snapshot = await getDocs(q);
+    const assignments: Assignment[] = [];
+    snapshot.forEach(docSnap => {
+      assignments.push({ id: docSnap.id, ...docSnap.data() } as Assignment);
+    });
+    return assignments.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, colPath);
+    return [];
+  }
+}
+
+export async function createAssignment(
+  teacherId: string,
+  data: Omit<Assignment, 'id' | 'teacherId' | 'createdAt' | 'updatedAt' | 'submissionsCount'>
+): Promise<Assignment> {
+  const colPath = ASSIGNMENTS_COLLECTION;
+  const newId = `asg_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+  const now = new Date().toISOString();
+
+  const newAssignment: Assignment = {
+    id: newId,
+    teacherId,
+    ...data,
+    submissionsCount: 0,
+    createdAt: now,
+    updatedAt: now
+  };
+
+  try {
+    await setDoc(doc(db, colPath, newId), newAssignment);
+    return newAssignment;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `${colPath}/${newId}`);
+    throw error;
+  }
+}
+
+export async function updateAssignment(
+  id: string,
+  updates: Partial<Omit<Assignment, 'id' | 'teacherId' | 'createdAt'>>
+): Promise<void> {
+  const docPath = `${ASSIGNMENTS_COLLECTION}/${id}`;
+  try {
+    const docRef = doc(db, ASSIGNMENTS_COLLECTION, id);
+    await updateDoc(docRef, {
+      ...updates,
+      updatedAt: new Date().toISOString()
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, docPath);
+  }
+}
+
+export async function deleteAssignment(id: string): Promise<void> {
+  const docPath = `${ASSIGNMENTS_COLLECTION}/${id}`;
+  try {
+    await deleteDoc(doc(db, ASSIGNMENTS_COLLECTION, id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, docPath);
+  }
+}
+
+export async function fetchHomeworkSubmissions(
+  assignmentId?: string,
+  studentId?: string,
+  teacherId?: string
+): Promise<HomeworkSubmission[]> {
+  const colPath = HOMEWORK_SUBMISSIONS_COLLECTION;
+  try {
+    let q;
+    if (assignmentId && studentId) {
+      q = query(collection(db, colPath), where('assignmentId', '==', assignmentId), where('studentId', '==', studentId));
+    } else if (assignmentId) {
+      q = query(collection(db, colPath), where('assignmentId', '==', assignmentId));
+    } else if (studentId) {
+      q = query(collection(db, colPath), where('studentId', '==', studentId));
+    } else if (teacherId) {
+      q = query(collection(db, colPath), where('teacherId', '==', teacherId));
+    } else {
+      q = collection(db, colPath);
+    }
+
+    const snapshot = await getDocs(q);
+    const submissions: HomeworkSubmission[] = [];
+    snapshot.forEach(docSnap => {
+      submissions.push({ id: docSnap.id, ...docSnap.data() } as HomeworkSubmission);
+    });
+    return submissions.sort((a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime());
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, colPath);
+    return [];
+  }
+}
+
+export async function submitHomework(
+  data: Omit<HomeworkSubmission, 'id' | 'createdAt' | 'updatedAt' | 'status'>
+): Promise<HomeworkSubmission> {
+  const colPath = HOMEWORK_SUBMISSIONS_COLLECTION;
+  const newId = `subm_${data.assignmentId}_${data.studentId}`;
+  const now = new Date().toISOString();
+
+  const newSub: HomeworkSubmission = {
+    id: newId,
+    ...data,
+    status: 'submitted',
+    submittedAt: now,
+    createdAt: now,
+    updatedAt: now
+  };
+
+  try {
+    await setDoc(doc(db, colPath, newId), newSub);
+
+    // Increment submissions count on assignment
+    try {
+      const asgRef = doc(db, ASSIGNMENTS_COLLECTION, data.assignmentId);
+      const asgDoc = await getDoc(asgRef);
+      if (asgDoc.exists()) {
+        const curCount = asgDoc.data().submissionsCount || 0;
+        await updateDoc(asgRef, { submissionsCount: curCount + 1 });
+      }
+    } catch {
+      // ignore
+    }
+
+    return newSub;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `${colPath}/${newId}`);
+    throw error;
+  }
+}
+
+export async function gradeHomework(
+  submissionId: string,
+  grade: number,
+  feedback: string
+): Promise<void> {
+  const docPath = `${HOMEWORK_SUBMISSIONS_COLLECTION}/${submissionId}`;
+  const now = new Date().toISOString();
+  try {
+    await updateDoc(doc(db, HOMEWORK_SUBMISSIONS_COLLECTION, submissionId), {
+      grade,
+      feedback,
+      status: 'graded',
+      gradedAt: now,
+      updatedAt: now
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, docPath);
+  }
+}
+
+// Seed sample examinations and homework assignments for Phase 3 testing
+export async function seedSampleExamsAndAssignments(
+  teacherId: string,
+  subjects: Subject[],
+  classes: ClassRoom[],
+  bankQuestions: Question[]
+): Promise<{ examsCount: number; assignmentsCount: number }> {
+  const mathSub = subjects.find(s => s.code.includes('TOAN')) || subjects[0];
+  const csSub = subjects.find(s => s.code.includes('TIN')) || subjects[1] || subjects[0];
+  const classA1 = classes[0];
+  const classA2 = classes[1] || classes[0];
+
+  const now = new Date();
+  const tomorrow = new Date(now.getTime() + 24 * 60 * 60 * 1000).toISOString();
+  const nextWeek = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000).toISOString();
+
+  // Create Sample Examination with immutable question snapshots
+  const mathQuestions = bankQuestions.filter(q => q.subjectId === mathSub?.id);
+  const examQuestions = mathQuestions.length >= 3 ? mathQuestions.slice(0, 4) : bankQuestions.slice(0, 4);
+
+  const sampleExam = await createExamination(teacherId, {
+    title: 'Kiểm Tra 15 Phút: Khảo Sát & Đồ Thị Hàm Số Bậc Hai',
+    description: 'Bài kiểm tra trực tuyến 15 phút đánh giá năng lực nhận biết và thông hiểu chuyên đề parabol và tam thức bậc hai.',
+    classIds: [classA1?.id || 'cls_10A1', classA2?.id || 'cls_10A2'],
+    classNames: [classA1?.name || 'Lớp 10A1', classA2?.name || 'Lớp 10A2'],
+    subjectId: mathSub?.id || 'sub_math',
+    subjectName: mathSub?.name || 'Toán học 10',
+    durationMinutes: 15,
+    totalQuestions: examQuestions.length,
+    totalPoints: 10,
+    startTime: now.toISOString(),
+    deadline: nextWeek,
+    status: 'active',
+    shuffleQuestions: true,
+    shuffleOptions: true,
+    allowNavigation: true,
+    questions: examQuestions
+  });
+
+  // Create Sample Homework Assignment
+  const sampleAssignment = await createAssignment(teacherId, {
+    title: 'Bài Tập Về Nhà: Cấu Trúc Lặp & Mảng Trong Python',
+    description: 'Học sinh hoàn thành các bài tập lập trình cơ bản về vòng lặp for/while và cấu trúc danh sách trong file đính kèm. Nộp code hoặc ảnh chụp kết quả chạy chương trình.',
+    classIds: [classA1?.id || 'cls_10A1'],
+    classNames: [classA1?.name || 'Lớp 10A1'],
+    subjectId: csSub?.id || 'sub_cs',
+    subjectName: csSub?.name || 'Tin học 10',
+    deadline: tomorrow,
+    totalPoints: 10,
+    attachments: [
+      {
+        name: 'Phieu_bai_tap_vong_lap_Python.pdf',
+        url: 'https://example.com/bai_tap_python.pdf',
+        size: 245000
+      }
+    ],
+    submissionRequirements: 'Nộp tệp mã nguồn .py hoặc tài liệu PDF/ảnh chụp màn hình bài làm.',
+    status: 'published'
+  });
+
+  return { examsCount: 1, assignmentsCount: 1 };
+}
+
+
