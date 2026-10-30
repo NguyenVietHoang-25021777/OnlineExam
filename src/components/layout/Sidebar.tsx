@@ -12,7 +12,9 @@ import {
   UserCheck,
   UploadCloud,
   Layers,
-  FileText
+  FileText,
+  Brain,
+  Target
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 
@@ -25,11 +27,14 @@ export type NavTab =
   | 'classes'
   | 'subjects'
   | 'assignments_exams'
+  | 'analytics'
   | 'permissions'
   | 'student_dashboard'
   | 'my_classes'
-  | 'my_exams'
   | 'my_homework'
+  | 'my_exams'
+  | 'my_practice'
+  | 'my_analytics'
   | 'my_profile';
 
 interface SidebarProps {
@@ -63,6 +68,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
       label: 'Tổng quan',
       icon: LayoutDashboard,
       badge: null
+    },
+    {
+      id: 'analytics' as NavTab,
+      label: 'Phân tích & Lỗ hổng AI',
+      icon: Brain,
+      badge: 'AI Phase 4'
     },
     {
       id: 'documents' as NavTab,
@@ -116,6 +127,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
       badge: null
     },
     {
+      id: 'my_analytics' as NavTab,
+      label: 'Năng lực & Lỗ hổng AI',
+      icon: Brain,
+      badge: 'Phân tích'
+    },
+    {
+      id: 'my_practice' as NavTab,
+      label: 'Luyện tập cá nhân hóa',
+      icon: Target,
+      badge: 'Cá nhân hóa'
+    },
+    {
       id: 'my_classes' as NavTab,
       label: 'Lớp học của tôi',
       icon: School,
@@ -140,6 +163,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       badge: null
     }
   ];
+
 
   const items = effectiveRole === 'teacher' ? teacherNavItems : studentNavItems;
 

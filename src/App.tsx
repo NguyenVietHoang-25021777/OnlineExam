@@ -17,6 +17,12 @@ import { StudentExamsView } from './components/views/StudentExamsView';
 import { StudentProfileView } from './components/views/StudentProfileView';
 import { StudentHomeworkView } from './components/homework/StudentHomeworkView';
 import { OnlineExamEngine } from './components/exams/OnlineExamEngine';
+import { EssayManualGradingModal } from './components/exams/EssayManualGradingModal';
+import { LearningAnalyticsOverview } from './components/analytics/LearningAnalyticsOverview';
+import { TeacherAnalyticsView } from './components/analytics/TeacherAnalyticsView';
+import { PracticeGeneratorModal } from './components/analytics/PracticeGeneratorModal';
+import { GeminiAnalysisModal } from './components/analytics/GeminiAnalysisModal';
+import { StudentPracticeSessionModal } from './components/analytics/StudentPracticeSessionModal';
 import {
   fetchStudents,
   createStudent,
@@ -56,7 +62,13 @@ import {
   generateExamFromBank,
   fetchAssignments,
   fetchExamAttempts,
-  seedSampleExamsAndAssignments
+  seedSampleExamsAndAssignments,
+  fetchStudentTopicStats,
+  fetchStudentWeaknesses,
+  fetchPracticeSets,
+  assignPracticeSet,
+  seedPhase4AnalyticsData,
+  updateStudentTopicStatsAndWeaknesses
 } from './services/dbService';
 import {
   Student,
@@ -70,8 +82,13 @@ import {
   Examination,
   ExamAttempt,
   Assignment,
-  ExamGeneratorCriteria
+  ExamGeneratorCriteria,
+  StudentTopicStat,
+  StudentWeakness,
+  PersonalizedPracticeSet,
+  GeminiLearningAnalysis
 } from './types';
+
 import { AlertCircle, CheckCircle2 } from 'lucide-react';
 
 const TEACHER_UID = 'teacher_demo_nguyenviethoang';
@@ -95,6 +112,16 @@ const MainApp: React.FC = () => {
   const [examAttempts, setExamAttempts] = useState<ExamAttempt[]>([]);
   const [takingExam, setTakingExam] = useState<Examination | null>(null);
   const [isGeneratingExam, setIsGeneratingExam] = useState(false);
+
+  // Phase 4 States
+  const [topicStats, setTopicStats] = useState<StudentTopicStat[]>([]);
+  const [weaknesses, setWeaknesses] = useState<StudentWeakness[]>([]);
+  const [practiceSets, setPracticeSets] = useState<PersonalizedPracticeSet[]>([]);
+  const [activePracticeModal, setActivePracticeModal] = useState<StudentWeakness | null>(null);
+  const [activePracticeSession, setActivePracticeSession] = useState<PersonalizedPracticeSet | null>(null);
+  const [activeGeminiAnalysis, setActiveGeminiAnalysis] = useState<GeminiLearningAnalysis | null>(null);
+  const [loadingGeminiModal, setLoadingGeminiModal] = useState(false);
+  const [activeEssayGradingAttempt, setActiveEssayGradingAttempt] = useState<ExamAttempt | null>(null);
 
   // Extraction Review active session
   const [activeExtraction, setActiveExtraction] = useState<{
@@ -131,7 +158,10 @@ const MainApp: React.FC = () => {
         qstRes,
         exmRes,
         asgRes,
-        attRes
+        attRes,
+        statRes,
+        weakRes,
+        pracRes
       ] = await Promise.all([
         fetchStudents(teacherId).catch(() => []),
         fetchClasses(teacherId).catch(() => []),
@@ -142,7 +172,10 @@ const MainApp: React.FC = () => {
         fetchQuestions(teacherId).catch(() => []),
         fetchExaminations(teacherId, isStudent).catch(() => []),
         fetchAssignments(teacherId, isStudent).catch(() => []),
-        fetchExamAttempts().catch(() => [])
+        fetchExamAttempts().catch(() => []),
+        fetchStudentTopicStats().catch(() => []),
+        fetchStudentWeaknesses().catch(() => []),
+        fetchPracticeSets().catch(() => [])
       ]);
 
       setStudents(stuRes);
@@ -155,12 +188,16 @@ const MainApp: React.FC = () => {
       setExaminations(exmRes);
       setAssignments(asgRes);
       setExamAttempts(attRes);
+      setTopicStats(statRes);
+      setWeaknesses(weakRes);
+      setPracticeSets(pracRes);
     } catch (err: any) {
       console.error('Error fetching data:', err);
     } finally {
       setLoadingData(false);
     }
   }, [teacherId, effectiveRole]);
+
 
   useEffect(() => {
     loadData();
@@ -217,6 +254,84 @@ const MainApp: React.FC = () => {
     }
   };
 
+  // Handle Seeding Phase 4 Analytics, Weaknesses, and Practice sets
+  const handleSeedPhase4 = async () => {
+    setIsSeeding(true);
+    try {
+      const res = await seedPhase4AnalyticsData(
+        teacherId,
+        students,
+        subjects,
+        topics,
+        skills,
+        questions
+      );
+      const [stats, weaks, practices] = await Promise.all([
+        fetchStudentTopicStats(),
+        fetchStudentWeaknesses(),
+        fetchPracticeSets()
+      ]);
+      setTopicStats(stats);
+      setWeaknesses(weaks);
+      setPracticeSets(practices);
+      showToast(`Đã nạp thành công ${res.statsCount} chuyên đề năng lực, ${res.weaknessesCount} lỗ hổng kiến thức và ${res.practicesCount} bài luyện tập cá nhân hóa!`);
+    } catch (err: any) {
+      console.error(err);
+      showToast('Lỗi khi nạp dữ liệu thống kê Phase 4.', 'error');
+    } finally {
+      setIsSeeding(false);
+    }
+  };
+
+  // Handle Gemini Learning Analysis Request
+  const handleRequestGeminiAnalysis = async (studentTarget?: Student) => {
+    const student = studentTarget || currentStudent;
+    setLoadingGeminiModal(true);
+    setActiveGeminiAnalysis(null);
+    try {
+      const studentTopicList = topicStats.filter(t => t.studentId === student.id);
+      const studentWeaknessList = weaknesses.filter(w => w.studentId === student.id);
+      const studentAttemptList = examAttempts.filter(a => a.studentId === student.id);
+
+      const res = await fetch('/api/ai/learning-analysis', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          studentName: student.fullName,
+          studentId: student.id,
+          topicStats: studentTopicList.length > 0 ? studentTopicList : topicStats,
+          weaknesses: studentWeaknessList.length > 0 ? studentWeaknessList : weaknesses,
+          recentAttempts: studentAttemptList
+        })
+      });
+
+      const data = await res.json();
+      if (data.success) {
+        setActiveGeminiAnalysis(data);
+      } else {
+        showToast(data.error || 'Không thể tạo phân tích học tập Gemini.', 'error');
+      }
+    } catch (err: any) {
+      console.error(err);
+      showToast('Lỗi mạng khi kết nối Gemini AI.', 'error');
+    } finally {
+      setLoadingGeminiModal(false);
+    }
+  };
+
+  // Handle Assigning Practice Set
+  const handleAssignPractice = async (practiceId: string) => {
+    try {
+      await assignPracticeSet(practiceId);
+      const updated = await fetchPracticeSets();
+      setPracticeSets(updated);
+      showToast('Đã phê duyệt và giao bài luyện tập cá nhân hóa cho học sinh!');
+    } catch (err) {
+      showToast('Lỗi khi giao bài luyện tập.', 'error');
+    }
+  };
+
+
   // If role changes, ensure currentTab matches the role
   useEffect(() => {
     if (effectiveRole === 'student') {
@@ -229,6 +344,7 @@ const MainApp: React.FC = () => {
         currentTab === 'classes' ||
         currentTab === 'subjects' ||
         currentTab === 'assignments_exams' ||
+        currentTab === 'analytics' ||
         currentTab === 'permissions'
       ) {
         setCurrentTab('student_dashboard');
@@ -239,6 +355,8 @@ const MainApp: React.FC = () => {
         currentTab === 'my_classes' ||
         currentTab === 'my_exams' ||
         currentTab === 'my_homework' ||
+        currentTab === 'my_practice' ||
+        currentTab === 'my_analytics' ||
         currentTab === 'my_profile'
       ) {
         setCurrentTab('dashboard');
@@ -728,6 +846,23 @@ const MainApp: React.FC = () => {
                 <SecurityPermissionsView />
               )}
 
+              {/* Phase 4: Teacher Analytics & Weakness Detection View */}
+              {currentTab === 'analytics' && (
+                <TeacherAnalyticsView
+                  students={students}
+                  classes={classes}
+                  topicStats={topicStats}
+                  weaknesses={weaknesses}
+                  practiceSets={practiceSets}
+                  questionBank={questions}
+                  onGeneratePractice={(w) => setActivePracticeModal(w)}
+                  onAssignPractice={handleAssignPractice}
+                  onRequestGeminiAnalysis={(stu) => handleRequestGeminiAnalysis(stu)}
+                  onSeedAnalytics={handleSeedPhase4}
+                  isSeeding={isSeeding}
+                />
+              )}
+
               {/* Student Portal Views */}
               {currentTab === 'student_dashboard' && (
                 <StudentDashboard
@@ -739,6 +874,80 @@ const MainApp: React.FC = () => {
                   onStartExam={exam => setTakingExam(exam)}
                   onViewHomework={() => setCurrentTab('my_homework')}
                 />
+              )}
+
+              {/* Phase 4: Student Learning Analytics View */}
+              {currentTab === 'my_analytics' && (
+                <LearningAnalyticsOverview
+                  studentName={currentStudent.fullName}
+                  topicStats={topicStats.filter(t => t.studentId === currentStudent.id).length > 0
+                    ? topicStats.filter(t => t.studentId === currentStudent.id)
+                    : topicStats}
+                  weaknesses={weaknesses.filter(w => w.studentId === currentStudent.id).length > 0
+                    ? weaknesses.filter(w => w.studentId === currentStudent.id)
+                    : weaknesses}
+                  practiceSets={practiceSets.filter(p => p.studentId === currentStudent.id)}
+                  onGeneratePractice={(w) => setActivePracticeModal(w)}
+                  onRequestAiExplanation={() => handleRequestGeminiAnalysis(currentStudent)}
+                  isAiLoading={loadingGeminiModal}
+                />
+              )}
+
+              {/* Phase 4: Student Personalized Practice View */}
+              {currentTab === 'my_practice' && (
+                <div className="space-y-6">
+                  <div className="p-6 rounded-3xl bg-slate-900 text-white flex items-center justify-between">
+                    <div>
+                      <h2 className="text-xl font-bold">Bộ Đề Luyện Tập Cá Nhân Hóa Của Tôi</h2>
+                      <p className="text-xs text-slate-400 mt-1">
+                        Hệ thống tự động sinh bài luyện tập dựa trên lỗ hổng kiến thức để nâng cao năng lực học tập.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {practiceSets.filter(p => p.studentId === currentStudent.id || p.status === 'assigned' || p.status === 'completed').length === 0 ? (
+                      <div className="col-span-2 text-center py-16 bg-white rounded-2xl border border-slate-200 text-slate-400 text-xs">
+                        Chưa có bộ đề luyện tập cá nhân hóa nào được giao cho bạn.
+                      </div>
+                    ) : (
+                      practiceSets.filter(p => p.studentId === currentStudent.id || p.status === 'assigned' || p.status === 'completed').map((prac) => (
+                        <div key={prac.id} className="p-5 rounded-2xl bg-white border border-slate-200 shadow-sm flex flex-col justify-between space-y-4">
+                          <div>
+                            <div className="flex items-center justify-between mb-2">
+                              <span className="text-[11px] font-bold px-2 py-0.5 rounded-md bg-indigo-100 text-indigo-800">
+                                {prac.subjectName}
+                              </span>
+                              <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                                prac.status === 'completed' ? 'bg-emerald-100 text-emerald-800' : 'bg-blue-100 text-blue-800'
+                              }`}>
+                                {prac.status === 'completed' ? 'Đã hoàn thành' : 'Đang mở luyện tập'}
+                              </span>
+                            </div>
+                            <h3 className="text-sm font-bold text-slate-900">{prac.title}</h3>
+                            <p className="text-xs text-slate-500 mt-1">
+                              Chuyên đề: <strong>{prac.targetTopicName}</strong> &bull; {prac.questions?.length || 0} câu hỏi (Dễ → Vừa → Khó)
+                            </p>
+                          </div>
+
+                          {prac.status === 'completed' ? (
+                            <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-100 flex items-center justify-between text-xs">
+                              <span className="text-emerald-800 font-medium">Kết quả:</span>
+                              <strong className="text-sm text-emerald-700 font-bold">{prac.score}/{prac.maxScore} ({prac.percentage}%)</strong>
+                            </div>
+                          ) : (
+                            <button
+                              onClick={() => setActivePracticeSession(prac)}
+                              className="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs shadow-md transition"
+                            >
+                              Bắt đầu luyện tập ngay
+                            </button>
+                          )}
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
               )}
 
               {currentTab === 'my_classes' && (
@@ -768,6 +977,52 @@ const MainApp: React.FC = () => {
               {currentTab === 'my_profile' && (
                 <StudentProfileView students={students} classes={classes} />
               )}
+
+              {/* Phase 4 Modals */}
+              {activePracticeModal && (
+                <PracticeGeneratorModal
+                  isOpen={true}
+                  onClose={() => setActivePracticeModal(null)}
+                  weakness={activePracticeModal}
+                  teacherId={teacherId}
+                  studentId={activePracticeModal.studentId}
+                  studentName={activePracticeModal.studentName || 'Học sinh'}
+                  questionBank={questions}
+                  onCreated={(newPrac) => {
+                    setPracticeSets(prev => [newPrac, ...prev]);
+                    showToast('Đã sinh bộ đề luyện tập cá nhân hóa thành công!');
+                  }}
+                />
+              )}
+
+              {activePracticeSession && (
+                <StudentPracticeSessionModal
+                  isOpen={true}
+                  onClose={() => setActivePracticeSession(null)}
+                  practiceSet={activePracticeSession}
+                  onPracticeFinished={async (updatedPrac) => {
+                    setPracticeSets(prev => prev.map(p => p.id === updatedPrac.id ? updatedPrac : p));
+                    const [updatedStats, updatedWeaknesses] = await Promise.all([
+                      fetchStudentTopicStats(),
+                      fetchStudentWeaknesses()
+                    ]);
+                    setTopicStats(updatedStats);
+                    setWeaknesses(updatedWeaknesses);
+                    showToast('Đã hoàn thành luyện tập và cập nhật độ tinh thông năng lực!');
+                  }}
+                />
+              )}
+
+              <GeminiAnalysisModal
+                isOpen={loadingGeminiModal || !!activeGeminiAnalysis}
+                onClose={() => {
+                  setActiveGeminiAnalysis(null);
+                  setLoadingGeminiModal(false);
+                }}
+                analysis={activeGeminiAnalysis}
+                loading={loadingGeminiModal}
+              />
+
             </>
           )}
         </main>

@@ -361,6 +361,15 @@
     "/homework_submissions/{submissionId}": {
       "schema": "HomeworkSubmission",
       "description": "Student homework submissions and teacher feedback"
+    },
+    "/student_topic_stats/{statId}": {
+      "description": "Student topic-level accuracy, question type accuracy, difficulty breakdown and learning mastery status"
+    },
+    "/student_weaknesses/{weaknessId}": {
+      "description": "Detected knowledge gaps, struggling difficulty levels, error patterns and recommendations"
+    },
+    "/practice_sets/{practiceId}": {
+      "description": "Personalized adaptive practice sets tailored to student weaknesses with teacher review"
     }
   }
 }

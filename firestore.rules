@@ -133,5 +133,27 @@ service cloud.firestore {
       allow update: if isSignedIn() && isValidId(submissionId) && (isTeacher() || resource.data.studentId == request.auth.uid);
       allow delete: if isTeacher() && isValidId(submissionId);
     }
+
+    // Phase 4: Student Topic Stats (Student views own, Teacher views all / manages)
+    match /student_topic_stats/{statId} {
+      allow get, list: if isSignedIn() && (isTeacher() || resource.data.studentId == request.auth.uid);
+      allow create, update: if isSignedIn() && (isTeacher() || request.resource.data.studentId == request.auth.uid);
+      allow delete: if isTeacher();
+    }
+
+    // Phase 4: Student Weaknesses (Student views own, Teacher views all / manages)
+    match /student_weaknesses/{weaknessId} {
+      allow get, list: if isSignedIn() && (isTeacher() || resource.data.studentId == request.auth.uid);
+      allow create, update: if isSignedIn() && (isTeacher() || request.resource.data.studentId == request.auth.uid);
+      allow delete: if isTeacher();
+    }
+
+    // Phase 4: Personalized Practice Sets (Student views and completes assigned, Teacher manages)
+    match /practice_sets/{practiceId} {
+      allow get, list: if isSignedIn() && (isTeacher() || resource.data.studentId == request.auth.uid);
+      allow create: if isTeacher();
+      allow update: if isSignedIn() && (isTeacher() || resource.data.studentId == request.auth.uid);
+      allow delete: if isTeacher();
+    }
   }
 }

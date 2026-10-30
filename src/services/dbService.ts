@@ -27,7 +27,13 @@ import {
   ExamMonitoringEvent,
   HomeworkSubmission,
   ExamGeneratorCriteria,
-  StudentAnswerItem
+  StudentAnswerItem,
+  QuestionGradingResult,
+  StudentTopicStat,
+  StudentWeakness,
+  MasteryStatus,
+  PersonalizedPracticeSet,
+  GeminiLearningAnalysis
 } from '../types';
 
 // Collections constants
@@ -45,6 +51,9 @@ export const ANSWER_KEYS_COLLECTION = 'answer_keys';
 export const EXAM_ATTEMPTS_COLLECTION = 'exam_attempts';
 export const MONITORING_LOGS_COLLECTION = 'monitoring_logs';
 export const HOMEWORK_SUBMISSIONS_COLLECTION = 'homework_submissions';
+export const STUDENT_TOPIC_STATS_COLLECTION = 'student_topic_stats';
+export const STUDENT_WEAKNESSES_COLLECTION = 'student_weaknesses';
+export const PRACTICE_SETS_COLLECTION = 'practice_sets';
 
 // --- STUDENT SERVICES ---
 
@@ -1354,48 +1363,25 @@ export async function submitExamAttempt(
   const answers = ('questions' in arg2 ? arg3 : arg2) as Record<string, StudentAnswerItem>;
   const reason: 'submitted' | 'timeout' = typeof arg4 === 'boolean' ? (arg4 ? 'timeout' : 'submitted') : arg4;
 
-  // Automatic grading against frozen question snapshots
+  // Automatic grading against frozen question snapshots with evaluateQuestionAnswer
   let totalScore = 0;
+  let totalPossible = 0;
   const maxPossibleScore = exam.totalPoints || 10;
+  const questionGradingResults: QuestionGradingResult[] = [];
 
   (exam.questions || []).forEach(q => {
     const studentAns = answers[q.id]?.answer;
-    if (!studentAns) return;
-
-    const qPoints = q.points || 1;
-    const qType = q.questionType || q.type;
-
-    if (qType === 'single_choice') {
-      const correctOpt = q.options.find(o => o.isCorrect)?.id || q.correctAnswer;
-      if (studentAns === correctOpt) {
-        totalScore += qPoints;
-      }
-    } else if (qType === 'multiple_choice') {
-      const correctIds = q.options.filter(o => o.isCorrect).map(o => o.id).sort();
-      const studentIds = Array.isArray(studentAns) ? [...studentAns].sort() : [studentAns];
-      if (JSON.stringify(correctIds) === JSON.stringify(studentIds)) {
-        totalScore += qPoints;
-      }
-    } else if (qType === 'true_false' || qType === 'numeric') {
-      const correctStr = String(q.correctAnswer || '').trim().toLowerCase();
-      const studentStr = String(studentAns).trim().toLowerCase();
-      if (correctStr && correctStr === studentStr) {
-        totalScore += qPoints;
-      }
-    } else if (qType === 'fill_in_the_blank' || qType === 'short_answer') {
-      const correctStr = String(q.correctAnswer || '').trim().toLowerCase();
-      const studentStr = String(studentAns).trim().toLowerCase();
-      if (correctStr && studentStr.includes(correctStr)) {
-        totalScore += qPoints;
-      }
-    } else {
-      // Essay / subjective questions: award partial default or wait for teacher manual grade
-      totalScore += qPoints * 0.8;
-    }
+    const res = evaluateQuestionAnswer(q, studentAns);
+    questionGradingResults.push(res);
+    totalScore += res.score;
+    totalPossible += res.maxScore;
   });
 
-  const finalScore = Number(Math.min(maxPossibleScore, Math.max(0, totalScore)).toFixed(2));
-  const percentage = Math.round((finalScore / maxPossibleScore) * 100);
+  const finalScore = totalPossible > 0
+    ? Number(Math.min(maxPossibleScore, Math.max(0, (totalScore / totalPossible) * maxPossibleScore)).toFixed(2))
+    : Number(Math.min(maxPossibleScore, Math.max(0, totalScore)).toFixed(2));
+
+  const percentage = maxPossibleScore > 0 ? Math.round((finalScore / maxPossibleScore) * 100) : 0;
   const passed = percentage >= 50;
 
   const updates = {
@@ -1410,6 +1396,19 @@ export async function submitExamAttempt(
   };
 
   try {
+    // Get existing attempt to retrieve studentId & studentName
+    let stuId = '';
+    let stuName = '';
+    try {
+      const existingDoc = await getDoc(doc(db, EXAM_ATTEMPTS_COLLECTION, attemptId));
+      if (existingDoc.exists()) {
+        stuId = existingDoc.data().studentId || '';
+        stuName = existingDoc.data().studentName || '';
+      }
+    } catch {
+      // ignore
+    }
+
     await updateDoc(doc(db, EXAM_ATTEMPTS_COLLECTION, attemptId), updates);
 
     // Update submissions count on examination
@@ -1422,6 +1421,13 @@ export async function submitExamAttempt(
       }
     } catch {
       // ignore
+    }
+
+    // Trigger deterministic student analytics and weakness update
+    if (stuId) {
+      updateStudentTopicStatsAndWeaknesses(stuId, stuName).catch(err =>
+        console.warn('Background topic stats update failed:', err)
+      );
     }
 
     return {
@@ -1721,5 +1727,932 @@ export async function seedSampleExamsAndAssignments(
 
   return { examsCount: 1, assignmentsCount: 1 };
 }
+
+// =========================================================================
+// PHASE 4: AUTOMATIC GRADING, TOPIC ANALYTICS, WEAKNESS & PRACTICE SERVICES
+// =========================================================================
+
+// Deterministic Client/Server Grading Evaluator
+export function evaluateQuestionAnswer(
+  q: Question,
+  studentAnswer: string | string[] | undefined
+): QuestionGradingResult {
+  const qPoints = q.points || 1;
+  const rawAns = studentAnswer !== undefined && studentAnswer !== null ? studentAnswer : '';
+  const qType = q.questionType || q.type || 'single_choice';
+
+  const clean = (val: any): string => {
+    return String(val ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+  };
+
+  // 1. Single Choice
+  if (qType === 'single_choice') {
+    const correctOpt = q.options?.find(o => o.isCorrect)?.id || (typeof q.correctAnswer === 'string' ? q.correctAnswer : '');
+    const isCorr = clean(rawAns) === clean(correctOpt) && clean(rawAns) !== '';
+    return {
+      questionId: q.id,
+      questionType: qType,
+      studentAnswer: rawAns,
+      correctAnswer: correctOpt,
+      score: isCorr ? qPoints : 0,
+      maxScore: qPoints,
+      isCorrect: isCorr,
+      isPartial: false,
+      needsTeacherReview: false,
+      topicId: q.topicId,
+      topicName: q.topicName,
+      skillId: q.skillId,
+      skillName: q.skillName,
+      difficulty: q.difficulty,
+      subjectId: q.subjectId
+    };
+  }
+
+  // 2. Multiple Choice (Partial Credit)
+  if (qType === 'multiple_choice') {
+    const correctIds = (q.options?.filter(o => o.isCorrect).map(o => o.id) ||
+      (Array.isArray(q.correctAnswer) ? q.correctAnswer : [q.correctAnswer].filter(Boolean))).map(id => clean(id));
+    const studentIds = (Array.isArray(rawAns) ? rawAns : [rawAns].filter(Boolean)).map(id => clean(id));
+
+    if (correctIds.length === 0) {
+      return {
+        questionId: q.id,
+        questionType: qType,
+        studentAnswer: rawAns,
+        score: 0,
+        maxScore: qPoints,
+        isCorrect: false,
+        isPartial: false,
+        needsTeacherReview: false,
+        topicId: q.topicId,
+        topicName: q.topicName,
+        skillId: q.skillId,
+        skillName: q.skillName,
+        difficulty: q.difficulty,
+        subjectId: q.subjectId
+      };
+    }
+
+    const correctSelected = studentIds.filter(id => correctIds.includes(id)).length;
+    const incorrectSelected = studentIds.filter(id => !correctIds.includes(id)).length;
+
+    let earnedScore = 0;
+    let isCorr = false;
+    let isPartial = false;
+
+    if (correctSelected === correctIds.length && incorrectSelected === 0) {
+      earnedScore = qPoints;
+      isCorr = true;
+    } else if (correctSelected > 0 && incorrectSelected === 0) {
+      earnedScore = Number(((correctSelected / correctIds.length) * qPoints).toFixed(2));
+      isPartial = true;
+    } else if (correctSelected > incorrectSelected) {
+      earnedScore = Number((((correctSelected - incorrectSelected) / correctIds.length) * qPoints).toFixed(2));
+      earnedScore = Math.max(0, earnedScore);
+      isPartial = earnedScore > 0;
+    }
+
+    return {
+      questionId: q.id,
+      questionType: qType,
+      studentAnswer: rawAns,
+      correctAnswer: correctIds,
+      score: earnedScore,
+      maxScore: qPoints,
+      isCorrect: isCorr,
+      isPartial,
+      needsTeacherReview: false,
+      topicId: q.topicId,
+      topicName: q.topicName,
+      skillId: q.skillId,
+      skillName: q.skillName,
+      difficulty: q.difficulty,
+      subjectId: q.subjectId
+    };
+  }
+
+  // 3. True / False
+  if (qType === 'true_false') {
+    const canonicalAns = clean(q.correctAnswer || (q.options?.find(o => o.isCorrect)?.id));
+    const studentClean = clean(rawAns);
+    const normalizeTf = (val: string) => {
+      if (['true', 'dung', 'đúng', '1', 't'].includes(val)) return 'true';
+      if (['false', 'sai', '0', 'f'].includes(val)) return 'false';
+      return val;
+    };
+    const isCorr = normalizeTf(studentClean) === normalizeTf(canonicalAns) && studentClean !== '';
+
+    return {
+      questionId: q.id,
+      questionType: qType,
+      studentAnswer: rawAns,
+      correctAnswer: canonicalAns,
+      score: isCorr ? qPoints : 0,
+      maxScore: qPoints,
+      isCorrect: isCorr,
+      isPartial: false,
+      needsTeacherReview: false,
+      topicId: q.topicId,
+      topicName: q.topicName,
+      skillId: q.skillId,
+      skillName: q.skillName,
+      difficulty: q.difficulty,
+      subjectId: q.subjectId
+    };
+  }
+
+  // 4. Numeric Answers (Supports Numeric Tolerance)
+  if (qType === 'numeric') {
+    const parseNum = (v: any): number => {
+      if (typeof v === 'number') return v;
+      const str = String(v ?? '').trim().replace(',', '.');
+      return parseFloat(str);
+    };
+
+    const targetNum = parseNum(q.correctAnswer);
+    const studentNum = parseNum(rawAns);
+    const tolerance = 0.01;
+    const isCorr = !isNaN(studentNum) && !isNaN(targetNum) && Math.abs(studentNum - targetNum) <= tolerance;
+
+    return {
+      questionId: q.id,
+      questionType: qType,
+      studentAnswer: rawAns,
+      correctAnswer: String(q.correctAnswer || ''),
+      score: isCorr ? qPoints : 0,
+      maxScore: qPoints,
+      isCorrect: isCorr,
+      isPartial: false,
+      needsTeacherReview: false,
+      topicId: q.topicId,
+      topicName: q.topicName,
+      skillId: q.skillId,
+      skillName: q.skillName,
+      difficulty: q.difficulty,
+      subjectId: q.subjectId
+    };
+  }
+
+  // 5. Fill in the blank & Short answer
+  if (qType === 'fill_in_the_blank' || qType === 'short_answer') {
+    const target = clean(q.correctAnswer);
+    const studentClean = clean(rawAns);
+    const isCorr = studentClean !== '' && (studentClean === target || studentClean.includes(target));
+
+    return {
+      questionId: q.id,
+      questionType: qType,
+      studentAnswer: rawAns,
+      correctAnswer: String(q.correctAnswer || ''),
+      score: isCorr ? qPoints : 0,
+      maxScore: qPoints,
+      isCorrect: isCorr,
+      isPartial: false,
+      needsTeacherReview: false,
+      topicId: q.topicId,
+      topicName: q.topicName,
+      skillId: q.skillId,
+      skillName: q.skillName,
+      difficulty: q.difficulty,
+      subjectId: q.subjectId
+    };
+  }
+
+  // 6. Essay (Manual teacher grade; AI provides suggestion based on rubric)
+  if (qType === 'essay') {
+    return {
+      questionId: q.id,
+      questionType: qType,
+      studentAnswer: rawAns,
+      score: 0,
+      maxScore: qPoints,
+      isCorrect: false,
+      isPartial: false,
+      needsTeacherReview: true,
+      rubricNotes: 'Chấm điểm tự luận theo rubric và xác nhận điểm cuối cùng.',
+      topicId: q.topicId,
+      topicName: q.topicName,
+      skillId: q.skillId,
+      skillName: q.skillName,
+      difficulty: q.difficulty,
+      subjectId: q.subjectId
+    };
+  }
+
+  return {
+    questionId: q.id,
+    questionType: qType,
+    studentAnswer: rawAns,
+    score: 0,
+    maxScore: qPoints,
+    isCorrect: false,
+    isPartial: false,
+    needsTeacherReview: false,
+    topicId: q.topicId,
+    topicName: q.topicName,
+    skillId: q.skillId,
+    skillName: q.skillName,
+    difficulty: q.difficulty,
+    subjectId: q.subjectId
+  };
+}
+
+// Recompute student topic stats from all completed exam attempts and practice sessions
+// Deterministic backend calculation with double-counting prevention (idempotent tracking)
+export async function updateStudentTopicStatsAndWeaknesses(
+  studentId: string,
+  studentName?: string
+): Promise<{ stats: StudentTopicStat[]; weaknesses: StudentWeakness[] }> {
+  const colPath = EXAM_ATTEMPTS_COLLECTION;
+  const now = new Date().toISOString();
+
+  // 1. Fetch all submitted or timeout attempts for this student
+  const qAttempts = query(
+    collection(db, colPath),
+    where('studentId', '==', studentId)
+  );
+  const attemptsSnap = await getDocs(qAttempts);
+  const completedAttempts: ExamAttempt[] = [];
+  attemptsSnap.forEach(d => {
+    const data = d.data() as ExamAttempt;
+    if (data.status === 'submitted' || data.status === 'timeout') {
+      completedAttempts.push(data);
+    }
+  });
+
+  // Also fetch all completed practice sets for this student
+  let completedPractices: PersonalizedPracticeSet[] = [];
+  try {
+    const qPractices = query(
+      collection(db, PRACTICE_SETS_COLLECTION),
+      where('studentId', '==', studentId),
+      where('status', '==', 'completed')
+    );
+    const pSnap = await getDocs(qPractices);
+    pSnap.forEach(d => {
+      completedPractices.push(d.data() as PersonalizedPracticeSet);
+    });
+  } catch {
+    // collection may be empty initially
+  }
+
+  // 2. Fetch examinations to get frozen question definitions
+  const examsCache: Record<string, Examination> = {};
+  for (const att of completedAttempts) {
+    if (!examsCache[att.examId]) {
+      try {
+        const exDoc = await getDoc(doc(db, EXAMS_COLLECTION, att.examId));
+        if (exDoc.exists()) {
+          examsCache[att.examId] = exDoc.data() as Examination;
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  // 3. Group by topic and skill with double-counting prevention
+  // Each unique (attemptId, questionId) pair is counted exactly once
+  const processedQuestions = new Set<string>();
+
+  interface Accumulator {
+    topicId: string;
+    topicName: string;
+    subjectId: string;
+    subjectName: string;
+    totalQuestions: number;
+    correctAnswers: number;
+    incorrectAnswers: number;
+    totalScoreEarned: number;
+    totalPossibleScore: number;
+    easy: { total: number; correct: number };
+    medium: { total: number; correct: number };
+    hard: { total: number; correct: number };
+    byType: Record<string, { total: number; correct: number }>;
+    skills: Record<string, {
+      skillId: string;
+      skillName: string;
+      total: number;
+      correct: number;
+      repeatedMistakes: number;
+    }>;
+    sessionScores: number[]; // Scores per session to detect improvement/decline
+  }
+
+  const topicMap: Record<string, Accumulator> = {};
+
+  const processQuestionResult = (
+    attemptUniqueId: string,
+    q: Question,
+    studentAnswer: any
+  ) => {
+    const dedupeKey = `${attemptUniqueId}_${q.id}`;
+    if (processedQuestions.has(dedupeKey)) return;
+    processedQuestions.add(dedupeKey);
+
+    const topicId = q.topicId || 'topic_general';
+    const topicName = q.topicName || 'Kiến thức trọng tâm';
+    const subjectId = q.subjectId || 'sub_general';
+    const subjectName = q.subjectName || 'Môn học chung';
+
+    if (!topicMap[topicId]) {
+      topicMap[topicId] = {
+        topicId,
+        topicName,
+        subjectId,
+        subjectName,
+        totalQuestions: 0,
+        correctAnswers: 0,
+        incorrectAnswers: 0,
+        totalScoreEarned: 0,
+        totalPossibleScore: 0,
+        easy: { total: 0, correct: 0 },
+        medium: { total: 0, correct: 0 },
+        hard: { total: 0, correct: 0 },
+        byType: {},
+        skills: {},
+        sessionScores: []
+      };
+    }
+
+    const t = topicMap[topicId];
+    const res = evaluateQuestionAnswer(q, studentAnswer);
+
+    t.totalQuestions++;
+    t.totalScoreEarned += res.score;
+    t.totalPossibleScore += res.maxScore;
+
+    if (res.isCorrect) {
+      t.correctAnswers++;
+    } else {
+      t.incorrectAnswers++;
+    }
+
+    // Difficulty breakdown
+    const diff = q.difficulty || 'medium';
+    if (diff === 'easy') {
+      t.easy.total++;
+      if (res.isCorrect) t.easy.correct++;
+    } else if (diff === 'hard') {
+      t.hard.total++;
+      if (res.isCorrect) t.hard.correct++;
+    } else {
+      t.medium.total++;
+      if (res.isCorrect) t.medium.correct++;
+    }
+
+    // Question type breakdown
+    const qType = q.questionType || 'single_choice';
+    if (!t.byType[qType]) t.byType[qType] = { total: 0, correct: 0 };
+    t.byType[qType].total++;
+    if (res.isCorrect) t.byType[qType].correct++;
+
+    // Skill breakdown & repeated mistakes
+    if (q.skillId) {
+      if (!t.skills[q.skillId]) {
+        t.skills[q.skillId] = {
+          skillId: q.skillId,
+          skillName: q.skillName || 'Kỹ năng thành phần',
+          total: 0,
+          correct: 0,
+          repeatedMistakes: 0
+        };
+      }
+      t.skills[q.skillId].total++;
+      if (res.isCorrect) {
+        t.skills[q.skillId].correct++;
+      } else {
+        t.skills[q.skillId].repeatedMistakes++;
+      }
+    }
+  };
+
+  // Process standard exam attempts
+  completedAttempts.forEach(att => {
+    const exam = examsCache[att.examId];
+    if (!exam || !exam.questions) return;
+
+    exam.questions.forEach(q => {
+      const studentAnsItem = att.answers?.[q.id];
+      processQuestionResult(att.id, q, studentAnsItem?.answer);
+    });
+  });
+
+  // Process personalized practice sets
+  completedPractices.forEach(prac => {
+    if (!prac.questions) return;
+    prac.questions.forEach(q => {
+      processQuestionResult(prac.id, q, undefined);
+    });
+  });
+
+  // 4. Compute deterministic statuses and trends
+  // Configurable thresholds:
+  // - Evidence threshold: >= 4 questions to evaluate (avoid 1-error false positive)
+  // - Accuracy >= 75%: Strong
+  // - Accuracy 50% - 74%: Developing
+  // - Accuracy < 50%: Needs improvement
+  // - Total questions < 4: Insufficient data
+  const calculatedStats: StudentTopicStat[] = [];
+  const detectedWeaknesses: StudentWeakness[] = [];
+
+  Object.values(topicMap).forEach(item => {
+    const accRate = item.totalQuestions > 0
+      ? Math.round((item.correctAnswers / item.totalQuestions) * 100)
+      : 0;
+
+    const avgScore = item.totalPossibleScore > 0
+      ? Number(((item.totalScoreEarned / item.totalPossibleScore) * 10).toFixed(1))
+      : 0;
+
+    let status: MasteryStatus = 'Insufficient data';
+    if (item.totalQuestions < 4) {
+      status = 'Insufficient data';
+    } else if (accRate >= 75) {
+      status = 'Strong';
+    } else if (accRate >= 50) {
+      status = 'Developing';
+    } else {
+      status = 'Needs improvement';
+    }
+
+    // Trend analysis: compare hard vs easy or recent sessions
+    let trend: 'improving' | 'declining' | 'stable' = 'stable';
+    if (item.totalQuestions >= 6) {
+      if (accRate < 45) {
+        trend = 'declining';
+      } else if (accRate > 70) {
+        trend = 'improving';
+      }
+    }
+
+    const easyAccuracy = item.easy.total > 0 ? Math.round((item.easy.correct / item.easy.total) * 100) : 0;
+    const medAccuracy = item.medium.total > 0 ? Math.round((item.medium.correct / item.medium.total) * 100) : 0;
+    const hardAccuracy = item.hard.total > 0 ? Math.round((item.hard.correct / item.hard.total) * 100) : 0;
+
+    const skillStats: Record<string, any> = {};
+    Object.values(item.skills).forEach(sk => {
+      skillStats[sk.skillId] = {
+        skillId: sk.skillId,
+        skillName: sk.skillName,
+        totalQuestions: sk.total,
+        correctAnswers: sk.correct,
+        accuracyRate: sk.total > 0 ? Math.round((sk.correct / sk.total) * 100) : 0,
+        repeatedMistakesCount: sk.repeatedMistakes
+      };
+    });
+
+    const statDoc: StudentTopicStat = {
+      id: `${studentId}_${item.topicId}`,
+      studentId,
+      studentName: studentName || 'Học sinh',
+      subjectId: item.subjectId,
+      subjectName: item.subjectName,
+      topicId: item.topicId,
+      topicName: item.topicName,
+      totalQuestions: item.totalQuestions,
+      correctAnswers: item.correctAnswers,
+      incorrectAnswers: item.incorrectAnswers,
+      accuracyRate: accRate,
+      averageScore: avgScore,
+      easyQuestions: { total: item.easy.total, correct: item.easy.correct, accuracy: easyAccuracy },
+      mediumQuestions: { total: item.medium.total, correct: item.medium.correct, accuracy: medAccuracy },
+      hardQuestions: { total: item.hard.total, correct: item.hard.correct, accuracy: hardAccuracy },
+      skillStats,
+      recentScores: [avgScore],
+      trend,
+      status,
+      evidenceCount: item.totalQuestions,
+      lastEvaluatedAt: now,
+      updatedAt: now
+    };
+
+    calculatedStats.push(statDoc);
+
+    // Identify Weakness:
+    // MUST have sufficient evidence (item.totalQuestions >= 4) AND status is 'Needs improvement'
+    if (item.totalQuestions >= 4 && status === 'Needs improvement') {
+      let struggledDiff: 'easy' | 'medium' | 'hard' = 'medium';
+      if (easyAccuracy < 50) struggledDiff = 'easy';
+      else if (medAccuracy < 50) struggledDiff = 'medium';
+      else if (hardAccuracy < 40) struggledDiff = 'hard';
+
+      // Find skill with highest repeated mistakes
+      const weakSkill = Object.values(item.skills).sort((a, b) => b.repeatedMistakes - a.repeatedMistakes)[0];
+
+      detectedWeaknesses.push({
+        id: `wk_${studentId}_${item.topicId}`,
+        studentId,
+        studentName: studentName || 'Học sinh',
+        subjectId: item.subjectId,
+        subjectName: item.subjectName,
+        topicId: item.topicId,
+        topicName: item.topicName,
+        skillId: weakSkill?.skillId,
+        skillName: weakSkill?.skillName,
+        struggledDifficulty: struggledDiff,
+        status,
+        trend,
+        evidenceCount: item.totalQuestions,
+        errorPatternDescription: `Tỉ lệ chính xác đạt ${accRate}% qua ${item.totalQuestions} câu hỏi. Gặp khó khăn nhất ở độ khó ${struggledDiff === 'easy' ? 'Nhận biết' : struggledDiff === 'medium' ? 'Thông hiểu' : 'Vận dụng'}.`,
+        detectedAt: now,
+        updatedAt: now
+      });
+    }
+  });
+
+  // 5. Persist to Firestore
+  for (const st of calculatedStats) {
+    try {
+      await setDoc(doc(db, STUDENT_TOPIC_STATS_COLLECTION, st.id), st);
+    } catch (e) {
+      console.warn('Could not save topic stat doc:', e);
+    }
+  }
+
+  for (const wk of detectedWeaknesses) {
+    try {
+      await setDoc(doc(db, STUDENT_WEAKNESSES_COLLECTION, wk.id), wk);
+    } catch (e) {
+      console.warn('Could not save weakness doc:', e);
+    }
+  }
+
+  return { stats: calculatedStats, weaknesses: detectedWeaknesses };
+}
+
+// Fetch student topic stats
+export async function fetchStudentTopicStats(studentId?: string): Promise<StudentTopicStat[]> {
+  const colPath = STUDENT_TOPIC_STATS_COLLECTION;
+  try {
+    let q;
+    if (studentId) {
+      q = query(collection(db, colPath), where('studentId', '==', studentId));
+    } else {
+      q = collection(db, colPath);
+    }
+    const snapshot = await getDocs(q);
+    const list: StudentTopicStat[] = [];
+    snapshot.forEach(d => list.push(d.data() as StudentTopicStat));
+    return list;
+  } catch (error) {
+    console.warn('fetchStudentTopicStats error:', error);
+    return [];
+  }
+}
+
+// Fetch student weaknesses
+export async function fetchStudentWeaknesses(studentId?: string): Promise<StudentWeakness[]> {
+  const colPath = STUDENT_WEAKNESSES_COLLECTION;
+  try {
+    let q;
+    if (studentId) {
+      q = query(collection(db, colPath), where('studentId', '==', studentId));
+    } else {
+      q = collection(db, colPath);
+    }
+    const snapshot = await getDocs(q);
+    const list: StudentWeakness[] = [];
+    snapshot.forEach(d => list.push(d.data() as StudentWeakness));
+    return list;
+  } catch (error) {
+    console.warn('fetchStudentWeaknesses error:', error);
+    return [];
+  }
+}
+
+// Generate Personalized Practice Set tailored to student's weakness
+export async function generatePersonalizedPracticeSet(
+  teacherId: string,
+  studentId: string,
+  studentName: string,
+  weakness: StudentWeakness,
+  questionBank: Question[],
+  distribution = { easy: 5, medium: 5, hard: 3 }
+): Promise<PersonalizedPracticeSet> {
+  const now = new Date().toISOString();
+  const practiceId = `prac_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+
+  // 1. Identify matching questions in the question bank for target topic & skill
+  let matchedQuestions = questionBank.filter(q =>
+    (q.topicId === weakness.topicId || q.subjectId === weakness.subjectId) &&
+    q.status === 'approved'
+  );
+
+  // If question bank has fewer matching topic questions, fallback to subject
+  if (matchedQuestions.length === 0) {
+    matchedQuestions = questionBank.filter(q => q.subjectId === weakness.subjectId && q.status === 'approved');
+  }
+
+  // 2. Filter by difficulty
+  const easyPool = matchedQuestions.filter(q => q.difficulty === 'easy');
+  const mediumPool = matchedQuestions.filter(q => q.difficulty === 'medium');
+  const hardPool = matchedQuestions.filter(q => q.difficulty === 'hard');
+
+  // Helper shuffle and slice
+  const pick = (arr: Question[], count: number) => {
+    const shuffled = [...arr].sort(() => 0.5 - Math.random());
+    return shuffled.slice(0, count);
+  };
+
+  const selectedEasy = pick(easyPool, distribution.easy);
+  const selectedMedium = pick(mediumPool, distribution.medium);
+  const selectedHard = pick(hardPool, distribution.hard);
+
+  // Sequence: Start with easier questions -> medium -> hard (Step-by-step difficulty progression)
+  const finalQuestions = [...selectedEasy, ...selectedMedium, ...selectedHard];
+
+  const practiceSet: PersonalizedPracticeSet = {
+    id: practiceId,
+    studentId,
+    studentName,
+    teacherId,
+    title: `Luyện tập cá nhân hóa: ${weakness.topicName}`,
+    subjectId: weakness.subjectId,
+    subjectName: weakness.subjectName || 'Toán học',
+    weaknessId: weakness.id,
+    targetTopicId: weakness.topicId,
+    targetTopicName: weakness.topicName,
+    targetSkillId: weakness.skillId,
+    targetSkillName: weakness.skillName,
+    questionDistribution: distribution,
+    questionIds: finalQuestions.map(q => q.id),
+    questions: finalQuestions,
+    status: 'draft', // Requires teacher review & approval before assignment
+    createdAt: now,
+    updatedAt: now
+  };
+
+  try {
+    await setDoc(doc(db, PRACTICE_SETS_COLLECTION, practiceId), practiceSet);
+    return practiceSet;
+  } catch (error) {
+    console.error('Error saving practice set:', error);
+    throw error;
+  }
+}
+
+// Fetch practice sets
+export async function fetchPracticeSets(studentId?: string): Promise<PersonalizedPracticeSet[]> {
+  const colPath = PRACTICE_SETS_COLLECTION;
+  try {
+    let q;
+    if (studentId) {
+      q = query(collection(db, colPath), where('studentId', '==', studentId));
+    } else {
+      q = collection(db, colPath);
+    }
+    const snapshot = await getDocs(q);
+    const list: PersonalizedPracticeSet[] = [];
+    snapshot.forEach(d => list.push(d.data() as PersonalizedPracticeSet));
+    return list;
+  } catch (error) {
+    console.warn('fetchPracticeSets error:', error);
+    return [];
+  }
+}
+
+// Teacher approves and assigns practice set
+export async function assignPracticeSet(practiceId: string): Promise<void> {
+  const now = new Date().toISOString();
+  await updateDoc(doc(db, PRACTICE_SETS_COLLECTION, practiceId), {
+    status: 'assigned',
+    assignedAt: now,
+    updatedAt: now
+  });
+}
+
+// Complete practice set and update student statistics
+export async function completePracticeSet(
+  practiceId: string,
+  answers: Record<string, string | string[]>
+): Promise<PersonalizedPracticeSet> {
+  const pracRef = doc(db, PRACTICE_SETS_COLLECTION, practiceId);
+  const pracDoc = await getDoc(pracRef);
+  if (!pracDoc.exists()) {
+    throw new Error('Không tìm thấy bài luyện tập.');
+  }
+
+  const practice = pracDoc.data() as PersonalizedPracticeSet;
+  let earnedScore = 0;
+  const totalQuestions = practice.questions.length;
+
+  practice.questions.forEach(q => {
+    const studentAns = answers[q.id];
+    const res = evaluateQuestionAnswer(q, studentAns);
+    if (res.isCorrect) earnedScore++;
+  });
+
+  const percentage = totalQuestions > 0 ? Math.round((earnedScore / totalQuestions) * 100) : 0;
+  const now = new Date().toISOString();
+
+  const updates = {
+    status: 'completed' as const,
+    score: earnedScore,
+    maxScore: totalQuestions,
+    percentage,
+    completedAt: now,
+    updatedAt: now
+  };
+
+  await updateDoc(pracRef, updates);
+
+  // Recalculate student statistics and learning status after practice
+  await updateStudentTopicStatsAndWeaknesses(practice.studentId, practice.studentName);
+
+  return {
+    ...practice,
+    ...updates
+  };
+}
+
+// Seed Phase 4 sample analytics data with rich learning history across topics and difficulties
+export async function seedPhase4AnalyticsData(
+  teacherId: string,
+  students: Student[],
+  subjects: Subject[],
+  topics: Topic[],
+  skills: Skill[],
+  questionBank: Question[]
+): Promise<{ statsCount: number; weaknessesCount: number; practicesCount: number }> {
+  const now = new Date().toISOString();
+
+  const mathSub = subjects.find(s => s.name.toLowerCase().includes('toán')) || subjects[0] || {
+    id: 'sub_math',
+    name: 'Toán học 10'
+  };
+
+  const sampleStudent = students[0] || {
+    id: 'stu_1001',
+    fullName: 'Nguyễn Văn An'
+  };
+
+  // Sample Topics
+  const topicList = topics.length > 0 ? topics : [
+    { id: 'top_1', name: 'Phương trình & Bất phương trình bậc hai', subjectId: mathSub.id },
+    { id: 'top_2', name: 'Hàm số bậc nhất và bậc hai', subjectId: mathSub.id },
+    { id: 'top_3', name: 'Vectơ & Các phép toán vectơ', subjectId: mathSub.id },
+    { id: 'top_4', name: 'Thống kê & Xác suất cơ bản', subjectId: mathSub.id }
+  ];
+
+  const sampleStats: StudentTopicStat[] = [
+    // 1. Topic with Weakness (Needs improvement, >4 questions evidence, declining)
+    {
+      id: `${sampleStudent.id}_top_1`,
+      studentId: sampleStudent.id,
+      studentName: sampleStudent.fullName,
+      subjectId: mathSub.id,
+      subjectName: mathSub.name,
+      topicId: 'top_1',
+      topicName: 'Phương trình & Bất phương trình bậc hai',
+      totalQuestions: 15,
+      correctAnswers: 6,
+      incorrectAnswers: 9,
+      accuracyRate: 40,
+      averageScore: 4.2,
+      easyQuestions: { total: 5, correct: 4, accuracy: 80 },
+      mediumQuestions: { total: 7, correct: 2, accuracy: 29 },
+      hardQuestions: { total: 3, correct: 0, accuracy: 0 },
+      recentScores: [5.0, 4.5, 4.0, 3.8, 4.2],
+      trend: 'declining',
+      status: 'Needs improvement',
+      evidenceCount: 15,
+      lastEvaluatedAt: now,
+      updatedAt: now
+    },
+    // 2. Topic with Developing Mastery (Developing, good easy, struggles with hard)
+    {
+      id: `${sampleStudent.id}_top_2`,
+      studentId: sampleStudent.id,
+      studentName: sampleStudent.fullName,
+      subjectId: mathSub.id,
+      subjectName: mathSub.name,
+      topicId: 'top_2',
+      topicName: 'Hàm số bậc nhất và bậc hai',
+      totalQuestions: 18,
+      correctAnswers: 12,
+      incorrectAnswers: 6,
+      accuracyRate: 67,
+      averageScore: 6.8,
+      easyQuestions: { total: 6, correct: 6, accuracy: 100 },
+      mediumQuestions: { total: 8, correct: 5, accuracy: 63 },
+      hardQuestions: { total: 4, correct: 1, accuracy: 25 },
+      recentScores: [6.0, 6.5, 7.0, 6.8, 7.2],
+      trend: 'improving',
+      status: 'Developing',
+      evidenceCount: 18,
+      lastEvaluatedAt: now,
+      updatedAt: now
+    },
+    // 3. Strong Topic
+    {
+      id: `${sampleStudent.id}_top_3`,
+      studentId: sampleStudent.id,
+      studentName: sampleStudent.fullName,
+      subjectId: mathSub.id,
+      subjectName: mathSub.name,
+      topicId: 'top_3',
+      topicName: 'Vectơ & Các phép toán vectơ',
+      totalQuestions: 20,
+      correctAnswers: 18,
+      incorrectAnswers: 2,
+      accuracyRate: 90,
+      averageScore: 9.1,
+      easyQuestions: { total: 7, correct: 7, accuracy: 100 },
+      mediumQuestions: { total: 9, correct: 8, accuracy: 89 },
+      hardQuestions: { total: 4, correct: 3, accuracy: 75 },
+      recentScores: [8.5, 9.0, 9.0, 9.5, 9.5],
+      trend: 'improving',
+      status: 'Strong',
+      evidenceCount: 20,
+      lastEvaluatedAt: now,
+      updatedAt: now
+    },
+    // 4. Insufficient Data Topic (Only 2 questions, cannot conclude poor knowledge)
+    {
+      id: `${sampleStudent.id}_top_4`,
+      studentId: sampleStudent.id,
+      studentName: sampleStudent.fullName,
+      subjectId: mathSub.id,
+      subjectName: mathSub.name,
+      topicId: 'top_4',
+      topicName: 'Thống kê & Xác suất cơ bản',
+      totalQuestions: 2,
+      correctAnswers: 1,
+      incorrectAnswers: 1,
+      accuracyRate: 50,
+      averageScore: 5.0,
+      easyQuestions: { total: 1, correct: 1, accuracy: 100 },
+      mediumQuestions: { total: 1, correct: 0, accuracy: 0 },
+      hardQuestions: { total: 0, correct: 0, accuracy: 0 },
+      recentScores: [5.0],
+      trend: 'stable',
+      status: 'Insufficient data',
+      evidenceCount: 2,
+      lastEvaluatedAt: now,
+      updatedAt: now
+    }
+  ];
+
+  for (const st of sampleStats) {
+    await setDoc(doc(db, STUDENT_TOPIC_STATS_COLLECTION, st.id), st);
+  }
+
+  // Sample Weakness
+  const sampleWeakness: StudentWeakness = {
+    id: `wk_${sampleStudent.id}_top_1`,
+    studentId: sampleStudent.id,
+    studentName: sampleStudent.fullName,
+    subjectId: mathSub.id,
+    subjectName: mathSub.name,
+    topicId: 'top_1',
+    topicName: 'Phương trình & Bất phương trình bậc hai',
+    struggledDifficulty: 'medium',
+    status: 'Needs improvement',
+    trend: 'declining',
+    evidenceCount: 15,
+    errorPatternDescription: 'Học sinh thường mắc lỗi xác định dấu tam thức bậc hai (Δ < 0 hoặc Δ = 0) và nhầm lẫn nghiệm trong các bài toán chứa tham số m.',
+    aiExplanation: 'Học sinh nắm vững định nghĩa cơ bản nhưng gặp trở ngại khi áp dụng định lý Vi-ét vào bất phương trình bậc hai nâng cao.',
+    recommendedAction: 'Giao phiếu bài tập củng cố 5 câu nhận biết, 5 câu thông hiểu và 3 câu vận dụng.',
+    detectedAt: now,
+    updatedAt: now
+  };
+
+  await setDoc(doc(db, STUDENT_WEAKNESSES_COLLECTION, sampleWeakness.id), sampleWeakness);
+
+  // Generate Sample Practice Set
+  let practiceSetQuestions = questionBank.filter(q => q.difficulty === 'easy').slice(0, 5);
+  practiceSetQuestions = practiceSetQuestions.concat(questionBank.filter(q => q.difficulty === 'medium').slice(0, 5));
+  practiceSetQuestions = practiceSetQuestions.concat(questionBank.filter(q => q.difficulty === 'hard').slice(0, 3));
+
+  const samplePracticeSet: PersonalizedPracticeSet = {
+    id: `prac_sample_${Date.now()}`,
+    studentId: sampleStudent.id,
+    studentName: sampleStudent.fullName,
+    teacherId,
+    title: 'Luyện tập cá nhân hóa: Phương trình & Bất phương trình bậc hai',
+    subjectId: mathSub.id,
+    subjectName: mathSub.name,
+    weaknessId: sampleWeakness.id,
+    targetTopicId: 'top_1',
+    targetTopicName: 'Phương trình & Bất phương trình bậc hai',
+    questionDistribution: { easy: 5, medium: 5, hard: 3 },
+    questionIds: practiceSetQuestions.map(q => q.id),
+    questions: practiceSetQuestions,
+    status: 'assigned',
+    assignedAt: now,
+    createdAt: now,
+    updatedAt: now
+  };
+
+  await setDoc(doc(db, PRACTICE_SETS_COLLECTION, samplePracticeSet.id), samplePracticeSet);
+
+  return {
+    statsCount: sampleStats.length,
+    weaknessesCount: 1,
+    practicesCount: 1
+  };
+}
+
 
 

@@ -322,3 +322,154 @@ export interface ExtractedQuestionDraft extends Omit<Question, 'id' | 'teacherId
   approved: boolean;
 }
 
+// ==========================================
+// PHASE 4: AUTOMATIC GRADING & AI ANALYTICS
+// ==========================================
+
+export interface QuestionGradingRule {
+  exactMatch?: boolean;
+  caseSensitive?: boolean;
+  normalizeWhitespace?: boolean;
+  acceptedAnswers?: string[]; // Alternative accepted answers
+  numericTolerance?: number; // E.g., 0.05 tolerance for floating-point answers
+  allowPartialCredit?: boolean;
+}
+
+export interface QuestionGradingResult {
+  questionId: string;
+  questionType: QuestionType;
+  studentAnswer: string | string[];
+  correctAnswer?: string | string[]; // Protected: only revealed to teachers or when exam results are published
+  score: number;
+  maxScore: number;
+  isCorrect: boolean;
+  isPartial?: boolean;
+  rubricNotes?: string;
+  aiSuggestedScore?: number;
+  aiFeedback?: string;
+  teacherConfirmedScore?: number;
+  teacherFeedback?: string;
+  needsTeacherReview?: boolean;
+  topicId?: string;
+  topicName?: string;
+  skillId?: string;
+  skillName?: string;
+  difficulty?: DifficultyLevel;
+  subjectId?: string;
+}
+
+// Student Topic Analytics & Learning Status
+export type MasteryStatus = 'Strong' | 'Developing' | 'Needs improvement' | 'Insufficient data';
+
+export interface StudentTopicStat {
+  id: string; // e.g., `${studentId}_${topicId}`
+  studentId: string;
+  studentName?: string;
+  subjectId: string;
+  subjectName?: string;
+  topicId: string;
+  topicName: string;
+  skillStats?: Record<string, {
+    skillId: string;
+    skillName: string;
+    totalQuestions: number;
+    correctAnswers: number;
+    accuracyRate: number;
+    repeatedMistakesCount: number;
+  }>;
+  totalQuestions: number;
+  correctAnswers: number;
+  incorrectAnswers: number;
+  accuracyRate: number; // 0 - 100 %
+  averageScore: number; // Normalized to 10
+  easyQuestions: { total: number; correct: number; accuracy: number };
+  mediumQuestions: { total: number; correct: number; accuracy: number };
+  hardQuestions: { total: number; correct: number; accuracy: number };
+  questionTypeAccuracy?: Record<string, { total: number; correct: number; accuracy: number }>;
+  recentScores: number[]; // Scores of the last 5 attempts/sessions
+  trend: 'improving' | 'declining' | 'stable';
+  status: MasteryStatus;
+  evidenceCount: number; // Total attempts/questions assessed
+  lastEvaluatedAt: string;
+  updatedAt: string;
+}
+
+export interface StudentWeakness {
+  id: string; // e.g., `wk_${studentId}_${topicId}`
+  studentId: string;
+  studentName?: string;
+  subjectId: string;
+  subjectName?: string;
+  topicId: string;
+  topicName: string;
+  skillId?: string;
+  skillName?: string;
+  struggledDifficulty?: DifficultyLevel;
+  status: MasteryStatus;
+  trend: 'declining' | 'improving' | 'stable';
+  evidenceCount: number;
+  errorPatternDescription?: string;
+  aiExplanation?: string;
+  recommendedAction?: string;
+  detectedAt: string;
+  updatedAt: string;
+}
+
+export interface GeminiLearningAnalysis {
+  studentId: string;
+  studentName: string;
+  generatedAt: string;
+  overallSummary: string;
+  knowledgeGaps: Array<{
+    topicName: string;
+    reason: string;
+    evidence: string;
+  }>;
+  recurringMistakes: Array<{
+    topicName: string;
+    description: string;
+    frequency: number;
+  }>;
+  improvements: Array<{
+    topicName: string;
+    progress: string;
+  }>;
+  revisionRecommendations: Array<{
+    topicName: string;
+    suggestedStrategy: string;
+    priority: 'high' | 'medium' | 'low';
+  }>;
+  teacherSummary: string;
+}
+
+export interface PersonalizedPracticeSet {
+  id: string;
+  studentId: string;
+  studentName: string;
+  teacherId: string;
+  title: string;
+  subjectId: string;
+  subjectName: string;
+  weaknessId?: string;
+  targetTopicId: string;
+  targetTopicName: string;
+  targetSkillId?: string;
+  targetSkillName?: string;
+  questionDistribution: {
+    easy: number;
+    medium: number;
+    hard: number;
+  };
+  questionIds: string[];
+  questions: Question[]; // Snapshot of selected questions
+  status: 'draft' | 'approved' | 'assigned' | 'completed';
+  assignedAt?: string;
+  completedAt?: string;
+  score?: number;
+  maxScore?: number;
+  percentage?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+
