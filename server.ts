@@ -78,13 +78,14 @@ app.get('/api/health', (req, res) => {
   });
 });
 
-// AI Question Extraction from Document Content or Base64 File
-app.post('/api/ai/extract-questions', async (req, res) => {
+// AI Question Extraction from Document Content, Base64 File or Storage URL
+const handleExtractQuestions = async (req: express.Request, res: express.Response) => {
   try {
     const {
       fileData, // base64 encoded string
+      fileUrl, // Firebase Storage or remote URL
       fileName,
-      fileType, // 'pdf' | 'docx' | 'xlsx' | 'jpg' | 'jpeg' | 'png' | 'text'
+      fileType, // 'pdf' | 'docx' | 'xlsx' | 'pptx' | 'jpg' | 'jpeg' | 'png' | 'text'
       rawText,
       subjectName,
       gradeHint
@@ -92,19 +93,34 @@ app.post('/api/ai/extract-questions', async (req, res) => {
 
     let contentToAnalyze: string = rawText || '';
     let inlineImagePart: any = null;
+    let base64Data: string = fileData || '';
+    const normFileType = (fileType || fileName?.split('.').pop() || '').toLowerCase();
+
+    // If fileUrl is provided but fileData is missing, fetch the buffer from the URL
+    if (!base64Data && fileUrl && !contentToAnalyze) {
+      try {
+        const fetchRes = await fetch(fileUrl);
+        if (fetchRes.ok) {
+          const arrayBuf = await fetchRes.arrayBuffer();
+          base64Data = Buffer.from(arrayBuf).toString('base64');
+        }
+      } catch (fErr) {
+        console.warn('Could not fetch fileUrl, continuing if other content exists:', fErr);
+      }
+    }
 
     // Parse office docs or extract text if rawText not supplied
-    if (fileData && !contentToAnalyze) {
-      const buffer = Buffer.from(fileData, 'base64');
+    if (base64Data && !contentToAnalyze) {
+      const buffer = Buffer.from(base64Data, 'base64');
 
-      if (fileType === 'docx') {
+      if (normFileType === 'docx') {
         try {
           const mammothResult = await mammoth.extractRawText({ buffer });
           contentToAnalyze = mammothResult.value;
         } catch (mErr) {
           console.warn('Mammoth extraction failed, passing to multimodal Gemini:', mErr);
         }
-      } else if (fileType === 'xlsx') {
+      } else if (normFileType === 'xlsx') {
         try {
           const workbook = XLSX.read(buffer, { type: 'buffer' });
           const sheetNames = workbook.SheetNames;
@@ -118,26 +134,36 @@ app.post('/api/ai/extract-questions', async (req, res) => {
         } catch (xErr) {
           console.warn('XLSX extraction failed, passing to multimodal Gemini:', xErr);
         }
-      } else if (['jpg', 'jpeg', 'png'].includes(fileType)) {
+      } else if (['jpg', 'jpeg', 'png'].includes(normFileType)) {
         inlineImagePart = {
           inlineData: {
-            mimeType: fileType === 'png' ? 'image/png' : 'image/jpeg',
-            data: fileData
+            mimeType: normFileType === 'png' ? 'image/png' : 'image/jpeg',
+            data: base64Data
           }
         };
-      } else if (fileType === 'pdf') {
+      } else if (normFileType === 'pdf') {
         inlineImagePart = {
           inlineData: {
             mimeType: 'application/pdf',
-            data: fileData
+            data: base64Data
           }
         };
+      } else {
+        // Fallback text decode for generic text files
+        try {
+          const textDecoded = buffer.toString('utf-8');
+          if (textDecoded && textDecoded.length > 20) {
+            contentToAnalyze = textDecoded;
+          }
+        } catch {
+          // ignore
+        }
       }
     }
 
     if (!contentToAnalyze && !inlineImagePart) {
       return res.status(400).json({
-        error: 'Vui lòng cung cấp nội dung văn bản hoặc tệp hợp lệ (PDF, DOCX, XLSX, Ảnh JPG/PNG).'
+        error: 'Vui lòng cung cấp nội dung văn bản hoặc tệp đề thi hợp lệ (PDF, DOCX, XLSX, Ảnh JPG/PNG).'
       });
     }
 
@@ -267,12 +293,14 @@ ${contentToAnalyze ? `NỘI DUNG TÀI LIỆU:\n${contentToAnalyze.substring(0, 5
         documentTitle: parsedJson.documentTitle || fileName || 'Tài liệu đề thi',
         subjectEstimated: parsedJson.subjectEstimated || subjectName || 'Chung',
         totalQuestions: sanitizedQuestions.length,
+        extractedCount: sanitizedQuestions.length,
         questions: sanitizedQuestions
       });
     }
 
     return res.json({
       success: true,
+      extractedCount: validatedData.data.questions.length,
       ...validatedData.data
     });
   } catch (error: any) {
@@ -282,7 +310,10 @@ ${contentToAnalyze ? `NỘI DUNG TÀI LIỆU:\n${contentToAnalyze.substring(0, 5
       details: error.message
     });
   }
-});
+};
+
+app.post('/api/ai/extract-questions', handleExtractQuestions);
+app.post('/api/extract-questions', handleExtractQuestions);
 
 // ==========================================
 // PHASE 4: AUTOMATIC SERVER-SIDE GRADING

@@ -28,6 +28,7 @@ interface AssignmentsExamsViewProps {
   onDuplicateExam: (original: Examination) => Promise<void>;
   onGenerateExam: (criteria: ExamGeneratorCriteria) => Promise<void>;
   onSeedSampleData: () => Promise<void>;
+  onStartDocToExamReview?: (data: any) => void;
   isGenerating?: boolean;
   isSeeding?: boolean;
   showToast: (msg: string, type?: 'success' | 'error') => void;
@@ -49,6 +50,7 @@ export const AssignmentsExamsView: React.FC<AssignmentsExamsViewProps> = ({
   onDuplicateExam,
   onGenerateExam,
   onSeedSampleData,
+  onStartDocToExamReview,
   isGenerating,
   isSeeding,
   showToast,
@@ -102,6 +104,7 @@ export const AssignmentsExamsView: React.FC<AssignmentsExamsViewProps> = ({
           onDuplicateExam={onDuplicateExam}
           onGenerateExam={onGenerateExam}
           onSeedSampleData={onSeedSampleData}
+          onStartDocToExamReview={onStartDocToExamReview}
           isGenerating={isGenerating}
           isSeeding={isSeeding}
           showToast={showToast}

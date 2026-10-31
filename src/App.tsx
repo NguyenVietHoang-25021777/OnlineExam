@@ -411,43 +411,63 @@ const MainApp: React.FC = () => {
     setIsExtracting(true);
     try {
       showToast(`Đang phân tích cấu trúc đề thi "${docItem.fileName}" bằng Document AI...`);
-      const response = await fetch('/api/extract-questions', {
+      const response = await fetch('/api/ai/extract-questions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           documentId: docItem.id,
           fileUrl: docItem.fileUrl,
           fileType: docItem.fileType,
+          fileName: docItem.fileName,
           subjectId: docItem.subjectId
         })
       });
 
       if (!response.ok) {
         const errorData = await response.json();
-        throw new Error(errorData.error || 'Trích xuất thất bại');
+        throw new Error(errorData.error || errorData.details || 'Trích xuất thất bại');
       }
 
       const result = await response.json();
+      const extractedCount = result.extractedCount || (result.questions ? result.questions.length : 0);
+
       await updateUploadedDocument(docItem.id, {
         status: 'extracted',
-        extractedQuestionsCount: result.extractedCount || 0
+        extractedQuestionsCount: extractedCount
       });
 
       setDocuments(prev =>
         prev.map(d =>
-          d.id === docItem.id ? { ...d, status: 'extracted', extractedQuestionsCount: result.extractedCount || 0 } : d
+          d.id === docItem.id ? { ...d, status: 'extracted', extractedQuestionsCount: extractedCount } : d
         )
       );
 
+      const drafts: ExtractedQuestionDraft[] = (result.questions || []).map((q: any, idx: number) => ({
+        tempId: `draft_${Date.now()}_${idx}`,
+        questionText: q.questionText,
+        questionType: q.questionType || 'single_choice',
+        difficulty: q.difficulty || 'medium',
+        options: Array.isArray(q.options) ? q.options : [],
+        correctAnswer: q.correctAnswer || undefined,
+        points: typeof q.points === 'number' ? q.points : 1,
+        explanation: q.explanation || '',
+        tags: q.tags || [],
+        sourcePage: q.sourcePage || 1,
+        approved: true,
+        isUncertain: Boolean(q.isUncertain),
+        uncertaintyReason: q.uncertaintyReason || '',
+        confidenceScore: q.confidenceScore || 0.95
+      }));
+
       setActiveExtraction({
-        docTitle: docItem.fileName,
+        docTitle: docItem.fileName.replace(/\.[^/.]+$/, ''),
         sourceDocId: docItem.id,
         sourceFileName: docItem.fileName,
-        drafts: result.questions
+        drafts
       });
 
       setCurrentTab('extraction_review');
-      showToast(`AI đã trích xuất thành công ${result.extractedCount} câu hỏi! Vui lòng kiểm duyệt.`);
+      showToast(`AI đã trích xuất thành công ${drafts.length} câu hỏi! Vui lòng kiểm duyệt.`);
     } catch (err: any) {
       console.error(err);
       showToast(err.message || 'Không thể trích xuất câu hỏi từ tài liệu.', 'error');
@@ -455,6 +475,18 @@ const MainApp: React.FC = () => {
       setDocuments(prev => prev.map(d => d.id === docItem.id ? { ...d, status: 'error' } : d));
     } finally {
       setIsExtracting(false);
+    }
+  };
+
+  const handleCreateExamFromExtractedQuestions = async (examData: any) => {
+    try {
+      const created = await createExamination(teacherId, examData);
+      setExaminations(prev => [created, ...prev]);
+      setCurrentTab('examinations');
+      showToast(`Đã xuất bản thành công kỳ thi trực tuyến "${created.title}" với ${created.totalQuestions} câu hỏi!`);
+    } catch (err: any) {
+      console.error(err);
+      showToast(err.message || 'Lỗi khi tạo kỳ thi từ tài liệu.', 'error');
     }
   };
 
@@ -774,8 +806,10 @@ const MainApp: React.FC = () => {
                   subjects={subjects}
                   topics={topics}
                   skills={skills}
+                  classes={classes}
                   onSaveToQuestionBank={handleSaveExtractedQuestions}
-                  onBack={() => setCurrentTab('documents')}
+                  onCreateExamFromQuestions={handleCreateExamFromExtractedQuestions}
+                  onBack={() => setCurrentTab('examinations')}
                 />
               )}
 
@@ -855,6 +889,10 @@ const MainApp: React.FC = () => {
                   onDuplicateExam={handleDuplicateExam}
                   onGenerateExam={handleGenerateExam}
                   onSeedSampleData={handleSeedPhase3}
+                  onStartDocToExamReview={(data: any) => {
+                    setActiveExtraction(data);
+                    setCurrentTab('extraction_review');
+                  }}
                   isGenerating={isGeneratingExam}
                   isSeeding={isSeeding}
                   showToast={showToast}
@@ -877,6 +915,10 @@ const MainApp: React.FC = () => {
                   onDuplicateExam={handleDuplicateExam}
                   onGenerateExam={handleGenerateExam}
                   onSeedSampleData={handleSeedPhase3}
+                  onStartDocToExamReview={(data: any) => {
+                    setActiveExtraction(data);
+                    setCurrentTab('extraction_review');
+                  }}
                   isGenerating={isGeneratingExam}
                   isSeeding={isSeeding}
                   showToast={showToast}

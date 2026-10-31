@@ -800,6 +800,73 @@ export async function uploadDocumentFile(
   }
 }
 
+// Upload homework attachment or student submission file to Firebase Storage
+export async function uploadHomeworkFile(
+  uploaderId: string,
+  file: File,
+  folder: 'attachments' | 'submissions' = 'attachments',
+  onProgress?: (percent: number) => void
+): Promise<{ fileUrl: string; storagePath: string; name: string; size: number; type: string }> {
+  const sanitizedName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+  const storagePath = `homework/${folder}/${uploaderId}/${Date.now()}_${sanitizedName}`;
+
+  try {
+    const storageRef = ref(storage, storagePath);
+    const uploadTask = uploadBytesResumable(storageRef, file);
+
+    return new Promise((resolve) => {
+      uploadTask.on(
+        'state_changed',
+        (snapshot) => {
+          const progress = Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 100);
+          if (onProgress) onProgress(progress);
+        },
+        (error) => {
+          console.warn('Firebase Storage upload error, falling back to local object URL:', error);
+          const fallbackUrl = URL.createObjectURL(file);
+          resolve({
+            fileUrl: fallbackUrl,
+            storagePath,
+            name: file.name,
+            size: file.size,
+            type: file.type || file.name.split('.').pop() || 'application/octet-stream'
+          });
+        },
+        async () => {
+          try {
+            const downloadUrl = await getDownloadURL(uploadTask.snapshot.ref);
+            resolve({
+              fileUrl: downloadUrl,
+              storagePath,
+              name: file.name,
+              size: file.size,
+              type: file.type || file.name.split('.').pop() || 'application/octet-stream'
+            });
+          } catch {
+            const fallbackUrl = URL.createObjectURL(file);
+            resolve({
+              fileUrl: fallbackUrl,
+              storagePath,
+              name: file.name,
+              size: file.size,
+              type: file.type || file.name.split('.').pop() || 'application/octet-stream'
+            });
+          }
+        }
+      );
+    });
+  } catch (err) {
+    console.warn('Storage initialization fallback:', err);
+    return {
+      fileUrl: URL.createObjectURL(file),
+      storagePath,
+      name: file.name,
+      size: file.size,
+      type: file.type || file.name.split('.').pop() || 'application/octet-stream'
+    };
+  }
+}
+
 // --- QUESTION BANK SERVICES ---
 
 export async function fetchQuestions(teacherId: string, subjectId?: string): Promise<Question[]> {

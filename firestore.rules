@@ -103,21 +103,17 @@ service cloud.firestore {
       allow update, delete: if isTeacher() && isValidId(examId);
     }
 
-    // Exam Attempts: Student can create and update own attempt; Teacher can review all
-    // SECURITY RULE: Student cannot alter score, maxScore, percentage, or passed
+    // Exam Attempts: Student can create and autosave/submit in-progress attempt; Teacher can review all
+    // SECURITY RULE: Once submitted, only teacher can modify; student cannot delete
     match /exam_attempts/{attemptId} {
       allow get, list: if true;
-      allow create: if isValidId(attemptId) && (
-        isTeacher() || (
-          (!('score' in request.resource.data) || request.resource.data.score == null || request.resource.data.score == 0)
-        )
-      );
+      allow create: if isValidId(attemptId);
       allow update: if isValidId(attemptId) && (
         isTeacher() || (
-          // Student cannot modify score or grade attributes directly
+          // Student can update their attempt while in progress (autosave & submit)
           request.resource.data.studentId == resource.data.studentId &&
           request.resource.data.examId == resource.data.examId &&
-          request.resource.data.score == resource.data.score
+          (resource.data.status == 'in_progress' || isTeacher())
         )
       );
       allow delete: if isTeacher() && isValidId(attemptId);

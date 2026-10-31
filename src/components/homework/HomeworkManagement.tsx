@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   FileText,
   Plus,
@@ -16,16 +16,25 @@ import {
   MessageSquare,
   AlertCircle,
   X,
-  ExternalLink
+  ExternalLink,
+  Download,
+  FileSpreadsheet,
+  FileImage,
+  FileCode,
+  FileArchive,
+  Eye,
+  Check,
+  UserCheck
 } from 'lucide-react';
-import { Assignment, HomeworkSubmission, ClassRoom, Subject, Student } from '../../types';
+import { Assignment, HomeworkSubmission, ClassRoom, Subject, Student, FileAttachment } from '../../types';
 import {
   fetchAssignments,
   createAssignment,
   updateAssignment,
   deleteAssignment,
   fetchHomeworkSubmissions,
-  gradeHomework
+  gradeHomework,
+  uploadHomeworkFile
 } from '../../services/dbService';
 
 interface HomeworkManagementProps {
@@ -34,6 +43,35 @@ interface HomeworkManagementProps {
   subjects: Subject[];
   students: Student[];
   showToast: (msg: string, type?: 'success' | 'error') => void;
+}
+
+function formatBytes(bytes?: number, decimals = 1): string {
+  if (!bytes || bytes === 0) return '0 B';
+  const k = 1024;
+  const dm = decimals < 0 ? 0 : decimals;
+  const sizes = ['B', 'KB', 'MB', 'GB'];
+  const i = Math.floor(Math.log(bytes) / Math.log(k));
+  return parseFloat((bytes / Math.pow(k, i)).toFixed(dm)) + ' ' + sizes[i];
+}
+
+function getFileIcon(type?: string, name?: string) {
+  const ext = (name?.split('.').pop() || type || '').toLowerCase();
+  if (['jpg', 'jpeg', 'png', 'gif', 'webp'].includes(ext)) {
+    return <FileImage className="w-4 h-4 text-emerald-600" />;
+  }
+  if (['xlsx', 'xls', 'csv'].includes(ext)) {
+    return <FileSpreadsheet className="w-4 h-4 text-emerald-700" />;
+  }
+  if (['pdf'].includes(ext)) {
+    return <FileText className="w-4 h-4 text-rose-600" />;
+  }
+  if (['docx', 'doc'].includes(ext)) {
+    return <FileText className="w-4 h-4 text-blue-600" />;
+  }
+  if (['pptx', 'ppt'].includes(ext)) {
+    return <FileText className="w-4 h-4 text-amber-600" />;
+  }
+  return <Paperclip className="w-4 h-4 text-slate-600" />;
 }
 
 export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
@@ -51,6 +89,7 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
 
   // Modal states
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
+  const [editingAssignment, setEditingAssignment] = useState<Assignment | null>(null);
   const [isSubmissionsModalOpen, setIsSubmissionsModalOpen] = useState(false);
   const [activeAssignment, setActiveAssignment] = useState<Assignment | null>(null);
   const [submissions, setSubmissions] = useState<HomeworkSubmission[]>([]);
@@ -67,12 +106,17 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
   const [description, setDescription] = useState('');
   const [subjectId, setSubjectId] = useState(subjects[0]?.id || '');
   const [selectedClassIds, setSelectedClassIds] = useState<string[]>(classes.map(c => c.id));
+  const [assignTargetType, setAssignTargetType] = useState<'all' | 'custom'>('all');
+  const [selectedStudentIds, setSelectedStudentIds] = useState<string[]>([]);
   const [deadline, setDeadline] = useState('');
   const [totalPoints, setTotalPoints] = useState(10);
   const [requirements, setRequirements] = useState('');
-  const [attachmentName, setAttachmentName] = useState('');
-  const [attachmentUrl, setAttachmentUrl] = useState('');
+  const [attachments, setAttachments] = useState<FileAttachment[]>([]);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const [isUploadingFile, setIsUploadingFile] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Load assignments
   const loadData = async () => {
@@ -91,6 +135,13 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
     loadData();
   }, [teacherId]);
 
+  // Candidate students from selected classes
+  const candidateStudents = useMemo(() => {
+    return students.filter(s =>
+      selectedClassIds.some(cid => s.classIds?.includes(cid))
+    );
+  }, [students, selectedClassIds]);
+
   // Filtered assignments
   const filteredAssignments = useMemo(() => {
     return assignments.filter(a => {
@@ -103,6 +154,99 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
       return true;
     });
   }, [assignments, filterClass, filterSubject, searchTerm]);
+
+  // Open create modal
+  const handleOpenCreate = () => {
+    setEditingAssignment(null);
+    setTitle('');
+    setDescription('');
+    setSubjectId(subjects[0]?.id || '');
+    setSelectedClassIds(classes.map(c => c.id));
+    setAssignTargetType('all');
+    setSelectedStudentIds([]);
+    // Default deadline 7 days from now formatted for datetime-local
+    const defaultDate = new Date(Date.now() + 7 * 86400000);
+    defaultDate.setMinutes(defaultDate.getMinutes() - defaultDate.getTimezoneOffset());
+    setDeadline(defaultDate.toISOString().slice(0, 16));
+    setTotalPoints(10);
+    setRequirements('');
+    setAttachments([]);
+    setUploadProgress(null);
+    setIsCreateModalOpen(true);
+  };
+
+  // Open edit modal
+  const handleOpenEdit = (asg: Assignment) => {
+    setEditingAssignment(asg);
+    setTitle(asg.title);
+    setDescription(asg.description || '');
+    setSubjectId(asg.subjectId);
+    setSelectedClassIds(asg.classIds || []);
+    if (asg.studentIds && asg.studentIds.length > 0) {
+      setAssignTargetType('custom');
+      setSelectedStudentIds(asg.studentIds);
+    } else {
+      setAssignTargetType('all');
+      setSelectedStudentIds([]);
+    }
+    const d = new Date(asg.deadline);
+    d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+    setDeadline(d.toISOString().slice(0, 16));
+    setTotalPoints(asg.totalPoints || 10);
+    setRequirements(asg.submissionRequirements || '');
+    setAttachments(asg.attachments || []);
+    setUploadProgress(null);
+    setIsCreateModalOpen(true);
+  };
+
+  // Handle uploading files from computer to Firebase Storage
+  const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+
+    setIsUploadingFile(true);
+    setUploadProgress(10);
+
+    try {
+      const newAttachments: FileAttachment[] = [];
+      const fileList = Array.from(files);
+
+      for (let i = 0; i < fileList.length; i++) {
+        const file = fileList[i];
+        const res = await uploadHomeworkFile(
+          teacherId,
+          file,
+          'attachments',
+          (percent) => {
+            const overall = Math.round(((i + percent / 100) / fileList.length) * 100);
+            setUploadProgress(Math.min(99, overall));
+          }
+        );
+
+        newAttachments.push({
+          name: res.name,
+          url: res.fileUrl,
+          size: res.size,
+          type: res.type
+        });
+      }
+
+      setAttachments(prev => [...prev, ...newAttachments]);
+      setUploadProgress(100);
+      showToast(`Đã tải lên ${newAttachments.length} tệp học liệu thành công!`);
+    } catch (err: any) {
+      console.error(err);
+      showToast(err.message || 'Lỗi khi tải tệp lên Firebase Storage', 'error');
+    } finally {
+      setIsUploadingFile(false);
+      setTimeout(() => setUploadProgress(null), 1000);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  const handleRemoveAttachment = (indexToRemove: number) => {
+    setAttachments(prev => prev.filter((_, idx) => idx !== indexToRemove));
+  };
 
   // Open submissions list for an assignment
   const handleViewSubmissions = async (assignment: Assignment) => {
@@ -120,11 +264,10 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
     }
   };
 
-  // Open grading modal
-  const handleOpenGrade = (sub: HomeworkSubmission) => {
-    setGradingSubmission(sub);
-    setGradeInput(sub.grade !== undefined ? sub.grade : activeAssignment?.totalPoints || 10);
-    setFeedbackInput(sub.feedback || '');
+  const handleOpenGrade = (submission: HomeworkSubmission) => {
+    setGradingSubmission(submission);
+    setGradeInput(submission.grade !== undefined ? submission.grade : (activeAssignment?.totalPoints || 10));
+    setFeedbackInput(submission.feedback || '');
   };
 
   const handleSaveGrade = async () => {
@@ -135,7 +278,7 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
       setSubmissions(prev =>
         prev.map(s =>
           s.id === gradingSubmission.id
-            ? { ...s, grade: gradeInput, feedback: feedbackInput, status: 'graded' }
+            ? { ...s, grade: gradeInput, feedback: feedbackInput, status: 'graded', gradedAt: new Date().toISOString() }
             : s
         )
       );
@@ -148,9 +291,11 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
     }
   };
 
-  const handleCreateAssignment = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!title.trim() || !subjectId || selectedClassIds.length === 0) return;
+  const handleSaveAssignment = async (status: 'published' | 'draft') => {
+    if (!title.trim() || !subjectId || selectedClassIds.length === 0) {
+      showToast('Vui lòng nhập tiêu đề, chọn môn học và ít nhất 1 lớp học.', 'error');
+      return;
+    }
 
     setIsSaving(true);
     try {
@@ -159,36 +304,74 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
         cid => classes.find(c => c.id === cid)?.name || 'Lớp'
       );
 
-      const attachments = attachmentName.trim()
-        ? [{ name: attachmentName.trim(), url: attachmentUrl || '#' }]
-        : [];
+      const targetStudentIds = assignTargetType === 'custom' ? selectedStudentIds : [];
 
-      const newAsg = await createAssignment(teacherId, {
-        title: title.trim(),
-        description: description.trim(),
-        subjectId,
-        subjectName: sub?.name || 'Môn học',
-        classIds: selectedClassIds,
-        classNames,
-        deadline: deadline || new Date(Date.now() + 7 * 86400000).toISOString(),
-        totalPoints,
-        submissionRequirements: requirements.trim(),
-        attachments,
-        status: 'published'
-      });
+      if (editingAssignment) {
+        await updateAssignment(editingAssignment.id, {
+          title: title.trim(),
+          description: description.trim(),
+          subjectId,
+          subjectName: sub?.name || 'Môn học',
+          classIds: selectedClassIds,
+          classNames,
+          studentIds: targetStudentIds,
+          deadline: deadline ? new Date(deadline).toISOString() : new Date(Date.now() + 7 * 86400000).toISOString(),
+          totalPoints,
+          submissionRequirements: requirements.trim(),
+          attachments,
+          status
+        });
 
-      setAssignments(prev => [newAsg, ...prev]);
+        setAssignments(prev =>
+          prev.map(a =>
+            a.id === editingAssignment.id
+              ? {
+                  ...a,
+                  title: title.trim(),
+                  description: description.trim(),
+                  subjectId,
+                  subjectName: sub?.name || 'Môn học',
+                  classIds: selectedClassIds,
+                  classNames,
+                  studentIds: targetStudentIds,
+                  deadline: deadline ? new Date(deadline).toISOString() : a.deadline,
+                  totalPoints,
+                  submissionRequirements: requirements.trim(),
+                  attachments,
+                  status
+                }
+              : a
+          )
+        );
+        showToast(`Đã cập nhật bài tập "${title.trim()}"!`);
+      } else {
+        const newAsg = await createAssignment(teacherId, {
+          title: title.trim(),
+          description: description.trim(),
+          subjectId,
+          subjectName: sub?.name || 'Môn học',
+          classIds: selectedClassIds,
+          classNames,
+          studentIds: targetStudentIds,
+          deadline: deadline ? new Date(deadline).toISOString() : new Date(Date.now() + 7 * 86400000).toISOString(),
+          totalPoints,
+          submissionRequirements: requirements.trim(),
+          attachments,
+          status
+        });
+
+        setAssignments(prev => [newAsg, ...prev]);
+        showToast(
+          status === 'published'
+            ? `Đã xuất bản & gửi bài tập "${newAsg.title}" tới học sinh!`
+            : `Đã lưu bản nháp bài tập "${newAsg.title}"!`
+        );
+      }
+
       setIsCreateModalOpen(false);
-      showToast(`Đã giao bài tập "${newAsg.title}"!`);
-
-      // Reset
-      setTitle('');
-      setDescription('');
-      setRequirements('');
-      setAttachmentName('');
-      setAttachmentUrl('');
-    } catch (err) {
-      showToast('Lỗi khi tạo bài tập.', 'error');
+    } catch (err: any) {
+      console.error(err);
+      showToast(err.message || 'Lỗi khi lưu bài tập.', 'error');
     } finally {
       setIsSaving(false);
     }
@@ -215,20 +398,20 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
             <span>Quản Lý Bài Tập Về Nhà</span>
           </h1>
           <p className="text-xs text-slate-500 mt-1">
-            Giao bài tập, đính kèm học liệu, thu thập bài nộp và chấm điểm chi tiết
+            Giao bài tập từ máy tính, đính kèm đa tệp (PDF, Word, Excel, Ảnh), thu bài và chấm điểm trực tuyến
           </p>
         </div>
 
         <button
-          onClick={() => setIsCreateModalOpen(true)}
-          className="px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs flex items-center justify-center gap-2 transition-colors"
+          onClick={handleOpenCreate}
+          className="px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs flex items-center gap-2 transition-all shrink-0"
         >
           <Plus className="w-4 h-4" />
           <span>Giao bài tập mới</span>
         </button>
       </div>
 
-      {/* Filter and Search Bar */}
+      {/* Filter & Search Bar */}
       <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-xs flex flex-wrap items-center justify-between gap-3">
         <div className="relative flex-1 min-w-[200px]">
           <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
@@ -236,7 +419,7 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
             type="text"
             value={searchTerm}
             onChange={e => setSearchTerm(e.target.value)}
-            placeholder="Tìm theo tên bài tập hoặc nội dung..."
+            placeholder="Tìm kiếm bài tập theo tiêu đề, mô tả..."
             className="w-full pl-9 pr-3 py-1.5 text-xs rounded-xl border border-slate-200 bg-white focus:outline-hidden focus:ring-2 focus:ring-indigo-500"
           />
         </div>
@@ -270,86 +453,155 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
         </div>
       </div>
 
-      {/* Assignments List */}
+      {/* List of Assignments */}
       {loading ? (
         <div className="p-12 text-center text-slate-400">Đang tải danh sách bài tập...</div>
       ) : filteredAssignments.length === 0 ? (
         <div className="bg-white rounded-2xl border border-slate-200/80 p-12 text-center shadow-xs">
           <FileText className="w-10 h-10 text-slate-300 mx-auto mb-2" />
-          <p className="text-sm font-semibold text-slate-700">Chưa có bài tập nào được tạo</p>
+          <p className="text-sm font-semibold text-slate-700">Chưa có bài tập nào được giao.</p>
           <p className="text-xs text-slate-400 mt-1">
-            Bấm nút &quot;Giao bài tập mới&quot; để tạo bài tập giao cho học sinh làm ở nhà.
+            Bấm &quot;Giao bài tập mới&quot; để tải tệp bài tập từ máy tính và phân phối tới học sinh.
           </p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
           {filteredAssignments.map(asg => {
-            const isClosed = new Date(asg.deadline).getTime() < Date.now();
+            const isClosed = asg.status === 'closed';
+            const isDraft = asg.status === 'draft';
+            const isOverdue = new Date(asg.deadline).getTime() < Date.now();
+
             return (
               <div
                 key={asg.id}
-                className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-xs hover:shadow-md transition-shadow flex flex-col justify-between"
+                className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-xs hover:shadow-md transition-shadow flex flex-col justify-between space-y-4"
               >
                 <div className="space-y-3">
                   <div className="flex items-center justify-between gap-2">
                     <span className="px-2.5 py-0.5 rounded-md text-[11px] font-bold bg-indigo-50 text-indigo-700">
                       {asg.subjectName}
                     </span>
+
                     <span
-                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
-                        isClosed ? 'bg-slate-100 text-slate-500' : 'bg-emerald-100 text-emerald-700'
+                      className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
+                        isDraft
+                          ? 'bg-slate-100 text-slate-600'
+                          : isClosed
+                          ? 'bg-rose-100 text-rose-700'
+                          : isOverdue
+                          ? 'bg-amber-100 text-amber-700'
+                          : 'bg-emerald-100 text-emerald-700'
                       }`}
                     >
-                      {isClosed ? 'Đã hết hạn' : 'Đang mở nộp'}
+                      {isDraft ? 'Bản nháp' : isClosed ? 'Đã đóng' : isOverdue ? 'Quá hạn nộp' : 'Đang giao'}
                     </span>
                   </div>
 
-                  <h3 className="text-base font-bold text-slate-900 line-clamp-2">{asg.title}</h3>
-
-                  <p className="text-xs text-slate-600 line-clamp-3">
-                    {asg.description || 'Không có mô tả chi tiết.'}
-                  </p>
-
-                  <div className="pt-2 border-t border-slate-100 text-xs space-y-1 text-slate-500">
-                    <div className="flex items-center gap-1.5">
-                      <Users className="w-3.5 h-3.5 text-slate-400" />
-                      <span>Lớp: {asg.classNames?.join(', ') || 'Nhiều lớp'}</span>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <Clock className="w-3.5 h-3.5 text-slate-400" />
-                      <span>
-                        Hạn nộp:{' '}
-                        <strong className="text-slate-700">
-                          {new Date(asg.deadline).toLocaleDateString('vi-VN')}
-                        </strong>
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <Award className="w-3.5 h-3.5 text-slate-400" />
-                      <span>Thang điểm: {asg.totalPoints} đ</span>
-                    </div>
+                  <div>
+                    <h3 className="text-base font-bold text-slate-900 line-clamp-1">{asg.title}</h3>
+                    <p className="text-xs text-slate-500 mt-1 line-clamp-2 leading-relaxed">
+                      {asg.description || 'Không có mô tả thêm.'}
+                    </p>
                   </div>
 
+                  {/* Class tags & targeting */}
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <span className="text-slate-400 font-medium">Lớp:</span>
+                    {asg.classNames && asg.classNames.length > 0 ? (
+                      asg.classNames.map((cName, idx) => (
+                        <span key={idx} className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-semibold">
+                          {cName}
+                        </span>
+                      ))
+                    ) : (
+                      <span className="text-slate-500">Toàn khối</span>
+                    )}
+                    {asg.studentIds && asg.studentIds.length > 0 && (
+                      <span className="px-2 py-0.5 rounded-md bg-purple-50 text-purple-700 font-semibold">
+                        {asg.studentIds.length} học sinh riêng
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Attachments Section */}
                   {asg.attachments && asg.attachments.length > 0 && (
-                    <div className="pt-2 text-xs flex items-center gap-1.5 text-indigo-600 font-medium">
-                      <Paperclip className="w-3.5 h-3.5" />
-                      <span>Đính kèm: {asg.attachments[0].name}</span>
+                    <div className="pt-2 border-t border-slate-100 space-y-1.5">
+                      <span className="text-[11px] font-semibold text-slate-500 flex items-center gap-1">
+                        <Paperclip className="w-3.5 h-3.5" />
+                        <span>Tệp học liệu đính kèm ({asg.attachments.length}):</span>
+                      </span>
+                      <div className="space-y-1 max-h-24 overflow-y-auto pr-1">
+                        {asg.attachments.map((att, idx) => (
+                          <a
+                            key={idx}
+                            href={att.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="flex items-center justify-between p-1.5 rounded-lg bg-slate-50 hover:bg-indigo-50 border border-slate-100 text-xs text-slate-700 hover:text-indigo-700 transition-colors group"
+                          >
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              {getFileIcon(att.type, att.name)}
+                              <span className="truncate font-medium text-[11px]">{att.name}</span>
+                            </div>
+                            <div className="flex items-center gap-1 text-[10px] text-slate-400 shrink-0">
+                              <span>{formatBytes(att.size)}</span>
+                              <Download className="w-3 h-3 text-slate-400 group-hover:text-indigo-600" />
+                            </div>
+                          </a>
+                        ))}
+                      </div>
                     </div>
                   )}
+
+                  {/* Submission Statistics & Deadline */}
+                  <div className="text-xs space-y-1 text-slate-500 pt-2 border-t border-slate-100">
+                    <div className="flex items-center justify-between">
+                      <span className="flex items-center gap-1 text-slate-400">
+                        <Clock className="w-3.5 h-3.5" />
+                        Hạn nộp:
+                      </span>
+                      <strong className="text-slate-700">
+                        {new Date(asg.deadline).toLocaleString('vi-VN', {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                          day: '2-digit',
+                          month: '2-digit',
+                          year: 'numeric'
+                        })}
+                      </strong>
+                    </div>
+
+                    <div className="flex items-center justify-between">
+                      <span className="flex items-center gap-1 text-slate-400">
+                        <Award className="w-3.5 h-3.5" />
+                        Thang điểm:
+                      </span>
+                      <strong className="text-indigo-600">{asg.totalPoints || 10} điểm</strong>
+                    </div>
+                  </div>
                 </div>
 
-                <div className="pt-4 mt-4 border-t border-slate-100 flex items-center justify-between">
+                <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
                   <button
                     onClick={() => handleViewSubmissions(asg)}
-                    className="px-3 py-1.5 rounded-xl text-xs font-bold bg-indigo-50 hover:bg-indigo-100 text-indigo-700 flex items-center gap-1 transition-colors"
+                    className="flex-1 py-2 px-3 rounded-xl font-bold text-xs bg-indigo-50 hover:bg-indigo-100 text-indigo-700 transition-colors flex items-center justify-center gap-1.5"
                   >
+                    <CheckCircle2 className="w-4 h-4 text-indigo-600" />
                     <span>Bài nộp ({asg.submissionsCount || 0})</span>
                   </button>
 
                   <button
+                    onClick={() => handleOpenEdit(asg)}
+                    title="Chỉnh sửa bài tập"
+                    className="p-2 text-slate-500 hover:text-indigo-600 hover:bg-slate-100 rounded-lg transition-colors"
+                  >
+                    <Edit2 className="w-4 h-4" />
+                  </button>
+
+                  <button
                     onClick={() => handleDelete(asg.id)}
-                    className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-rose-50 transition-colors"
                     title="Xóa bài tập"
+                    className="p-2 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>
@@ -360,21 +612,26 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
         </div>
       )}
 
-      {/* Modal 1: Create Assignment */}
+      {/* Modal 1: Create or Edit Assignment */}
       {isCreateModalOpen && (
         <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-xl w-full p-6 shadow-2xl border border-slate-100 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-              <h3 className="font-bold text-base text-slate-900">Giao Bài Tập Về Nhà Mới</h3>
+          <div className="bg-white rounded-2xl max-w-2xl w-full max-h-[92vh] flex flex-col shadow-2xl border border-slate-100 overflow-hidden text-xs">
+            <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between shrink-0">
+              <h3 className="font-bold text-sm flex items-center gap-2">
+                <FileText className="w-4 h-4 text-indigo-400" />
+                <span>{editingAssignment ? 'Chỉnh Sửa Bài Tập Về Nhà' : 'Giao Bài Tập Về Nhà Mới'}</span>
+              </h3>
               <button
+                type="button"
                 onClick={() => setIsCreateModalOpen(false)}
-                className="p-1 text-slate-400 hover:text-slate-600"
+                className="p-1 text-slate-400 hover:text-white"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <form onSubmit={handleCreateAssignment} className="space-y-4 pt-4 text-xs">
+            <div className="p-6 overflow-y-auto space-y-4 flex-1">
+              {/* Title */}
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">
                   Tiêu đề bài tập <span className="text-rose-500">*</span>
@@ -384,26 +641,60 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
                   required
                   value={title}
                   onChange={e => setTitle(e.target.value)}
-                  placeholder="VD: Bài tập tuần 5 - Lập trình hàm trong Python"
-                  className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 focus:ring-2 focus:ring-indigo-500"
+                  placeholder="VD: Bài tập số 3: Giải phương trình bậc hai & Vẽ đồ thị"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-indigo-500 text-sm"
                 />
               </div>
 
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Môn học *</label>
-                <select
-                  value={subjectId}
-                  onChange={e => setSubjectId(e.target.value)}
-                  className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 focus:ring-2 focus:ring-indigo-500"
-                >
-                  {subjects.map(s => (
-                    <option key={s.id} value={s.id}>
-                      {s.name} ({s.code})
-                    </option>
-                  ))}
-                </select>
+              {/* Subject & Points */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Môn học <span className="text-rose-500">*</span>
+                  </label>
+                  <select
+                    value={subjectId}
+                    onChange={e => setSubjectId(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white"
+                  >
+                    {subjects.map(s => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Thang điểm tối đa
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={100}
+                    value={totalPoints}
+                    onChange={e => setTotalPoints(Number(e.target.value) || 10)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-bold text-indigo-600"
+                  />
+                </div>
               </div>
 
+              {/* Deadline */}
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Hạn chót nộp bài (Deadline) <span className="text-rose-500">*</span>
+                </label>
+                <input
+                  type="datetime-local"
+                  required
+                  value={deadline}
+                  onChange={e => setDeadline(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-semibold"
+                />
+              </div>
+
+              {/* Description & Submission requirements */}
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">
                   Mô tả & Hướng dẫn làm bài
@@ -412,40 +703,17 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
                   rows={3}
                   value={description}
                   onChange={e => setDescription(e.target.value)}
-                  placeholder="Nêu rõ yêu cầu học sinh làm các bài nào, lưu ý cách trình bày..."
-                  className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 focus:ring-2 focus:ring-indigo-500"
+                  placeholder="Nhập yêu cầu chi tiết, lưu ý khi làm bài, các bước trình bày..."
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300"
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Hạn nộp bài</label>
-                  <input
-                    type="datetime-local"
-                    value={deadline}
-                    onChange={e => setDeadline(e.target.value)}
-                    className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 focus:ring-2 focus:ring-indigo-500"
-                  />
-                </div>
-
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Thang điểm</label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={100}
-                    value={totalPoints}
-                    onChange={e => setTotalPoints(Number(e.target.value))}
-                    className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 focus:ring-2 focus:ring-indigo-500"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1.5">
-                  Lớp được giao bài *
+              {/* Assign to Classes */}
+              <div className="space-y-2">
+                <label className="block font-semibold text-slate-700">
+                  Giao cho lớp học <span className="text-rose-500">*</span>
                 </label>
-                <div className="flex flex-wrap gap-1.5">
+                <div className="flex flex-wrap gap-2">
                   {classes.map(c => {
                     const isSelected = selectedClassIds.includes(c.id);
                     return (
@@ -457,12 +725,13 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
                             isSelected ? prev.filter(id => id !== c.id) : [...prev, c.id]
                           )
                         }
-                        className={`px-2.5 py-1 rounded-lg border ${
+                        className={`px-3 py-1.5 rounded-xl border text-xs font-semibold transition-all ${
                           isSelected
-                            ? 'bg-indigo-600 text-white border-indigo-600 font-semibold'
-                            : 'bg-slate-50 text-slate-600 border-slate-200'
+                            ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                            : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
                         }`}
                       >
+                        {isSelected && '✓ '}
                         {c.name}
                       </button>
                     );
@@ -470,35 +739,199 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
                 </div>
               </div>
 
-              {/* Document attachment */}
-              <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 space-y-2">
-                <label className="block font-semibold text-slate-700">Tệp học liệu đính kèm (Tùy chọn)</label>
-                <input
-                  type="text"
-                  value={attachmentName}
-                  onChange={e => setAttachmentName(e.target.value)}
-                  placeholder="Tên tệp (VD: Phieu_bai_tap_chuong_3.pdf)"
-                  className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white"
-                />
+              {/* Student Target Mode */}
+              <div className="space-y-2 p-3 bg-slate-50 rounded-xl border border-slate-200">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-slate-700">Đối tượng học sinh nhận bài:</span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setAssignTargetType('all')}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-semibold ${
+                        assignTargetType === 'all'
+                          ? 'bg-indigo-600 text-white'
+                          : 'bg-white text-slate-600 border border-slate-200'
+                      }`}
+                    >
+                      Tất cả học sinh trong lớp ({candidateStudents.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAssignTargetType('custom')}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-semibold ${
+                        assignTargetType === 'custom'
+                          ? 'bg-indigo-600 text-white'
+                          : 'bg-white text-slate-600 border border-slate-200'
+                      }`}
+                    >
+                      Chọn học sinh riêng ({selectedStudentIds.length})
+                    </button>
+                  </div>
+                </div>
+
+                {assignTargetType === 'custom' && (
+                  <div className="pt-2 border-t border-slate-200 space-y-1.5">
+                    <span className="text-[11px] text-slate-500">
+                      Chọn các học sinh cần giao bài tập cá nhân / bổ trợ:
+                    </span>
+                    <div className="max-h-36 overflow-y-auto space-y-1 bg-white p-2 rounded-lg border border-slate-200">
+                      {candidateStudents.length === 0 ? (
+                        <p className="text-slate-400 text-center py-2">Không có học sinh trong các lớp đã chọn.</p>
+                      ) : (
+                        candidateStudents.map(s => {
+                          const isChecked = selectedStudentIds.includes(s.id);
+                          return (
+                            <label
+                              key={s.id}
+                              className="flex items-center justify-between p-1.5 rounded-md hover:bg-slate-50 cursor-pointer text-xs"
+                            >
+                              <div className="flex items-center gap-2">
+                                <input
+                                  type="checkbox"
+                                  checked={isChecked}
+                                  onChange={() =>
+                                    setSelectedStudentIds(prev =>
+                                      isChecked ? prev.filter(id => id !== s.id) : [...prev, s.id]
+                                    )
+                                  }
+                                  className="rounded text-indigo-600"
+                                />
+                                <span className="font-medium text-slate-800">{s.fullName}</span>
+                                <span className="text-slate-400 text-[11px]">({s.studentCode})</span>
+                              </div>
+                            </label>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
 
-              <div className="pt-3 border-t border-slate-100 flex justify-end gap-2">
+              {/* Real File Upload from Computer to Firebase Storage */}
+              <div className="p-4 bg-slate-50 rounded-xl border border-slate-200 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <label className="block font-bold text-slate-800">
+                      Tệp học liệu đính kèm từ máy tính
+                    </label>
+                    <p className="text-[11px] text-slate-500">
+                      Hỗ trợ PDF, DOCX, XLSX, PPTX, JPG, JPEG, PNG (Tối đa 25MB/tệp, cho phép chọn nhiều tệp)
+                    </p>
+                  </div>
+
+                  <input
+                    type="file"
+                    ref={fileInputRef}
+                    onChange={handleFileSelect}
+                    multiple
+                    accept=".pdf,.docx,.doc,.xlsx,.xls,.pptx,.ppt,.jpg,.jpeg,.png"
+                    className="hidden"
+                  />
+
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={isUploadingFile}
+                    className="px-3.5 py-1.5 rounded-xl font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs flex items-center gap-1.5 transition-colors disabled:opacity-50"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>{isUploadingFile ? 'Đang tải...' : 'Chọn tệp từ máy'}</span>
+                  </button>
+                </div>
+
+                {/* Upload progress bar */}
+                {uploadProgress !== null && (
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[11px] text-indigo-600 font-semibold">
+                      <span>Đang tải tệp lên Firebase Storage...</span>
+                      <span>{uploadProgress}%</span>
+                    </div>
+                    <div className="w-full h-1.5 bg-slate-200 rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-indigo-600 transition-all duration-200"
+                        style={{ width: `${uploadProgress}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {/* List of uploaded attachments */}
+                {attachments.length > 0 ? (
+                  <div className="space-y-1.5 pt-1">
+                    {attachments.map((att, idx) => (
+                      <div
+                        key={idx}
+                        className="flex items-center justify-between p-2 rounded-xl bg-white border border-slate-200 text-xs shadow-2xs"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          {getFileIcon(att.type, att.name)}
+                          <span className="font-semibold text-slate-800 truncate">{att.name}</span>
+                          <span className="text-[10px] text-slate-400 shrink-0">({formatBytes(att.size)})</span>
+                        </div>
+
+                        <div className="flex items-center gap-1 shrink-0">
+                          <a
+                            href={att.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="p-1 text-slate-500 hover:text-indigo-600 rounded-md hover:bg-slate-100"
+                            title="Xem trước tệp"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" />
+                          </a>
+
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveAttachment(idx)}
+                            className="p-1 text-slate-400 hover:text-rose-600 rounded-md hover:bg-rose-50"
+                            title="Gỡ bỏ tệp này"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="py-4 text-center border-2 border-dashed border-slate-200 rounded-xl text-slate-400 text-xs">
+                    Chưa đính kèm tệp nào. Bạn có thể gửi bài tập kèm đề bài PDF hoặc bảng tính XLSX.
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Modal Actions */}
+            <div className="px-6 py-3 bg-slate-50 border-t border-slate-100 flex items-center justify-between shrink-0">
+              <button
+                type="button"
+                onClick={() => setIsCreateModalOpen(false)}
+                className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-200 rounded-xl"
+              >
+                Hủy bỏ
+              </button>
+
+              <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setIsCreateModalOpen(false)}
-                  className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-xl"
+                  onClick={() => handleSaveAssignment('draft')}
+                  disabled={isSaving || !title.trim()}
+                  className="px-4 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 rounded-xl"
                 >
-                  Hủy
+                  {isSaving ? 'Đang lưu...' : 'Lưu bản nháp'}
                 </button>
+
                 <button
-                  type="submit"
+                  type="button"
+                  onClick={() => handleSaveAssignment('published')}
                   disabled={isSaving || !title.trim() || selectedClassIds.length === 0}
-                  className="px-5 py-2 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl shadow-xs"
+                  className="px-5 py-2 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl shadow-xs flex items-center gap-1.5"
                 >
-                  {isSaving ? 'Đang tạo...' : 'Xuất bản bài tập'}
+                  <Check className="w-4 h-4" />
+                  <span>{isSaving ? 'Đang gửi...' : 'Xuất bản & Gửi bài tập'}</span>
                 </button>
               </div>
-            </form>
+            </div>
           </div>
         </div>
       )}
@@ -506,8 +939,8 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
       {/* Modal 2: View Submissions & Grade */}
       {isSubmissionsModalOpen && activeAssignment && (
         <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-3xl w-full max-h-[90vh] flex flex-col shadow-2xl border border-slate-100 overflow-hidden">
-            <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between">
+          <div className="bg-white rounded-2xl max-w-3xl w-full max-h-[90vh] flex flex-col shadow-2xl border border-slate-100 overflow-hidden text-xs">
+            <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between shrink-0">
               <div>
                 <h3 className="font-bold text-base flex items-center gap-2">
                   <CheckCircle2 className="w-5 h-5 text-emerald-400" />
@@ -535,8 +968,11 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
               ) : (
                 <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
                   {submissions.map(sub => (
-                    <div key={sub.id} className="p-4 hover:bg-slate-50 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-                      <div className="space-y-1">
+                    <div
+                      key={sub.id}
+                      className="p-4 hover:bg-slate-50 transition-colors flex flex-col sm:flex-row sm:items-start justify-between gap-4"
+                    >
+                      <div className="space-y-2 flex-1 min-w-0">
                         <div className="flex items-center gap-2">
                           <span className="font-bold text-slate-900 text-sm">{sub.studentName}</span>
                           <span
@@ -546,33 +982,69 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
                                 : 'bg-blue-100 text-blue-700'
                             }`}
                           >
-                            {sub.status === 'graded' ? 'Đã chấm điểm' : 'Chờ chấm'}
+                            {sub.status === 'graded' ? '✓ Đã chấm điểm' : 'Chờ chấm'}
+                          </span>
+                          <span className="text-[11px] text-slate-400 ml-auto sm:ml-0">
+                            Nộp lúc: {new Date(sub.submittedAt).toLocaleString('vi-VN')}
                           </span>
                         </div>
-                        <p className="text-slate-600 line-clamp-2">
-                          Nội dung: &quot;{sub.content || 'Nộp tệp đính kèm'}&quot;
-                        </p>
-                        <span className="text-[11px] text-slate-400">
-                          Nộp lúc: {new Date(sub.submittedAt).toLocaleString('vi-VN')}
-                        </span>
+
+                        {/* Written response */}
+                        {sub.content && (
+                          <div className="p-2.5 bg-slate-50 rounded-xl border border-slate-100 text-slate-700 text-xs whitespace-pre-wrap">
+                            {sub.content}
+                          </div>
+                        )}
+
+                        {/* Attached Student Files */}
+                        {sub.attachments && sub.attachments.length > 0 && (
+                          <div className="space-y-1 pt-1">
+                            <span className="text-[11px] font-semibold text-slate-500">
+                              Tệp bài làm của học sinh ({sub.attachments.length}):
+                            </span>
+                            <div className="flex flex-wrap gap-2">
+                              {sub.attachments.map((att, idx) => (
+                                <a
+                                  key={idx}
+                                  href={att.url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-700 font-medium text-xs transition-colors"
+                                >
+                                  {getFileIcon(att.type, att.name)}
+                                  <span className="truncate max-w-[180px]">{att.name}</span>
+                                  {att.size ? (
+                                    <span className="text-[10px] text-indigo-400">({formatBytes(att.size)})</span>
+                                  ) : null}
+                                  <Download className="w-3.5 h-3.5 shrink-0 ml-1" />
+                                </a>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Teacher's graded feedback note if present */}
+                        {sub.feedback && (
+                          <div className="p-2 bg-emerald-50 rounded-lg border border-emerald-100 text-emerald-800 text-[11px] italic">
+                            Lời phê: &quot;{sub.feedback}&quot;
+                          </div>
+                        )}
                       </div>
 
-                      <div className="flex items-center gap-3 shrink-0">
+                      <div className="flex items-center gap-3 shrink-0 sm:pt-1">
                         {sub.grade !== undefined && (
                           <div className="text-right">
-                            <span className="text-base font-bold text-emerald-600">
-                              {sub.grade}
-                            </span>
+                            <span className="text-lg font-bold text-emerald-600">{sub.grade}</span>
                             <span className="text-slate-400">/{activeAssignment.totalPoints} đ</span>
                           </div>
                         )}
 
                         <button
                           onClick={() => handleOpenGrade(sub)}
-                          className="px-3 py-1.5 rounded-xl font-bold text-indigo-600 bg-indigo-50 hover:bg-indigo-100 transition-colors flex items-center gap-1"
+                          className="px-3.5 py-2 rounded-xl font-bold text-xs text-indigo-600 bg-indigo-50 hover:bg-indigo-100 transition-colors flex items-center gap-1.5 shadow-2xs"
                         >
                           <Edit2 className="w-3.5 h-3.5" />
-                          <span>{sub.status === 'graded' ? 'Sửa điểm' : 'Chấm điểm'}</span>
+                          <span>{sub.status === 'graded' ? 'Sửa điểm' : 'Chấm bài'}</span>
                         </button>
                       </div>
                     </div>
@@ -581,7 +1053,7 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
               )}
             </div>
 
-            <div className="px-6 py-3 bg-slate-50 border-t border-slate-200 flex justify-end">
+            <div className="px-6 py-3 bg-slate-50 border-t border-slate-200 flex justify-end shrink-0">
               <button
                 onClick={() => setIsSubmissionsModalOpen(false)}
                 className="px-4 py-1.5 text-xs font-semibold text-slate-700 bg-slate-200 hover:bg-slate-300 rounded-lg"
@@ -602,12 +1074,37 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
               Chấm Điểm Bài Nộp: {gradingSubmission.studentName}
             </h3>
 
-            <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
-              <span className="font-semibold text-slate-700">Nội dung học sinh nộp:</span>
-              <p className="text-slate-800 mt-1 whitespace-pre-wrap">
-                {gradingSubmission.content || '(Học sinh nộp kèm file)'}
-              </p>
-            </div>
+            {/* Student submitted text */}
+            {gradingSubmission.content && (
+              <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
+                <span className="font-semibold text-slate-700">Nội dung học sinh nộp:</span>
+                <p className="text-slate-800 mt-1 whitespace-pre-wrap">{gradingSubmission.content}</p>
+              </div>
+            )}
+
+            {/* Student submitted attachments */}
+            {gradingSubmission.attachments && gradingSubmission.attachments.length > 0 && (
+              <div className="space-y-1">
+                <span className="font-semibold text-slate-700">Tệp bài làm đính kèm:</span>
+                <div className="space-y-1">
+                  {gradingSubmission.attachments.map((att, idx) => (
+                    <a
+                      key={idx}
+                      href={att.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex items-center justify-between p-2 rounded-xl bg-indigo-50 border border-indigo-100 text-indigo-700 font-medium hover:bg-indigo-100"
+                    >
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        {getFileIcon(att.type, att.name)}
+                        <span className="truncate">{att.name}</span>
+                      </div>
+                      <Download className="w-3.5 h-3.5 shrink-0" />
+                    </a>
+                  ))}
+                </div>
+              </div>
+            )}
 
             <div>
               <label className="block font-semibold text-slate-700 mb-1">
@@ -632,7 +1129,7 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
                 rows={3}
                 value={feedbackInput}
                 onChange={e => setFeedbackInput(e.target.value)}
-                placeholder="VD: Bài làm tốt, thuật toán tối ưu. Cần chú ý thêm định dạng biến..."
+                placeholder="VD: Bài làm tốt, các bước giải rõ ràng. Cần chú ý thêm định dạng biến..."
                 className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300"
               />
             </div>
@@ -651,7 +1148,7 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
                 disabled={isGrading}
                 className="px-4 py-1.5 font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg shadow-xs"
               >
-                {isGrading ? 'Đang lưu...' : 'Lưu điểm & Phản hồi'}
+                {isGrading ? 'Đang lưu...' : 'Lưu điểm & Nhận xét'}
               </button>
             </div>
           </div>

@@ -17,7 +17,8 @@ import {
   Play,
   RotateCcw,
   Sliders,
-  ShieldAlert
+  ShieldAlert,
+  UploadCloud
 } from 'lucide-react';
 import {
   Examination,
@@ -32,6 +33,7 @@ import {
 import { ExamGeneratorModal } from './ExamGeneratorModal';
 import { ExamEditorModal } from './ExamEditorModal';
 import { ExamMonitorDashboard } from './ExamMonitorDashboard';
+import { ExamDocumentUploadModal } from './ExamDocumentUploadModal';
 
 interface ExamManagementProps {
   teacherId: string;
@@ -48,6 +50,7 @@ interface ExamManagementProps {
   onDuplicateExam: (original: Examination) => Promise<void>;
   onGenerateExam: (criteria: ExamGeneratorCriteria) => Promise<void>;
   onSeedSampleData: () => Promise<void>;
+  onStartDocToExamReview?: (data: any) => void;
   isGenerating?: boolean;
   isSeeding?: boolean;
   showToast: (msg: string, type?: 'success' | 'error') => void;
@@ -68,6 +71,7 @@ export const ExamManagement: React.FC<ExamManagementProps> = ({
   onDuplicateExam,
   onGenerateExam,
   onSeedSampleData,
+  onStartDocToExamReview,
   isGenerating = false,
   isSeeding = false,
   showToast
@@ -79,6 +83,7 @@ export const ExamManagement: React.FC<ExamManagementProps> = ({
   // Modals state
   const [isGeneratorOpen, setIsGeneratorOpen] = useState(false);
   const [isEditorOpen, setIsEditorOpen] = useState(false);
+  const [isUploadExamModalOpen, setIsUploadExamModalOpen] = useState(false);
   const [editingExam, setEditingExam] = useState<Examination | null>(null);
   const [monitoringExam, setMonitoringExam] = useState<Examination | null>(null);
 
@@ -176,6 +181,14 @@ export const ExamManagement: React.FC<ExamManagementProps> = ({
           >
             <Plus className="w-4 h-4 text-slate-500" />
             <span>Tạo thủ công</span>
+          </button>
+
+          <button
+            onClick={() => setIsUploadExamModalOpen(true)}
+            className="px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs flex items-center gap-2 transition-all"
+          >
+            <UploadCloud className="w-4 h-4 text-emerald-100" />
+            <span>Tạo đề từ tệp tài liệu (AI)</span>
           </button>
 
           <button
@@ -428,6 +441,22 @@ export const ExamManagement: React.FC<ExamManagementProps> = ({
           classes={classes}
           bankQuestions={bankQuestions}
           onSave={handleSaveExam}
+        />
+      )}
+
+      {/* Document to Exam AI Upload Modal */}
+      {isUploadExamModalOpen && (
+        <ExamDocumentUploadModal
+          isOpen={isUploadExamModalOpen}
+          onClose={() => setIsUploadExamModalOpen(false)}
+          subjects={subjects}
+          teacherId={teacherId}
+          onExtractionComplete={data => {
+            if (onStartDocToExamReview) {
+              onStartDocToExamReview(data);
+            }
+          }}
+          showToast={showToast}
         />
       )}
     </div>
