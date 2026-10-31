@@ -14,7 +14,10 @@ import {
   Layers,
   FileText,
   Brain,
-  Target
+  Target,
+  AlertTriangle,
+  TrendingUp,
+  CheckCircle2
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 
@@ -25,6 +28,7 @@ export type NavTab =
   | 'subjects'
   | 'homework'
   | 'examinations'
+  | 'assignments_exams'
   | 'questions'
   | 'exam_generator'
   | 'exam_monitoring'
@@ -33,6 +37,7 @@ export type NavTab =
   | 'weakness_analysis'
   | 'personalized_practice'
   | 'documents'
+  | 'extraction_review'
   | 'settings'
   | 'student_dashboard'
   | 'my_assignments'
