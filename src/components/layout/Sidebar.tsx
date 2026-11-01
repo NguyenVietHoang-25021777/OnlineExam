@@ -149,7 +149,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     },
     {
       id: 'weakness_analysis' as NavTab,
-      label: 'Weakness Analysis (Lỗ hổng AI)',
+      label: 'Weakness Analysis (Phân tích lỗi sai)',
       icon: AlertTriangle,
       badge: 'AI'
     },

@@ -4,10 +4,18 @@ import { getFirestore, doc, getDocFromServer } from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
 
-export const app = initializeApp(firebaseConfig);
+// Resolves Firebase Storage bucket (supports environment override or default project bucket)
+const rawBucket = (typeof import.meta !== 'undefined' && import.meta.env?.VITE_FIREBASE_STORAGE_BUCKET) || firebaseConfig.storageBucket || `${firebaseConfig.projectId}.firebasestorage.app`;
+export const storageBucket = rawBucket.replace(/^gs:\/\//, '');
+
+export const app = initializeApp({
+  ...firebaseConfig,
+  storageBucket
+});
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
-export const storage = getStorage(app);
+export const storage = getStorage(app, `gs://${storageBucket}`);
+
 
 export enum OperationType {
   CREATE = 'create',

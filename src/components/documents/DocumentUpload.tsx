@@ -75,7 +75,7 @@ export const DocumentUpload: React.FC<DocumentUploadProps> = ({
     setUploadProgress(10);
 
     try {
-      // 1. Upload to Firebase Storage
+      // 1. Upload to Supabase Storage (Free Tier)
       const { fileUrl, storagePath } = await uploadDocumentFile(
         'teacher_user',
         file,

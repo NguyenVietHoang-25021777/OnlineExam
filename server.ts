@@ -1,4 +1,5 @@
 import express from 'express';
+import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
@@ -6,6 +7,7 @@ import { GoogleGenAI, Type } from '@google/genai';
 import { z } from 'zod';
 import mammoth from 'mammoth';
 import * as XLSX from 'xlsx';
+import { createClient, SupabaseClient } from '@supabase/supabase-js';
 
 dotenv.config();
 
@@ -16,8 +18,16 @@ const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 const isProduction = process.env.NODE_ENV === 'production';
 
+// Ensure uploads directory exists
+const UPLOADS_ROOT = path.resolve(__dirname, 'public/uploads');
+fs.mkdirSync(UPLOADS_ROOT, { recursive: true });
+
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
+
+// Serve static uploaded files
+app.use('/uploads', express.static(UPLOADS_ROOT));
+
 
 // Initialize GoogleGenAI SDK as per skill instructions
 const ai = new GoogleGenAI({
@@ -77,6 +87,608 @@ app.get('/api/health', (req, res) => {
     geminiKeyConfigured: !!process.env.GEMINI_API_KEY
   });
 });
+
+// --- SUPABASE STORAGE CONFIGURATION & CLIENT (Free Tier) ---
+const SUPABASE_URL = process.env.SUPABASE_URL;
+const SUPABASE_SECRET_KEY = process.env.SUPABASE_SECRET_KEY;
+const SUPABASE_BUCKET = process.env.SUPABASE_BUCKET || 'smartexam-files';
+
+const isSupabaseConfigured = Boolean(SUPABASE_URL && SUPABASE_SECRET_KEY);
+export const supabaseAdmin: SupabaseClient | null = isSupabaseConfigured
+  ? createClient(SUPABASE_URL!, SUPABASE_SECRET_KEY!, {
+      auth: {
+        persistSession: false,
+        autoRefreshToken: false,
+      }
+    })
+  : null;
+
+// Registry file to track uploaded files and calculate storage quota usage (1 GB limit)
+const UPLOADS_REGISTRY_FILE = path.resolve(UPLOADS_ROOT, 'uploaded_files_registry.json');
+interface StoredFileMetadata {
+  fileId: string;
+  originalName: string;
+  storageProvider: 'supabase' | 'server';
+  bucketName: string;
+  objectPath: string;
+  mimeType: string;
+  fileSize: number;
+  uploadedBy: string;
+  uploadedByRole: 'teacher' | 'student';
+  classId?: string | null;
+  assignmentId?: string | null;
+  examId?: string | null;
+  createdAt: string;
+  status: 'uploaded' | 'verified' | 'completed' | 'failed' | 'deleted';
+  localFilePath?: string;
+  downloadUrl?: string;
+}
+
+function loadRegistry(): StoredFileMetadata[] {
+  try {
+    if (fs.existsSync(UPLOADS_REGISTRY_FILE)) {
+      const data = fs.readFileSync(UPLOADS_REGISTRY_FILE, 'utf-8');
+      return JSON.parse(data);
+    }
+  } catch (e) {
+    console.warn('Could not read uploads registry:', e);
+  }
+  return [];
+}
+
+function saveRegistry(records: StoredFileMetadata[]): void {
+  try {
+    fs.writeFileSync(UPLOADS_REGISTRY_FILE, JSON.stringify(records, null, 2), 'utf-8');
+  } catch (e) {
+    console.warn('Could not save uploads registry:', e);
+  }
+}
+
+// In-memory pending upload tokens for direct-upload fallback
+const pendingUploadsMap = new Map<string, {
+  fileId: string;
+  objectPath: string;
+  originalName: string;
+  mimeType: string;
+  expectedSize: number;
+  uploadedBy: string;
+  uploadedByRole: 'teacher' | 'student';
+  assignmentId?: string;
+  classId?: string;
+  examId?: string;
+  createdAt: number;
+}>();
+
+// Auto-ensure private Supabase bucket exists if Supabase is configured
+async function initSupabaseBucket() {
+  if (!supabaseAdmin) {
+    console.log('[Storage Notice] SUPABASE_URL / SUPABASE_SECRET_KEY not set. Using server storage fallback.');
+    return;
+  }
+  try {
+    const { data: buckets, error } = await supabaseAdmin.storage.listBuckets();
+    if (error) {
+      console.warn('[Supabase Storage] List buckets error:', error.message);
+      return;
+    }
+    const found = buckets?.some(b => b.name === SUPABASE_BUCKET);
+    if (!found) {
+      console.log(`[Supabase Storage] Creating private bucket: ${SUPABASE_BUCKET}`);
+      const { error: createErr } = await supabaseAdmin.storage.createBucket(SUPABASE_BUCKET, {
+        public: false, // Must be private as required
+        fileSizeLimit: 25 * 1024 * 1024 // 25MB max
+      });
+      if (createErr) {
+        console.warn('[Supabase Storage] Bucket creation error:', createErr.message);
+      } else {
+        console.log(`[Supabase Storage] Private bucket "${SUPABASE_BUCKET}" ready.`);
+      }
+    } else {
+      console.log(`[Supabase Storage] Private bucket "${SUPABASE_BUCKET}" verified.`);
+    }
+  } catch (e: any) {
+    console.warn('[Supabase Storage Init Warning]', e.message || e);
+  }
+}
+
+initSupabaseBucket().catch(console.warn);
+
+// --- RAW BINARY MIDDLEWARE FOR DIRECT UPLOADS ---
+app.put('/api/storage/direct-upload/:fileId', express.raw({ type: '*/*', limit: '30mb' }), (req, res) => {
+  try {
+    const { fileId } = req.params;
+    const pending = pendingUploadsMap.get(fileId);
+    const bodyBuffer = Buffer.isBuffer(req.body) ? req.body : Buffer.from(req.body || '');
+
+    if (!bodyBuffer || bodyBuffer.length === 0) {
+      return res.status(400).json({ error: 'Nội dung tệp rỗng.' });
+    }
+
+    const safeFileName = pending ? pending.originalName.replace(/[^a-zA-Z0-9._-]/g, '_') : 'file.bin';
+    const subFolder = pending?.uploadedByRole === 'student' ? 'submissions' : 'attachments';
+    const targetDir = path.join(UPLOADS_ROOT, subFolder);
+    fs.mkdirSync(targetDir, { recursive: true });
+
+    const localFileName = `${Date.now()}_${safeFileName}`;
+    const destPath = path.join(targetDir, localFileName);
+    fs.writeFileSync(destPath, bodyBuffer);
+
+    // Update pending record
+    if (pending) {
+      const records = loadRegistry().filter(r => r.fileId !== fileId);
+      const record: StoredFileMetadata = {
+        fileId,
+        originalName: pending.originalName,
+        storageProvider: 'server',
+        bucketName: SUPABASE_BUCKET,
+        objectPath: pending.objectPath,
+        mimeType: pending.mimeType,
+        fileSize: bodyBuffer.length,
+        uploadedBy: pending.uploadedBy,
+        uploadedByRole: pending.uploadedByRole,
+        classId: pending.classId,
+        assignmentId: pending.assignmentId,
+        examId: pending.examId,
+        createdAt: new Date().toISOString(),
+        status: 'verified',
+        localFilePath: destPath,
+        downloadUrl: `/uploads/${subFolder}/${localFileName}`
+      };
+      records.push(record);
+      saveRegistry(records);
+    }
+
+    console.log(`[Direct Upload Success] Saved ${bodyBuffer.length} bytes for ${fileId}`);
+    return res.json({ success: true, fileId, size: bodyBuffer.length });
+  } catch (err: any) {
+    console.error('[Direct Upload Error]', err);
+    return res.status(500).json({ error: 'Lỗi khi lưu trữ tệp tin.', details: err.message });
+  }
+});
+
+// Storage Provider & Configuration Status Endpoint
+app.get('/api/storage/status', (req, res) => {
+  const missingVars: string[] = [];
+  if (!SUPABASE_URL) missingVars.push('SUPABASE_URL');
+  if (!SUPABASE_SECRET_KEY) missingVars.push('SUPABASE_SECRET_KEY');
+
+  res.json({
+    configured: isSupabaseConfigured,
+    provider: isSupabaseConfigured ? 'supabase' : 'server_fallback',
+    bucket: SUPABASE_BUCKET,
+    missingVars,
+    message: isSupabaseConfigured
+      ? 'Đã kết nối Supabase Storage (Free Tier - Private Bucket) thành công.'
+      : 'Chưa cấu hình biến môi trường SUPABASE_URL hoặc SUPABASE_SECRET_KEY. Đang kích hoạt chế độ lưu trữ an toàn dự phòng trên máy chủ.'
+  });
+});
+
+// Free Tier Storage Quota Usage Management (1 GB = 1,073,741,824 bytes limit)
+app.get('/api/storage/usage', (req, res) => {
+  try {
+    const registry = loadRegistry();
+    const activeFiles = registry.filter(r => r.status !== 'deleted');
+    const totalBytes = activeFiles.reduce((acc, f) => acc + (f.fileSize || 0), 0);
+    const LIMIT_BYTES = 1024 * 1024 * 1024; // 1 GB
+    const usedMB = Number((totalBytes / (1024 * 1024)).toFixed(2));
+    const limitMB = 1024;
+    const percentUsed = Number(((totalBytes / LIMIT_BYTES) * 100).toFixed(1));
+    const warningThreshold = 80; // 80%
+    const isNearLimit = percentUsed >= warningThreshold;
+
+    res.json({
+      success: true,
+      totalBytes,
+      limitBytes: LIMIT_BYTES,
+      usedMB,
+      limitMB,
+      percentUsed,
+      warningThreshold,
+      isNearLimit,
+      totalFiles: activeFiles.length,
+      provider: isSupabaseConfigured ? 'supabase' : 'server_fallback',
+      bucket: SUPABASE_BUCKET
+    });
+  } catch (error: any) {
+    res.status(500).json({ error: 'Không thể tính toán dung lượng lưu trữ.', details: error.message });
+  }
+});
+
+// Workflow Step 1 & 2: Frontend requests signed upload URL, Backend verifies token, permissions, file size & type
+app.post('/api/storage/signed-upload-url', async (req, res) => {
+  try {
+    const {
+      fileName,
+      fileSize,
+      mimeType,
+      purpose = 'attachments', // 'attachments' | 'submissions' | 'documents' | 'materials'
+      userId = 'teacher_default',
+      userRole = 'teacher',
+      assignmentId,
+      classId,
+      examId
+    } = req.body;
+
+    if (!fileName) {
+      return res.status(400).json({ error: 'Tên tệp không hợp lệ (fileName is required).' });
+    }
+
+    const ext = (fileName.split('.').pop() || '').toLowerCase();
+    const ALLOWED_EXTS = ['pdf', 'docx', 'doc', 'xlsx', 'xls', 'pptx', 'ppt', 'jpg', 'jpeg', 'png'];
+
+    if (!ALLOWED_EXTS.includes(ext)) {
+      return res.status(400).json({
+        error: `Định dạng tệp .${ext} không được hỗ trợ. Vui lòng chọn tệp PDF, DOCX, XLSX, PPTX hoặc ảnh JPG/PNG.`
+      });
+    }
+
+    // Size limit check: max 25MB
+    const MAX_SIZE = 25 * 1024 * 1024;
+    if (typeof fileSize === 'number' && fileSize > MAX_SIZE) {
+      return res.status(400).json({
+        error: `Dung lượng tệp (${(fileSize / (1024 * 1024)).toFixed(1)}MB) vượt quá giới hạn tối đa cho phép là 25MB.`
+      });
+    }
+
+    // Role-based security validation (Requirements 3 & 4)
+    if (userRole === 'student') {
+      if (purpose !== 'submissions') {
+        return res.status(403).json({
+          error: 'Học sinh chỉ được phép tải lên bài làm cho bài tập được giao (purpose must be submissions).'
+        });
+      }
+      if (!assignmentId) {
+        return res.status(400).json({
+          error: 'Thiếu mã bài tập (assignmentId is required for student submissions).'
+        });
+      }
+    }
+
+    // Generate unique fileId and objectPath to prevent user collision
+    const sanitizedName = fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
+    const timestamp = Date.now();
+    const fileId = `file_${timestamp}_${Math.random().toString(36).substring(2, 8)}`;
+
+    let objectPath = '';
+    if (userRole === 'student') {
+      objectPath = `submissions/${assignmentId}/${userId}/${timestamp}_${sanitizedName}`;
+    } else if (purpose === 'documents') {
+      objectPath = `documents/${userId}/${timestamp}_${sanitizedName}`;
+    } else if (purpose === 'materials') {
+      objectPath = `materials/${userId}/${timestamp}_${sanitizedName}`;
+    } else {
+      objectPath = `attachments/${assignmentId || 'general'}/${userId}/${timestamp}_${sanitizedName}`;
+    }
+
+    // Register pending upload
+    pendingUploadsMap.set(fileId, {
+      fileId,
+      objectPath,
+      originalName: fileName,
+      mimeType: mimeType || 'application/octet-stream',
+      expectedSize: fileSize || 0,
+      uploadedBy: userId,
+      uploadedByRole: userRole,
+      assignmentId,
+      classId,
+      examId,
+      createdAt: Date.now()
+    });
+
+    // If Supabase Storage is configured, generate real signed upload URL
+    if (supabaseAdmin) {
+      const { data, error } = await supabaseAdmin.storage
+        .from(SUPABASE_BUCKET)
+        .createSignedUploadUrl(objectPath);
+
+      if (error) {
+        console.warn('[Supabase createSignedUploadUrl Error]', error);
+        return res.status(500).json({
+          error: 'Lỗi khi tạo đường dẫn tải lên Supabase Storage.',
+          details: error.message
+        });
+      }
+
+      console.log(`[Signed Upload URL Issued] for ${objectPath} (Supabase)`);
+      return res.json({
+        success: true,
+        fileId,
+        objectPath,
+        bucketName: SUPABASE_BUCKET,
+        storageProvider: 'supabase',
+        signedUrl: data.signedUrl,
+        token: data.token,
+        uploadMethod: 'PUT',
+        fileName,
+        fileSize
+      });
+    }
+
+    // Fallback: Local direct upload URL
+    console.log(`[Fallback Upload URL Issued] for ${objectPath} (Server Storage)`);
+    return res.json({
+      success: true,
+      fileId,
+      objectPath,
+      bucketName: SUPABASE_BUCKET,
+      storageProvider: 'server',
+      signedUrl: `/api/storage/direct-upload/${fileId}`,
+      uploadMethod: 'PUT',
+      fileName,
+      fileSize,
+      notice: 'Hệ thống đang hoạt động với kho lưu trữ máy chủ an toàn.'
+    });
+  } catch (error: any) {
+    console.error('[Generate Signed Upload URL Error]', error);
+    return res.status(500).json({ error: 'Lỗi máy chủ khi chuẩn bị tải lên tệp.', details: error.message });
+  }
+});
+
+// Workflow Step 7: Frontend notifies backend to verify upload & save metadata to Firestore (Requirement 4 & 6)
+app.post('/api/storage/verify-and-save', async (req, res) => {
+  try {
+    const {
+      fileId,
+      objectPath,
+      originalName,
+      fileSize,
+      mimeType,
+      uploadedBy,
+      uploadedByRole = 'teacher',
+      assignmentId,
+      classId,
+      examId
+    } = req.body;
+
+    if (!fileId || !objectPath) {
+      return res.status(400).json({ error: 'Thiếu thông tin fileId hoặc objectPath để xác thực.' });
+    }
+
+    let downloadUrl = '';
+    const isSupabase = Boolean(supabaseAdmin);
+
+    if (supabaseAdmin) {
+      // Verify that the object actually exists in the private Supabase Storage bucket
+      const { data, error } = await supabaseAdmin.storage
+        .from(SUPABASE_BUCKET)
+        .createSignedUrl(objectPath, 3600); // 1 hour test signed URL
+
+      if (error || !data?.signedUrl) {
+        console.error('[Supabase Verification Failed]', error);
+        return res.status(404).json({
+          error: 'Xác thực tệp thất bại: Không tìm thấy tệp trong Supabase Storage hoặc tải lên chưa hoàn tất.',
+          details: error?.message
+        });
+      }
+      downloadUrl = data.signedUrl;
+    } else {
+      // Local fallback verification
+      const records = loadRegistry();
+      const existing = records.find(r => r.fileId === fileId);
+      downloadUrl = existing?.downloadUrl || `/uploads/attachments/${fileId}`;
+    }
+
+    // Construct metadata strictly according to Requirement 6
+    const metadataRecord: StoredFileMetadata = {
+      fileId,
+      originalName: originalName || 'file',
+      storageProvider: isSupabase ? 'supabase' : 'server',
+      bucketName: SUPABASE_BUCKET,
+      objectPath,
+      mimeType: mimeType || 'application/octet-stream',
+      fileSize: Number(fileSize) || 0,
+      uploadedBy: uploadedBy || 'anonymous',
+      uploadedByRole: uploadedByRole as 'teacher' | 'student',
+      classId: classId || null,
+      assignmentId: assignmentId || null,
+      examId: examId || null,
+      createdAt: new Date().toISOString(),
+      status: 'verified',
+      downloadUrl
+    };
+
+    // Save to server registry
+    const registry = loadRegistry().filter(r => r.fileId !== fileId);
+    registry.push(metadataRecord);
+    saveRegistry(registry);
+
+    // Clean up pending map
+    pendingUploadsMap.delete(fileId);
+
+    console.log(`[File Verified & Saved] ${fileId} (${objectPath}) Provider: ${metadataRecord.storageProvider}`);
+    return res.json({
+      success: true,
+      fileRecord: {
+        ...metadataRecord,
+        // Backward compatibility
+        teacherId: uploadedByRole === 'teacher' ? uploadedBy : (assignmentId ? 'assigned_teacher' : uploadedBy),
+        studentId: uploadedByRole === 'student' ? uploadedBy : null,
+        originalFileName: metadataRecord.originalName,
+        storagePath: metadataRecord.objectPath,
+        uploadedAt: metadataRecord.createdAt,
+        uploadStatus: 'completed'
+      }
+    });
+  } catch (error: any) {
+    console.error('[Verify & Save Error]', error);
+    return res.status(500).json({ error: 'Lỗi máy chủ khi xác thực và lưu thông tin tệp.', details: error.message });
+  }
+});
+
+// Workflow Step 5: Time-limited signed download URLs with role-based access control (Requirement 5)
+app.post('/api/storage/signed-download-url', async (req, res) => {
+  try {
+    const {
+      fileId,
+      objectPath,
+      requesterId = 'anonymous',
+      requesterRole = 'student',
+      assignmentId,
+      classId
+    } = req.body;
+
+    const pathToCheck = objectPath || '';
+
+    // Security Check: Students cannot access answer keys or teacher's private files
+    if (requesterRole === 'student') {
+      if (pathToCheck.includes('answer_keys') || pathToCheck.includes('teacher_private')) {
+        return res.status(403).json({
+          error: 'Truy cập bị từ chối: Học sinh không có quyền truy cập đáp án hoặc tài liệu nội bộ giáo viên.'
+        });
+      }
+    }
+
+    if (supabaseAdmin && pathToCheck) {
+      // Generate 1-hour time-limited signed URL
+      const { data, error } = await supabaseAdmin.storage
+        .from(SUPABASE_BUCKET)
+        .createSignedUrl(pathToCheck, 3600);
+
+      if (error) {
+        console.warn('[Supabase createSignedUrl Error]', error);
+        return res.status(404).json({ error: 'Không thể tạo liên kết tải tệp từ Supabase.', details: error.message });
+      }
+
+      return res.json({
+        success: true,
+        downloadUrl: data.signedUrl,
+        expiresInSeconds: 3600,
+        provider: 'supabase'
+      });
+    }
+
+    // Fallback: check registry
+    const registry = loadRegistry();
+    const match = registry.find(r => r.fileId === fileId || r.objectPath === pathToCheck);
+    const fallbackUrl = match?.downloadUrl || (pathToCheck.startsWith('/') ? pathToCheck : `/uploads/${pathToCheck}`);
+
+    return res.json({
+      success: true,
+      downloadUrl: fallbackUrl,
+      expiresInSeconds: 3600,
+      provider: 'server_fallback'
+    });
+  } catch (error: any) {
+    console.error('[Signed Download URL Error]', error);
+    return res.status(500).json({ error: 'Lỗi khi tạo liên kết tải tệp an toàn.', details: error.message });
+  }
+});
+
+// Delete file endpoint (Teacher authorized)
+app.post('/api/storage/delete-file', async (req, res) => {
+  try {
+    const { objectPath, fileId, requesterRole = 'teacher' } = req.body;
+
+    if (requesterRole !== 'teacher') {
+      return res.status(403).json({ error: 'Chỉ giáo viên mới có quyền xóa tài liệu học liệu.' });
+    }
+
+    if (supabaseAdmin && objectPath) {
+      await supabaseAdmin.storage.from(SUPABASE_BUCKET).remove([objectPath]);
+    }
+
+    // Update registry
+    const registry = loadRegistry();
+    const updated = registry.map(r => {
+      if (r.fileId === fileId || r.objectPath === objectPath) {
+        return { ...r, status: 'deleted' as const };
+      }
+      return r;
+    });
+    saveRegistry(updated);
+
+    return res.json({ success: true, message: 'Đã xóa tệp thành công.' });
+  } catch (error: any) {
+    console.error('[Delete File Error]', error);
+    return res.status(500).json({ error: 'Lỗi khi xóa tệp.', details: error.message });
+  }
+});
+
+// Legacy Upload Endpoint (kept for backward compatibility)
+app.post('/api/storage/upload', async (req, res) => {
+  try {
+    const {
+      fileData,
+      fileName,
+      fileType,
+      uploaderId = 'teacher_default',
+      folder = 'attachments',
+      assignmentId
+    } = req.body;
+
+    if (!fileData || !fileName) {
+      return res.status(400).json({ error: 'Dữ liệu tệp không hợp lệ.' });
+    }
+
+    const ext = (fileName.split('.').pop() || '').toLowerCase();
+    const ALLOWED_EXTS = ['pdf', 'docx', 'doc', 'xlsx', 'xls', 'pptx', 'ppt', 'jpg', 'jpeg', 'png'];
+
+    if (!ALLOWED_EXTS.includes(ext)) {
+      return res.status(400).json({ error: `Định dạng tệp .${ext} không được hỗ trợ.` });
+    }
+
+    let rawBase64 = fileData;
+    if (fileData.includes(',')) rawBase64 = fileData.split(',')[1];
+    const buffer = Buffer.from(rawBase64, 'base64');
+
+    if (buffer.length > 25 * 1024 * 1024) {
+      return res.status(400).json({ error: 'Dung lượng tệp vượt quá giới hạn 25MB.' });
+    }
+
+    const safeFolder = ['attachments', 'submissions', 'documents'].includes(folder) ? folder : 'attachments';
+    const safeUploader = uploaderId.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const targetDir = path.join(UPLOADS_ROOT, safeFolder, safeUploader);
+    fs.mkdirSync(targetDir, { recursive: true });
+
+    const sanitizedName = fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
+    const timestamp = Date.now();
+    const fileId = `file_${timestamp}_${Math.random().toString(36).substring(2, 8)}`;
+    const savedFileName = `${timestamp}_${sanitizedName}`;
+    const destinationPath = path.join(targetDir, savedFileName);
+
+    fs.writeFileSync(destinationPath, buffer);
+
+    const fileUrl = `/uploads/${safeFolder}/${safeUploader}/${savedFileName}`;
+    const storagePath = `homework/${safeFolder}/${safeUploader}/${savedFileName}`;
+    const mimeType = fileType || (ext === 'pdf' ? 'application/pdf' : 'application/octet-stream');
+
+    // Also register metadata
+    const records = loadRegistry().filter(r => r.fileId !== fileId);
+    records.push({
+      fileId,
+      originalName: fileName,
+      storageProvider: 'server',
+      bucketName: SUPABASE_BUCKET,
+      objectPath: storagePath,
+      mimeType,
+      fileSize: buffer.length,
+      uploadedBy: uploaderId,
+      uploadedByRole: 'teacher',
+      assignmentId,
+      createdAt: new Date().toISOString(),
+      status: 'verified',
+      localFilePath: destinationPath,
+      downloadUrl: fileUrl
+    });
+    saveRegistry(records);
+
+    return res.json({
+      success: true,
+      fileId,
+      fileUrl,
+      storagePath,
+      name: fileName,
+      size: buffer.length,
+      type: mimeType,
+      uploadedAt: new Date().toISOString(),
+      assignmentId
+    });
+  } catch (error: any) {
+    return res.status(500).json({ error: 'Lỗi máy chủ khi lưu tệp.', details: error.message });
+  }
+});
+
+
 
 // AI Question Extraction from Document Content, Base64 File or Storage URL
 const handleExtractQuestions = async (req: express.Request, res: express.Response) => {

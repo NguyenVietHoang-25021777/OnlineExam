@@ -97,7 +97,55 @@ export interface FileAttachment {
   url: string;
   size?: number;
   type?: string;
+  fileId?: string;
+  storagePath?: string;
 }
+
+export interface UploadedFileRecord {
+  fileId: string;
+  originalName: string;
+  storageProvider: 'supabase' | 'server';
+  bucketName: string;
+  objectPath: string;
+  mimeType: string;
+  fileSize: number;
+  uploadedBy: string;
+  uploadedByRole: 'teacher' | 'student';
+  classId?: string | null;
+  assignmentId?: string | null;
+  examId?: string | null;
+  createdAt: string;
+  status: 'uploaded' | 'verified' | 'completed' | 'failed';
+  downloadUrl?: string;
+  // Backwards compatibility fields
+  teacherId?: string;
+  studentId?: string | null;
+  originalFileName?: string;
+  storagePath?: string;
+  uploadedAt?: string;
+  uploadStatus?: 'completed' | 'failed' | 'processing';
+}
+
+export interface StorageUsageInfo {
+  totalBytes: number;
+  limitBytes: number; // 1 GB = 1073741824 bytes
+  usedMB: number;
+  limitMB: number; // 1024 MB
+  percentUsed: number;
+  warningThreshold: number; // e.g. 80%
+  isNearLimit: boolean;
+  totalFiles: number;
+}
+
+export interface StorageConfigStatus {
+  configured: boolean;
+  provider: 'supabase' | 'server_fallback';
+  bucket: string;
+  missingVars?: string[];
+  message: string;
+}
+
+
 
 export interface Assignment {
   id: string;

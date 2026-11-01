@@ -161,5 +161,19 @@ service cloud.firestore {
       allow create, update: if isValidId(practiceId);
       allow delete: if isTeacher();
     }
+
+    // Uploaded Files metadata
+    match /uploaded_files/{fileId} {
+      allow get, list: if true;
+      allow create: if isValidId(fileId);
+      allow update, delete: if isTeacher() && isValidId(fileId);
+    }
+
+    match /uploadedFiles/{fileId} {
+      allow get, list: if true;
+      allow create: if isValidId(fileId);
+      allow update, delete: if isTeacher() && isValidId(fileId);
+    }
   }
 }
+

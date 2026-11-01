@@ -12,31 +12,88 @@ service firebase.storage {
       );
     }
 
-    // Teacher exam documents (PDF, DOCX, etc.)
-    match /documents/{allPaths=**} {
-      allow read: if isTeacher();
+    function isValidFileSize() {
+      return request.resource.size > 0 && request.resource.size <= 25 * 1024 * 1024;
+    }
+
+    function isValidDocType() {
+      return request.resource.contentType.matches('application/pdf')
+          || request.resource.contentType.matches('application/vnd.openxmlformats-officedocument.wordprocessingml.document')
+          || request.resource.contentType.matches('application/msword')
+          || request.resource.contentType.matches('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+          || request.resource.contentType.matches('application/vnd.ms-excel')
+          || request.resource.contentType.matches('application/vnd.openxmlformats-officedocument.presentationml.presentation')
+          || request.resource.contentType.matches('application/vnd.ms-powerpoint')
+          || request.resource.contentType.matches('image/jpeg')
+          || request.resource.contentType.matches('image/png')
+          || request.resource.contentType.matches('image/webp')
+          || request.resource.contentType.matches('text/.*');
+    }
+
+    // Teacher homework attachments
+    match /homework/attachments/{teacherId}/{allPaths=**} {
+      allow read: if isSignedIn();
       allow write: if isTeacher()
-                   && request.resource.size < 25 * 1024 * 1024
-                   && (request.resource.contentType.matches('application/pdf')
-                       || request.resource.contentType.matches('application/vnd.openxmlformats-officedocument.wordprocessingml.document')
-                       || request.resource.contentType.matches('text/.*'));
+                   && request.auth.uid == teacherId
+                   && isValidFileSize()
+                   && isValidDocType();
     }
 
     // Student homework submissions
+    match /homework/submissions/{studentId}/{allPaths=**} {
+      allow read: if isSignedIn() && (isTeacher() || request.auth.uid == studentId);
+      allow write: if isSignedIn()
+                   && request.auth.uid == studentId
+                   && isValidFileSize()
+                   && isValidDocType();
+    }
+
+    // Legacy submissions path support
     match /homework_submissions/{studentId}/{allPaths=**} {
       allow read: if isSignedIn() && (isTeacher() || request.auth.uid == studentId);
       allow write: if isSignedIn()
-                   && (request.auth.uid == studentId || isTeacher())
-                   && request.resource.size < 20 * 1024 * 1024;
+                   && request.auth.uid == studentId
+                   && isValidFileSize()
+                   && isValidDocType();
+    }
+
+    // Teacher exam documents (PDF, DOCX, XLSX, images for AI question extraction)
+    match /documents/{teacherId}/{allPaths=**} {
+      allow read: if isTeacher() && request.auth.uid == teacherId;
+      allow write: if isTeacher()
+                   && request.auth.uid == teacherId
+                   && isValidFileSize()
+                   && isValidDocType();
+    }
+
+    // Question illustrations and exam images
+    match /question_images/{teacherId}/{allPaths=**} {
+      allow read: if isSignedIn();
+      allow write: if isTeacher()
+                   && request.auth.uid == teacherId
+                   && request.resource.size <= 10 * 1024 * 1024
+                   && request.resource.contentType.matches('image/.*');
+      allow delete: if isTeacher() && request.auth.uid == teacherId;
+    }
+
+    // General learning materials and resources
+    match /learning_materials/{teacherId}/{allPaths=**} {
+      allow read: if isSignedIn();
+      allow write: if isTeacher()
+                   && request.auth.uid == teacherId
+                   && isValidFileSize()
+                   && isValidDocType();
+      allow delete: if isTeacher() && request.auth.uid == teacherId;
     }
 
     // Student avatars & user assets
     match /avatars/{userId}/{allPaths=**} {
       allow read: if isSignedIn();
       allow write: if isSignedIn() && request.auth.uid == userId
-                   && request.resource.size < 5 * 1024 * 1024
+                   && request.resource.size <= 5 * 1024 * 1024
                    && request.resource.contentType.matches('image/.*');
     }
+
 
     // Default deny
     match /{allPaths=**} {
@@ -44,3 +101,4 @@ service firebase.storage {
     }
   }
 }
+

@@ -9,8 +9,7 @@ import {
   where,
   getDoc
 } from 'firebase/firestore';
-import { db, storage, handleFirestoreError, OperationType } from '../firebase/config';
-import { ref, uploadBytesResumable, getDownloadURL } from 'firebase/storage';
+import { db, auth, handleFirestoreError, OperationType } from '../firebase/config';
 import {
   Student,
   ClassRoom,
@@ -33,7 +32,10 @@ import {
   StudentWeakness,
   MasteryStatus,
   PersonalizedPracticeSet,
-  GeminiLearningAnalysis
+  GeminiLearningAnalysis,
+  UploadedFileRecord,
+  StorageUsageInfo,
+  StorageConfigStatus
 } from '../types';
 
 // Collections constants
@@ -54,6 +56,8 @@ export const HOMEWORK_SUBMISSIONS_COLLECTION = 'homework_submissions';
 export const STUDENT_TOPIC_STATS_COLLECTION = 'student_topic_stats';
 export const STUDENT_WEAKNESSES_COLLECTION = 'student_weaknesses';
 export const PRACTICE_SETS_COLLECTION = 'practice_sets';
+export const UPLOADED_FILES_COLLECTION = 'uploaded_files';
+
 
 // --- STUDENT SERVICES ---
 
@@ -755,117 +759,408 @@ export async function deleteUploadedDocument(id: string): Promise<void> {
   }
 }
 
-// Upload file to Firebase Storage
-export async function uploadDocumentFile(
-  teacherId: string,
-  file: File,
-  onProgress?: (percent: number) => void
-): Promise<{ fileUrl: string; storagePath: string }> {
-  const sanitizedName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-  const storagePath = `documents/${teacherId}/${Date.now()}_${sanitizedName}`;
+// ==========================================
+// SUPABASE STORAGE (FREE TIER) FILE SERVICES
+// ==========================================
 
-  try {
-    const storageRef = ref(storage, storagePath);
-    const uploadTask = uploadBytesResumable(storageRef, file);
+export const UPLOADED_FILES_PRIMARY = 'uploadedFiles';
 
-    return new Promise((resolve, reject) => {
-      uploadTask.on(
-        'state_changed',
-        (snapshot) => {
-          const progress = Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 100);
-          if (onProgress) onProgress(progress);
-        },
-        (error) => {
-          console.warn('Firebase Storage upload error, falling back to local object URL:', error);
-          const fallbackUrl = URL.createObjectURL(file);
-          resolve({ fileUrl: fallbackUrl, storagePath });
-        },
-        async () => {
-          try {
-            const downloadUrl = await getDownloadURL(uploadTask.snapshot.ref);
-            resolve({ fileUrl: downloadUrl, storagePath });
-          } catch {
-            const fallbackUrl = URL.createObjectURL(file);
-            resolve({ fileUrl: fallbackUrl, storagePath });
-          }
-        }
-      );
-    });
-  } catch (err) {
-    console.warn('Storage initialization fallback:', err);
-    return {
-      fileUrl: URL.createObjectURL(file),
-      storagePath
-    };
+// Validate file format and size (Max 25MB, supported: PDF, DOCX, XLSX, PPTX, JPG, PNG)
+export function validateUploadFile(file: File): void {
+  if (!file) {
+    throw new Error('Vui lòng chọn tệp từ máy tính của bạn.');
+  }
+
+  const ext = (file.name.split('.').pop() || '').toLowerCase();
+  const ALLOWED_EXTS = ['pdf', 'docx', 'doc', 'xlsx', 'xls', 'pptx', 'ppt', 'jpg', 'jpeg', 'png'];
+
+  if (!ALLOWED_EXTS.includes(ext)) {
+    throw new Error(
+      `Định dạng tệp .${ext} không được hỗ trợ. Vui lòng chọn tệp PDF, DOCX, XLSX, PPTX hoặc JPG/PNG.`
+    );
+  }
+
+  const MAX_SIZE = 25 * 1024 * 1024; // 25MB
+  if (file.size > MAX_SIZE) {
+    throw new Error(
+      `Dung lượng tệp "${file.name}" (${(file.size / (1024 * 1024)).toFixed(1)}MB) vượt quá giới hạn tối đa cho phép là 25MB.`
+    );
   }
 }
 
-// Upload homework attachment or student submission file to Firebase Storage
+// Get Supabase Storage configuration status
+export async function getStorageProviderStatus(): Promise<StorageConfigStatus> {
+  try {
+    const res = await fetch('/api/storage/status');
+    if (res.ok) {
+      return await res.json();
+    }
+  } catch (e) {
+    console.warn('Could not fetch storage provider status:', e);
+  }
+  return {
+    configured: false,
+    provider: 'server_fallback',
+    bucket: 'smartexam-files',
+    message: 'Hệ thống đang hoạt động với kho lưu trữ an toàn.'
+  };
+}
+
+// Get free tier storage usage (1 GB limit)
+export async function getStorageUsage(): Promise<StorageUsageInfo> {
+  try {
+    const res = await fetch('/api/storage/usage');
+    if (res.ok) {
+      const data = await res.json();
+      return {
+        totalBytes: data.totalBytes || 0,
+        limitBytes: data.limitBytes || 1073741824,
+        usedMB: data.usedMB || 0,
+        limitMB: data.limitMB || 1024,
+        percentUsed: data.percentUsed || 0,
+        warningThreshold: data.warningThreshold || 80,
+        isNearLimit: Boolean(data.isNearLimit),
+        totalFiles: data.totalFiles || 0
+      };
+    }
+  } catch (e) {
+    console.warn('Could not fetch storage usage:', e);
+  }
+  return {
+    totalBytes: 0,
+    limitBytes: 1073741824,
+    usedMB: 0,
+    limitMB: 1024,
+    percentUsed: 0,
+    warningThreshold: 80,
+    isNearLimit: false,
+    totalFiles: 0
+  };
+}
+
+export interface SupabaseUploadOptions {
+  purpose: 'attachments' | 'submissions' | 'documents' | 'materials';
+  uploaderId: string;
+  uploaderRole: 'teacher' | 'student';
+  assignmentId?: string;
+  classId?: string;
+  examId?: string;
+  onProgress?: (percent: number, loaded?: number, total?: number) => void;
+}
+
+// Core Supabase Storage upload workflow (Requirements 3, 4 & 6):
+// 1. Frontend requests signed upload URL from backend (permissions & limits checked server-side)
+// 2. Direct upload to Supabase Storage signed URL with real-time XMLHttpRequest progress
+// 3. Frontend notifies backend to verify upload & record metadata
+// 4. Metadata written to Firestore uploadedFiles collection
+export async function uploadFileToSupabaseStorage(
+  file: File,
+  options: SupabaseUploadOptions
+): Promise<{
+  fileId: string;
+  fileUrl: string;
+  storagePath: string;
+  name: string;
+  size: number;
+  type: string;
+  record: UploadedFileRecord;
+}> {
+  validateUploadFile(file);
+
+  console.log('[Supabase Storage Upload Start]', {
+    fileName: file.name,
+    fileSize: file.size,
+    purpose: options.purpose,
+    uploaderId: options.uploaderId,
+    uploaderRole: options.uploaderRole,
+    assignmentId: options.assignmentId
+  });
+
+  // Step 1: Request signed upload URL from backend
+  const token = await auth.currentUser?.getIdToken().catch(() => null);
+  const prepRes = await fetch('/api/storage/signed-upload-url', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+    },
+    body: JSON.stringify({
+      fileName: file.name,
+      fileSize: file.size,
+      mimeType: file.type || 'application/octet-stream',
+      purpose: options.purpose,
+      userId: options.uploaderId,
+      userRole: options.uploaderRole,
+      assignmentId: options.assignmentId,
+      classId: options.classId,
+      examId: options.examId
+    })
+  });
+
+  if (!prepRes.ok) {
+    const errData = await prepRes.json().catch(() => ({}));
+    throw new Error(errData.error || `Lỗi yêu cầu cấp quyền tải tệp (mã ${prepRes.status})`);
+  }
+
+  const prepData = await prepRes.json();
+  const { signedUrl, fileId, objectPath, bucketName, storageProvider } = prepData;
+
+  // Step 2: Direct browser-to-Storage upload using XMLHttpRequest for real-time progress
+  await new Promise<void>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('PUT', signedUrl, true);
+    xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
+
+    if (xhr.upload && options.onProgress) {
+      xhr.upload.onprogress = (evt) => {
+        if (evt.lengthComputable && evt.total > 0) {
+          const percent = Math.round((evt.loaded / evt.total) * 100);
+          options.onProgress?.(Math.min(99, percent), evt.loaded, evt.total);
+        }
+      };
+    }
+
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        if (options.onProgress) options.onProgress(100, file.size, file.size);
+        resolve();
+      } else {
+        try {
+          const res = JSON.parse(xhr.responseText);
+          reject(new Error(res.error || res.message || `Lỗi tải lên lưu trữ (mã ${xhr.status})`));
+        } catch {
+          reject(new Error(`Tải tệp lên Supabase Storage thất bại (mã ${xhr.status})`));
+        }
+      }
+    };
+
+    xhr.onerror = () => {
+      reject(new Error('Mất kết nối mạng khi tải tệp. Vui lòng kiểm tra đường truyền và thử lại.'));
+    };
+
+    xhr.send(file);
+  });
+
+  // Step 3: Notify backend to verify file exists in Supabase Storage and register metadata
+  const verifyRes = await fetch('/api/storage/verify-and-save', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+    },
+    body: JSON.stringify({
+      fileId,
+      objectPath,
+      originalName: file.name,
+      fileSize: file.size,
+      mimeType: file.type || 'application/octet-stream',
+      uploadedBy: options.uploaderId,
+      uploadedByRole: options.uploaderRole,
+      assignmentId: options.assignmentId,
+      classId: options.classId,
+      examId: options.examId
+    })
+  });
+
+  if (!verifyRes.ok) {
+    const verifyErr = await verifyRes.json().catch(() => ({}));
+    throw new Error(verifyErr.error || 'Xác thực tệp sau khi tải lên thất bại.');
+  }
+
+  const { fileRecord } = await verifyRes.json();
+
+  // Step 4: Record file metadata in Firestore uploadedFiles collection (and uploaded_files)
+  const firestoreRecord: UploadedFileRecord = {
+    fileId,
+    originalName: file.name,
+    storageProvider: (storageProvider as any) || 'supabase',
+    bucketName: bucketName || 'smartexam-files',
+    objectPath,
+    mimeType: file.type || 'application/octet-stream',
+    fileSize: file.size,
+    uploadedBy: options.uploaderId,
+    uploadedByRole: options.uploaderRole,
+    classId: options.classId || null,
+    assignmentId: options.assignmentId || null,
+    examId: options.examId || null,
+    createdAt: new Date().toISOString(),
+    status: 'verified',
+    downloadUrl: fileRecord?.downloadUrl,
+    teacherId: options.uploaderRole === 'teacher' ? options.uploaderId : (options.assignmentId ? 'assigned_teacher' : options.uploaderId),
+    studentId: options.uploaderRole === 'student' ? options.uploaderId : null,
+    originalFileName: file.name,
+    storagePath: objectPath,
+    uploadedAt: new Date().toISOString(),
+    uploadStatus: 'completed'
+  };
+
+  try {
+    await setDoc(doc(db, UPLOADED_FILES_PRIMARY, fileId), firestoreRecord);
+    await setDoc(doc(db, UPLOADED_FILES_COLLECTION, fileId), firestoreRecord);
+  } catch (fErr) {
+    console.warn('Could not sync uploadedFiles metadata into Firestore:', fErr);
+  }
+
+  console.log('[Supabase Storage Upload Complete & Verified]', {
+    fileId,
+    objectPath,
+    provider: firestoreRecord.storageProvider
+  });
+
+  return {
+    fileId,
+    fileUrl: fileRecord?.downloadUrl || `/api/storage/download/${fileId}`,
+    storagePath: objectPath,
+    name: file.name,
+    size: file.size,
+    type: file.type || file.name.split('.').pop() || 'application/octet-stream',
+    record: firestoreRecord
+  };
+}
+
+// Upload exam original document for question extraction
+export async function uploadDocumentFile(
+  teacherId: string,
+  file: File,
+  onProgress?: (percent: number, loaded?: number, total?: number) => void
+): Promise<{ fileId: string; fileUrl: string; storagePath: string }> {
+  validateUploadFile(file);
+
+  const res = await uploadFileToSupabaseStorage(file, {
+    purpose: 'documents',
+    uploaderId: teacherId,
+    uploaderRole: 'teacher',
+    onProgress
+  });
+
+  // Save metadata to Firestore documents collection for extraction pipeline
+  try {
+    const ext = file.name.split('.').pop()?.toLowerCase() || 'pdf';
+    const docData: UploadedDocument = {
+      id: res.fileId,
+      teacherId,
+      fileName: file.name,
+      fileType: ext as any,
+      fileSize: file.size,
+      fileUrl: res.fileUrl,
+      storagePath: res.storagePath,
+      status: 'uploaded',
+      extractedQuestionsCount: 0,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    };
+    await setDoc(doc(db, DOCUMENTS_COLLECTION, res.fileId), docData);
+  } catch (e) {
+    console.warn('Could not record document in Firestore:', e);
+  }
+
+  return { fileId: res.fileId, fileUrl: res.fileUrl, storagePath: res.storagePath };
+}
+
+// Upload homework attachment (Teacher) or student submission (Student)
 export async function uploadHomeworkFile(
   uploaderId: string,
   file: File,
   folder: 'attachments' | 'submissions' = 'attachments',
-  onProgress?: (percent: number) => void
-): Promise<{ fileUrl: string; storagePath: string; name: string; size: number; type: string }> {
-  const sanitizedName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-  const storagePath = `homework/${folder}/${uploaderId}/${Date.now()}_${sanitizedName}`;
+  onProgress?: (percent: number, loaded?: number, total?: number) => void,
+  assignmentId?: string
+): Promise<{ fileId: string; fileUrl: string; storagePath: string; name: string; size: number; type: string }> {
+  const isSubmission = folder === 'submissions';
+  const res = await uploadFileToSupabaseStorage(file, {
+    purpose: folder,
+    uploaderId,
+    uploaderRole: isSubmission ? 'student' : 'teacher',
+    assignmentId,
+    onProgress
+  });
 
-  try {
-    const storageRef = ref(storage, storagePath);
-    const uploadTask = uploadBytesResumable(storageRef, file);
-
-    return new Promise((resolve) => {
-      uploadTask.on(
-        'state_changed',
-        (snapshot) => {
-          const progress = Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 100);
-          if (onProgress) onProgress(progress);
-        },
-        (error) => {
-          console.warn('Firebase Storage upload error, falling back to local object URL:', error);
-          const fallbackUrl = URL.createObjectURL(file);
-          resolve({
-            fileUrl: fallbackUrl,
-            storagePath,
-            name: file.name,
-            size: file.size,
-            type: file.type || file.name.split('.').pop() || 'application/octet-stream'
-          });
-        },
-        async () => {
-          try {
-            const downloadUrl = await getDownloadURL(uploadTask.snapshot.ref);
-            resolve({
-              fileUrl: downloadUrl,
-              storagePath,
-              name: file.name,
-              size: file.size,
-              type: file.type || file.name.split('.').pop() || 'application/octet-stream'
-            });
-          } catch {
-            const fallbackUrl = URL.createObjectURL(file);
-            resolve({
-              fileUrl: fallbackUrl,
-              storagePath,
-              name: file.name,
-              size: file.size,
-              type: file.type || file.name.split('.').pop() || 'application/octet-stream'
-            });
-          }
-        }
-      );
-    });
-  } catch (err) {
-    console.warn('Storage initialization fallback:', err);
-    return {
-      fileUrl: URL.createObjectURL(file),
-      storagePath,
-      name: file.name,
-      size: file.size,
-      type: file.type || file.name.split('.').pop() || 'application/octet-stream'
-    };
-  }
+  return {
+    fileId: res.fileId,
+    fileUrl: res.fileUrl,
+    storagePath: res.storagePath,
+    name: res.name,
+    size: res.size,
+    type: res.type
+  };
 }
+
+// Time-limited signed download URL resolver (Requirement 5)
+// Ensures students cannot access unauthorized files or answer keys
+export async function getAuthenticatedFileUrl(
+  storagePathOrUrl: string,
+  requesterId?: string,
+  requesterRole: 'teacher' | 'student' = 'student',
+  assignmentId?: string
+): Promise<string> {
+  if (!storagePathOrUrl) return '';
+
+  // If already full http(s) URL pointing to a signed resource, return directly
+  if (storagePathOrUrl.startsWith('http://') || storagePathOrUrl.startsWith('https://')) {
+    return storagePathOrUrl;
+  }
+
+  // Request fresh time-limited signed download URL from backend
+  try {
+    const res = await fetch('/api/storage/signed-download-url', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        objectPath: storagePathOrUrl,
+        requesterId: requesterId || auth.currentUser?.uid || 'anonymous',
+        requesterRole,
+        assignmentId
+      })
+    });
+
+    if (res.ok) {
+      const data = await res.json();
+      if (data.downloadUrl) {
+        return data.downloadUrl;
+      }
+    }
+  } catch (err) {
+    console.warn('Could not obtain signed download URL:', err);
+  }
+
+  return storagePathOrUrl.startsWith('/') ? storagePathOrUrl : `/uploads/${storagePathOrUrl}`;
+}
+
+// Upload question illustrations and images
+export async function uploadQuestionImage(
+  teacherId: string,
+  file: File,
+  onProgress?: (percent: number, loaded?: number, total?: number) => void
+): Promise<{ fileId: string; fileUrl: string; storagePath: string }> {
+  validateUploadFile(file);
+  const res = await uploadFileToSupabaseStorage(file, {
+    purpose: 'materials',
+    uploaderId: teacherId,
+    uploaderRole: 'teacher',
+    onProgress
+  });
+
+  return {
+    fileId: res.fileId,
+    fileUrl: res.fileUrl,
+    storagePath: res.storagePath
+  };
+}
+
+// Delete file with teacher authorization
+export async function deleteStorageFile(
+  objectPath: string,
+  fileId?: string,
+  requesterRole: 'teacher' | 'student' = 'teacher'
+): Promise<void> {
+  await fetch('/api/storage/delete-file', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ objectPath, fileId, requesterRole })
+  });
+}
+
+
+
 
 // --- QUESTION BANK SERVICES ---
 

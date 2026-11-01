@@ -16,15 +16,22 @@ import {
   ExternalLink,
   FileSpreadsheet,
   FileImage,
-  RefreshCw
+  RefreshCw,
+  RotateCcw,
+  Loader2
 } from 'lucide-react';
 import { Assignment, HomeworkSubmission, Student, FileAttachment } from '../../types';
 import {
   fetchAssignments,
   fetchHomeworkSubmissions,
   submitHomework,
-  uploadHomeworkFile
+  uploadHomeworkFile,
+  validateUploadFile,
+  getAuthenticatedFileUrl
 } from '../../services/dbService';
+
+type UploadStatus = 'idle' | 'selecting' | 'uploading' | 'processing' | 'completed' | 'failed';
+
 
 interface StudentHomeworkViewProps {
   student: Student;
@@ -69,8 +76,12 @@ export const StudentHomeworkView: React.FC<StudentHomeworkViewProps> = ({ studen
   const [activeAssignment, setActiveAssignment] = useState<Assignment | null>(null);
   const [contentInput, setContentInput] = useState('');
   const [attachments, setAttachments] = useState<FileAttachment[]>([]);
-  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
-  const [isUploadingFile, setIsUploadingFile] = useState(false);
+  const [uploadStatus, setUploadStatus] = useState<UploadStatus>('idle');
+  const [uploadProgress, setUploadProgress] = useState<number>(0);
+  const [uploadBytesInfo, setUploadBytesInfo] = useState<{ loaded: number; total: number } | null>(null);
+  const [uploadErrorMsg, setUploadErrorMsg] = useState<string | null>(null);
+  const [currentUploadingFileName, setCurrentUploadingFileName] = useState<string>('');
+  const [failedFiles, setFailedFiles] = useState<File[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -104,6 +115,29 @@ export const StudentHomeworkView: React.FC<StudentHomeworkViewProps> = ({ studen
     loadData();
   }, [student]);
 
+  const handleDownloadAttachment = async (e: React.MouseEvent, att: FileAttachment, assignmentId?: string) => {
+    e.preventDefault();
+    e.stopPropagation();
+    try {
+      showToast('Đang tạo liên kết tải tài liệu...');
+      const targetUrl = await getAuthenticatedFileUrl(att.storagePath || att.url, student.id, 'student', assignmentId);
+      if (targetUrl) {
+        const link = document.createElement('a');
+        link.href = targetUrl;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.download = att.name;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+      } else {
+        showToast('Không thể tạo liên kết tải tài liệu.', 'error');
+      }
+    } catch {
+      showToast('Lỗi khi mở tài liệu học tập.', 'error');
+    }
+  };
+
   const handleOpenSubmitModal = (asg: Assignment) => {
     setActiveAssignment(asg);
     const existing = submissions.find(s => s.assignmentId === asg.id);
@@ -114,53 +148,108 @@ export const StudentHomeworkView: React.FC<StudentHomeworkViewProps> = ({ studen
       setContentInput('');
       setAttachments([]);
     }
-    setUploadProgress(null);
+    setUploadStatus('idle');
+    setUploadProgress(0);
+    setUploadBytesInfo(null);
+    setUploadErrorMsg(null);
+    setFailedFiles([]);
+    setCurrentUploadingFileName('');
   };
 
   // Upload student completed file to Firebase Storage
-  const handleStudentFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
-    if (!files || files.length === 0) return;
+  const uploadBatchFiles = async (fileList: File[]) => {
+    if (fileList.length === 0) return;
 
-    setIsUploadingFile(true);
-    setUploadProgress(10);
+    for (const f of fileList) {
+      try {
+        validateUploadFile(f);
+      } catch (validationErr: any) {
+        setUploadStatus('failed');
+        setUploadErrorMsg(validationErr.message);
+        showToast(validationErr.message, 'error');
+        return;
+      }
+    }
 
-    try {
-      const newAttachments: FileAttachment[] = [];
-      const fileList = Array.from(files);
+    setUploadStatus('uploading');
+    setUploadErrorMsg(null);
+    setUploadProgress(0);
+    setUploadBytesInfo(null);
+    setFailedFiles([]);
 
-      for (let i = 0; i < fileList.length; i++) {
-        const file = fileList[i];
+    const newAttachments: FileAttachment[] = [];
+    const currentFailed: File[] = [];
+
+    for (let i = 0; i < fileList.length; i++) {
+      const file = fileList[i];
+      setCurrentUploadingFileName(file.name);
+
+      try {
         const res = await uploadHomeworkFile(
           student.id,
           file,
           'submissions',
-          (percent) => {
-            const overall = Math.round(((i + percent / 100) / fileList.length) * 100);
+          (percent, loaded, total) => {
+            const overall = Math.round(((i + (percent / 100)) / fileList.length) * 100);
             setUploadProgress(Math.min(99, overall));
-          }
+            if (loaded !== undefined && total !== undefined) {
+              setUploadBytesInfo({ loaded, total });
+            }
+          },
+          activeAssignment?.id
         );
 
         newAttachments.push({
           name: res.name,
           url: res.fileUrl,
           size: res.size,
-          type: res.type
+          type: res.type,
+          fileId: res.fileId,
+          storagePath: res.storagePath
         });
+      } catch (err: any) {
+        console.error('[Student Upload File Error]', err);
+        currentFailed.push(file);
       }
+    }
 
+    if (newAttachments.length > 0) {
       setAttachments(prev => [...prev, ...newAttachments]);
+    }
+
+    if (currentFailed.length > 0) {
+      setFailedFiles(currentFailed);
+      setUploadStatus('failed');
+      const msg = `Tải lên thất bại cho ${currentFailed.length} tệp. Vui lòng bấm Thử lại.`;
+      setUploadErrorMsg(msg);
+      showToast(msg, 'error');
+    } else {
       setUploadProgress(100);
-      showToast(`Đã tải lên ${newAttachments.length} tệp bài làm!`);
-    } catch (err: any) {
-      console.error(err);
-      showToast(err.message || 'Lỗi khi tải tệp lên Firebase Storage', 'error');
-    } finally {
-      setIsUploadingFile(false);
-      setTimeout(() => setUploadProgress(null), 1000);
-      if (fileInputRef.current) fileInputRef.current.value = '';
+      setUploadStatus('completed');
+      showToast(`Đã tải lên thành công ${newAttachments.length} tệp bài làm!`);
+      setTimeout(() => {
+        setUploadStatus('idle');
+        setUploadProgress(0);
+        setUploadBytesInfo(null);
+        setCurrentUploadingFileName('');
+      }, 2500);
+    }
+
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  const handleStudentFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+    uploadBatchFiles(Array.from(files));
+  };
+
+  const handleRetryUpload = () => {
+    if (failedFiles.length > 0) {
+      uploadBatchFiles(failedFiles);
     }
   };
+
 
   const handleRemoveAttachment = (idxToRemove: number) => {
     setAttachments(prev => prev.filter((_, idx) => idx !== idxToRemove));
@@ -289,12 +378,11 @@ export const StudentHomeworkView: React.FC<StudentHomeworkViewProps> = ({ studen
 
                       <div className="space-y-1.5">
                         {asg.attachments.map((att, idx) => (
-                          <a
+                          <button
+                            type="button"
                             key={idx}
-                            href={att.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="flex items-center justify-between p-2 rounded-lg bg-white border border-slate-200 hover:border-indigo-400 hover:bg-indigo-50/50 transition-all text-xs text-slate-800 hover:text-indigo-700 group"
+                            onClick={(e) => handleDownloadAttachment(e, att, asg.id)}
+                            className="w-full flex items-center justify-between p-2 rounded-lg bg-white border border-slate-200 hover:border-indigo-400 hover:bg-indigo-50/50 transition-all text-xs text-slate-800 hover:text-indigo-700 group cursor-pointer text-left"
                           >
                             <div className="flex items-center gap-2 min-w-0">
                               {getFileIcon(att.type, att.name)}
@@ -308,7 +396,7 @@ export const StudentHomeworkView: React.FC<StudentHomeworkViewProps> = ({ studen
                               <span>Mở / Tải về</span>
                               <Download className="w-3.5 h-3.5" />
                             </span>
-                          </a>
+                          </button>
                         ))}
                       </div>
                     </div>
@@ -374,17 +462,16 @@ export const StudentHomeworkView: React.FC<StudentHomeworkViewProps> = ({ studen
                       <span className="text-[11px] font-semibold text-slate-500">Tệp bạn đã nộp:</span>
                       <div className="flex flex-wrap gap-1.5">
                         {submission.attachments.map((att, idx) => (
-                          <a
+                          <button
+                            type="button"
                             key={idx}
-                            href={att.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px]"
+                            onClick={(e) => handleDownloadAttachment(e, att, asg.id)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] cursor-pointer"
                           >
                             {getFileIcon(att.type, att.name)}
                             <span className="truncate max-w-[150px]">{att.name}</span>
                             <Download className="w-3 h-3 text-slate-400" />
-                          </a>
+                          </button>
                         ))}
                       </div>
                     </div>
@@ -484,29 +571,86 @@ export const StudentHomeworkView: React.FC<StudentHomeworkViewProps> = ({ studen
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    disabled={isUploadingFile}
+                    disabled={uploadStatus === 'uploading' || uploadStatus === 'processing'}
                     className="px-3 py-1.5 rounded-xl font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs flex items-center gap-1.5 transition-colors disabled:opacity-50"
                   >
-                    <Upload className="w-3.5 h-3.5" />
-                    <span>{isUploadingFile ? 'Đang tải...' : 'Chọn tệp'}</span>
+                    {uploadStatus === 'uploading' || uploadStatus === 'processing' ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>Đang tải ({uploadProgress}%)...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>Chọn tệp</span>
+                      </>
+                    )}
                   </button>
                 </div>
 
                 {/* Upload Progress */}
-                {uploadProgress !== null && (
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between text-[11px] text-indigo-600 font-semibold">
-                      <span>Đang lưu tệp vào Firebase Storage...</span>
-                      <span>{uploadProgress}%</span>
+                {(uploadStatus === 'uploading' || uploadStatus === 'processing') && (
+                  <div className="p-3 bg-indigo-50/80 rounded-xl border border-indigo-100 space-y-2">
+                    <div className="flex items-center justify-between text-xs text-indigo-700 font-semibold">
+                      <span className="flex items-center gap-1.5">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-600" />
+                        <span>Đang tải tệp bài làm lên Supabase Storage...</span>
+                        {currentUploadingFileName && (
+                          <span className="text-slate-600 font-normal truncate max-w-[180px]">({currentUploadingFileName})</span>
+                        )}
+                      </span>
+                      <span className="font-mono text-indigo-800">
+                        {uploadBytesInfo
+                          ? `${formatBytes(uploadBytesInfo.loaded)} / ${formatBytes(uploadBytesInfo.total)} (${uploadProgress}%)`
+                          : `${uploadProgress}%`}
+                      </span>
                     </div>
-                    <div className="w-full h-1.5 bg-slate-200 rounded-full overflow-hidden">
+
+                    <div className="w-full h-2 bg-indigo-200/60 rounded-full overflow-hidden">
                       <div
-                        className="h-full bg-indigo-600 transition-all duration-200"
+                        className="h-full bg-indigo-600 transition-all duration-150 ease-out"
                         style={{ width: `${uploadProgress}%` }}
                       />
                     </div>
                   </div>
                 )}
+
+                {/* State: Upload Completed */}
+                {uploadStatus === 'completed' && (
+                  <div className="p-2.5 bg-emerald-50 rounded-xl border border-emerald-200 flex items-center justify-between text-xs text-emerald-800">
+                    <span className="flex items-center gap-2 font-semibold">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <span>Tải lên thành công! Tệp bài làm đã sẵn sàng nộp.</span>
+                    </span>
+                    <span className="text-[11px] text-emerald-600">100% hoàn tất</span>
+                  </div>
+                )}
+
+                {/* State: Upload Failed with Meaningful Error and Retry */}
+                {uploadStatus === 'failed' && (
+                  <div className="p-3 bg-rose-50 rounded-xl border border-rose-200 space-y-2 text-xs">
+                    <div className="flex items-center gap-2 text-rose-700 font-bold">
+                      <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                      <span>Tải tệp thất bại</span>
+                    </div>
+                    {uploadErrorMsg && (
+                      <p className="text-[11px] text-rose-600 leading-relaxed pl-6">
+                        {uploadErrorMsg}
+                      </p>
+                    )}
+                    <div className="pt-1 flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={handleRetryUpload}
+                        className="px-3 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded-lg font-semibold text-xs flex items-center gap-1.5 shadow-2xs transition-colors"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        <span>Thử lại tải tệp</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
 
                 {/* Uploaded Files list */}
                 {attachments.length > 0 ? (
@@ -562,12 +706,13 @@ export const StudentHomeworkView: React.FC<StudentHomeworkViewProps> = ({ studen
                 </button>
                 <button
                   type="submit"
-                  disabled={isSubmitting || isUploadingFile || (!contentInput.trim() && attachments.length === 0)}
+                  disabled={isSubmitting || uploadStatus === 'uploading' || uploadStatus === 'processing' || (!contentInput.trim() && attachments.length === 0)}
                   className="px-5 py-2 font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl shadow-xs flex items-center gap-1.5 disabled:opacity-50"
                 >
                   <Send className="w-3.5 h-3.5" />
                   <span>{isSubmitting ? 'Đang nộp...' : 'Xác nhận nộp bài'}</span>
                 </button>
+
               </div>
             </form>
           </div>

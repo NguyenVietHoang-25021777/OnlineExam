@@ -24,9 +24,21 @@ import {
   FileArchive,
   Eye,
   Check,
-  UserCheck
+  UserCheck,
+  AlertTriangle,
+  RotateCcw,
+  Loader2
 } from 'lucide-react';
-import { Assignment, HomeworkSubmission, ClassRoom, Subject, Student, FileAttachment } from '../../types';
+import {
+  Assignment,
+  HomeworkSubmission,
+  ClassRoom,
+  Subject,
+  Student,
+  FileAttachment,
+  StorageUsageInfo,
+  StorageConfigStatus
+} from '../../types';
 import {
   fetchAssignments,
   createAssignment,
@@ -34,8 +46,14 @@ import {
   deleteAssignment,
   fetchHomeworkSubmissions,
   gradeHomework,
-  uploadHomeworkFile
+  uploadHomeworkFile,
+  validateUploadFile,
+  getStorageUsage,
+  getStorageProviderStatus,
+  getAuthenticatedFileUrl
 } from '../../services/dbService';
+
+type UploadStatus = 'idle' | 'selecting' | 'uploading' | 'processing' | 'completed' | 'failed';
 
 interface HomeworkManagementProps {
   teacherId: string;
@@ -43,6 +61,7 @@ interface HomeworkManagementProps {
   subjects: Subject[];
   students: Student[];
   showToast: (msg: string, type?: 'success' | 'error') => void;
+
 }
 
 function formatBytes(bytes?: number, decimals = 1): string {
@@ -112,11 +131,33 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
   const [totalPoints, setTotalPoints] = useState(10);
   const [requirements, setRequirements] = useState('');
   const [attachments, setAttachments] = useState<FileAttachment[]>([]);
-  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
-  const [isUploadingFile, setIsUploadingFile] = useState(false);
+  const [uploadStatus, setUploadStatus] = useState<UploadStatus>('idle');
+  const [uploadProgress, setUploadProgress] = useState<number>(0);
+  const [uploadBytesInfo, setUploadBytesInfo] = useState<{ loaded: number; total: number } | null>(null);
+  const [uploadErrorMsg, setUploadErrorMsg] = useState<string | null>(null);
+  const [currentUploadingFileName, setCurrentUploadingFileName] = useState<string>('');
+  const [failedFiles, setFailedFiles] = useState<File[]>([]);
   const [isSaving, setIsSaving] = useState(false);
 
+  // Supabase Storage Free Tier Usage & Status
+  const [storageUsage, setStorageUsage] = useState<StorageUsageInfo | null>(null);
+  const [storageStatus, setStorageStatus] = useState<StorageConfigStatus | null>(null);
+
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Load storage usage metrics
+  const loadStorageData = async () => {
+    try {
+      const [usage, status] = await Promise.all([
+        getStorageUsage(),
+        getStorageProviderStatus()
+      ]);
+      setStorageUsage(usage);
+      setStorageStatus(status);
+    } catch (e) {
+      console.warn('Could not load storage metrics:', e);
+    }
+  };
 
   // Load assignments
   const loadData = async () => {
@@ -124,6 +165,7 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
       setLoading(true);
       const res = await fetchAssignments(teacherId);
       setAssignments(res);
+      await loadStorageData();
     } catch (err) {
       console.error(err);
     } finally {
@@ -134,6 +176,30 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
   useEffect(() => {
     loadData();
   }, [teacherId]);
+
+  // Authenticated file download handler
+  const handleDownloadAttachment = async (e: React.MouseEvent, att: FileAttachment) => {
+    e.preventDefault();
+    e.stopPropagation();
+    try {
+      showToast('Đang tạo liên kết tải tệp bảo mật...');
+      const targetUrl = await getAuthenticatedFileUrl(att.storagePath || att.url, teacherId, 'teacher');
+      if (targetUrl) {
+        const link = document.createElement('a');
+        link.href = targetUrl;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.download = att.name;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+      } else {
+        showToast('Không thể tạo đường dẫn tải tệp.', 'error');
+      }
+    } catch {
+      showToast('Lỗi khi chuẩn bị tệp tải về.', 'error');
+    }
+  };
 
   // Candidate students from selected classes
   const candidateStudents = useMemo(() => {
@@ -171,7 +237,12 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
     setTotalPoints(10);
     setRequirements('');
     setAttachments([]);
-    setUploadProgress(null);
+    setUploadStatus('idle');
+    setUploadProgress(0);
+    setUploadBytesInfo(null);
+    setUploadErrorMsg(null);
+    setFailedFiles([]);
+    setCurrentUploadingFileName('');
     setIsCreateModalOpen(true);
   };
 
@@ -195,31 +266,55 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
     setTotalPoints(asg.totalPoints || 10);
     setRequirements(asg.submissionRequirements || '');
     setAttachments(asg.attachments || []);
-    setUploadProgress(null);
+    setUploadStatus('idle');
+    setUploadProgress(0);
+    setUploadBytesInfo(null);
+    setUploadErrorMsg(null);
+    setFailedFiles([]);
+    setCurrentUploadingFileName('');
     setIsCreateModalOpen(true);
   };
 
-  // Handle uploading files from computer to Firebase Storage
-  const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
-    if (!files || files.length === 0) return;
+  // Upload batch files with validation and progress tracking
+  const uploadBatchFiles = async (fileList: File[]) => {
+    if (fileList.length === 0) return;
 
-    setIsUploadingFile(true);
-    setUploadProgress(10);
+    // Validate all files up-front
+    for (const f of fileList) {
+      try {
+        validateUploadFile(f);
+      } catch (validationErr: any) {
+        setUploadStatus('failed');
+        setUploadErrorMsg(validationErr.message);
+        showToast(validationErr.message, 'error');
+        return;
+      }
+    }
 
-    try {
-      const newAttachments: FileAttachment[] = [];
-      const fileList = Array.from(files);
+    setUploadStatus('uploading');
+    setUploadErrorMsg(null);
+    setUploadProgress(0);
+    setUploadBytesInfo(null);
+    setFailedFiles([]);
 
-      for (let i = 0; i < fileList.length; i++) {
-        const file = fileList[i];
+    const newAttachments: FileAttachment[] = [];
+    const currentFailed: File[] = [];
+
+    for (let i = 0; i < fileList.length; i++) {
+      const file = fileList[i];
+      setCurrentUploadingFileName(file.name);
+
+      try {
         const res = await uploadHomeworkFile(
           teacherId,
           file,
           'attachments',
-          (percent) => {
-            const overall = Math.round(((i + percent / 100) / fileList.length) * 100);
+          (percent, loaded, total) => {
+            const overall = Math.round(((i + (percent / 100)) / fileList.length) * 100);
             setUploadProgress(Math.min(99, overall));
+            if (loaded !== undefined && total !== undefined) {
+              setUploadBytesInfo({ loaded, total });
+            }
           }
         );
 
@@ -227,26 +322,57 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
           name: res.name,
           url: res.fileUrl,
           size: res.size,
-          type: res.type
+          type: res.type,
+          fileId: res.fileId,
+          storagePath: res.storagePath
         });
+      } catch (err: any) {
+        console.error('[Upload File Error]', err);
+        currentFailed.push(file);
       }
+    }
 
+    if (newAttachments.length > 0) {
       setAttachments(prev => [...prev, ...newAttachments]);
+    }
+
+    if (currentFailed.length > 0) {
+      setFailedFiles(currentFailed);
+      setUploadStatus('failed');
+      const msg = `Tải tệp thất bại cho ${currentFailed.length} tệp. Vui lòng nhấn Thử lại.`;
+      setUploadErrorMsg(msg);
+      showToast(msg, 'error');
+    } else {
       setUploadProgress(100);
-      showToast(`Đã tải lên ${newAttachments.length} tệp học liệu thành công!`);
-    } catch (err: any) {
-      console.error(err);
-      showToast(err.message || 'Lỗi khi tải tệp lên Firebase Storage', 'error');
-    } finally {
-      setIsUploadingFile(false);
-      setTimeout(() => setUploadProgress(null), 1000);
-      if (fileInputRef.current) fileInputRef.current.value = '';
+      setUploadStatus('completed');
+      showToast(`Đã tải lên thành công ${newAttachments.length} tệp học liệu!`);
+      setTimeout(() => {
+        setUploadStatus('idle');
+        setUploadProgress(0);
+        setUploadBytesInfo(null);
+        setCurrentUploadingFileName('');
+      }, 2500);
+    }
+
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+    uploadBatchFiles(Array.from(files));
+  };
+
+  const handleRetryUpload = () => {
+    if (failedFiles.length > 0) {
+      uploadBatchFiles(failedFiles);
     }
   };
 
   const handleRemoveAttachment = (indexToRemove: number) => {
     setAttachments(prev => prev.filter((_, idx) => idx !== indexToRemove));
   };
+
 
   // Open submissions list for an assignment
   const handleViewSubmissions = async (assignment: Assignment) => {
@@ -411,6 +537,57 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
         </button>
       </div>
 
+      {/* Supabase Storage Free Tier Usage & Status Bar (Requirement 8) */}
+      <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-xs space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 flex items-center gap-1">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-pulse" />
+              Supabase Storage (Gói Miễn phí 1 GB)
+            </span>
+            <span className="text-xs text-slate-500 font-medium">
+              {storageUsage ? `${storageUsage.usedMB} MB / 1024 MB (${storageUsage.percentUsed}%)` : 'Đang kiểm tra dung lượng...'}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-3">
+            {storageUsage?.isNearLimit && (
+              <span className="px-2.5 py-0.5 rounded-md text-[11px] font-bold bg-amber-100 text-amber-800 flex items-center gap-1">
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
+                Gần đạt hạn mức ({storageUsage.percentUsed}%)
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={loadStorageData}
+              className="p-1 hover:bg-slate-100 rounded-lg text-slate-400 hover:text-slate-600 transition-colors"
+              title="Cập nhật dung lượng"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+
+        {/* Quota Progress bar */}
+        <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
+          <div
+            className={`h-full transition-all duration-300 ${
+              (storageUsage?.percentUsed || 0) >= 80 ? 'bg-amber-500' : 'bg-emerald-600'
+            }`}
+            style={{ width: `${Math.max(1, Math.min(100, storageUsage?.percentUsed || 1))}%` }}
+          />
+        </div>
+
+        {storageUsage?.isNearLimit && (
+          <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-800 flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+            <p className="leading-relaxed">
+              <strong>Lưu ý hạn mức lưu trữ:</strong> Hệ thống đã sử dụng {storageUsage.usedMB} MB trên 1024 MB của gói Supabase Storage Free Tier. Vui lòng dọn dẹp các tệp cũ không còn sử dụng để tránh gián đoạn dịch vụ.
+            </p>
+          </div>
+        )}
+      </div>
+
       {/* Filter & Search Bar */}
       <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-xs flex flex-wrap items-center justify-between gap-3">
         <div className="relative flex-1 min-w-[200px]">
@@ -532,12 +709,11 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
                       </span>
                       <div className="space-y-1 max-h-24 overflow-y-auto pr-1">
                         {asg.attachments.map((att, idx) => (
-                          <a
+                          <button
+                            type="button"
                             key={idx}
-                            href={att.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="flex items-center justify-between p-1.5 rounded-lg bg-slate-50 hover:bg-indigo-50 border border-slate-100 text-xs text-slate-700 hover:text-indigo-700 transition-colors group"
+                            onClick={(e) => handleDownloadAttachment(e, att)}
+                            className="w-full flex items-center justify-between p-1.5 rounded-lg bg-slate-50 hover:bg-indigo-50 border border-slate-100 text-xs text-slate-700 hover:text-indigo-700 transition-colors group text-left cursor-pointer"
                           >
                             <div className="flex items-center gap-1.5 min-w-0">
                               {getFileIcon(att.type, att.name)}
@@ -547,7 +723,7 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
                               <span>{formatBytes(att.size)}</span>
                               <Download className="w-3 h-3 text-slate-400 group-hover:text-indigo-600" />
                             </div>
-                          </a>
+                          </button>
                         ))}
                       </div>
                     </div>
@@ -832,29 +1008,86 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    disabled={isUploadingFile}
+                    disabled={uploadStatus === 'uploading' || uploadStatus === 'processing'}
                     className="px-3.5 py-1.5 rounded-xl font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs flex items-center gap-1.5 transition-colors disabled:opacity-50"
                   >
-                    <Upload className="w-3.5 h-3.5" />
-                    <span>{isUploadingFile ? 'Đang tải...' : 'Chọn tệp từ máy'}</span>
+                    {uploadStatus === 'uploading' || uploadStatus === 'processing' ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>Đang tải ({uploadProgress}%)...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>Chọn tệp từ máy</span>
+                      </>
+                    )}
                   </button>
                 </div>
 
-                {/* Upload progress bar */}
-                {uploadProgress !== null && (
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between text-[11px] text-indigo-600 font-semibold">
-                      <span>Đang tải tệp lên Firebase Storage...</span>
-                      <span>{uploadProgress}%</span>
+                {/* State: Uploading / Processing Progress */}
+                {(uploadStatus === 'uploading' || uploadStatus === 'processing') && (
+                  <div className="p-3 bg-indigo-50/80 rounded-xl border border-indigo-100 space-y-2">
+                    <div className="flex items-center justify-between text-xs text-indigo-700 font-semibold">
+                      <span className="flex items-center gap-1.5">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-600" />
+                        <span>Đang tải tệp lên Supabase Storage...</span>
+                        {currentUploadingFileName && (
+                          <span className="text-slate-600 font-normal truncate max-w-[180px]">({currentUploadingFileName})</span>
+                        )}
+                      </span>
+                      <span className="font-mono text-indigo-800">
+                        {uploadBytesInfo
+                          ? `${formatBytes(uploadBytesInfo.loaded)} / ${formatBytes(uploadBytesInfo.total)} (${uploadProgress}%)`
+                          : `${uploadProgress}%`}
+                      </span>
                     </div>
-                    <div className="w-full h-1.5 bg-slate-200 rounded-full overflow-hidden">
+
+                    <div className="w-full h-2 bg-indigo-200/60 rounded-full overflow-hidden">
                       <div
-                        className="h-full bg-indigo-600 transition-all duration-200"
+                        className="h-full bg-indigo-600 transition-all duration-150 ease-out"
                         style={{ width: `${uploadProgress}%` }}
                       />
                     </div>
                   </div>
                 )}
+
+                {/* State: Upload Completed */}
+                {uploadStatus === 'completed' && (
+                  <div className="p-2.5 bg-emerald-50 rounded-xl border border-emerald-200 flex items-center justify-between text-xs text-emerald-800">
+                    <span className="flex items-center gap-2 font-semibold">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <span>Tải tệp thành công! Tệp đã được lưu an toàn.</span>
+                    </span>
+                    <span className="text-[11px] text-emerald-600">100% hoàn tất</span>
+                  </div>
+                )}
+
+                {/* State: Upload Failed with Meaningful Error and Retry */}
+                {uploadStatus === 'failed' && (
+                  <div className="p-3 bg-rose-50 rounded-xl border border-rose-200 space-y-2 text-xs">
+                    <div className="flex items-center gap-2 text-rose-700 font-bold">
+                      <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                      <span>Tải tệp thất bại</span>
+                    </div>
+                    {uploadErrorMsg && (
+                      <p className="text-[11px] text-rose-600 leading-relaxed pl-6">
+                        {uploadErrorMsg}
+                      </p>
+                    )}
+                    <div className="pt-1 flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={handleRetryUpload}
+                        className="px-3 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded-lg font-semibold text-xs flex items-center gap-1.5 shadow-2xs transition-colors"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        <span>Thử lại tải tệp</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
 
                 {/* List of uploaded attachments */}
                 {attachments.length > 0 ? (
@@ -1004,12 +1237,11 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
                             </span>
                             <div className="flex flex-wrap gap-2">
                               {sub.attachments.map((att, idx) => (
-                                <a
+                                <button
+                                  type="button"
                                   key={idx}
-                                  href={att.url}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-700 font-medium text-xs transition-colors"
+                                  onClick={(e) => handleDownloadAttachment(e, att)}
+                                  className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-700 font-medium text-xs transition-colors cursor-pointer"
                                 >
                                   {getFileIcon(att.type, att.name)}
                                   <span className="truncate max-w-[180px]">{att.name}</span>
@@ -1017,7 +1249,7 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
                                     <span className="text-[10px] text-indigo-400">({formatBytes(att.size)})</span>
                                   ) : null}
                                   <Download className="w-3.5 h-3.5 shrink-0 ml-1" />
-                                </a>
+                                </button>
                               ))}
                             </div>
                           </div>
@@ -1088,19 +1320,18 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
                 <span className="font-semibold text-slate-700">Tệp bài làm đính kèm:</span>
                 <div className="space-y-1">
                   {gradingSubmission.attachments.map((att, idx) => (
-                    <a
+                    <button
+                      type="button"
                       key={idx}
-                      href={att.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="flex items-center justify-between p-2 rounded-xl bg-indigo-50 border border-indigo-100 text-indigo-700 font-medium hover:bg-indigo-100"
+                      onClick={(e) => handleDownloadAttachment(e, att)}
+                      className="w-full flex items-center justify-between p-2 rounded-xl bg-indigo-50 border border-indigo-100 text-indigo-700 font-medium hover:bg-indigo-100 cursor-pointer text-left"
                     >
                       <div className="flex items-center gap-1.5 min-w-0">
                         {getFileIcon(att.type, att.name)}
                         <span className="truncate">{att.name}</span>
                       </div>
                       <Download className="w-3.5 h-3.5 shrink-0" />
-                    </a>
+                    </button>
                   ))}
                 </div>
               </div>

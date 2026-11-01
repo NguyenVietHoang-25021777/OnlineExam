@@ -92,10 +92,10 @@ export const ExamDocumentUploadModal: React.FC<ExamDocumentUploadModalProps> = (
     setIsProcessing(true);
     setErrorMsg('');
     setUploadProgress(10);
-    setProcessingStep('1/3: Đang tải tệp đề thi lên Firebase Storage...');
+    setProcessingStep('1/3: Đang tải tệp đề thi lên Supabase Storage...');
 
     try {
-      // 1. Upload to Firebase Storage
+      // 1. Upload to Supabase Storage
       const { fileUrl, storagePath } = await uploadDocumentFile(
         teacherId || 'teacher_user',
         selectedFile,
