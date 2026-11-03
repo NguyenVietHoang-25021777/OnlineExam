@@ -1,15 +1,25 @@
-export type UserRole = 'teacher' | 'student';
+export type UserRole = 'admin' | 'teacher' | 'student';
 
 export interface UserProfile {
   uid: string;
   email: string;
   displayName: string;
   role: UserRole;
+  requestedRole?: UserRole;
+  teacherApprovalStatus?: 'none' | 'pending' | 'approved' | 'revoked';
   phoneNumber?: string;
-  status: 'active' | 'inactive';
+  status: 'active' | 'inactive' | 'pending' | 'suspended';
   photoURL?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface AdminRecord {
+  uid: string;
+  email: string;
+  displayName?: string;
+  createdAt: string;
+  grantedBy?: string;
 }
 
 export interface StudentExamHistoryItem {

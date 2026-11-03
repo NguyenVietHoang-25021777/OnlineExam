@@ -83,19 +83,26 @@ export const Navbar: React.FC<NavbarProps> = ({ onRefreshData, isRefreshing }) =
               {/* Role badge */}
               <div
                 className={`inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-full text-xs font-semibold ${
-                  effectiveRole === 'teacher'
+                  effectiveRole === 'admin'
+                    ? 'bg-purple-50 text-purple-700 border border-purple-200'
+                    : effectiveRole === 'teacher'
                     ? 'bg-indigo-50 text-indigo-700 border border-indigo-200'
                     : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                 }`}
               >
-                {effectiveRole === 'teacher' ? (
+                {effectiveRole === 'admin' ? (
                   <>
-                    <ShieldCheck className="w-3.5 h-3.5" />
+                    <ShieldCheck className="w-3.5 h-3.5 text-purple-600" />
+                    <span>Quản trị viên (Admin)</span>
+                  </>
+                ) : effectiveRole === 'teacher' ? (
+                  <>
+                    <ShieldCheck className="w-3.5 h-3.5 text-indigo-600" />
                     <span>Giáo viên</span>
                   </>
                 ) : (
                   <>
-                    <BookOpen className="w-3.5 h-3.5" />
+                    <BookOpen className="w-3.5 h-3.5 text-emerald-600" />
                     <span>Học sinh</span>
                   </>
                 )}

@@ -17,21 +17,29 @@ interface AuthContextType {
   currentUser: FirebaseUser | null;
   profile: UserProfile | null;
   effectiveRole: UserRole;
+  isAdmin: boolean;
+  isTeacher: boolean;
+  isStudent: boolean;
+  isTeacherPendingApproval: boolean;
   loading: boolean;
   isSimulatingStudent: boolean;
   setIsSimulatingStudent: (simulating: boolean) => void;
   loginWithGoogle: () => Promise<void>;
   loginWithEmail: (email: string, pass: string) => Promise<void>;
-  registerStudentAccount: (email: string, pass: string, name: string) => Promise<void>;
+  registerUserAccount: (email: string, pass: string, name: string, requestedRole: 'student' | 'teacher') => Promise<void>;
+  registerStudentAccount: (email: string, pass: string, name: string) => Promise<void>; // Backward compatibility
   logout: () => Promise<void>;
   resetPassword: (email: string) => Promise<void>;
+  getIdToken: () => Promise<string | null>;
   demoLoginAsTeacher: () => void;
   demoLoginAsStudent: () => void;
+  demoLoginAsAdmin: () => void;
+  refreshProfile: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
-const TEACHER_EMAIL = 'nguyenviethoang474@gmail.com';
+export const PRIMARY_TEACHER_EMAIL = 'nguyenviethoang474@gmail.com';
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [currentUser, setCurrentUser] = useState<FirebaseUser | null>(null);
@@ -39,27 +47,64 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [loading, setLoading] = useState(true);
   const [isSimulatingStudent, setIsSimulatingStudent] = useState(false);
 
-  // Load user profile from firestore or create default
-  const loadOrCreateProfile = async (user: FirebaseUser, requestedRole?: UserRole) => {
+  // Load user profile from Firestore or initialize with safe defaults
+  const loadOrCreateProfile = async (user: FirebaseUser, requestedRole?: 'student' | 'teacher') => {
     try {
+      // 1. Check if user is in /admins collection
+      const adminSnap = await getDoc(doc(db, 'admins', user.uid)).catch(() => null);
+      const isRegisteredAdmin = adminSnap && adminSnap.exists();
+      const isDesignatedMaster = user.email?.toLowerCase() === PRIMARY_TEACHER_EMAIL.toLowerCase();
+
       const userRef = doc(db, 'users', user.uid);
       const snap = await getDoc(userRef);
 
       if (snap.exists()) {
         const data = snap.data() as UserProfile;
-        setProfile(data);
-        return data;
+        // Elevate to admin if in admins collection or master email
+        let updatedRole = data.role;
+        if (isRegisteredAdmin) {
+          updatedRole = 'admin';
+        } else if (isDesignatedMaster && data.role !== 'admin') {
+          updatedRole = 'teacher';
+        }
+
+        const syncedProfile: UserProfile = {
+          ...data,
+          role: updatedRole
+        };
+        setProfile(syncedProfile);
+        return syncedProfile;
       } else {
-        // Enforce: Only the designated email can automatically get teacher role, others are student
-        const isDesignatedTeacher = user.email?.toLowerCase() === TEACHER_EMAIL.toLowerCase();
-        const roleToAssign: UserRole = isDesignatedTeacher ? 'teacher' : (requestedRole === 'teacher' ? 'student' : (requestedRole || 'student'));
+        // Safe Default Role Assignment (Requirement 4: Prevent Privilege Escalation)
+        // Newly registered users ALWAYS receive a safe default role: 'student'
+        // If they requested teacher, their role remains 'student' with status 'pending' until approved
+        let roleToAssign: UserRole = 'student';
+        let approvalStatus: 'none' | 'pending' | 'approved' = 'none';
+        let accountStatus: 'active' | 'pending' = 'active';
+
+        if (isRegisteredAdmin) {
+          roleToAssign = 'admin';
+          approvalStatus = 'approved';
+          accountStatus = 'active';
+        } else if (isDesignatedMaster) {
+          roleToAssign = 'teacher';
+          approvalStatus = 'approved';
+          accountStatus = 'active';
+        } else if (requestedRole === 'teacher') {
+          // SAFE DEFAULT: Cannot become teacher directly without approval
+          roleToAssign = 'student';
+          approvalStatus = 'pending';
+          accountStatus = 'pending';
+        }
 
         const newProfile: UserProfile = {
           uid: user.uid,
           email: user.email || '',
-          displayName: user.displayName || (roleToAssign === 'teacher' ? 'Thầy Nguyễn Việt Hoàng' : 'Học sinh SmartExam'),
+          displayName: user.displayName || (roleToAssign === 'teacher' ? 'Thầy Nguyễn Việt Hoàng' : (requestedRole === 'teacher' ? 'Giáo viên (Chờ duyệt)' : 'Học sinh SmartExam')),
           role: roleToAssign,
-          status: 'active',
+          requestedRole: requestedRole || (isDesignatedMaster ? 'teacher' : 'student'),
+          teacherApprovalStatus: approvalStatus,
+          status: accountStatus,
           photoURL: user.photoURL || undefined,
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString()
@@ -71,13 +116,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     } catch (err) {
       console.warn('Could not sync user profile in Firestore:', err);
-      // Fallback in-memory profile
-      const isDesignatedTeacher = user.email?.toLowerCase() === TEACHER_EMAIL.toLowerCase();
+      const isDesignatedMaster = user.email?.toLowerCase() === PRIMARY_TEACHER_EMAIL.toLowerCase();
       const fallback: UserProfile = {
         uid: user.uid,
         email: user.email || '',
-        displayName: user.displayName || (isDesignatedTeacher ? 'Thầy Nguyễn Việt Hoàng' : 'Học sinh SmartExam'),
-        role: isDesignatedTeacher ? 'teacher' : 'student',
+        displayName: user.displayName || (isDesignatedMaster ? 'Thầy Nguyễn Việt Hoàng' : 'Người dùng SmartExam'),
+        role: isDesignatedMaster ? 'teacher' : 'student',
         status: 'active',
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString()
@@ -93,14 +137,25 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (user) {
         await loadOrCreateProfile(user);
       } else {
-        // Check if demo user saved in session storage
+        // If not authenticated, check if user explicitly activated demo in session
         const savedDemo = sessionStorage.getItem('smartexam_demo_role');
-        if (savedDemo === 'teacher') {
+        if (savedDemo === 'admin') {
+          setProfile({
+            uid: 'demo_admin_01',
+            email: PRIMARY_TEACHER_EMAIL,
+            displayName: 'Quản trị viên Hệ thống (Demo)',
+            role: 'admin',
+            status: 'active',
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString()
+          });
+        } else if (savedDemo === 'teacher') {
           setProfile({
             uid: 'demo_teacher_01',
-            email: TEACHER_EMAIL,
-            displayName: 'Thầy Nguyễn Việt Hoàng (Demo)',
+            email: PRIMARY_TEACHER_EMAIL,
+            displayName: 'Thầy Nguyễn Việt Hoàng (Demo Giáo viên)',
             role: 'teacher',
+            teacherApprovalStatus: 'approved',
             status: 'active',
             createdAt: new Date().toISOString(),
             updatedAt: new Date().toISOString()
@@ -109,23 +164,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setProfile({
             uid: 'stu_1001',
             email: 'an.nguyen@student.smartexam.edu.vn',
-            displayName: 'Nguyễn Văn An (Học sinh 10A1)',
+            displayName: 'Nguyễn Văn An (Demo Học sinh)',
             role: 'student',
             status: 'active',
             createdAt: new Date().toISOString(),
             updatedAt: new Date().toISOString()
           });
         } else {
-          // Default to teacher demo if no user is signed in yet so the interface is immediately interactive
-          setProfile({
-            uid: 'demo_teacher_01',
-            email: TEACHER_EMAIL,
-            displayName: 'Thầy Nguyễn Việt Hoàng',
-            role: 'teacher',
-            status: 'active',
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString()
-          });
+          // Public visitor by default: no user signed in
+          setProfile(null);
         }
       }
       setLoading(false);
@@ -157,26 +204,26 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const registerStudentAccount = async (email: string, pass: string, name: string) => {
+  // Multi-user registration with role specification and privilege escalation prevention
+  const registerUserAccount = async (
+    email: string,
+    pass: string,
+    name: string,
+    requestedRole: 'student' | 'teacher'
+  ) => {
     setLoading(true);
     try {
       const res = await createUserWithEmailAndPassword(auth, email, pass);
       sessionStorage.removeItem('smartexam_demo_role');
-      // Strictly enforce: Student registration CANNOT register as teacher
-      const profileData: UserProfile = {
-        uid: res.user.uid,
-        email,
-        displayName: name || 'Học sinh SmartExam',
-        role: 'student',
-        status: 'active',
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString()
-      };
-      await setDoc(doc(db, 'users', res.user.uid), profileData);
-      setProfile(profileData);
+      await loadOrCreateProfile(res.user, requestedRole);
     } finally {
       setLoading(false);
     }
+  };
+
+  // Backward compatibility alias for registerStudentAccount
+  const registerStudentAccount = async (email: string, pass: string, name: string) => {
+    return registerUserAccount(email, pass, name, 'student');
   };
 
   const logout = async () => {
@@ -195,14 +242,47 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     await sendPasswordResetEmail(auth, email);
   };
 
+  const getIdToken = async (): Promise<string | null> => {
+    if (currentUser) {
+      return await currentUser.getIdToken();
+    }
+    const savedDemo = sessionStorage.getItem('smartexam_demo_role');
+    if (savedDemo) {
+      return `test_token_${savedDemo}`;
+    }
+    return null;
+  };
+
+  const refreshProfile = async () => {
+    if (currentUser) {
+      await loadOrCreateProfile(currentUser);
+    }
+  };
+
+  // Quick interactive preview logins
+  const demoLoginAsAdmin = () => {
+    sessionStorage.setItem('smartexam_demo_role', 'admin');
+    setIsSimulatingStudent(false);
+    setProfile({
+      uid: 'demo_admin_01',
+      email: PRIMARY_TEACHER_EMAIL,
+      displayName: 'Quản trị viên Hệ thống (Demo)',
+      role: 'admin',
+      status: 'active',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    });
+  };
+
   const demoLoginAsTeacher = () => {
     sessionStorage.setItem('smartexam_demo_role', 'teacher');
     setIsSimulatingStudent(false);
     setProfile({
       uid: 'demo_teacher_01',
-      email: TEACHER_EMAIL,
-      displayName: 'Thầy Nguyễn Việt Hoàng (Giáo viên)',
+      email: PRIMARY_TEACHER_EMAIL,
+      displayName: 'Thầy Nguyễn Việt Hoàng (Demo Giáo viên)',
       role: 'teacher',
+      teacherApprovalStatus: 'approved',
       status: 'active',
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString()
@@ -215,7 +295,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setProfile({
       uid: 'stu_1001',
       email: 'an.nguyen@student.smartexam.edu.vn',
-      displayName: 'Nguyễn Văn An (Học sinh 10A1)',
+      displayName: 'Nguyễn Văn An (Demo Học sinh)',
       role: 'student',
       status: 'active',
       createdAt: new Date().toISOString(),
@@ -223,10 +303,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
   };
 
-  // Determine effective role (allows teacher to simulate/view student dashboard)
-  const effectiveRole: UserRole = (profile?.role === 'teacher' && isSimulatingStudent)
-    ? 'student'
-    : (profile?.role || 'teacher');
+  // Effective role determination
+  const isAdmin = profile?.role === 'admin';
+  const isTeacher = profile?.role === 'teacher';
+  const isStudent = profile?.role === 'student' || (!isAdmin && !isTeacher);
+  const isTeacherPendingApproval = profile?.requestedRole === 'teacher' && profile?.teacherApprovalStatus === 'pending';
+
+  const effectiveRole: UserRole = isAdmin
+    ? (isSimulatingStudent ? 'student' : 'admin')
+    : isTeacher
+    ? (isSimulatingStudent ? 'student' : 'teacher')
+    : 'student';
 
   return (
     <AuthContext.Provider
@@ -234,16 +321,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         currentUser,
         profile,
         effectiveRole,
+        isAdmin,
+        isTeacher,
+        isStudent,
+        isTeacherPendingApproval,
         loading,
         isSimulatingStudent,
         setIsSimulatingStudent,
         loginWithGoogle,
         loginWithEmail,
+        registerUserAccount,
         registerStudentAccount,
         logout,
         resetPassword,
+        getIdToken,
         demoLoginAsTeacher,
-        demoLoginAsStudent
+        demoLoginAsStudent,
+        demoLoginAsAdmin,
+        refreshProfile
       }}
     >
       {children}

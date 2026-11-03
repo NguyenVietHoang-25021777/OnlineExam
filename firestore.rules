@@ -14,11 +14,21 @@ service cloud.firestore {
       return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    // Admin role check: either recorded in /admins collection or designated primary admin
+    function isAdmin() {
+      return isSignedIn() && (
+        request.auth.token.email == 'nguyenviethoang474@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // Teacher role check: admin, primary teacher email, or active teacher role in /users collection
     function isTeacher() {
-      return (request.auth == null) || (
-        (request.auth.token.email == 'nguyenviethoang474@gmail.com') ||
-        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'teacher')
+      return isAdmin() || (
+        isSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'teacher' &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active'
       );
     }
 
@@ -27,51 +37,73 @@ service cloud.firestore {
       allow get: if true;
     }
 
+    // System configurations and bootstrap locks: read-only to clients, writable only by server
+    match /system/{docId} {
+      allow get, list: if isSignedIn();
+      allow write: if false;
+    }
+
+    // Admins collection: managed by server-side setup-initial-admin endpoint
+    match /admins/{adminId} {
+      allow get, list: if isAdmin();
+      allow write: if false;
+    }
+
     // Users collection: user profiles
+    // Security: New registrations cannot escalate themselves to teacher or admin!
     match /users/{userId} {
-      allow get, list: if true;
-      allow create: if (request.auth == null) || (
+      allow get: if isSignedIn();
+      allow list: if isSignedIn();
+      allow create: if isSignedIn() && request.auth.uid == userId && (
+        // Primary email can create teacher, everyone else defaults to student
+        (request.auth.token.email == 'nguyenviethoang474@gmail.com' && request.resource.data.role == 'teacher') ||
+        request.resource.data.role == 'student'
+      );
+      allow update: if isAdmin() || (
         isSignedIn() && request.auth.uid == userId &&
-        (request.auth.token.email == 'nguyenviethoang474@gmail.com' || request.resource.data.role != 'teacher')
+        // Cannot change own role from student to teacher/admin
+        request.resource.data.role == resource.data.role
       );
-      allow update: if (request.auth == null) || (
-        isSignedIn() && (request.auth.uid == userId || isTeacher())
-      );
-      allow delete: if isTeacher();
+      allow delete: if isAdmin();
     }
 
     // Students collection: teacher-managed student roster
     match /students/{studentId} {
-      allow get, list: if true;
+      allow get, list: if isSignedIn();
       allow create: if isTeacher() && isValidId(studentId);
       allow update: if isTeacher() && isValidId(studentId);
       allow delete: if isTeacher() && isValidId(studentId);
     }
 
-    // Classes collection: classes managed by teacher
+    // Classes collection: classes managed by teachers, joinable by students
     match /classes/{classId} {
-      allow get, list: if true;
+      allow get, list: if isSignedIn();
       allow create: if isTeacher() && isValidId(classId);
-      allow update, delete: if isTeacher() && isValidId(classId);
+      allow update: if isAdmin() || (isTeacher() && isValidId(classId)) || (
+        // Allow enrolled student to add their own ID to studentIds array when joining class
+        isSignedIn() && isValidId(classId) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['studentIds', 'updatedAt'])
+      );
+      allow delete: if (isTeacher() || isAdmin()) && isValidId(classId);
     }
 
     // Subjects collection: curriculum subjects
     match /subjects/{subjectId} {
-      allow get, list: if true;
+      allow get, list: if isSignedIn();
       allow create: if isTeacher() && isValidId(subjectId);
       allow update, delete: if isTeacher() && isValidId(subjectId);
     }
 
     // Topics collection: subject chapters and topics
     match /topics/{topicId} {
-      allow get, list: if true;
+      allow get, list: if isSignedIn();
       allow create: if isTeacher() && isValidId(topicId);
       allow update, delete: if isTeacher() && isValidId(topicId);
     }
 
     // Skills collection: specific competencies
     match /skills/{skillId} {
-      allow get, list: if true;
+      allow get, list: if isSignedIn();
       allow create: if isTeacher() && isValidId(skillId);
       allow update, delete: if isTeacher() && isValidId(skillId);
     }
@@ -85,7 +117,7 @@ service cloud.firestore {
 
     // Canonical Question Bank: Approved questions readable, answers kept separately
     match /questions/{questionId} {
-      allow get, list: if true;
+      allow get, list: if isSignedIn();
       allow create: if isTeacher() && isValidId(questionId);
       allow update, delete: if isTeacher() && isValidId(questionId);
     }
@@ -98,7 +130,7 @@ service cloud.firestore {
 
     // Examinations: Created and managed by teacher, published exams readable
     match /examinations/{examId} {
-      allow get, list: if true;
+      allow get, list: if isSignedIn();
       allow create: if isTeacher() && isValidId(examId);
       allow update, delete: if isTeacher() && isValidId(examId);
     }
@@ -106,74 +138,80 @@ service cloud.firestore {
     // Exam Attempts: Student can create and autosave/submit in-progress attempt; Teacher can review all
     // SECURITY RULE: Once submitted, only teacher can modify; student cannot delete
     match /exam_attempts/{attemptId} {
-      allow get, list: if true;
-      allow create: if isValidId(attemptId);
+      allow get, list: if isAdmin() || isTeacher() || (
+        isSignedIn() && resource.data.studentId == request.auth.uid
+      );
+      allow create: if isSignedIn() && isValidId(attemptId) && request.resource.data.studentId == request.auth.uid;
       allow update: if isValidId(attemptId) && (
         isTeacher() || (
           // Student can update their attempt while in progress (autosave & submit)
-          request.resource.data.studentId == resource.data.studentId &&
-          request.resource.data.examId == resource.data.examId &&
-          (resource.data.status == 'in_progress' || isTeacher())
+          isSignedIn() &&
+          request.resource.data.studentId == request.auth.uid &&
+          resource.data.studentId == request.auth.uid &&
+          (resource.data.status == 'in_progress')
         )
       );
-      allow delete: if isTeacher() && isValidId(attemptId);
+      allow delete: if isAdmin() || isTeacher();
     }
 
     // Monitoring Logs: Student telemetry during exam
     match /monitoring_logs/{eventId} {
       allow get, list: if isTeacher();
-      allow create: if isValidId(eventId);
+      allow create: if isSignedIn() && isValidId(eventId);
       allow update, delete: if isTeacher() && isValidId(eventId);
     }
 
     // Homework Assignments
     match /assignments/{assignmentId} {
-      allow get, list: if true;
+      allow get, list: if isSignedIn();
       allow create: if isTeacher() && isValidId(assignmentId);
       allow update, delete: if isTeacher() && isValidId(assignmentId);
     }
 
     // Homework Submissions: Student submits, Teacher grades
     match /homework_submissions/{submissionId} {
-      allow get, list: if true;
-      allow create: if isValidId(submissionId);
-      allow update: if isValidId(submissionId);
-      allow delete: if isTeacher() && isValidId(submissionId);
+      allow get, list: if isAdmin() || isTeacher() || (
+        isSignedIn() && resource.data.studentId == request.auth.uid
+      );
+      allow create: if isSignedIn() && isValidId(submissionId) && request.resource.data.studentId == request.auth.uid;
+      allow update: if isAdmin() || isTeacher() || (
+        isSignedIn() && resource.data.studentId == request.auth.uid
+      );
+      allow delete: if isAdmin() || isTeacher();
     }
 
     // Phase 4: Student Topic Stats
     match /student_topic_stats/{statId} {
-      allow get, list: if true;
-      allow create, update: if isValidId(statId);
+      allow get, list: if isSignedIn();
+      allow create, update: if isSignedIn() && isValidId(statId);
       allow delete: if isTeacher();
     }
 
     // Phase 4: Student Weaknesses
     match /student_weaknesses/{weaknessId} {
-      allow get, list: if true;
-      allow create, update: if isValidId(weaknessId);
+      allow get, list: if isSignedIn();
+      allow create, update: if isSignedIn() && isValidId(weaknessId);
       allow delete: if isTeacher();
     }
 
     // Phase 4: Personalized Practice Sets
     match /practice_sets/{practiceId} {
-      allow get, list: if true;
-      allow create, update: if isValidId(practiceId);
+      allow get, list: if isSignedIn();
+      allow create, update: if isSignedIn() && isValidId(practiceId);
       allow delete: if isTeacher();
     }
 
     // Uploaded Files metadata
     match /uploaded_files/{fileId} {
-      allow get, list: if true;
-      allow create: if isValidId(fileId);
+      allow get, list: if isSignedIn();
+      allow create: if isSignedIn() && isValidId(fileId);
       allow update, delete: if isTeacher() && isValidId(fileId);
     }
 
     match /uploadedFiles/{fileId} {
-      allow get, list: if true;
-      allow create: if isValidId(fileId);
+      allow get, list: if isSignedIn();
+      allow create: if isSignedIn() && isValidId(fileId);
       allow update, delete: if isTeacher() && isValidId(fileId);
     }
   }
 }
-

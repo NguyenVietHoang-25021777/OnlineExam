@@ -8,13 +8,29 @@
         "uid": { "type": "string", "maxLength": 128 },
         "email": { "type": "string", "maxLength": 256 },
         "displayName": { "type": "string", "maxLength": 128 },
-        "role": { "type": "string", "enum": ["teacher", "student"] },
+        "role": { "type": "string", "enum": ["admin", "teacher", "student"] },
+        "requestedRole": { "type": "string", "enum": ["admin", "teacher", "student"] },
+        "teacherApprovalStatus": { "type": "string", "enum": ["none", "pending", "approved", "revoked"] },
         "phoneNumber": { "type": "string", "maxLength": 32 },
-        "status": { "type": "string", "enum": ["active", "inactive"] },
+        "status": { "type": "string", "enum": ["active", "inactive", "pending", "suspended"] },
+        "photoURL": { "type": "string", "maxLength": 512 },
         "createdAt": { "type": "string", "maxLength": 64 },
         "updatedAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["uid", "email", "displayName", "role"]
+    },
+    "Admin": {
+      "title": "Admin",
+      "description": "System administrator designation record",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 256 },
+        "displayName": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "grantedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["uid", "email", "createdAt"]
     },
     "Student": {
       "title": "Student",
@@ -306,6 +322,13 @@
     }
   },
   "firestore": {
+    "/admins/{adminId}": {
+      "schema": "Admin",
+      "description": "System administrator designation"
+    },
+    "/system/{systemId}": {
+      "description": "Platform configuration and bootstrap locks"
+    },
     "/users/{userId}": {
       "schema": "User",
       "description": "User profile with role definitions"

@@ -15,6 +15,9 @@ import { SecurityPermissionsView } from './components/views/SecurityPermissionsV
 import { StudentClassesView } from './components/views/StudentClassesView';
 import { StudentExamsView } from './components/views/StudentExamsView';
 import { StudentProfileView } from './components/views/StudentProfileView';
+import { PublicLandingPage } from './components/views/PublicLandingPage';
+import { AdminDashboard } from './components/views/AdminDashboard';
+import { AuthModal } from './components/auth/AuthModal';
 import { StudentHomeworkView } from './components/homework/StudentHomeworkView';
 import { OnlineExamEngine } from './components/exams/OnlineExamEngine';
 import { EssayManualGradingModal } from './components/exams/EssayManualGradingModal';
@@ -96,8 +99,24 @@ import { AlertCircle, CheckCircle2 } from 'lucide-react';
 const TEACHER_UID = 'teacher_demo_nguyenviethoang';
 
 const MainApp: React.FC = () => {
-  const { profile, effectiveRole } = useAuth();
+  const {
+    profile,
+    effectiveRole,
+    isTeacherPendingApproval,
+    loading,
+    demoLoginAsTeacher,
+    demoLoginAsStudent,
+    demoLoginAsAdmin
+  } = useAuth();
   const [currentTab, setCurrentTab] = useState<NavTab>('dashboard');
+  const [authModalState, setAuthModalState] = useState<{ open: boolean; mode: 'login' | 'register' } | null>(null);
+
+  // Sync initial tab for Admin
+  useEffect(() => {
+    if (effectiveRole === 'admin' && (currentTab === 'dashboard' || currentTab === 'student_dashboard')) {
+      setCurrentTab('admin_management');
+    }
+  }, [effectiveRole]);
 
   // Application Data States
   const [students, setStudents] = useState<Student[]>([]);
@@ -713,6 +732,35 @@ const MainApp: React.FC = () => {
       teacherId
     };
 
+  if (loading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50">
+        <div className="w-10 h-10 border-4 border-blue-600 border-t-transparent rounded-full animate-spin"></div>
+      </div>
+    );
+  }
+
+  if (!profile) {
+    return (
+      <>
+        <PublicLandingPage
+          onOpenAuth={(mode = 'login') => setAuthModalState({ open: true, mode })}
+          onQuickDemo={(role) => {
+            if (role === 'teacher') demoLoginAsTeacher();
+            else if (role === 'student') demoLoginAsStudent();
+            else demoLoginAsAdmin();
+          }}
+        />
+        {authModalState?.open && (
+          <AuthModal
+            initialMode={authModalState.mode}
+            onClose={() => setAuthModalState(null)}
+          />
+        )}
+      </>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-800 flex flex-col font-sans antialiased">
       {/* Toast Notification */}
@@ -770,6 +818,24 @@ const MainApp: React.FC = () => {
             />
           ) : (
             <>
+              {/* Teacher pending approval notification banner */}
+              {isTeacherPendingApproval && (
+                <div className="mb-6 p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-800 text-xs flex items-start space-x-3 shadow-xs">
+                  <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+                  <div>
+                    <h4 className="font-bold text-sm text-amber-900">Hồ sơ Giáo viên đang chờ duyệt</h4>
+                    <p className="mt-1 leading-relaxed">
+                      Hệ thống đã ghi nhận hồ sơ đăng ký tài khoản Giáo viên của bạn. Quản trị viên (Admin) đang xem xét và xét duyệt phân quyền. Trong thời gian này, bạn có thể tham gia lớp học và trải nghiệm toàn bộ tính năng ở vai trò Học sinh.
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {/* Admin Dashboard */}
+              {currentTab === 'admin_management' && (
+                <AdminDashboard />
+              )}
+
               {/* Teacher Views */}
               {currentTab === 'dashboard' && (
                 <TeacherDashboard
@@ -1144,6 +1210,7 @@ const MainApp: React.FC = () => {
                   classes={classes}
                   students={students}
                   subjects={subjects}
+                  onRefresh={loadData}
                 />
               )}
 

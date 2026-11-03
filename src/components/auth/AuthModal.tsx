@@ -8,27 +8,33 @@ import {
   ArrowRight,
   Sparkles,
   CheckCircle2,
-  AlertCircle
+  AlertCircle,
+  GraduationCap,
+  BookOpen,
+  ShieldCheck
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 
 interface AuthModalProps {
   onClose: () => void;
+  initialMode?: 'login' | 'register' | 'forgot_password';
 }
 
 type AuthMode = 'login' | 'register' | 'forgot_password';
 
-export const AuthModal: React.FC<AuthModalProps> = ({ onClose }) => {
+export const AuthModal: React.FC<AuthModalProps> = ({ onClose, initialMode = 'login' }) => {
   const {
     loginWithGoogle,
     loginWithEmail,
-    registerStudentAccount,
+    registerUserAccount,
     resetPassword,
     demoLoginAsTeacher,
-    demoLoginAsStudent
+    demoLoginAsStudent,
+    demoLoginAsAdmin
   } = useAuth();
 
-  const [mode, setMode] = useState<AuthMode>('login');
+  const [mode, setMode] = useState<AuthMode>(initialMode);
+  const [registerRole, setRegisterRole] = useState<'student' | 'teacher'>('student');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -68,10 +74,15 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onClose }) => {
           setSubmitting(false);
           return;
         }
-        // Students cannot register as teachers: enforced in registerStudentAccount
-        await registerStudentAccount(email, password, fullName);
-        setSuccessMsg('Đăng ký tài khoản học sinh thành công!');
-        setTimeout(() => onClose(), 1000);
+
+        // Register with selected role (Safe default: teacher request requires admin approval)
+        await registerUserAccount(email, password, fullName, registerRole);
+        if (registerRole === 'teacher') {
+          setSuccessMsg('Đăng ký tài khoản Giáo viên thành công! Tài khoản đang chờ Quản trị viên duyệt.');
+        } else {
+          setSuccessMsg('Đăng ký tài khoản học sinh thành công!');
+        }
+        setTimeout(() => onClose(), 1500);
       } else if (mode === 'forgot_password') {
         if (!email) {
           setErrorMsg('Vui lòng nhập địa chỉ Email để khôi phục mật khẩu.');
@@ -113,20 +124,25 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onClose }) => {
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
-      <div className="relative w-full max-w-md bg-white rounded-2xl shadow-2xl border border-slate-100 overflow-hidden my-8">
+      <div className="relative w-full max-w-md bg-white rounded-2xl shadow-2xl border border-slate-100 overflow-hidden my-8 animate-in fade-in zoom-in-95 duration-200">
         {/* Header */}
-        <div className="bg-gradient-to-r from-blue-700 to-indigo-800 p-6 text-white relative">
+        <div className="bg-gradient-to-r from-blue-700 via-indigo-700 to-indigo-800 p-6 text-white relative">
           <button
             onClick={onClose}
             className="absolute top-4 right-4 p-1.5 rounded-full text-blue-200 hover:text-white hover:bg-white/10 transition-colors"
           >
             <X className="w-5 h-5" />
           </button>
-          <h2 className="text-xl font-bold tracking-tight">SmartExam Auth</h2>
-          <p className="text-xs text-blue-100 mt-1">
-            {mode === 'login' && 'Đăng nhập vào hệ thống kiểm tra và quản lý học sinh'}
-            {mode === 'register' && 'Tạo tài khoản học sinh mới'}
-            {mode === 'forgot_password' && 'Khôi phục mật khẩu tài khoản'}
+          <div className="flex items-center space-x-2">
+            <span className="p-1.5 rounded-lg bg-white/10 border border-white/20">
+              <ShieldCheck className="w-5 h-5 text-blue-200" />
+            </span>
+            <h2 className="text-xl font-bold tracking-tight">SmartExam ID</h2>
+          </div>
+          <p className="text-xs text-blue-100 mt-1.5">
+            {mode === 'login' && 'Đăng nhập vào hệ thống kiểm tra và quản lý học tập'}
+            {mode === 'register' && 'Đăng ký tài khoản thành viên mới trong hệ thống'}
+            {mode === 'forgot_password' && 'Khôi phục mật khẩu tài khoản SmartExam'}
           </p>
         </div>
 
@@ -152,7 +168,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onClose }) => {
                 : 'border-transparent text-slate-600 hover:text-slate-900'
             }`}
           >
-            Đăng ký học sinh
+            Đăng ký tài khoản
           </button>
           <button
             type="button"
@@ -183,13 +199,56 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onClose }) => {
             </div>
           )}
 
-          {/* Role rule notice */}
+          {/* Role selector on register */}
           {mode === 'register' && (
-            <div className="mb-4 p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-[11px] flex items-start space-x-2">
-              <ShieldAlert className="w-4 h-4 shrink-0 text-amber-600 mt-0.5" />
-              <div>
-                <strong>Quy tắc bảo mật:</strong> Học sinh không thể đăng ký dưới vai trò Giáo viên. Tài khoản đăng ký tại đây sẽ tự động nhận quyền <strong>Học sinh</strong>.
+            <div className="mb-4">
+              <label className="block text-xs font-semibold text-slate-700 mb-2">
+                Bạn muốn tham gia với vai trò nào?
+              </label>
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setRegisterRole('student')}
+                  className={`p-3 rounded-xl border text-left transition-all flex flex-col justify-between ${
+                    registerRole === 'student'
+                      ? 'border-blue-600 bg-blue-50/70 text-blue-900 ring-2 ring-blue-500/20'
+                      : 'border-slate-200 hover:border-slate-300 text-slate-700'
+                  }`}
+                >
+                  <div className="flex items-center justify-between mb-1">
+                    <GraduationCap className={`w-4 h-4 ${registerRole === 'student' ? 'text-blue-600' : 'text-slate-500'}`} />
+                    <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-blue-100 text-blue-700">Mặc định</span>
+                  </div>
+                  <div className="text-xs font-bold">Học sinh</div>
+                  <div className="text-[11px] text-slate-500 mt-0.5">Làm bài thi, nộp bài tập, theo dõi điểm</div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setRegisterRole('teacher')}
+                  className={`p-3 rounded-xl border text-left transition-all flex flex-col justify-between ${
+                    registerRole === 'teacher'
+                      ? 'border-indigo-600 bg-indigo-50/70 text-indigo-900 ring-2 ring-indigo-500/20'
+                      : 'border-slate-200 hover:border-slate-300 text-slate-700'
+                  }`}
+                >
+                  <div className="flex items-center justify-between mb-1">
+                    <BookOpen className={`w-4 h-4 ${registerRole === 'teacher' ? 'text-indigo-600' : 'text-slate-500'}`} />
+                    <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-amber-100 text-amber-700">Cần duyệt</span>
+                  </div>
+                  <div className="text-xs font-bold">Giáo viên</div>
+                  <div className="text-[11px] text-slate-500 mt-0.5">Tạo đề thi AI, quản lý lớp, chấm điểm</div>
+                </button>
               </div>
+
+              {registerRole === 'teacher' && (
+                <div className="mt-2.5 p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-[11px] flex items-start space-x-2">
+                  <ShieldAlert className="w-3.5 h-3.5 shrink-0 text-amber-600 mt-0.5" />
+                  <div>
+                    <strong>Chính sách bảo mật:</strong> Để đảm bảo an toàn đề thi và quyền riêng tư lớp học, tài khoản Giáo viên mới sẽ ở trạng thái <strong>Chờ phê duyệt</strong> của Quản trị viên trước khi được cấp quyền quản lý đề thi.
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -198,18 +257,18 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onClose }) => {
             <div className="mb-5 p-3 rounded-xl bg-slate-50 border border-slate-200">
               <p className="text-[11px] font-semibold text-slate-700 uppercase tracking-wider mb-2 flex items-center space-x-1.5">
                 <Sparkles className="w-3.5 h-3.5 text-blue-600" />
-                <span>Trải nghiệm nhanh (Không cần nhập mật khẩu)</span>
+                <span>Trải nghiệm nhanh theo vai trò (Demo)</span>
               </p>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-3 gap-1.5">
                 <button
                   type="button"
                   onClick={() => {
                     demoLoginAsTeacher();
                     onClose();
                   }}
-                  className="py-2 px-3 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-medium text-xs transition-colors flex items-center justify-center space-x-1.5 shadow-xs"
+                  className="py-1.5 px-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-medium text-[11px] transition-colors flex items-center justify-center space-x-1 shadow-xs"
                 >
-                  <span>Thử vai: Giáo viên</span>
+                  <span>Giáo viên</span>
                 </button>
                 <button
                   type="button"
@@ -217,9 +276,19 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onClose }) => {
                     demoLoginAsStudent();
                     onClose();
                   }}
-                  className="py-2 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-medium text-xs transition-colors flex items-center justify-center space-x-1.5 shadow-xs"
+                  className="py-1.5 px-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-medium text-[11px] transition-colors flex items-center justify-center space-x-1 shadow-xs"
                 >
-                  <span>Thử vai: Học sinh</span>
+                  <span>Học sinh</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    demoLoginAsAdmin();
+                    onClose();
+                  }}
+                  className="py-1.5 px-2 rounded-lg bg-purple-600 hover:bg-purple-700 text-white font-medium text-[11px] transition-colors flex items-center justify-center space-x-1 shadow-xs"
+                >
+                  <span>Quản trị (Admin)</span>
                 </button>
               </div>
             </div>
@@ -271,7 +340,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onClose }) => {
             {mode === 'register' && (
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Họ và tên học sinh
+                  Họ và tên đầy đủ
                 </label>
                 <div className="relative">
                   <User className="w-4 h-4 absolute left-3 top-3 text-slate-400" />
@@ -280,7 +349,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onClose }) => {
                     required
                     value={fullName}
                     onChange={(e) => setFullName(e.target.value)}
-                    placeholder="Nguyễn Văn An"
+                    placeholder={registerRole === 'teacher' ? 'Thầy/Cô Nguyễn Văn B' : 'Nguyễn Văn An'}
                     className="w-full pl-9 pr-3 py-2 text-xs border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500 focus:outline-hidden"
                   />
                 </div>
@@ -298,7 +367,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onClose }) => {
                   required
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="name@smartexam.edu.vn"
+                  placeholder="name@example.com"
                   className="w-full pl-9 pr-3 py-2 text-xs border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500 focus:outline-hidden"
                 />
               </div>
@@ -353,7 +422,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onClose }) => {
                   : mode === 'login'
                   ? 'Đăng nhập'
                   : mode === 'register'
-                  ? 'Tạo tài khoản học sinh'
+                  ? (registerRole === 'teacher' ? 'Đăng ký xét duyệt Giáo viên' : 'Đăng ký tài khoản Học sinh')
                   : 'Gửi liên kết khôi phục'}
               </span>
               <ArrowRight className="w-4 h-4" />

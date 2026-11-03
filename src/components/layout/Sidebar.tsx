@@ -53,7 +53,8 @@ export type NavTab =
   | 'my_practice'
   | 'my_analytics'
   | 'my_profile'
-  | 'permissions';
+  | 'permissions'
+  | 'admin_management';
 
 interface SidebarProps {
   currentTab: NavTab;
@@ -78,7 +79,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSeedData,
   isSeeding
 }) => {
-  const { effectiveRole } = useAuth();
+  const { effectiveRole, isAdmin } = useAuth();
 
   const teacherNavItems = [
     {
@@ -230,8 +231,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
     }
   ];
 
+  const adminNavItems = [
+    {
+      id: 'admin_management' as NavTab,
+      label: 'Admin (BQT & Phê duyệt)',
+      icon: ShieldCheck,
+      badge: 'Admin'
+    },
+    ...teacherNavItems
+  ];
 
-  const items = effectiveRole === 'teacher' ? teacherNavItems : studentNavItems;
+  const items = effectiveRole === 'admin'
+    ? adminNavItems
+    : effectiveRole === 'teacher'
+    ? (isAdmin ? [{ id: 'admin_management' as NavTab, label: 'Admin (BQT & Phê duyệt)', icon: ShieldCheck, badge: 'BQT' }, ...teacherNavItems] : teacherNavItems)
+    : studentNavItems;
 
   return (
     <aside className="w-full md:w-64 bg-slate-900 text-slate-300 flex flex-col shrink-0 min-h-[calc(100vh-4rem)] border-r border-slate-800">
@@ -239,10 +253,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div className="p-4 border-b border-slate-800">
         <div className="flex items-center justify-between">
           <span className="text-[11px] font-semibold tracking-wider text-slate-400 uppercase">
-            {effectiveRole === 'teacher' ? 'Cổng Giáo Viên' : 'Cổng Học Sinh'}
+            {effectiveRole === 'admin' ? 'Cổng Quản Trị BQT' : effectiveRole === 'teacher' ? 'Cổng Giáo Viên' : 'Cổng Học Sinh'}
           </span>
           <span className="text-[10px] px-2 py-0.5 rounded-full font-medium bg-slate-800 text-slate-300 border border-slate-700">
-            {effectiveRole === 'teacher' ? 'Admin Role' : 'Student Access'}
+            {effectiveRole === 'admin' ? 'Master Admin' : effectiveRole === 'teacher' ? 'Teacher Access' : 'Student Access'}
           </span>
         </div>
       </div>

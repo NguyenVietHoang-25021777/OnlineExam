@@ -899,7 +899,9 @@ export async function uploadFileToSupabaseStorage(
 
   if (!prepRes.ok) {
     const errData = await prepRes.json().catch(() => ({}));
-    throw new Error(errData.error || `Lỗi yêu cầu cấp quyền tải tệp (mã ${prepRes.status})`);
+    const message = errData.error || `Lỗi yêu cầu cấp quyền tải tệp (mã ${prepRes.status})`;
+    const detail = errData.details ? ` (${errData.details})` : '';
+    throw new Error(`${message}${detail}`);
   }
 
   const prepData = await prepRes.json();
