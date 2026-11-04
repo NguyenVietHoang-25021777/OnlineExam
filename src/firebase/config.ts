@@ -44,6 +44,10 @@ export interface FirestoreErrorInfo {
 }
 
 export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
+  if (!auth.currentUser) {
+    console.warn(`[Firestore] Suppressed unauthenticated ${operationType} operation on path: ${path}`);
+    return;
+  }
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {

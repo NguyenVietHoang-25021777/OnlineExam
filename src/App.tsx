@@ -73,7 +73,8 @@ import {
   fetchPracticeSets,
   assignPracticeSet,
   seedPhase4AnalyticsData,
-  updateStudentTopicStatsAndWeaknesses
+  updateStudentTopicStatsAndWeaknesses,
+  getDemoSampleData
 } from './services/dbService';
 import {
   Student,
@@ -100,6 +101,7 @@ const TEACHER_UID = 'teacher_demo_nguyenviethoang';
 
 const MainApp: React.FC = () => {
   const {
+    currentUser,
     profile,
     effectiveRole,
     isTeacherPendingApproval,
@@ -162,10 +164,34 @@ const MainApp: React.FC = () => {
     setTimeout(() => setToastMessage(null), 4000);
   };
 
-  const teacherId = profile?.uid || TEACHER_UID;
+  const teacherId = currentUser?.uid || profile?.uid || TEACHER_UID;
 
   // Load all data from Firestore
   const loadData = useCallback(async () => {
+    // 1. Guard against unauthenticated clients: NEVER send queries to Firestore without Firebase Auth session
+    if (!currentUser) {
+      if (profile) {
+        // Hydrate demo dataset in-memory without firing Firestore getDocs requests
+        const demoData = getDemoSampleData(profile.role);
+        setStudents(demoData.students);
+        setClasses(demoData.classes);
+        setSubjects(demoData.subjects);
+        setTopics(demoData.topics);
+        setSkills(demoData.skills);
+        setDocuments(demoData.documents);
+        setQuestions(demoData.questions);
+        setExaminations(demoData.examinations);
+        setAssignments(demoData.assignments);
+        setExamAttempts(demoData.examAttempts);
+        setTopicStats(demoData.topicStats);
+        setWeaknesses(demoData.weaknesses);
+        setPracticeSets(demoData.practiceSets);
+      }
+      setLoadingData(false);
+      return;
+    }
+
+    // 2. Authenticated Firebase User: Fetch live data from Firestore with auth credentials
     setLoadingData(true);
     try {
       const isStudent = effectiveRole === 'student';
@@ -189,7 +215,7 @@ const MainApp: React.FC = () => {
         fetchSubjects(teacherId).catch(() => []),
         fetchTopics(teacherId).catch(() => []),
         fetchSkills(teacherId).catch(() => []),
-        fetchDocuments(teacherId).catch(() => []),
+        isStudent ? Promise.resolve([]) : fetchDocuments(teacherId).catch(() => []),
         fetchQuestions(teacherId).catch(() => []),
         fetchExaminations(teacherId, isStudent).catch(() => []),
         fetchAssignments(teacherId, isStudent).catch(() => []),
@@ -217,7 +243,7 @@ const MainApp: React.FC = () => {
     } finally {
       setLoadingData(false);
     }
-  }, [teacherId, effectiveRole]);
+  }, [currentUser, profile, teacherId, effectiveRole]);
 
 
   useEffect(() => {

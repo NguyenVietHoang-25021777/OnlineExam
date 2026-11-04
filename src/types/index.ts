@@ -46,6 +46,7 @@ export interface Student {
   classId?: string;
   status: 'active' | 'inactive';
   notes?: string;
+  isSample?: boolean;
   createdAt: string;
   updatedAt: string;
   averageScore?: number;
@@ -171,7 +172,7 @@ export interface Assignment {
   totalPoints: number;
   attachments: FileAttachment[];
   submissionRequirements?: string;
-  status: 'published' | 'draft' | 'closed';
+  status: 'published' | 'draft' | 'closed' | 'archived';
   submissionsCount: number;
   totalStudents?: number;
   createdAt: string;

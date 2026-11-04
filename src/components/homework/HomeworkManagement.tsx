@@ -44,6 +44,7 @@ import {
   createAssignment,
   updateAssignment,
   deleteAssignment,
+  archiveAssignment,
   fetchHomeworkSubmissions,
   gradeHomework,
   uploadHomeworkFile,
@@ -113,6 +114,11 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
   const [activeAssignment, setActiveAssignment] = useState<Assignment | null>(null);
   const [submissions, setSubmissions] = useState<HomeworkSubmission[]>([]);
   const [loadingSubmissions, setLoadingSubmissions] = useState(false);
+
+  // Assignment Deletion Modal state (Issue 3)
+  const [assignmentToDelete, setAssignmentToDelete] = useState<Assignment | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [deleteMode, setDeleteMode] = useState<'archive' | 'permanent'>('archive');
 
   // Grading form state
   const [gradingSubmission, setGradingSubmission] = useState<HomeworkSubmission | null>(null);
@@ -503,14 +509,31 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
     }
   };
 
-  const handleDelete = async (id: string) => {
-    if (!confirm('Bạn có chắc chắn muốn xóa bài tập này không?')) return;
+  const handleOpenDeleteModal = (asg: Assignment) => {
+    setAssignmentToDelete(asg);
+    // If submissions exist, default to archive for safety
+    setDeleteMode(asg.submissionsCount && asg.submissionsCount > 0 ? 'archive' : 'permanent');
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!assignmentToDelete) return;
+    setIsDeleting(true);
     try {
-      await deleteAssignment(id);
-      setAssignments(prev => prev.filter(a => a.id !== id));
-      showToast('Đã xóa bài tập.');
-    } catch (err) {
-      showToast('Lỗi khi xóa bài tập.', 'error');
+      if (deleteMode === 'archive') {
+        await archiveAssignment(assignmentToDelete.id);
+        setAssignments(prev => prev.map(a => a.id === assignmentToDelete.id ? { ...a, status: 'archived' } : a));
+        showToast(`Đã chuyển bài tập "${assignmentToDelete.title}" sang trạng thái Lưu trữ. Bài tập đã được ẩn an toàn.`);
+      } else {
+        const res = await deleteAssignment(assignmentToDelete.id, { cascadeSubmissions: true, deleteStorageFiles: true });
+        setAssignments(prev => prev.filter(a => a.id !== assignmentToDelete.id));
+        showToast(`Đã xóa vĩnh viễn bài tập "${assignmentToDelete.title}" (dọn dẹp ${res.deletedSubmissionsCount} bài nộp, ${res.deletedFilesCount} tệp Supabase Storage).`);
+      }
+      setAssignmentToDelete(null);
+    } catch (err: any) {
+      console.error('[Delete Assignment Error]', err);
+      showToast(err.message || 'Lỗi khi xóa bài tập.', 'error');
+    } finally {
+      setIsDeleting(false);
     }
   };
 
@@ -775,8 +798,8 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
                   </button>
 
                   <button
-                    onClick={() => handleDelete(asg.id)}
-                    title="Xóa bài tập"
+                    onClick={() => handleOpenDeleteModal(asg)}
+                    title="Xóa hoặc lưu trữ bài tập"
                     className="p-2 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
                   >
                     <Trash2 className="w-4 h-4" />
@@ -1380,6 +1403,160 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
                 className="px-4 py-1.5 font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg shadow-xs"
               >
                 {isGrading ? 'Đang lưu...' : 'Lưu điểm & Nhận xét'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Modal 3: Secure Assignment Deletion & Archiving Confirmation Modal (Issue 3) */}
+      {assignmentToDelete && (
+        <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-slate-100 overflow-hidden text-xs space-y-4 animate-in fade-in zoom-in-95 duration-150">
+            {/* Header */}
+            <div className="flex items-start justify-between">
+              <div className="flex items-center gap-3">
+                <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                  (assignmentToDelete.submissionsCount || 0) > 0 ? 'bg-amber-100 text-amber-700' : 'bg-rose-100 text-rose-700'
+                }`}>
+                  <AlertTriangle className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-sm text-slate-900">
+                    Xác nhận xóa bài tập về nhà
+                  </h3>
+                  <p className="text-slate-500 text-[11px] mt-0.5">
+                    Hành động này tác động đến dữ liệu bài tập và học sinh
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAssignmentToDelete(null)}
+                disabled={isDeleting}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Assignment Info Card */}
+            <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200/80 space-y-1.5">
+              <div className="font-bold text-slate-900 text-xs flex items-center justify-between">
+                <span className="truncate">{assignmentToDelete.title}</span>
+                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-indigo-100 text-indigo-700 shrink-0">
+                  {assignmentToDelete.subjectName || 'Môn học'}
+                </span>
+              </div>
+              <div className="text-[11px] text-slate-500 flex flex-wrap gap-x-4 gap-y-1">
+                <span>Hạn nộp: <strong className="text-slate-700">{assignmentToDelete.deadline || 'Không giới hạn'}</strong></span>
+                <span>Số bài đã nộp: <strong className="text-indigo-600">{assignmentToDelete.submissionsCount || 0} bài</strong></span>
+                <span>Tệp đính kèm: <strong className="text-slate-700">{assignmentToDelete.attachments?.length || 0} tệp</strong></span>
+              </div>
+            </div>
+
+            {/* Warning and Options */}
+            {(assignmentToDelete.submissionsCount || 0) > 0 ? (
+              <div className="space-y-3">
+                <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-amber-800 text-[11px] leading-relaxed flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <div>
+                    <strong>Cảnh báo quan trọng:</strong> Đã có <strong>{assignmentToDelete.submissionsCount} học sinh</strong> nộp bài. Xóa vĩnh viễn sẽ hủy toàn bộ bài nộp, điểm số và các tệp bài làm của học sinh.
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <label
+                    onClick={() => setDeleteMode('archive')}
+                    className={`block p-3 rounded-xl border cursor-pointer transition-all ${
+                      deleteMode === 'archive'
+                        ? 'border-indigo-600 bg-indigo-50/60 ring-2 ring-indigo-500/20'
+                        : 'border-slate-200 hover:border-slate-300 bg-white'
+                    }`}
+                  >
+                    <div className="flex items-start gap-2.5">
+                      <input
+                        type="radio"
+                        name="deleteMode"
+                        checked={deleteMode === 'archive'}
+                        onChange={() => setDeleteMode('archive')}
+                        className="mt-1 text-indigo-600 focus:ring-indigo-500"
+                      />
+                      <div>
+                        <div className="font-bold text-slate-900 text-xs flex items-center gap-1.5">
+                          <span>Lưu trữ bài tập</span>
+                          <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-700">Khuyên dùng</span>
+                        </div>
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          Ẩn bài tập khỏi danh sách học sinh nhưng bảo toàn toàn bộ kết quả, bài nộp và điểm đã chấm.
+                        </p>
+                      </div>
+                    </div>
+                  </label>
+
+                  <label
+                    onClick={() => setDeleteMode('permanent')}
+                    className={`block p-3 rounded-xl border cursor-pointer transition-all ${
+                      deleteMode === 'permanent'
+                        ? 'border-rose-600 bg-rose-50/60 ring-2 ring-rose-500/20'
+                        : 'border-slate-200 hover:border-slate-300 bg-white'
+                    }`}
+                  >
+                    <div className="flex items-start gap-2.5">
+                      <input
+                        type="radio"
+                        name="deleteMode"
+                        checked={deleteMode === 'permanent'}
+                        onChange={() => setDeleteMode('permanent')}
+                        className="mt-1 text-rose-600 focus:ring-rose-500"
+                      />
+                      <div>
+                        <div className="font-bold text-rose-700 text-xs">
+                          Xóa vĩnh viễn toàn bộ dữ liệu
+                        </div>
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          Xóa bài tập khỏi Firestore, dọn dẹp toàn bộ bài nộp của học sinh và xóa các tệp trên Supabase Storage. Không thể hoàn tác!
+                        </p>
+                      </div>
+                    </div>
+                  </label>
+                </div>
+              </div>
+            ) : (
+              <div className="p-3 bg-slate-100 rounded-xl text-slate-600 text-[11px] leading-relaxed">
+                Bài tập này chưa có học sinh nào nộp bài. Xác nhận xóa sẽ loại bỏ bài tập khỏi Firestore và dọn dẹp các tệp đính kèm trên Supabase Storage.
+              </div>
+            )}
+
+            {/* Action Buttons */}
+            <div className="flex justify-end gap-2.5 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setAssignmentToDelete(null)}
+                disabled={isDeleting}
+                className="px-4 py-2 font-semibold text-slate-600 hover:bg-slate-100 rounded-xl transition-colors"
+              >
+                Hủy bỏ
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDelete}
+                disabled={isDeleting}
+                className={`px-4 py-2 font-bold text-white rounded-xl shadow-xs flex items-center gap-1.5 transition-colors ${
+                  deleteMode === 'permanent'
+                    ? 'bg-rose-600 hover:bg-rose-700 shadow-rose-600/20'
+                    : 'bg-indigo-600 hover:bg-indigo-700 shadow-indigo-600/20'
+                }`}
+              >
+                {isDeleting ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Đang xử lý...</span>
+                  </>
+                ) : deleteMode === 'archive' ? (
+                  <span>Xác nhận Lưu trữ</span>
+                ) : (
+                  <span>Xác nhận Xóa vĩnh viễn</span>
+                )}
               </button>
             </div>
           </div>

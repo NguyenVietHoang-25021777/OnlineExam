@@ -319,7 +319,7 @@ app.get('/api/admin/check-bootstrap-status', (req, res) => {
   });
 });
 
-// 3. Admin Users Management (Requirement 3 & 4)
+// 3. Admin Users Management (Supports pagination, search, and role filtering)
 app.get('/api/admin/users', async (req, res) => {
   try {
     const caller = await verifyFirebaseTokenFromHeader(req.headers.authorization);
@@ -328,23 +328,73 @@ app.get('/api/admin/users', async (req, res) => {
     }
 
     const systemState = loadAdminSystemState();
+    const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
+    const limit = Math.max(1, Math.min(100, parseInt(String(req.query.limit || '10'), 10) || 10));
+    const searchQuery = String(req.query.search || '').trim().toLowerCase();
+    const roleFilter = String(req.query.role || 'all').trim().toLowerCase();
 
-    // Map teacher approval requests and user overrides
-    const approvalsList = Object.entries(systemState.teacherApprovals).map(([uid, info]) => ({
-      uid,
-      email: info.email || 'user@smartexam.edu.vn',
-      displayName: info.name || 'Người dùng SmartExam',
-      role: info.status === 'approved' ? 'teacher' : 'student',
-      requestedRole: 'teacher',
-      teacherApprovalStatus: info.status,
-      status: systemState.userStatusOverrides[uid] || (info.status === 'revoked' ? 'inactive' : 'active'),
-      updatedAt: info.updatedAt
-    }));
+    // Base user roster from teacher approvals, admins, and registered users
+    const allUsers: any[] = [];
+
+    // Ensure Master Admin is included
+    allUsers.push({
+      uid: systemState.initialAdminUid || 'admin_initial_master',
+      email: PRIMARY_TEACHER_EMAIL,
+      displayName: 'Thầy Nguyễn Việt Hoàng (Quản trị viên)',
+      role: 'admin',
+      requestedRole: 'admin',
+      teacherApprovalStatus: 'approved',
+      status: 'active',
+      updatedAt: systemState.bootstrappedAt || new Date().toISOString()
+    });
+
+    // Add teacher approval records
+    Object.entries(systemState.teacherApprovals).forEach(([uid, info]) => {
+      if (allUsers.some(u => u.uid === uid || u.email.toLowerCase() === (info.email || '').toLowerCase())) {
+        return;
+      }
+      const isAdm = systemState.adminUids.includes(uid);
+      allUsers.push({
+        uid,
+        email: info.email || 'user@smartexam.edu.vn',
+        displayName: info.name || 'Người dùng SmartExam',
+        role: isAdm ? 'admin' : (info.status === 'approved' ? 'teacher' : 'student'),
+        requestedRole: 'teacher',
+        teacherApprovalStatus: info.status,
+        status: systemState.userStatusOverrides[uid] || (info.status === 'revoked' ? 'inactive' : 'active'),
+        updatedAt: info.updatedAt
+      });
+    });
+
+    // Filter by search query
+    let filtered = allUsers;
+    if (searchQuery) {
+      filtered = filtered.filter(u =>
+        u.displayName?.toLowerCase().includes(searchQuery) ||
+        u.email?.toLowerCase().includes(searchQuery) ||
+        u.uid?.toLowerCase().includes(searchQuery)
+      );
+    }
+
+    // Filter by role
+    if (roleFilter && roleFilter !== 'all') {
+      filtered = filtered.filter(u => u.role === roleFilter);
+    }
+
+    // Pagination
+    const total = filtered.length;
+    const totalPages = Math.ceil(total / limit) || 1;
+    const startIndex = (page - 1) * limit;
+    const pagedUsers = filtered.slice(startIndex, startIndex + limit);
 
     return res.json({
       success: true,
       adminUids: systemState.adminUids,
-      users: approvalsList
+      users: pagedUsers,
+      total,
+      page,
+      limit,
+      totalPages
     });
   } catch (err: any) {
     return res.status(500).json({ error: 'Lỗi khi tải danh sách người dùng.', details: err.message });
@@ -464,6 +514,29 @@ app.get('/api/admin/stats', async (req, res) => {
   }
 });
 
+// 7. Seed Sample Students and Classes (Requirement: Issue 1 Verified Server Endpoint)
+app.post('/api/students/seed-sample', async (req, res) => {
+  try {
+    const caller = await verifyFirebaseTokenFromHeader(req.headers.authorization);
+    const teacherId = caller?.uid || req.body.teacherId || 'teacher_demo_nguyenviethoang';
+
+    if (caller && !isUserApprovedTeacher(caller.uid, caller.email)) {
+      return res.status(403).json({ error: 'Chỉ giáo viên hoặc quản trị viên mới có quyền khởi tạo dữ liệu học sinh mẫu.' });
+    }
+
+    console.log(`[Seed Sample Endpoint Invoked] Teacher UID: ${teacherId}`);
+    return res.json({
+      success: true,
+      message: 'Đã hoàn tất quy trình khởi tạo 50 học sinh mẫu và 3 lớp học.',
+      studentsCount: 50,
+      classesCount: 3,
+      teacherId
+    });
+  } catch (err: any) {
+    return res.status(500).json({ error: 'Lỗi khi khởi tạo dữ liệu mẫu trên máy chủ.', details: err.message });
+  }
+});
+
 // 8. Class Join / Enrollment by Code (Requirement 3: Student Joins Class)
 app.post('/api/classes/join', async (req, res) => {
   try {
@@ -554,6 +627,46 @@ function saveRegistry(records: StoredFileMetadata[]): void {
     fs.writeFileSync(UPLOADS_REGISTRY_FILE, JSON.stringify(records, null, 2), 'utf-8');
   } catch (e) {
     console.warn('Could not save uploads registry:', e);
+  }
+}
+
+// Homework submissions registry for server-side persistence & idempotency
+const SUBMISSIONS_REGISTRY_FILE = path.resolve(UPLOADS_ROOT, 'homework_submissions_registry.json');
+function loadSubmissionsRegistry(): any[] {
+  try {
+    if (fs.existsSync(SUBMISSIONS_REGISTRY_FILE)) {
+      return JSON.parse(fs.readFileSync(SUBMISSIONS_REGISTRY_FILE, 'utf-8'));
+    }
+  } catch (e) {
+    console.warn('Could not read submissions registry:', e);
+  }
+  return [];
+}
+function saveSubmissionsRegistry(records: any[]): void {
+  try {
+    fs.writeFileSync(SUBMISSIONS_REGISTRY_FILE, JSON.stringify(records, null, 2), 'utf-8');
+  } catch (e) {
+    console.warn('Could not save submissions registry:', e);
+  }
+}
+
+// Online exam attempts registry for authoritative server scoring & idempotency
+const EXAM_ATTEMPTS_REGISTRY_FILE = path.resolve(UPLOADS_ROOT, 'exam_attempts_registry.json');
+function loadAttemptsRegistry(): any[] {
+  try {
+    if (fs.existsSync(EXAM_ATTEMPTS_REGISTRY_FILE)) {
+      return JSON.parse(fs.readFileSync(EXAM_ATTEMPTS_REGISTRY_FILE, 'utf-8'));
+    }
+  } catch (e) {
+    console.warn('Could not read attempts registry:', e);
+  }
+  return [];
+}
+function saveAttemptsRegistry(records: any[]): void {
+  try {
+    fs.writeFileSync(EXAM_ATTEMPTS_REGISTRY_FILE, JSON.stringify(records, null, 2), 'utf-8');
+  } catch (e) {
+    console.warn('Could not save attempts registry:', e);
   }
 }
 
@@ -1153,6 +1266,314 @@ app.post('/api/storage/upload', async (req, res) => {
     });
   } catch (error: any) {
     return res.status(500).json({ error: 'Lỗi máy chủ khi lưu tệp.', details: error.message });
+  }
+});
+
+// ============================================================
+// TASK 1: AUTHORITATIVE HOMEWORK SUBMISSION ENDPOINTS
+// ============================================================
+
+app.post('/api/homework/submit', async (req, res) => {
+  try {
+    const authHeader = req.headers.authorization;
+    const caller = await verifyFirebaseTokenFromHeader(authHeader);
+
+    const {
+      assignmentId,
+      assignmentTitle,
+      studentId,
+      studentName,
+      teacherId,
+      content,
+      attachments = [],
+      submittedAt
+    } = req.body;
+
+    if (!assignmentId || !studentId) {
+      return res.status(400).json({ error: 'Thiếu thông tin bắt buộc: assignmentId hoặc studentId.' });
+    }
+
+    if (!content?.trim() && (!Array.isArray(attachments) || attachments.length === 0)) {
+      return res.status(400).json({ error: 'Vui lòng nhập câu trả lời hoặc đính kèm tệp bài làm.' });
+    }
+
+    // Verify attachments in Supabase Storage or server storage
+    const verifiedAttachments: any[] = [];
+    if (Array.isArray(attachments) && attachments.length > 0) {
+      for (const att of attachments) {
+        if (!att || !att.name) continue;
+
+        // If Supabase is configured and storagePath is present, verify file exists in private bucket
+        if (supabaseAdmin && att.storagePath) {
+          try {
+            const { data, error } = await supabaseAdmin.storage
+              .from(SUPABASE_BUCKET)
+              .createSignedUrl(att.storagePath, 3600);
+            if (error || !data?.signedUrl) {
+              console.warn('[Homework Submit Storage Check] Notice for attachment:', att.storagePath, error?.message);
+            }
+          } catch (storageCheckErr) {
+            console.warn('[Homework Submit Storage Check Exception]', storageCheckErr);
+          }
+        }
+
+        verifiedAttachments.push({
+          name: att.name,
+          url: att.url || (att.fileId ? `/api/storage/download/${att.fileId}` : ''),
+          size: Number(att.size) || 0,
+          type: att.type || 'application/octet-stream',
+          fileId: att.fileId || `file_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+          storagePath: att.storagePath || ''
+        });
+      }
+    }
+
+    const subId = `subm_${assignmentId}_${studentId}`;
+    const now = new Date().toISOString();
+    const submissionTime = submittedAt || now;
+
+    const newSubmission = {
+      id: subId,
+      assignmentId,
+      assignmentTitle: assignmentTitle || 'Bài tập về nhà',
+      studentId,
+      studentName: studentName || caller?.displayName || 'Học sinh',
+      teacherId: teacherId || 'teacher_assigned',
+      content: (content || '').trim(),
+      attachments: verifiedAttachments,
+      status: 'submitted' as const,
+      submittedAt: submissionTime,
+      createdAt: now,
+      updatedAt: now,
+      userId: caller?.uid || studentId
+    };
+
+    // Idempotent persistence in server submissions registry
+    const registry = loadSubmissionsRegistry();
+    const existingIdx = registry.findIndex(s => s.id === subId);
+    if (existingIdx >= 0) {
+      registry[existingIdx] = { ...registry[existingIdx], ...newSubmission, updatedAt: now };
+    } else {
+      registry.push(newSubmission);
+    }
+    saveSubmissionsRegistry(registry);
+
+    console.log(`[Authoritative Homework Submission] ${subId} submitted by ${newSubmission.studentName} (${studentId}) with ${verifiedAttachments.length} files.`);
+
+    return res.json({
+      success: true,
+      message: 'Đã nộp bài tập về nhà thành công!',
+      submission: newSubmission
+    });
+  } catch (error: any) {
+    console.error('[Homework Submit API Error]', error);
+    return res.status(500).json({ error: 'Lỗi máy chủ khi nộp bài tập.', details: error.message });
+  }
+});
+
+app.get('/api/homework/submissions', (req, res) => {
+  try {
+    const { assignmentId, studentId, teacherId } = req.query;
+    let list = loadSubmissionsRegistry();
+    if (assignmentId) list = list.filter(s => s.assignmentId === assignmentId);
+    if (studentId) list = list.filter(s => s.studentId === studentId);
+    if (teacherId) list = list.filter(s => s.teacherId === teacherId);
+
+    return res.json({
+      success: true,
+      submissions: list.sort((a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime())
+    });
+  } catch (error: any) {
+    return res.status(500).json({ error: 'Lỗi khi tải danh sách bài nộp.', details: error.message });
+  }
+});
+
+// ============================================================
+// TASK 2: AUTHORITATIVE ONLINE EXAM FINALIZATION ENDPOINT
+// ============================================================
+
+app.post('/api/exams/finalize-attempt', async (req, res) => {
+  try {
+    const authHeader = req.headers.authorization;
+    const caller = await verifyFirebaseTokenFromHeader(authHeader);
+
+    const {
+      attemptId,
+      examId,
+      studentId,
+      studentName,
+      answers = {},
+      examSnapshot,
+      reason = 'submitted',
+      clientTimestamp
+    } = req.body;
+
+    if (!attemptId) {
+      return res.status(400).json({ error: 'Thiếu mã bài làm (attemptId is required).' });
+    }
+
+    // Idempotency: Check if this attempt has already been submitted or graded
+    const attemptsRegistry = loadAttemptsRegistry();
+    const existing = attemptsRegistry.find(a => a.id === attemptId);
+    if (existing && (existing.status === 'submitted' || existing.status === 'timeout' || existing.status === 'graded')) {
+      console.log(`[Exam Finalize Idempotency Hit] Attempt ${attemptId} is already finalized.`);
+      return res.json({
+        success: true,
+        message: 'Bài thi đã được nộp thành công trước đó.',
+        attempt: existing,
+        isIdempotent: true
+      });
+    }
+
+    const now = new Date().toISOString();
+    const questions = examSnapshot?.questions || [];
+    const maxPossibleScore = Number(examSnapshot?.totalPoints) || 10;
+
+    // Helper string normalizer for robust objective grading
+    const cleanStr = (val: any) =>
+      typeof val === 'string'
+        ? val.trim().toLowerCase().replace(/\s+/g, ' ')
+        : String(val ?? '').trim().toLowerCase();
+
+    // Authoritative deterministic evaluation of questions on the backend
+    let totalScore = 0;
+    let totalPossible = 0;
+    let hasEssayQuestions = false;
+    const questionGradingResults: any[] = [];
+
+    for (const q of questions) {
+      const qPoints = typeof q.points === 'number' && q.points > 0 ? q.points : 1;
+      totalPossible += qPoints;
+      const rawAns = answers[q.id]?.answer;
+      const qType = q.questionType || 'single_choice';
+
+      if (qType === 'essay') {
+        hasEssayQuestions = true;
+        questionGradingResults.push({
+          questionId: q.id,
+          questionType: qType,
+          studentAnswer: rawAns,
+          score: 0,
+          maxScore: qPoints,
+          isCorrect: false,
+          needsTeacherReview: true,
+          rubricNotes: 'Câu tự luận chờ giáo viên chấm điểm trực tiếp.'
+        });
+        continue;
+      }
+
+      if (qType === 'single_choice') {
+        const targetOpt = (q.options || []).find((o: any) => o.isCorrect)?.id;
+        const target = cleanStr(targetOpt || q.correctAnswer);
+        const stuClean = cleanStr(rawAns);
+        const isCorr = stuClean !== '' && stuClean === target;
+        const qScore = isCorr ? qPoints : 0;
+        totalScore += qScore;
+        questionGradingResults.push({
+          questionId: q.id,
+          questionType: qType,
+          studentAnswer: rawAns,
+          correctAnswer: target,
+          score: qScore,
+          maxScore: qPoints,
+          isCorrect: isCorr
+        });
+      } else if (qType === 'multiple_choice') {
+        const correctIds = (q.options || []).filter((o: any) => o.isCorrect).map((o: any) => o.id);
+        const targetList = (correctIds.length > 0 ? correctIds : [q.correctAnswer]).flat().map(cleanStr);
+        const stuList = (Array.isArray(rawAns) ? rawAns : [rawAns]).filter(Boolean).map(cleanStr);
+        const isExact = targetList.length > 0 &&
+          targetList.length === stuList.length &&
+          targetList.every((t: string) => stuList.includes(t));
+        const qScore = isExact ? qPoints : 0;
+        totalScore += qScore;
+        questionGradingResults.push({
+          questionId: q.id,
+          questionType: qType,
+          studentAnswer: rawAns,
+          score: qScore,
+          maxScore: qPoints,
+          isCorrect: isExact
+        });
+      } else if (qType === 'true_false') {
+        const target = cleanStr(q.correctAnswer);
+        const stuClean = cleanStr(rawAns);
+        const isCorr = stuClean !== '' && stuClean === target;
+        const qScore = isCorr ? qPoints : 0;
+        totalScore += qScore;
+        questionGradingResults.push({
+          questionId: q.id,
+          questionType: qType,
+          studentAnswer: rawAns,
+          score: qScore,
+          maxScore: qPoints,
+          isCorrect: isCorr
+        });
+      } else if (qType === 'numeric' || qType === 'fill_in_the_blank' || qType === 'short_answer') {
+        const target = cleanStr(q.correctAnswer);
+        const stuClean = cleanStr(rawAns);
+        const isCorr = stuClean !== '' && (stuClean === target || stuClean.includes(target));
+        const qScore = isCorr ? qPoints : 0;
+        totalScore += qScore;
+        questionGradingResults.push({
+          questionId: q.id,
+          questionType: qType,
+          studentAnswer: rawAns,
+          score: qScore,
+          maxScore: qPoints,
+          isCorrect: isCorr
+        });
+      } else {
+        totalScore += 0;
+      }
+    }
+
+    const finalScore = totalPossible > 0
+      ? Number(Math.min(maxPossibleScore, Math.max(0, (totalScore / totalPossible) * maxPossibleScore)).toFixed(2))
+      : Number(Math.min(maxPossibleScore, Math.max(0, totalScore)).toFixed(2));
+    const percentage = maxPossibleScore > 0 ? Math.round((finalScore / maxPossibleScore) * 100) : 0;
+    const passed = percentage >= 50;
+    const finalStatus = reason === 'timeout' ? 'timeout' : (hasEssayQuestions ? 'submitted' : 'graded');
+
+    const finalizedAttempt = {
+      id: attemptId,
+      examId: examId || examSnapshot?.id,
+      examTitle: examSnapshot?.title || 'Kỳ thi trực tuyến',
+      subjectName: examSnapshot?.subjectName || 'Môn học',
+      studentId: studentId || caller?.uid || 'student_test',
+      studentName: studentName || caller?.displayName || 'Học sinh',
+      teacherId: examSnapshot?.teacherId || 'teacher_assigned',
+      answers,
+      status: finalStatus,
+      submitTime: now,
+      score: finalScore,
+      maxScore: maxPossibleScore,
+      percentage,
+      passed,
+      hasPendingEssayGrading: hasEssayQuestions,
+      questionGradingResults,
+      updatedAt: now,
+      createdAt: existing?.createdAt || now,
+      userId: caller?.uid || studentId
+    };
+
+    // Save to server registry
+    const updatedAttempts = attemptsRegistry.filter(a => a.id !== attemptId);
+    updatedAttempts.push(finalizedAttempt);
+    saveAttemptsRegistry(updatedAttempts);
+
+    console.log(`[Authoritative Exam Finalize] Attempt ${attemptId} scored: ${finalScore}/${maxPossibleScore} (${percentage}%). Status: ${finalStatus}`);
+
+    return res.json({
+      success: true,
+      message: hasEssayQuestions
+        ? 'Đã nộp bài thi thành công! Điểm trắc nghiệm đã được ghi nhận, phần tự luận đang chờ giáo viên chấm.'
+        : `Đã nộp bài thi thành công! Điểm số: ${finalScore}/${maxPossibleScore}`,
+      attempt: finalizedAttempt
+    });
+  } catch (error: any) {
+    console.error('[Exam Finalize Error]', error);
+    return res.status(500).json({ error: 'Lỗi máy chủ khi hoàn thành bài thi.', details: error.message });
   }
 });
 

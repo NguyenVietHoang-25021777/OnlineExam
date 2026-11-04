@@ -49,6 +49,7 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
   const [isExamCompleted, setIsExamCompleted] = useState(false);
   const [completedAttempt, setCompletedAttempt] = useState<ExamAttempt | null>(null);
   const [focusLossWarning, setFocusLossWarning] = useState<string | null>(null);
+  const [submitErrorMsg, setSubmitErrorMsg] = useState<string | null>(null);
 
   // References for debounce and periodic autosave
   const saveTimeoutRef = useRef<any>(null);
@@ -326,6 +327,7 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
   const handleFinalSubmit = async (isTimeout = false) => {
     if (!attempt || isSubmitting) return;
     setIsSubmitting(true);
+    setSubmitErrorMsg(null);
     try {
       const finalAttempt = await submitExamAttempt(
         attempt.id,
@@ -337,9 +339,9 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
       setIsExamCompleted(true);
       setShowSubmitModal(false);
       onFinishExam(finalAttempt);
-    } catch (error) {
+    } catch (error: any) {
       console.error('Error submitting exam:', error);
-      alert('Có lỗi khi nộp bài. Vui lòng kiểm tra lại kết nối mạng và thử lại!');
+      setSubmitErrorMsg(error?.message || 'Có lỗi khi nộp bài. Vui lòng kiểm tra lại kết nối mạng và thử lại!');
     } finally {
       setIsSubmitting(false);
     }
@@ -879,8 +881,15 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
             {totalQuestions - answeredCount > 0 && (
               <p className="text-xs text-amber-600 font-medium mb-4 flex items-center gap-1.5">
                 <AlertCircle className="w-4 h-4 shrink-0" />
-                Bạn vẫn còn câu hỏi chưa trả lời!
+                <span>Bạn vẫn còn câu hỏi chưa trả lời!</span>
               </p>
+            )}
+
+            {submitErrorMsg && (
+              <div className="p-3 mb-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <span>{submitErrorMsg}</span>
+              </div>
             )}
 
             <div className="flex justify-end gap-2">

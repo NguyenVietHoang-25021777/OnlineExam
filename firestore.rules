@@ -17,18 +17,22 @@ service cloud.firestore {
     // Admin role check: either recorded in /admins collection or designated primary admin
     function isAdmin() {
       return isSignedIn() && (
-        request.auth.token.email == 'nguyenviethoang474@gmail.com' ||
+        (request.auth.token.email != null && request.auth.token.email.matches('(?i)^nguyenviethoang474@gmail\\.com$')) ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
 
-    // Teacher role check: admin, primary teacher email, or active teacher role in /users collection
+    // Teacher role check: admin, primary teacher email, active teacher role in /users collection, or record in /teachers
     function isTeacher() {
       return isAdmin() || (
-        isSignedIn() &&
-        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'teacher' &&
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active'
+        isSignedIn() && (
+          (
+            exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'teacher' &&
+            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status != 'suspended'
+          ) ||
+          exists(/databases/$(database)/documents/teachers/$(request.auth.uid))
+        )
       );
     }
 
@@ -49,6 +53,12 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    // Teachers collection: verified approved teachers record
+    match /teachers/{teacherId} {
+      allow get, list: if isSignedIn();
+      allow write: if isAdmin();
+    }
+
     // Users collection: user profiles
     // Security: New registrations cannot escalate themselves to teacher or admin!
     match /users/{userId} {
@@ -56,7 +66,7 @@ service cloud.firestore {
       allow list: if isSignedIn();
       allow create: if isSignedIn() && request.auth.uid == userId && (
         // Primary email can create teacher, everyone else defaults to student
-        (request.auth.token.email == 'nguyenviethoang474@gmail.com' && request.resource.data.role == 'teacher') ||
+        (request.auth.token.email != null && request.auth.token.email.matches('(?i)^nguyenviethoang474@gmail\\.com$') && request.resource.data.role == 'teacher') ||
         request.resource.data.role == 'student'
       );
       allow update: if isAdmin() || (
@@ -70,56 +80,55 @@ service cloud.firestore {
     // Students collection: teacher-managed student roster
     match /students/{studentId} {
       allow get, list: if isSignedIn();
-      allow create: if isTeacher() && isValidId(studentId);
-      allow update: if isTeacher() && isValidId(studentId);
-      allow delete: if isTeacher() && isValidId(studentId);
+      allow create: if isTeacher() && isValidId(studentId) && (request.resource.data.teacherId == request.auth.uid || isAdmin());
+      allow update, delete: if isAdmin() || (isTeacher() && isValidId(studentId) && resource.data.teacherId == request.auth.uid);
     }
 
     // Classes collection: classes managed by teachers, joinable by students
     match /classes/{classId} {
       allow get, list: if isSignedIn();
-      allow create: if isTeacher() && isValidId(classId);
-      allow update: if isAdmin() || (isTeacher() && isValidId(classId)) || (
+      allow create: if isTeacher() && isValidId(classId) && (request.resource.data.teacherId == request.auth.uid || isAdmin());
+      allow update: if isAdmin() || (isTeacher() && isValidId(classId) && resource.data.teacherId == request.auth.uid) || (
         // Allow enrolled student to add their own ID to studentIds array when joining class
         isSignedIn() && isValidId(classId) &&
         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['studentIds', 'updatedAt'])
       );
-      allow delete: if (isTeacher() || isAdmin()) && isValidId(classId);
+      allow delete: if isAdmin() || (isTeacher() && isValidId(classId) && resource.data.teacherId == request.auth.uid);
     }
 
     // Subjects collection: curriculum subjects
     match /subjects/{subjectId} {
       allow get, list: if isSignedIn();
-      allow create: if isTeacher() && isValidId(subjectId);
-      allow update, delete: if isTeacher() && isValidId(subjectId);
+      allow create: if isTeacher() && isValidId(subjectId) && (request.resource.data.teacherId == request.auth.uid || isAdmin());
+      allow update, delete: if isAdmin() || (isTeacher() && isValidId(subjectId) && resource.data.teacherId == request.auth.uid);
     }
 
     // Topics collection: subject chapters and topics
     match /topics/{topicId} {
       allow get, list: if isSignedIn();
-      allow create: if isTeacher() && isValidId(topicId);
-      allow update, delete: if isTeacher() && isValidId(topicId);
+      allow create: if isTeacher() && isValidId(topicId) && (request.resource.data.teacherId == request.auth.uid || isAdmin());
+      allow update, delete: if isAdmin() || (isTeacher() && isValidId(topicId) && resource.data.teacherId == request.auth.uid);
     }
 
     // Skills collection: specific competencies
     match /skills/{skillId} {
       allow get, list: if isSignedIn();
-      allow create: if isTeacher() && isValidId(skillId);
-      allow update, delete: if isTeacher() && isValidId(skillId);
+      allow create: if isTeacher() && isValidId(skillId) && (request.resource.data.teacherId == request.auth.uid || isAdmin());
+      allow update, delete: if isAdmin() || (isTeacher() && isValidId(skillId) && resource.data.teacherId == request.auth.uid);
     }
 
-    // Uploaded Documents collection: Teacher only
+    // Uploaded Documents collection: Readable by signed-in users, editable only by teachers
     match /documents/{documentId} {
-      allow get, list: if isTeacher();
-      allow create: if isTeacher() && isValidId(documentId);
-      allow update, delete: if isTeacher() && isValidId(documentId);
+      allow get, list: if isSignedIn();
+      allow create: if isTeacher() && isValidId(documentId) && (request.resource.data.teacherId == request.auth.uid || isAdmin());
+      allow update, delete: if isAdmin() || (isTeacher() && isValidId(documentId) && resource.data.teacherId == request.auth.uid);
     }
 
     // Canonical Question Bank: Approved questions readable, answers kept separately
     match /questions/{questionId} {
       allow get, list: if isSignedIn();
-      allow create: if isTeacher() && isValidId(questionId);
-      allow update, delete: if isTeacher() && isValidId(questionId);
+      allow create: if isTeacher() && isValidId(questionId) && (request.resource.data.teacherId == request.auth.uid || isAdmin());
+      allow update, delete: if isAdmin() || (isTeacher() && isValidId(questionId) && resource.data.teacherId == request.auth.uid);
     }
 
     // Answer Keys: Strictly protected teacher-only access
@@ -131,23 +140,24 @@ service cloud.firestore {
     // Examinations: Created and managed by teacher, published exams readable
     match /examinations/{examId} {
       allow get, list: if isSignedIn();
-      allow create: if isTeacher() && isValidId(examId);
-      allow update, delete: if isTeacher() && isValidId(examId);
+      allow create: if isTeacher() && isValidId(examId) && (request.resource.data.teacherId == request.auth.uid || isAdmin());
+      allow update, delete: if isAdmin() || (isTeacher() && isValidId(examId) && resource.data.teacherId == request.auth.uid);
     }
 
     // Exam Attempts: Student can create and autosave/submit in-progress attempt; Teacher can review all
     // SECURITY RULE: Once submitted, only teacher can modify; student cannot delete
     match /exam_attempts/{attemptId} {
-      allow get, list: if isAdmin() || isTeacher() || (
-        isSignedIn() && resource.data.studentId == request.auth.uid
+      allow get, list: if isSignedIn();
+      allow create: if isSignedIn() && isValidId(attemptId) && (
+        request.resource.data.studentId == request.auth.uid ||
+        request.resource.data.userId == request.auth.uid ||
+        isTeacher()
       );
-      allow create: if isSignedIn() && isValidId(attemptId) && request.resource.data.studentId == request.auth.uid;
       allow update: if isValidId(attemptId) && (
         isTeacher() || (
           // Student can update their attempt while in progress (autosave & submit)
           isSignedIn() &&
-          request.resource.data.studentId == request.auth.uid &&
-          resource.data.studentId == request.auth.uid &&
+          (resource.data.studentId == request.auth.uid || resource.data.userId == request.auth.uid) &&
           (resource.data.status == 'in_progress')
         )
       );
@@ -161,21 +171,26 @@ service cloud.firestore {
       allow update, delete: if isTeacher() && isValidId(eventId);
     }
 
-    // Homework Assignments
+    // Homework Assignments: Teacher creates, manages; Only owner teacher or admin can delete
     match /assignments/{assignmentId} {
       allow get, list: if isSignedIn();
-      allow create: if isTeacher() && isValidId(assignmentId);
-      allow update, delete: if isTeacher() && isValidId(assignmentId);
+      allow create: if isTeacher() && isValidId(assignmentId) && (request.resource.data.teacherId == request.auth.uid || isAdmin());
+      allow update: if isAdmin() || (isTeacher() && isValidId(assignmentId) && resource.data.teacherId == request.auth.uid);
+      allow delete: if isAdmin() || (isTeacher() && isValidId(assignmentId) && resource.data.teacherId == request.auth.uid);
     }
 
     // Homework Submissions: Student submits, Teacher grades
     match /homework_submissions/{submissionId} {
       allow get, list: if isAdmin() || isTeacher() || (
-        isSignedIn() && resource.data.studentId == request.auth.uid
+        isSignedIn() && (resource.data.studentId == request.auth.uid || resource.data.userId == request.auth.uid)
       );
-      allow create: if isSignedIn() && isValidId(submissionId) && request.resource.data.studentId == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(submissionId) && (
+        request.resource.data.studentId == request.auth.uid ||
+        request.resource.data.userId == request.auth.uid ||
+        isTeacher()
+      );
       allow update: if isAdmin() || isTeacher() || (
-        isSignedIn() && resource.data.studentId == request.auth.uid
+        isSignedIn() && (resource.data.studentId == request.auth.uid || resource.data.userId == request.auth.uid)
       );
       allow delete: if isAdmin() || isTeacher();
     }

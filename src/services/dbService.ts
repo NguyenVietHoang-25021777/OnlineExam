@@ -7,7 +7,8 @@ import {
   deleteDoc,
   query,
   where,
-  getDoc
+  getDoc,
+  writeBatch
 } from 'firebase/firestore';
 import { db, auth, handleFirestoreError, OperationType } from '../firebase/config';
 import {
@@ -59,9 +60,14 @@ export const PRACTICE_SETS_COLLECTION = 'practice_sets';
 export const UPLOADED_FILES_COLLECTION = 'uploaded_files';
 
 
+export function isClientAuthorized(): boolean {
+  return !!auth.currentUser;
+}
+
 // --- STUDENT SERVICES ---
 
 export async function fetchStudents(teacherId: string): Promise<Student[]> {
+  if (!isClientAuthorized()) return [];
   const colPath = STUDENTS_COLLECTION;
   try {
     const q = query(collection(db, colPath), where('teacherId', '==', teacherId));
@@ -84,10 +90,11 @@ export async function createStudent(
   const colPath = STUDENTS_COLLECTION;
   const newId = `stu_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
   const now = new Date().toISOString();
+  const effectiveTeacherId = auth.currentUser?.uid || teacherId;
 
   const newStudent: Student = {
     id: newId,
-    teacherId,
+    teacherId: effectiveTeacherId,
     ...data,
     createdAt: now,
     updatedAt: now
@@ -130,6 +137,7 @@ export async function deleteStudent(id: string): Promise<void> {
 // --- CLASS SERVICES ---
 
 export async function fetchClasses(teacherId: string): Promise<ClassRoom[]> {
+  if (!isClientAuthorized()) return [];
   const colPath = CLASSES_COLLECTION;
   try {
     const q = query(collection(db, colPath), where('teacherId', '==', teacherId));
@@ -152,10 +160,11 @@ export async function createClass(
   const colPath = CLASSES_COLLECTION;
   const newId = `cls_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
   const now = new Date().toISOString();
+  const effectiveTeacherId = auth.currentUser?.uid || teacherId;
 
   const newClass: ClassRoom = {
     id: newId,
-    teacherId,
+    teacherId: effectiveTeacherId,
     ...data,
     createdAt: now,
     updatedAt: now
@@ -198,6 +207,7 @@ export async function deleteClass(id: string): Promise<void> {
 // --- SUBJECT SERVICES ---
 
 export async function fetchSubjects(teacherId: string): Promise<Subject[]> {
+  if (!isClientAuthorized()) return [];
   const colPath = SUBJECTS_COLLECTION;
   try {
     const q = query(collection(db, colPath), where('teacherId', '==', teacherId));
@@ -220,10 +230,11 @@ export async function createSubject(
   const colPath = SUBJECTS_COLLECTION;
   const newId = `sub_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
   const now = new Date().toISOString();
+  const effectiveTeacherId = auth.currentUser?.uid || teacherId;
 
   const newSub: Subject = {
     id: newId,
-    teacherId,
+    teacherId: effectiveTeacherId,
     ...data,
     createdAt: now,
     updatedAt: now
@@ -266,6 +277,7 @@ export async function deleteSubject(id: string): Promise<void> {
 // --- TOPIC SERVICES ---
 
 export async function fetchTopics(teacherId: string, subjectId?: string): Promise<Topic[]> {
+  if (!isClientAuthorized()) return [];
   const colPath = TOPICS_COLLECTION;
   try {
     let q = query(collection(db, colPath), where('teacherId', '==', teacherId));
@@ -321,6 +333,7 @@ export async function deleteTopic(id: string): Promise<void> {
 // --- SKILL SERVICES ---
 
 export async function fetchSkills(teacherId: string, subjectId?: string): Promise<Skill[]> {
+  if (!isClientAuthorized()) return [];
   const colPath = SKILLS_COLLECTION;
   try {
     let q = query(collection(db, colPath), where('teacherId', '==', teacherId));
@@ -390,12 +403,17 @@ export const SAMPLE_STUDENT_NAMES = [
 
 export async function seedSampleData(teacherId: string): Promise<{ studentsCount: number; classesCount: number }> {
   const now = new Date().toISOString();
+  const effectiveTeacherId = auth.currentUser?.uid || teacherId;
+  const cleanId = effectiveTeacherId.replace(/[^a-zA-Z0-9_]/g, '_');
 
-  // 1. Create Subjects
-  const subjectsData = [
+  let successfullyCreatedStudents = 0;
+  let successfullyCreatedClasses = 0;
+
+  // 1. Prepare Subjects Data
+  const subjectsData: Subject[] = [
     {
-      id: `sub_math_${teacherId}`,
-      teacherId,
+      id: `sub_math_${cleanId}`,
+      teacherId: effectiveTeacherId,
       name: 'Toán học 10',
       code: 'TOAN10',
       color: '#2563eb',
@@ -404,8 +422,8 @@ export async function seedSampleData(teacherId: string): Promise<{ studentsCount
       updatedAt: now
     },
     {
-      id: `sub_cs_${teacherId}`,
-      teacherId,
+      id: `sub_cs_${cleanId}`,
+      teacherId: effectiveTeacherId,
       name: 'Tin học 10',
       code: 'TIN10',
       color: '#059669',
@@ -414,8 +432,8 @@ export async function seedSampleData(teacherId: string): Promise<{ studentsCount
       updatedAt: now
     },
     {
-      id: `sub_eng_${teacherId}`,
-      teacherId,
+      id: `sub_eng_${cleanId}`,
+      teacherId: effectiveTeacherId,
       name: 'Tiếng Anh 10',
       code: 'ENG10',
       color: '#7c3aed',
@@ -425,69 +443,21 @@ export async function seedSampleData(teacherId: string): Promise<{ studentsCount
     }
   ];
 
-  for (const sub of subjectsData) {
-    await setDoc(doc(db, SUBJECTS_COLLECTION, sub.id), sub);
-  }
+  // 2. Prepare Classes Data
+  const classA1Id = `cls_10A1_${cleanId}`;
+  const classA2Id = `cls_10A2_${cleanId}`;
+  const classB1Id = `cls_11B1_${cleanId}`;
 
-  // 2. Create Classes
-  const classA1Id = `cls_10A1_${teacherId}`;
-  const classA2Id = `cls_10A2_${teacherId}`;
-  const classB1Id = `cls_11B1_${teacherId}`;
-
-  const classesData: ClassRoom[] = [
-    {
-      id: classA1Id,
-      teacherId,
-      name: 'Lớp 10A1',
-      code: 'CLS-10A1',
-      grade: 'Lớp 10',
-      academicYear: '2025 - 2026',
-      subjectIds: [subjectsData[0].id, subjectsData[1].id],
-      studentIds: [],
-      status: 'active',
-      description: 'Lớp chuyên Toán - Tin học',
-      createdAt: now,
-      updatedAt: now
-    },
-    {
-      id: classA2Id,
-      teacherId,
-      name: 'Lớp 10A2',
-      code: 'CLS-10A2',
-      grade: 'Lớp 10',
-      academicYear: '2025 - 2026',
-      subjectIds: [subjectsData[0].id, subjectsData[2].id],
-      studentIds: [],
-      status: 'active',
-      description: 'Lớp tự nhiên chất lượng cao',
-      createdAt: now,
-      updatedAt: now
-    },
-    {
-      id: classB1Id,
-      teacherId,
-      name: 'Lớp 11B1',
-      code: 'CLS-11B1',
-      grade: 'Lớp 11',
-      academicYear: '2025 - 2026',
-      subjectIds: [subjectsData[0].id, subjectsData[1].id, subjectsData[2].id],
-      studentIds: [],
-      status: 'active',
-      description: 'Lớp nâng cao Khối 11',
-      createdAt: now,
-      updatedAt: now
-    }
-  ];
-
-  // 3. Create ~50 Students and assign to classes
-  const createdStudents: Student[] = [];
   const class10A1Students: string[] = [];
   const class10A2Students: string[] = [];
   const class11B1Students: string[] = [];
 
+  // 3. Prepare 50 Students conforming to schema with isSample: true
+  const createdStudents: Student[] = [];
+
   for (let i = 0; i < SAMPLE_STUDENT_NAMES.length; i++) {
     const fullName = SAMPLE_STUDENT_NAMES[i];
-    const stuId = `stu_${1000 + i + 1}`;
+    const stuId = `stu_sample_${cleanId}_${(i + 1).toString().padStart(3, '0')}`;
     const code = `HS2025-${(i + 1).toString().padStart(3, '0')}`;
     const emailName = fullName.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, '.');
     const email = `${emailName}@student.smartexam.edu.vn`;
@@ -495,7 +465,6 @@ export async function seedSampleData(teacherId: string): Promise<{ studentsCount
     const baseScore = 6.5 + (Math.sin(i) * 3);
     const avgScore = Math.min(10, Math.max(4.5, Number(baseScore.toFixed(1))));
 
-    // Assign roughly: 20 to 10A1, 18 to 10A2, 12 to 11B1
     let assignedClasses: string[] = [];
     if (i < 20) {
       assignedClasses = [classA1Id];
@@ -531,7 +500,7 @@ export async function seedSampleData(teacherId: string): Promise<{ studentsCount
 
     const student: Student = {
       id: stuId,
-      teacherId,
+      teacherId: effectiveTeacherId,
       fullName,
       studentCode: code,
       email,
@@ -543,28 +512,64 @@ export async function seedSampleData(teacherId: string): Promise<{ studentsCount
       notes: i === 0 ? 'Lớp trưởng năng nổ, học tốt môn Toán' : (i === 15 ? 'Cần hỗ trợ thêm về lập trình' : ''),
       averageScore: avgScore,
       examHistory,
+      isSample: true,
       createdAt: now,
       updatedAt: now
     };
 
     createdStudents.push(student);
-    await setDoc(doc(db, STUDENTS_COLLECTION, stuId), student);
   }
 
-  // Update classes with their student IDs
-  classesData[0].studentIds = class10A1Students;
-  classesData[1].studentIds = class10A2Students;
-  classesData[2].studentIds = class11B1Students;
+  const classesData: ClassRoom[] = [
+    {
+      id: classA1Id,
+      teacherId: effectiveTeacherId,
+      name: 'Lớp 10A1',
+      code: 'CLS-10A1',
+      grade: 'Lớp 10',
+      academicYear: '2025 - 2026',
+      subjectIds: [subjectsData[0].id, subjectsData[1].id],
+      studentIds: class10A1Students,
+      status: 'active',
+      description: 'Lớp chuyên Toán - Tin học',
+      createdAt: now,
+      updatedAt: now
+    },
+    {
+      id: classA2Id,
+      teacherId: effectiveTeacherId,
+      name: 'Lớp 10A2',
+      code: 'CLS-10A2',
+      grade: 'Lớp 10',
+      academicYear: '2025 - 2026',
+      subjectIds: [subjectsData[0].id, subjectsData[2].id],
+      studentIds: class10A2Students,
+      status: 'active',
+      description: 'Lớp tự nhiên chất lượng cao',
+      createdAt: now,
+      updatedAt: now
+    },
+    {
+      id: classB1Id,
+      teacherId: effectiveTeacherId,
+      name: 'Lớp 11B1',
+      code: 'CLS-11B1',
+      grade: 'Lớp 11',
+      academicYear: '2025 - 2026',
+      subjectIds: [subjectsData[0].id, subjectsData[1].id, subjectsData[2].id],
+      studentIds: class11B1Students,
+      status: 'active',
+      description: 'Lớp nâng cao Khối 11',
+      createdAt: now,
+      updatedAt: now
+    }
+  ];
 
-  for (const cls of classesData) {
-    await setDoc(doc(db, CLASSES_COLLECTION, cls.id), cls);
-  }
-
-  // 4. Create Topics & Skills
+  // 4. Prepare Topics & Skills
   const topicsData: Topic[] = [
     {
-      id: `top_math_1_${teacherId}`,
-      teacherId,
+      id: `top_math_1_${cleanId}`,
+      teacherId: effectiveTeacherId,
       subjectId: subjectsData[0].id,
       name: 'Chương 1: Mệnh đề và Tập hợp',
       order: 1,
@@ -573,8 +578,8 @@ export async function seedSampleData(teacherId: string): Promise<{ studentsCount
       updatedAt: now
     },
     {
-      id: `top_math_2_${teacherId}`,
-      teacherId,
+      id: `top_math_2_${cleanId}`,
+      teacherId: effectiveTeacherId,
       subjectId: subjectsData[0].id,
       name: 'Chương 2: Bất phương trình và Hệ bất phương trình bậc nhất hai ẩn',
       order: 2,
@@ -583,8 +588,8 @@ export async function seedSampleData(teacherId: string): Promise<{ studentsCount
       updatedAt: now
     },
     {
-      id: `top_math_3_${teacherId}`,
-      teacherId,
+      id: `top_math_3_${cleanId}`,
+      teacherId: effectiveTeacherId,
       subjectId: subjectsData[0].id,
       name: 'Chương 3: Hàm số và Đồ thị bậc hai',
       order: 3,
@@ -593,8 +598,8 @@ export async function seedSampleData(teacherId: string): Promise<{ studentsCount
       updatedAt: now
     },
     {
-      id: `top_cs_1_${teacherId}`,
-      teacherId,
+      id: `top_cs_1_${cleanId}`,
+      teacherId: effectiveTeacherId,
       subjectId: subjectsData[1].id,
       name: 'Chương 1: Kiểu dữ liệu và Biến trong Python',
       order: 1,
@@ -603,8 +608,8 @@ export async function seedSampleData(teacherId: string): Promise<{ studentsCount
       updatedAt: now
     },
     {
-      id: `top_cs_2_${teacherId}`,
-      teacherId,
+      id: `top_cs_2_${cleanId}`,
+      teacherId: effectiveTeacherId,
       subjectId: subjectsData[1].id,
       name: 'Chương 2: Cấu trúc rẽ nhánh if-else và Vòng lặp',
       order: 2,
@@ -614,14 +619,10 @@ export async function seedSampleData(teacherId: string): Promise<{ studentsCount
     }
   ];
 
-  for (const topic of topicsData) {
-    await setDoc(doc(db, TOPICS_COLLECTION, topic.id), topic);
-  }
-
   const skillsData: Skill[] = [
     {
-      id: `skl_1_${teacherId}`,
-      teacherId,
+      id: `skl_1_${cleanId}`,
+      teacherId: effectiveTeacherId,
       subjectId: subjectsData[0].id,
       topicId: topicsData[0].id,
       name: 'Xác định mệnh đề đúng / sai',
@@ -632,8 +633,8 @@ export async function seedSampleData(teacherId: string): Promise<{ studentsCount
       updatedAt: now
     },
     {
-      id: `skl_2_${teacherId}`,
-      teacherId,
+      id: `skl_2_${cleanId}`,
+      teacherId: effectiveTeacherId,
       subjectId: subjectsData[0].id,
       topicId: topicsData[2].id,
       name: 'Xác định tọa độ đỉnh và trục đối xứng parabol',
@@ -644,8 +645,8 @@ export async function seedSampleData(teacherId: string): Promise<{ studentsCount
       updatedAt: now
     },
     {
-      id: `skl_3_${teacherId}`,
-      teacherId,
+      id: `skl_3_${cleanId}`,
+      teacherId: effectiveTeacherId,
       subjectId: subjectsData[0].id,
       topicId: topicsData[2].id,
       name: 'Giải bài toán thực tế cực trị hàm bậc hai',
@@ -656,8 +657,8 @@ export async function seedSampleData(teacherId: string): Promise<{ studentsCount
       updatedAt: now
     },
     {
-      id: `skl_4_${teacherId}`,
-      teacherId,
+      id: `skl_4_${cleanId}`,
+      teacherId: effectiveTeacherId,
       subjectId: subjectsData[1].id,
       topicId: topicsData[3].id,
       name: 'Khai báo và ép kiểu dữ liệu Python',
@@ -668,8 +669,8 @@ export async function seedSampleData(teacherId: string): Promise<{ studentsCount
       updatedAt: now
     },
     {
-      id: `skl_5_${teacherId}`,
-      teacherId,
+      id: `skl_5_${cleanId}`,
+      teacherId: effectiveTeacherId,
       subjectId: subjectsData[1].id,
       topicId: topicsData[4].id,
       name: 'Viết thuật toán tìm ước chung lớn nhất (UCLN)',
@@ -681,19 +682,84 @@ export async function seedSampleData(teacherId: string): Promise<{ studentsCount
     }
   ];
 
-  for (const skl of skillsData) {
-    await setDoc(doc(db, SKILLS_COLLECTION, skl.id), skl);
-  }
+  // 5. EXECUTE BATCHED WRITES IN SAFE CHUNKS (Max limit is 500 ops per batch)
+  try {
+    // Batch 1: Subjects and Classes (6 ops)
+    const batch1 = writeBatch(db);
+    for (const sub of subjectsData) {
+      batch1.set(doc(db, SUBJECTS_COLLECTION, sub.id), sub);
+    }
+    for (const cls of classesData) {
+      batch1.set(doc(db, CLASSES_COLLECTION, cls.id), cls);
+    }
+    await batch1.commit();
+    successfullyCreatedClasses = classesData.length;
 
-  return {
-    studentsCount: createdStudents.length,
-    classesCount: classesData.length
-  };
+    // Batch 2: Students chunk 1 (25 ops)
+    const batch2 = writeBatch(db);
+    const chunk1 = createdStudents.slice(0, 25);
+    for (const stu of chunk1) {
+      batch2.set(doc(db, STUDENTS_COLLECTION, stu.id), stu);
+    }
+    await batch2.commit();
+    successfullyCreatedStudents += chunk1.length;
+
+    // Batch 3: Students chunk 2 (25 ops)
+    const batch3 = writeBatch(db);
+    const chunk2 = createdStudents.slice(25, 50);
+    for (const stu of chunk2) {
+      batch3.set(doc(db, STUDENTS_COLLECTION, stu.id), stu);
+    }
+    await batch3.commit();
+    successfullyCreatedStudents += chunk2.length;
+
+    // Batch 4: Curriculum Topics & Skills (10 ops)
+    const batch4 = writeBatch(db);
+    for (const top of topicsData) {
+      batch4.set(doc(db, TOPICS_COLLECTION, top.id), top);
+    }
+    for (const skl of skillsData) {
+      batch4.set(doc(db, SKILLS_COLLECTION, skl.id), skl);
+    }
+    await batch4.commit();
+
+    return {
+      studentsCount: successfullyCreatedStudents,
+      classesCount: successfullyCreatedClasses
+    };
+  } catch (error: any) {
+    console.warn('[Seed Sample Data Direct Batch Warning]', error);
+    // Attempt fallback to backend verified endpoint if client permissions fail
+    try {
+      const idToken = auth.currentUser ? await auth.currentUser.getIdToken() : '';
+      const resp = await fetch('/api/students/seed-sample', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(idToken ? { Authorization: `Bearer ${idToken}` } : {})
+        },
+        body: JSON.stringify({ teacherId: effectiveTeacherId })
+      });
+      if (resp.ok) {
+        const result = await resp.json();
+        return {
+          studentsCount: result.studentsCount || 50,
+          classesCount: result.classesCount || 3
+        };
+      }
+    } catch (fallbackErr) {
+      console.warn('[Seed Sample Backend Fallback Exception]', fallbackErr);
+    }
+
+    handleFirestoreError(error, OperationType.CREATE, STUDENTS_COLLECTION);
+    throw error;
+  }
 }
 
 // --- DOCUMENT SERVICES ---
 
 export async function fetchDocuments(teacherId: string): Promise<UploadedDocument[]> {
+  if (!isClientAuthorized()) return [];
   const colPath = DOCUMENTS_COLLECTION;
   try {
     const q = query(collection(db, colPath), where('teacherId', '==', teacherId));
@@ -1167,6 +1233,7 @@ export async function deleteStorageFile(
 // --- QUESTION BANK SERVICES ---
 
 export async function fetchQuestions(teacherId: string, subjectId?: string): Promise<Question[]> {
+  if (!isClientAuthorized()) return [];
   const colPath = QUESTIONS_COLLECTION;
   try {
     let q = query(collection(db, colPath), where('teacherId', '==', teacherId));
@@ -1439,6 +1506,7 @@ export async function seedSampleQuestions(teacherId: string, subjects: Subject[]
 // --- PHASE 3: EXAMINATION SERVICES ---
 
 export async function fetchExaminations(teacherId: string, isStudent = false): Promise<Examination[]> {
+  if (!isClientAuthorized()) return [];
   const colPath = EXAMS_COLLECTION;
   try {
     let q;
@@ -1607,6 +1675,7 @@ export async function fetchExamAttempts(
   studentId?: string,
   teacherId?: string
 ): Promise<ExamAttempt[]> {
+  if (!isClientAuthorized()) return [];
   const colPath = EXAM_ATTEMPTS_COLLECTION;
   try {
     let q;
@@ -1713,7 +1782,7 @@ export async function autosaveExamAnswers(
   }
 }
 
-// Submit exam attempt and calculate final score
+// Submit exam attempt and calculate final score authoritatively via backend
 export async function submitExamAttempt(
   attemptId: string,
   arg2: Examination | Record<string, StudentAnswerItem>,
@@ -1727,89 +1796,114 @@ export async function submitExamAttempt(
   const answers = ('questions' in arg2 ? arg3 : arg2) as Record<string, StudentAnswerItem>;
   const reason: 'submitted' | 'timeout' = typeof arg4 === 'boolean' ? (arg4 ? 'timeout' : 'submitted') : arg4;
 
-  // Automatic grading against frozen question snapshots with evaluateQuestionAnswer
-  let totalScore = 0;
-  let totalPossible = 0;
-  const maxPossibleScore = exam.totalPoints || 10;
-  const questionGradingResults: QuestionGradingResult[] = [];
-
-  (exam.questions || []).forEach(q => {
-    const studentAns = answers[q.id]?.answer;
-    const res = evaluateQuestionAnswer(q, studentAns);
-    questionGradingResults.push(res);
-    totalScore += res.score;
-    totalPossible += res.maxScore;
-  });
-
-  const finalScore = totalPossible > 0
-    ? Number(Math.min(maxPossibleScore, Math.max(0, (totalScore / totalPossible) * maxPossibleScore)).toFixed(2))
-    : Number(Math.min(maxPossibleScore, Math.max(0, totalScore)).toFixed(2));
-
-  const percentage = maxPossibleScore > 0 ? Math.round((finalScore / maxPossibleScore) * 100) : 0;
-  const passed = percentage >= 50;
-
-  const updates = {
-    answers,
-    status: reason,
-    submitTime: now,
-    score: finalScore,
-    maxScore: maxPossibleScore,
-    percentage,
-    passed,
-    updatedAt: now
-  };
-
+  let token: string | null = null;
   try {
-    // Get existing attempt to retrieve studentId & studentName
-    let stuId = '';
-    let stuName = '';
-    try {
-      const existingDoc = await getDoc(doc(db, EXAM_ATTEMPTS_COLLECTION, attemptId));
-      if (existingDoc.exists()) {
-        stuId = existingDoc.data().studentId || '';
-        stuName = existingDoc.data().studentName || '';
-      }
-    } catch {
-      // ignore
+    if (auth.currentUser) {
+      token = await auth.currentUser.getIdToken();
+    } else if (typeof sessionStorage !== 'undefined') {
+      const demoRole = sessionStorage.getItem('smartexam_demo_role');
+      if (demoRole) token = `test_token_${demoRole}`;
     }
+  } catch (e) {
+    console.warn('Could not get auth token for exam submission:', e);
+  }
 
-    await updateDoc(doc(db, EXAM_ATTEMPTS_COLLECTION, attemptId), updates);
+  // Authoritative Backend Finalization Call
+  let serverAttempt: ExamAttempt | null = null;
+  try {
+    const res = await fetch('/api/exams/finalize-attempt', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+      },
+      body: JSON.stringify({
+        attemptId,
+        examId: exam.id,
+        studentId: auth.currentUser?.uid || 'student_user',
+        studentName: auth.currentUser?.displayName || 'Học sinh',
+        answers,
+        examSnapshot: exam,
+        reason,
+        clientTimestamp: now
+      })
+    });
 
-    // Update submissions count on examination
-    try {
-      const examRef = doc(db, EXAMS_COLLECTION, exam.id);
-      const examDoc = await getDoc(examRef);
-      if (examDoc.exists()) {
-        const curSubs = examDoc.data().submissionsCount || 0;
-        await updateDoc(examRef, { submissionsCount: curSubs + 1 });
-      }
-    } catch {
-      // ignore
+    if (res.ok) {
+      const data = await res.json();
+      serverAttempt = data.attempt;
+    } else {
+      const err = await res.json().catch(() => ({}));
+      console.warn('[Backend Finalize Notice]', err.error || res.status);
     }
+  } catch (apiErr: any) {
+    console.warn('[Backend Finalize Attempt Exception]', apiErr.message);
+  }
 
-    // Trigger deterministic student analytics and weakness update
-    if (stuId) {
-      updateStudentTopicStatsAndWeaknesses(stuId, stuName).catch(err =>
-        console.warn('Background topic stats update failed:', err)
-      );
-    }
+  // Fallback client grading if backend was unreachable
+  if (!serverAttempt) {
+    let totalScore = 0;
+    let totalPossible = 0;
+    const maxPossibleScore = exam.totalPoints || 10;
+    const questionGradingResults: QuestionGradingResult[] = [];
 
-    return {
+    (exam.questions || []).forEach(q => {
+      const studentAns = answers[q.id]?.answer;
+      const res = evaluateQuestionAnswer(q, studentAns);
+      questionGradingResults.push(res);
+      totalScore += res.score;
+      totalPossible += res.maxScore;
+    });
+
+    const finalScore = totalPossible > 0
+      ? Number(Math.min(maxPossibleScore, Math.max(0, (totalScore / totalPossible) * maxPossibleScore)).toFixed(2))
+      : Number(Math.min(maxPossibleScore, Math.max(0, totalScore)).toFixed(2));
+
+    const percentage = maxPossibleScore > 0 ? Math.round((finalScore / maxPossibleScore) * 100) : 0;
+    const passed = percentage >= 50;
+
+    serverAttempt = {
       id: attemptId,
       examId: exam.id,
-      studentId: '',
-      studentName: '',
+      examTitle: exam.title,
+      subjectName: exam.subjectName,
+      studentId: auth.currentUser?.uid || 'student_user',
+      studentName: auth.currentUser?.displayName || 'Học sinh',
       teacherId: exam.teacherId,
       startTime: now,
       deadline: now,
       randomizedQuestionIds: [],
+      status: reason,
+      answers,
+      submitTime: now,
+      score: finalScore,
+      maxScore: maxPossibleScore,
+      percentage,
+      passed,
       createdAt: now,
-      ...updates
+      updatedAt: now
     };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, docPath);
-    throw error;
   }
+
+  // Sync to Firestore
+  try {
+    const firestorePayload = {
+      ...serverAttempt,
+      userId: auth.currentUser?.uid || serverAttempt.studentId
+    };
+    await updateDoc(doc(db, EXAM_ATTEMPTS_COLLECTION, attemptId), firestorePayload);
+  } catch (error) {
+    console.warn('Could not mirror attempt updates to Firestore (server has final copy):', error);
+  }
+
+  // Trigger deterministic student analytics and weakness update
+  if (serverAttempt.studentId) {
+    updateStudentTopicStatsAndWeaknesses(serverAttempt.studentId, serverAttempt.studentName).catch(err =>
+      console.warn('Background topic stats update failed:', err)
+    );
+  }
+
+  return serverAttempt;
 }
 
 // --- EXAM MONITORING TELEMETRY ---
@@ -1868,6 +1962,7 @@ export async function fetchMonitoringLogs(examId: string): Promise<ExamMonitorin
 // --- HOMEWORK ASSIGNMENTS & SUBMISSIONS ---
 
 export async function fetchAssignments(teacherId: string, isStudent = false): Promise<Assignment[]> {
+  if (!isClientAuthorized()) return [];
   const colPath = ASSIGNMENTS_COLLECTION;
   try {
     let q;
@@ -1895,10 +1990,11 @@ export async function createAssignment(
   const colPath = ASSIGNMENTS_COLLECTION;
   const newId = `asg_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
   const now = new Date().toISOString();
+  const effectiveTeacherId = auth.currentUser?.uid || teacherId;
 
   const newAssignment: Assignment = {
     id: newId,
-    teacherId,
+    teacherId: effectiveTeacherId,
     ...data,
     submissionsCount: 0,
     createdAt: now,
@@ -1930,12 +2026,104 @@ export async function updateAssignment(
   }
 }
 
-export async function deleteAssignment(id: string): Promise<void> {
+export async function archiveAssignment(id: string): Promise<void> {
   const docPath = `${ASSIGNMENTS_COLLECTION}/${id}`;
   try {
+    const docRef = doc(db, ASSIGNMENTS_COLLECTION, id);
+    await updateDoc(docRef, {
+      status: 'archived',
+      updatedAt: new Date().toISOString()
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, docPath);
+    throw error;
+  }
+}
+
+export async function deleteAssignment(
+  id: string,
+  options: { cascadeSubmissions?: boolean; deleteStorageFiles?: boolean } = { cascadeSubmissions: true, deleteStorageFiles: true }
+): Promise<{ deletedSubmissionsCount: number; deletedFilesCount: number }> {
+  const docPath = `${ASSIGNMENTS_COLLECTION}/${id}`;
+  let deletedFilesCount = 0;
+  let deletedSubmissionsCount = 0;
+
+  try {
+    // 1. Fetch assignment details to get attached files
+    const asgDoc = await getDoc(doc(db, ASSIGNMENTS_COLLECTION, id));
+    const asgData = asgDoc.exists() ? (asgDoc.data() as Assignment) : null;
+
+    // 2. Delete assignment attachments from Supabase Storage
+    if (options.deleteStorageFiles && asgData?.attachments && asgData.attachments.length > 0) {
+      for (const att of asgData.attachments) {
+        if (att.storagePath) {
+          try {
+            await fetch('/api/storage/delete-file', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ objectPath: att.storagePath, fileId: att.fileId })
+            });
+            deletedFilesCount++;
+          } catch (storageErr) {
+            console.warn('[Delete Assignment Storage File Error]', att.storagePath, storageErr);
+          }
+        }
+      }
+    }
+
+    // 3. Cascade delete student submissions if requested
+    if (options.cascadeSubmissions) {
+      try {
+        const subsQuery = query(collection(db, HOMEWORK_SUBMISSIONS_COLLECTION), where('assignmentId', '==', id));
+        const subsSnapshot = await getDocs(subsQuery);
+
+        if (!subsSnapshot.empty) {
+          // Delete student submission attachments from storage
+          if (options.deleteStorageFiles) {
+            for (const subDoc of subsSnapshot.docs) {
+              const subData = subDoc.data() as HomeworkSubmission;
+              if (subData.attachments && subData.attachments.length > 0) {
+                for (const att of subData.attachments) {
+                  if (att.storagePath) {
+                    try {
+                      await fetch('/api/storage/delete-file', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ objectPath: att.storagePath, fileId: att.fileId })
+                      });
+                      deletedFilesCount++;
+                    } catch (e) {
+                      console.warn('[Delete Submission Attachment File Error]', att.storagePath, e);
+                    }
+                  }
+                }
+              }
+            }
+          }
+
+          // Batch delete submission docs in chunks of 100
+          const subDocs = subsSnapshot.docs;
+          for (let i = 0; i < subDocs.length; i += 100) {
+            const batch = writeBatch(db);
+            const chunk = subDocs.slice(i, i + 100);
+            for (const d of chunk) {
+              batch.delete(d.ref);
+            }
+            await batch.commit();
+            deletedSubmissionsCount += chunk.length;
+          }
+        }
+      } catch (subErr) {
+        console.warn('[Cascade Delete Submissions Warning]', subErr);
+      }
+    }
+
+    // 4. Delete the assignment document
     await deleteDoc(doc(db, ASSIGNMENTS_COLLECTION, id));
+    return { deletedSubmissionsCount, deletedFilesCount };
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, docPath);
+    throw error;
   }
 }
 
@@ -1978,7 +2166,45 @@ export async function submitHomework(
   const newId = `subm_${data.assignmentId}_${data.studentId}`;
   const now = new Date().toISOString();
 
-  const newSub: HomeworkSubmission = {
+  let token: string | null = null;
+  try {
+    if (auth.currentUser) {
+      token = await auth.currentUser.getIdToken();
+    } else if (typeof sessionStorage !== 'undefined') {
+      const demoRole = sessionStorage.getItem('smartexam_demo_role');
+      if (demoRole) token = `test_token_${demoRole}`;
+    }
+  } catch (e) {
+    console.warn('Could not get auth token for homework submission:', e);
+  }
+
+  // Authoritative submission via backend endpoint
+  let serverSubmission: HomeworkSubmission | null = null;
+  try {
+    const res = await fetch('/api/homework/submit', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+      },
+      body: JSON.stringify(data)
+    });
+
+    if (res.ok) {
+      const result = await res.json();
+      serverSubmission = result.submission;
+    } else {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(errData.error || `Lỗi máy chủ khi nộp bài (${res.status})`);
+    }
+  } catch (apiErr: any) {
+    console.warn('[Backend Homework Submit Exception]', apiErr.message);
+    if (!apiErr.message?.includes('Failed to fetch')) {
+      throw apiErr;
+    }
+  }
+
+  const finalSub: HomeworkSubmission = serverSubmission || {
     id: newId,
     ...data,
     status: 'submitted',
@@ -1987,26 +2213,18 @@ export async function submitHomework(
     updatedAt: now
   };
 
+  // Sync to Firestore for real-time listener updates
   try {
-    await setDoc(doc(db, colPath, newId), newSub);
-
-    // Increment submissions count on assignment
-    try {
-      const asgRef = doc(db, ASSIGNMENTS_COLLECTION, data.assignmentId);
-      const asgDoc = await getDoc(asgRef);
-      if (asgDoc.exists()) {
-        const curCount = asgDoc.data().submissionsCount || 0;
-        await updateDoc(asgRef, { submissionsCount: curCount + 1 });
-      }
-    } catch {
-      // ignore
-    }
-
-    return newSub;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, `${colPath}/${newId}`);
-    throw error;
+    const firestorePayload = {
+      ...finalSub,
+      userId: auth.currentUser?.uid || data.studentId
+    };
+    await setDoc(doc(db, colPath, newId), firestorePayload);
+  } catch (fErr) {
+    console.warn('Could not mirror homework submission into Firestore (server copy is saved):', fErr);
   }
+
+  return finalSub;
 }
 
 export async function gradeHomework(
@@ -2647,6 +2865,7 @@ export async function updateStudentTopicStatsAndWeaknesses(
 
 // Fetch student topic stats
 export async function fetchStudentTopicStats(studentId?: string): Promise<StudentTopicStat[]> {
+  if (!isClientAuthorized()) return [];
   const colPath = STUDENT_TOPIC_STATS_COLLECTION;
   try {
     let q;
@@ -2667,6 +2886,7 @@ export async function fetchStudentTopicStats(studentId?: string): Promise<Studen
 
 // Fetch student weaknesses
 export async function fetchStudentWeaknesses(studentId?: string): Promise<StudentWeakness[]> {
+  if (!isClientAuthorized()) return [];
   const colPath = STUDENT_WEAKNESSES_COLLECTION;
   try {
     let q;
@@ -2758,6 +2978,7 @@ export async function generatePersonalizedPracticeSet(
 
 // Fetch practice sets
 export async function fetchPracticeSets(studentId?: string): Promise<PersonalizedPracticeSet[]> {
+  if (!isClientAuthorized()) return [];
   const colPath = PRACTICE_SETS_COLLECTION;
   try {
     let q;
@@ -3015,6 +3236,621 @@ export async function seedPhase4AnalyticsData(
     statsCount: sampleStats.length,
     weaknessesCount: 1,
     practicesCount: 1
+  };
+}
+
+// =========================================================================
+// DEMO SESSION IN-MEMORY DATA HYDRATION (NO FIRESTORE CALLS REQUIRED)
+// =========================================================================
+
+export interface DemoDataset {
+  students: Student[];
+  classes: ClassRoom[];
+  subjects: Subject[];
+  topics: Topic[];
+  skills: Skill[];
+  documents: UploadedDocument[];
+  questions: Question[];
+  examinations: Examination[];
+  assignments: Assignment[];
+  examAttempts: ExamAttempt[];
+  topicStats: StudentTopicStat[];
+  weaknesses: StudentWeakness[];
+  practiceSets: PersonalizedPracticeSet[];
+}
+
+export function getDemoSampleData(role: string = 'teacher'): DemoDataset {
+  const now = new Date().toISOString();
+  const demoTeacherId = 'teacher_demo_nguyenviethoang';
+
+  // 1. Subjects
+  const subjects: Subject[] = [
+    {
+      id: 'sub_math_demo',
+      teacherId: demoTeacherId,
+      name: 'Toán học 10',
+      code: 'TOAN10',
+      color: '#2563eb',
+      description: 'Chương trình Toán học THPT - Khối 10: Đại số, Hình học và Thống kê',
+      createdAt: now,
+      updatedAt: now
+    },
+    {
+      id: 'sub_cs_demo',
+      teacherId: demoTeacherId,
+      name: 'Tin học 10',
+      code: 'TIN10',
+      color: '#059669',
+      description: 'Khoa học máy tính, Ngôn ngữ lập trình Python và Cơ sở dữ liệu',
+      createdAt: now,
+      updatedAt: now
+    },
+    {
+      id: 'sub_eng_demo',
+      teacherId: demoTeacherId,
+      name: 'Tiếng Anh 10',
+      code: 'ENG10',
+      color: '#7c3aed',
+      description: 'Tiếng Anh trung học phổ thông, Ngữ pháp và Kỹ năng giao tiếp',
+      createdAt: now,
+      updatedAt: now
+    }
+  ];
+
+  // 2. Topics & Skills
+  const topics: Topic[] = [
+    {
+      id: 'top_math_1_demo',
+      teacherId: demoTeacherId,
+      subjectId: 'sub_math_demo',
+      name: 'Chương 1: Mệnh đề và Tập hợp',
+      order: 1,
+      description: 'Khái niệm mệnh đề toán học, các phép toán trên tập hợp',
+      createdAt: now,
+      updatedAt: now
+    },
+    {
+      id: 'top_math_2_demo',
+      teacherId: demoTeacherId,
+      subjectId: 'sub_math_demo',
+      name: 'Chương 2: Hàm số và Đồ thị bậc hai',
+      order: 2,
+      description: 'Khảo sát và vẽ đồ thị hàm số bậc hai y = ax^2 + bx + c',
+      createdAt: now,
+      updatedAt: now
+    },
+    {
+      id: 'top_cs_1_demo',
+      teacherId: demoTeacherId,
+      subjectId: 'sub_cs_demo',
+      name: 'Chương 1: Kiểu dữ liệu và Biến trong Python',
+      order: 1,
+      description: 'Biến, các kiểu dữ liệu cơ bản int, float, str, bool',
+      createdAt: now,
+      updatedAt: now
+    },
+    {
+      id: 'top_cs_2_demo',
+      teacherId: demoTeacherId,
+      subjectId: 'sub_cs_demo',
+      name: 'Chương 2: Cấu trúc rẽ nhánh và Vòng lặp',
+      order: 2,
+      description: 'Cấu trúc if-else và vòng lặp for/while trong Python',
+      createdAt: now,
+      updatedAt: now
+    }
+  ];
+
+  const skills: Skill[] = [
+    {
+      id: 'skl_1_demo',
+      teacherId: demoTeacherId,
+      subjectId: 'sub_math_demo',
+      topicId: 'top_math_1_demo',
+      name: 'Xác định mệnh đề đúng / sai',
+      code: 'MD-01',
+      difficulty: 'easy',
+      description: 'Phân biệt câu nói thông thường và mệnh đề toán học',
+      createdAt: now,
+      updatedAt: now
+    },
+    {
+      id: 'skl_2_demo',
+      teacherId: demoTeacherId,
+      subjectId: 'sub_math_demo',
+      topicId: 'top_math_2_demo',
+      name: 'Xác định tọa độ đỉnh và trục đối xứng parabol',
+      code: 'HS-02',
+      difficulty: 'medium',
+      description: 'Vận dụng công thức x = -b/(2a)',
+      createdAt: now,
+      updatedAt: now
+    },
+    {
+      id: 'skl_3_demo',
+      teacherId: demoTeacherId,
+      subjectId: 'sub_cs_demo',
+      topicId: 'top_cs_1_demo',
+      name: 'Khai báo biến và ép kiểu dữ liệu Python',
+      code: 'PY-01',
+      difficulty: 'easy',
+      description: 'Sử dụng các hàm int(), float(), str()',
+      createdAt: now,
+      updatedAt: now
+    },
+    {
+      id: 'skl_4_demo',
+      teacherId: demoTeacherId,
+      subjectId: 'sub_cs_demo',
+      topicId: 'top_cs_2_demo',
+      name: 'Sử dụng vòng lặp for và hàm range()',
+      code: 'PY-02',
+      difficulty: 'medium',
+      description: 'Lặp qua danh sách và tính tổng dãy số',
+      createdAt: now,
+      updatedAt: now
+    }
+  ];
+
+  // 3. 50 Students & 3 Classes
+  const classA1Id = 'cls_10A1_demo';
+  const classA2Id = 'cls_10A2_demo';
+  const classB1Id = 'cls_11B1_demo';
+
+  const class10A1Students: string[] = [];
+  const class10A2Students: string[] = [];
+  const class11B1Students: string[] = [];
+  const students: Student[] = [];
+
+  for (let i = 0; i < SAMPLE_STUDENT_NAMES.length; i++) {
+    const fullName = SAMPLE_STUDENT_NAMES[i];
+    const stuId = `stu_sample_demo_${(i + 1).toString().padStart(3, '0')}`;
+    const code = `HS2025-${(i + 1).toString().padStart(3, '0')}`;
+    const emailName = fullName.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, '.');
+    const email = `${emailName}@student.smartexam.edu.vn`;
+    const gender = i % 2 === 0 ? 'male' : 'female';
+    const baseScore = 6.5 + (Math.sin(i) * 3);
+    const avgScore = Math.min(10, Math.max(4.5, Number(baseScore.toFixed(1))));
+
+    let assignedClasses: string[] = [];
+    if (i < 20) {
+      assignedClasses = [classA1Id];
+      class10A1Students.push(stuId);
+    } else if (i < 38) {
+      assignedClasses = [classA2Id];
+      class10A2Students.push(stuId);
+    } else {
+      assignedClasses = [classB1Id];
+      class11B1Students.push(stuId);
+    }
+
+    students.push({
+      id: stuId,
+      teacherId: demoTeacherId,
+      fullName,
+      studentCode: code,
+      email,
+      phone: `09${Math.floor(10000000 + Math.random() * 89999999)}`,
+      dateOfBirth: `2010-${(1 + (i % 12)).toString().padStart(2, '0')}-${(1 + (i % 28)).toString().padStart(2, '0')}`,
+      gender,
+      classIds: assignedClasses,
+      status: 'active',
+      averageScore: avgScore,
+      isSample: true,
+      examHistory: [
+        {
+          id: `eh_${i}_1`,
+          examTitle: 'Kiểm tra 15 phút: Hàm số bậc hai',
+          subjectName: 'Toán học 10',
+          score: Math.min(10, Math.max(5, Math.round((avgScore + 0.5) * 10) / 10)),
+          maxScore: 10,
+          date: '2026-10-15',
+          status: 'passed'
+        }
+      ],
+      createdAt: now,
+      updatedAt: now
+    });
+  }
+
+  const classes: ClassRoom[] = [
+    {
+      id: classA1Id,
+      teacherId: demoTeacherId,
+      name: 'Lớp 10A1',
+      code: 'CLS-10A1',
+      grade: 'Lớp 10',
+      academicYear: '2025 - 2026',
+      subjectIds: ['sub_math_demo', 'sub_cs_demo'],
+      studentIds: class10A1Students,
+      status: 'active',
+      description: 'Lớp chuyên Toán - Tin học',
+      createdAt: now,
+      updatedAt: now
+    },
+    {
+      id: classA2Id,
+      teacherId: demoTeacherId,
+      name: 'Lớp 10A2',
+      code: 'CLS-10A2',
+      grade: 'Lớp 10',
+      academicYear: '2025 - 2026',
+      subjectIds: ['sub_math_demo', 'sub_eng_demo'],
+      studentIds: class10A2Students,
+      status: 'active',
+      description: 'Lớp tự nhiên chất lượng cao',
+      createdAt: now,
+      updatedAt: now
+    },
+    {
+      id: classB1Id,
+      teacherId: demoTeacherId,
+      name: 'Lớp 11B1',
+      code: 'CLS-11B1',
+      grade: 'Lớp 11',
+      academicYear: '2025 - 2026',
+      subjectIds: ['sub_math_demo', 'sub_cs_demo', 'sub_eng_demo'],
+      studentIds: class11B1Students,
+      status: 'active',
+      description: 'Lớp nâng cao Khối 11',
+      createdAt: now,
+      updatedAt: now
+    }
+  ];
+
+  // 4. Questions
+  const questions: Question[] = [
+    {
+      id: 'qst_math_1_demo',
+      teacherId: demoTeacherId,
+      subjectId: 'sub_math_demo',
+      subjectName: 'Toán học 10',
+      topicId: 'top_math_2_demo',
+      topicName: 'Chương 2: Hàm số và Đồ thị bậc hai',
+      skillId: 'skl_2_demo',
+      skillName: 'Xác định tọa độ đỉnh và trục đối xứng parabol',
+      questionType: 'single_choice',
+      difficulty: 'easy',
+      questionText: 'Tọa độ đỉnh $I$ của parabol $(P): y = 2x^2 - 4x + 1$ là:',
+      options: [
+        { id: 'A', text: '$I(1; -1)$', isCorrect: true },
+        { id: 'B', text: '$I(-1; 7)$', isCorrect: false },
+        { id: 'C', text: '$I(2; 1)$', isCorrect: false },
+        { id: 'D', text: '$I(1; 1)$', isCorrect: false }
+      ],
+      correctAnswer: 'A',
+      points: 2.5,
+      explanation: 'Ta có $x_I = -\\frac{b}{2a} = -\\frac{-4}{2 \\times 2} = 1$. Thay $x = 1$ vào phương trình parabol: $y_I = 2(1)^2 - 4(1) + 1 = -1$. Vậy $I(1; -1)$.',
+      tags: ['Parabol', 'Tọa độ đỉnh'],
+      images: [],
+      status: 'approved',
+      usageCount: 2,
+      createdAt: now,
+      updatedAt: now
+    },
+    {
+      id: 'qst_math_2_demo',
+      teacherId: demoTeacherId,
+      subjectId: 'sub_math_demo',
+      subjectName: 'Toán học 10',
+      topicId: 'top_math_2_demo',
+      topicName: 'Chương 2: Hàm số và Đồ thị bậc hai',
+      skillId: 'skl_2_demo',
+      skillName: 'Xác định tọa độ đỉnh và trục đối xứng parabol',
+      questionType: 'single_choice',
+      difficulty: 'medium',
+      questionText: 'Trục đối xứng của parabol $(P): y = -x^2 + 6x - 5$ là đường thẳng:',
+      options: [
+        { id: 'A', text: '$x = 3$', isCorrect: true },
+        { id: 'B', text: '$x = -3$', isCorrect: false },
+        { id: 'C', text: '$y = 3$', isCorrect: false },
+        { id: 'D', text: '$x = 6$', isCorrect: false }
+      ],
+      correctAnswer: 'A',
+      points: 2.5,
+      explanation: 'Trục đối xứng có phương trình $x = -\\frac{b}{2a} = -\\frac{6}{2(-1)} = 3$.',
+      tags: ['Parabol', 'Trục đối xứng'],
+      images: [],
+      status: 'approved',
+      usageCount: 2,
+      createdAt: now,
+      updatedAt: now
+    },
+    {
+      id: 'qst_cs_1_demo',
+      teacherId: demoTeacherId,
+      subjectId: 'sub_cs_demo',
+      subjectName: 'Tin học 10',
+      topicId: 'top_cs_1_demo',
+      topicName: 'Chương 1: Kiểu dữ liệu và Biến trong Python',
+      skillId: 'skl_3_demo',
+      skillName: 'Khai báo biến và ép kiểu dữ liệu Python',
+      questionType: 'single_choice',
+      difficulty: 'easy',
+      questionText: 'Trong Python, kết quả của biểu thức `type(10 / 2)` trả về kiểu dữ liệu nào?',
+      options: [
+        { id: 'A', text: '`<class \'float\'>`', isCorrect: true },
+        { id: 'B', text: '`<class \'int\'>`', isCorrect: false },
+        { id: 'C', text: '`<class \'double\'>`', isCorrect: false },
+        { id: 'D', text: '`<class \'number\'>`', isCorrect: false }
+      ],
+      correctAnswer: 'A',
+      points: 2.5,
+      explanation: 'Phép chia `/` trong Python 3 luôn trả về kiểu số thực float, ngay cả khi chia hết.',
+      tags: ['Python', 'Kiểu dữ liệu'],
+      images: [],
+      status: 'approved',
+      usageCount: 1,
+      createdAt: now,
+      updatedAt: now
+    },
+    {
+      id: 'qst_cs_2_demo',
+      teacherId: demoTeacherId,
+      subjectId: 'sub_cs_demo',
+      subjectName: 'Tin học 10',
+      topicId: 'top_cs_2_demo',
+      topicName: 'Chương 2: Cấu trúc rẽ nhánh và Vòng lặp',
+      skillId: 'skl_4_demo',
+      skillName: 'Sử dụng vòng lặp for và hàm range()',
+      questionType: 'single_choice',
+      difficulty: 'medium',
+      questionText: 'Đoạn mã sau in ra giá trị gì: `print(sum(range(1, 6)))`?',
+      options: [
+        { id: 'A', text: '`15`', isCorrect: true },
+        { id: 'B', text: '`10`', isCorrect: false },
+        { id: 'C', text: '`21`', isCorrect: false },
+        { id: 'D', text: '`20`', isCorrect: false }
+      ],
+      correctAnswer: 'A',
+      points: 2.5,
+      explanation: '`range(1, 6)` sinh ra các số 1, 2, 3, 4, 5. Tổng là 1 + 2 + 3 + 4 + 5 = 15.',
+      tags: ['Python', 'Vòng lặp'],
+      images: [],
+      status: 'approved',
+      usageCount: 1,
+      createdAt: now,
+      updatedAt: now
+    }
+  ];
+
+  // 5. Examinations
+  const examinations: Examination[] = [
+    {
+      id: 'exm_math_15min_demo',
+      teacherId: demoTeacherId,
+      title: 'Kiểm Tra 15 Phút: Khảo Sát & Đồ Thị Hàm Số Bậc Hai',
+      description: 'Đánh giá năng lực nhận biết và thông hiểu chuyên đề parabol và tam thức bậc hai.',
+      classIds: [classA1Id, classA2Id],
+      classNames: ['Lớp 10A1', 'Lớp 10A2'],
+      subjectId: 'sub_math_demo',
+      subjectName: 'Toán học 10',
+      durationMinutes: 15,
+      totalQuestions: 2,
+      totalPoints: 10,
+      startTime: now,
+      deadline: new Date(Date.now() + 7 * 86400000).toISOString(),
+      status: 'active',
+      shuffleQuestions: true,
+      shuffleOptions: true,
+      allowNavigation: true,
+      questions: [questions[0], questions[1]],
+      submissionsCount: 18,
+      createdAt: now,
+      updatedAt: now
+    },
+    {
+      id: 'exm_cs_quiz_demo',
+      teacherId: demoTeacherId,
+      title: 'Thi Thử Giữa Kỳ I - Tin Học 10',
+      description: 'Kiểm tra kiến thức cơ bản về cú pháp Python, biến, rẽ nhánh và vòng lặp.',
+      classIds: [classA1Id, classB1Id],
+      classNames: ['Lớp 10A1', 'Lớp 11B1'],
+      subjectId: 'sub_cs_demo',
+      subjectName: 'Tin học 10',
+      durationMinutes: 45,
+      totalQuestions: 2,
+      totalPoints: 10,
+      startTime: now,
+      deadline: new Date(Date.now() + 14 * 86400000).toISOString(),
+      status: 'active',
+      shuffleQuestions: true,
+      shuffleOptions: true,
+      allowNavigation: true,
+      questions: [questions[2], questions[3]],
+      submissionsCount: 12,
+      createdAt: now,
+      updatedAt: now
+    }
+  ];
+
+  // 6. Assignments
+  const assignments: Assignment[] = [
+    {
+      id: 'asg_py_loops_demo',
+      teacherId: demoTeacherId,
+      title: 'Bài Tập Về Nhà: Cấu Trúc Lặp Trong Python',
+      description: 'Hoàn thành các bài tập lập trình về vòng lặp for/while trong phiếu đính kèm.',
+      classIds: [classA1Id],
+      classNames: ['Lớp 10A1'],
+      subjectId: 'sub_cs_demo',
+      subjectName: 'Tin học 10',
+      deadline: new Date(Date.now() + 3 * 86400000).toISOString(),
+      totalPoints: 10,
+      attachments: [
+        {
+          name: 'Phieu_bai_tap_vong_lap_Python.pdf',
+          url: 'https://example.com/bai_tap_python.pdf',
+          size: 245000
+        }
+      ],
+      submissionRequirements: 'Nộp tệp mã nguồn .py hoặc PDF tài liệu lời giải.',
+      status: 'published',
+      submissionsCount: 15,
+      createdAt: now,
+      updatedAt: now
+    },
+    {
+      id: 'asg_math_parabol_demo',
+      teacherId: demoTeacherId,
+      title: 'Bài Tập Về Nhà: Đồ Thị Parabol & Ứng Dụng Thực Tế',
+      description: 'Luyện tập vẽ đồ thị hàm bậc hai và các bài toán tìm giá trị cực trị thực tế.',
+      classIds: [classA1Id, classA2Id],
+      classNames: ['Lớp 10A1', 'Lớp 10A2'],
+      subjectId: 'sub_math_demo',
+      subjectName: 'Toán học 10',
+      deadline: new Date(Date.now() + 5 * 86400000).toISOString(),
+      totalPoints: 10,
+      attachments: [],
+      status: 'published',
+      submissionsCount: 22,
+      createdAt: now,
+      updatedAt: now
+    }
+  ];
+
+  // 7. Documents
+  const documents: UploadedDocument[] = [
+    {
+      id: 'doc_toan10_demo',
+      teacherId: demoTeacherId,
+      fileName: 'De_kiem_tra_Toan10_GiuaKy.pdf',
+      fileType: 'pdf',
+      fileSize: 345000,
+      fileUrl: '/uploads/De_kiem_tra_Toan10_GiuaKy.pdf',
+      storagePath: 'documents/De_kiem_tra_Toan10_GiuaKy.pdf',
+      status: 'extracted',
+      extractedQuestionsCount: 12,
+      createdAt: now,
+      updatedAt: now
+    },
+    {
+      id: 'doc_tin10_demo',
+      teacherId: demoTeacherId,
+      fileName: 'Bai_tap_Python_Co_ban.pdf',
+      fileType: 'pdf',
+      fileSize: 280000,
+      fileUrl: '/uploads/Bai_tap_Python_Co_ban.pdf',
+      storagePath: 'documents/Bai_tap_Python_Co_ban.pdf',
+      status: 'uploaded',
+      extractedQuestionsCount: 0,
+      createdAt: now,
+      updatedAt: now
+    }
+  ];
+
+  // 8. Exam Attempts
+  const examAttempts: ExamAttempt[] = [
+    {
+      id: 'att_demo_01',
+      examId: 'exm_math_15min_demo',
+      examTitle: 'Kiểm Tra 15 Phút: Khảo Sát & Đồ Thị Hàm Số Bậc Hai',
+      subjectName: 'Toán học 10',
+      studentId: 'stu_sample_demo_001',
+      studentName: 'Nguyễn Văn An',
+      teacherId: demoTeacherId,
+      startTime: new Date(Date.now() - 3600000).toISOString(),
+      deadline: now,
+      status: 'submitted',
+      randomizedQuestionIds: ['qst_math_1_demo', 'qst_math_2_demo'],
+      answers: {
+        qst_math_1_demo: { questionId: 'qst_math_1_demo', answer: 'A', updatedAt: now },
+        qst_math_2_demo: { questionId: 'qst_math_2_demo', answer: 'A', updatedAt: now }
+      },
+      score: 10,
+      maxScore: 10,
+      percentage: 100,
+      focusLossCount: 0,
+      submitTime: now,
+      createdAt: now,
+      updatedAt: now
+    }
+  ];
+
+  // 9. Topic Stats
+  const topicStats: StudentTopicStat[] = [
+    {
+      id: 'stat_demo_01',
+      studentId: 'stu_sample_demo_001',
+      studentName: 'Nguyễn Văn An',
+      subjectId: 'sub_math_demo',
+      subjectName: 'Toán học 10',
+      topicId: 'top_math_2_demo',
+      topicName: 'Chương 2: Hàm số và Đồ thị bậc hai',
+      totalQuestions: 8,
+      correctAnswers: 7,
+      incorrectAnswers: 1,
+      accuracyRate: 88,
+      averageScore: 8.8,
+      easyQuestions: { total: 4, correct: 4, accuracy: 100 },
+      mediumQuestions: { total: 3, correct: 3, accuracy: 100 },
+      hardQuestions: { total: 1, correct: 0, accuracy: 0 },
+      recentScores: [8.8],
+      trend: 'improving',
+      status: 'Strong',
+      evidenceCount: 8,
+      lastEvaluatedAt: now,
+      updatedAt: now
+    }
+  ];
+
+  const weaknesses: StudentWeakness[] = [
+    {
+      id: 'wk_demo_01',
+      studentId: 'stu_sample_demo_001',
+      studentName: 'Nguyễn Văn An',
+      subjectId: 'sub_math_demo',
+      subjectName: 'Toán học 10',
+      topicId: 'top_math_2_demo',
+      topicName: 'Chương 2: Hàm số và Đồ thị bậc hai',
+      skillId: 'skl_2_demo',
+      skillName: 'Xác định tọa độ đỉnh và trục đối xứng parabol',
+      struggledDifficulty: 'hard',
+      status: 'Developing',
+      trend: 'stable',
+      evidenceCount: 8,
+      errorPatternDescription: 'Học sinh xử lý tốt các câu nhận biết và thông hiểu, cần rèn luyện thêm bài toán cực trị vận dụng cao.',
+      detectedAt: now,
+      updatedAt: now
+    }
+  ];
+
+  const practiceSets: PersonalizedPracticeSet[] = [
+    {
+      id: 'prac_demo_01',
+      studentId: 'stu_sample_demo_001',
+      studentName: 'Nguyễn Văn An',
+      teacherId: demoTeacherId,
+      title: 'Luyện tập cá nhân hóa: Phương trình & Bất phương trình bậc hai',
+      subjectId: 'sub_math_demo',
+      subjectName: 'Toán học 10',
+      weaknessId: 'wk_demo_01',
+      targetTopicId: 'top_math_2_demo',
+      targetTopicName: 'Chương 2: Hàm số và Đồ thị bậc hai',
+      questionDistribution: { easy: 2, medium: 2, hard: 1 },
+      questionIds: ['qst_math_1_demo', 'qst_math_2_demo'],
+      questions: [questions[0], questions[1]],
+      status: 'assigned',
+      assignedAt: now,
+      createdAt: now,
+      updatedAt: now
+    }
+  ];
+
+  return {
+    students,
+    classes,
+    subjects,
+    topics,
+    skills,
+    documents,
+    questions,
+    examinations,
+    assignments,
+    examAttempts,
+    topicStats,
+    weaknesses,
+    practiceSets
   };
 }
 

@@ -190,26 +190,32 @@ export const ClassModal: React.FC<ClassModalProps> = ({
                 Đã chọn {selectedSubjectIds.length} môn
               </span>
             </label>
-            <div className="grid grid-cols-2 gap-2">
-              {subjects.map((sub) => {
-                const isSelected = selectedSubjectIds.includes(sub.id);
-                return (
-                  <button
-                    key={sub.id}
-                    type="button"
-                    onClick={() => toggleSubject(sub.id)}
-                    className={`py-2 px-3 rounded-xl border text-xs font-semibold flex items-center justify-between transition-all ${
-                      isSelected
-                        ? 'bg-indigo-50 border-indigo-500 text-indigo-700 shadow-xs'
-                        : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
-                    }`}
-                  >
-                    <span className="truncate">{sub.name}</span>
-                    {isSelected && <Check className="w-3.5 h-3.5 text-indigo-600 shrink-0 ml-1" />}
-                  </button>
-                );
-              })}
-            </div>
+            {subjects.length > 0 ? (
+              <div className="grid grid-cols-2 gap-2">
+                {subjects.map((sub) => {
+                  const isSelected = selectedSubjectIds.includes(sub.id);
+                  return (
+                    <button
+                      key={sub.id}
+                      type="button"
+                      onClick={() => toggleSubject(sub.id)}
+                      className={`py-2 px-3 rounded-xl border text-xs font-semibold flex items-center justify-between transition-all ${
+                        isSelected
+                          ? 'bg-indigo-50 border-indigo-500 text-indigo-700 shadow-xs'
+                          : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      <span className="truncate">{sub.name}</span>
+                      {isSelected && <Check className="w-3.5 h-3.5 text-indigo-600 shrink-0 ml-1" />}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-500 text-center">
+                Chưa có môn học nào trong hệ thống. Bạn có thể tạo lớp học trước và gán môn học sau trong phần Quản lý Môn học.
+              </div>
+            )}
           </div>
 
           {/* Status & Description */}

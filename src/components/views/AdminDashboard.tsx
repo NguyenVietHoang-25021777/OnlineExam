@@ -18,6 +18,8 @@ import {
   FileText
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { doc, setDoc, updateDoc, deleteDoc } from 'firebase/firestore';
+import { db } from '../../firebase/config';
 
 interface UserRecord {
   uid: string;
@@ -120,6 +122,24 @@ export const AdminDashboard: React.FC = () => {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Lỗi khi phê duyệt giáo viên.');
 
+      // Directly sync to Firestore so Firestore Security Rules recognize the approved teacher immediately
+      try {
+        await setDoc(doc(db, 'teachers', uid), {
+          uid,
+          email: email || '',
+          displayName: displayName || '',
+          approvedAt: new Date().toISOString()
+        });
+        await updateDoc(doc(db, 'users', uid), {
+          role: 'teacher',
+          status: 'active',
+          teacherApprovalStatus: 'approved',
+          updatedAt: new Date().toISOString()
+        });
+      } catch (firestoreErr) {
+        console.warn('Firestore teacher direct sync warning:', firestoreErr);
+      }
+
       showNotification(`Đã phê duyệt quyền Giáo viên cho ${displayName || email}`);
       await loadData();
     } catch (err: any) {
@@ -142,6 +162,18 @@ export const AdminDashboard: React.FC = () => {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Lỗi khi thu hồi quyền.');
+
+      // Remove from Firestore /teachers and downgrade role in /users
+      try {
+        await deleteDoc(doc(db, 'teachers', uid));
+        await updateDoc(doc(db, 'users', uid), {
+          role: 'student',
+          teacherApprovalStatus: 'revoked',
+          updatedAt: new Date().toISOString()
+        });
+      } catch (firestoreErr) {
+        console.warn('Firestore teacher revoke sync warning:', firestoreErr);
+      }
 
       showNotification(`Đã thu hồi quyền Giáo viên`);
       await loadData();
@@ -203,14 +235,20 @@ export const AdminDashboard: React.FC = () => {
 
   const pendingApprovals = users.filter(u => u.teacherApprovalStatus === 'pending' || u.requestedRole === 'teacher' && u.role !== 'teacher');
 
+  const [currentPage, setCurrentPage] = useState(1);
+  const pageSize = 10;
+
   const filteredUsers = users.filter(u => {
     const matchesSearch =
-      u.displayName.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      u.email.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      u.uid.toLowerCase().includes(searchQuery.toLowerCase());
+      (u.displayName || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
+      (u.email || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
+      (u.uid || '').toLowerCase().includes(searchQuery.toLowerCase());
     const matchesRole = roleFilter === 'all' || u.role === roleFilter;
     return matchesSearch && matchesRole;
   });
+
+  const totalPages = Math.ceil(filteredUsers.length / pageSize) || 1;
+  const paginatedUsers = filteredUsers.slice((currentPage - 1) * pageSize, currentPage * pageSize);
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto pb-12">
@@ -485,7 +523,7 @@ export const AdminDashboard: React.FC = () => {
                     </td>
                   </tr>
                 ) : (
-                  filteredUsers.map(u => (
+                  paginatedUsers.map(u => (
                     <tr key={u.uid} className="hover:bg-slate-50/80 transition-colors">
                       <td className="py-3 px-4 font-semibold text-slate-900">{u.displayName}</td>
                       <td className="py-3 px-4 text-slate-600 font-mono text-[11px]">{u.email}</td>
@@ -536,6 +574,34 @@ export const AdminDashboard: React.FC = () => {
               </tbody>
             </table>
           </div>
+
+          {/* Pagination Controls */}
+          {filteredUsers.length > pageSize && (
+            <div className="p-3 bg-slate-50 border-t border-slate-200 flex items-center justify-between text-xs text-slate-600">
+              <div>
+                Hiển thị <strong>{Math.min(filteredUsers.length, (currentPage - 1) * pageSize + 1)}</strong> - <strong>{Math.min(filteredUsers.length, currentPage * pageSize)}</strong> trên tổng số <strong>{filteredUsers.length}</strong> người dùng
+              </div>
+              <div className="flex items-center space-x-2">
+                <button
+                  onClick={() => setCurrentPage(prev => Math.max(1, prev - 1))}
+                  disabled={currentPage <= 1}
+                  className="px-3 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-40 disabled:hover:bg-white text-xs font-semibold transition-colors"
+                >
+                  Trang trước
+                </button>
+                <span className="font-semibold text-slate-800">
+                  {currentPage} / {totalPages}
+                </span>
+                <button
+                  onClick={() => setCurrentPage(prev => Math.min(totalPages, prev + 1))}
+                  disabled={currentPage >= totalPages}
+                  className="px-3 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-40 disabled:hover:bg-white text-xs font-semibold transition-colors"
+                >
+                  Trang sau
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

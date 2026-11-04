@@ -32,6 +32,19 @@
       },
       "required": ["uid", "email", "createdAt"]
     },
+    "Teacher": {
+      "title": "Teacher",
+      "description": "Verified approved teacher designation record",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 256 },
+        "displayName": { "type": "string", "maxLength": 128 },
+        "approvedAt": { "type": "string", "maxLength": 64 },
+        "approvedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["uid", "approvedAt"]
+    },
     "Student": {
       "title": "Student",
       "description": "Student record managed by a teacher",
@@ -49,6 +62,7 @@
         "classIds": { "type": "array" },
         "status": { "type": "string", "enum": ["active", "inactive"] },
         "notes": { "type": "string", "maxLength": 1000 },
+        "isSample": { "type": "boolean" },
         "createdAt": { "type": "string", "maxLength": 64 },
         "updatedAt": { "type": "string", "maxLength": 64 }
       },
@@ -291,7 +305,7 @@
         "totalPoints": { "type": "number" },
         "attachments": { "type": "array" },
         "submissionRequirements": { "type": "string", "maxLength": 1000 },
-        "status": { "type": "string", "enum": ["draft", "published", "closed"] },
+        "status": { "type": "string", "enum": ["draft", "published", "closed", "archived"] },
         "submissionsCount": { "type": "number" },
         "createdAt": { "type": "string", "maxLength": 64 },
         "updatedAt": { "type": "string", "maxLength": 64 }
