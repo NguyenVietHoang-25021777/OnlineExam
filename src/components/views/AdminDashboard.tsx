@@ -184,6 +184,40 @@ export const AdminDashboard: React.FC = () => {
     }
   };
 
+  const handleRejectTeacher = async (uid: string) => {
+    setProcessingUid(uid);
+    try {
+      const token = await getIdToken();
+      const res = await fetch(`/api/admin/teachers/${uid}/reject`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
+        }
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Lỗi khi từ chối yêu cầu.');
+
+      try {
+        await deleteDoc(doc(db, 'teachers', uid)).catch(() => null);
+        await updateDoc(doc(db, 'users', uid), {
+          role: 'student',
+          teacherApprovalStatus: 'rejected',
+          updatedAt: new Date().toISOString()
+        }).catch(() => null);
+      } catch (firestoreErr) {
+        console.warn('Firestore reject sync warning:', firestoreErr);
+      }
+
+      showNotification('Đã từ chối yêu cầu xét duyệt Giáo viên');
+      await loadData();
+    } catch (err: any) {
+      showNotification(err.message, true);
+    } finally {
+      setProcessingUid(null);
+    }
+  };
+
   const handleToggleStatus = async (uid: string, currentStatus: string) => {
     setProcessingUid(uid);
     const newStatus = currentStatus === 'suspended' ? 'active' : 'suspended';
@@ -456,7 +490,7 @@ export const AdminDashboard: React.FC = () => {
                           <span>Phê duyệt</span>
                         </button>
                         <button
-                          onClick={() => handleRevokeTeacher(u.uid)}
+                          onClick={() => handleRejectTeacher(u.uid)}
                           disabled={processingUid === u.uid}
                           className="px-3 py-1.5 rounded-lg bg-slate-200 hover:bg-rose-100 hover:text-rose-700 text-slate-700 font-semibold text-xs transition-colors inline-flex items-center space-x-1 disabled:opacity-50"
                         >

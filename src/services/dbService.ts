@@ -1800,9 +1800,6 @@ export async function submitExamAttempt(
   try {
     if (auth.currentUser) {
       token = await auth.currentUser.getIdToken();
-    } else if (typeof sessionStorage !== 'undefined') {
-      const demoRole = sessionStorage.getItem('smartexam_demo_role');
-      if (demoRole) token = `test_token_${demoRole}`;
     }
   } catch (e) {
     console.warn('Could not get auth token for exam submission:', e);
@@ -2170,9 +2167,6 @@ export async function submitHomework(
   try {
     if (auth.currentUser) {
       token = await auth.currentUser.getIdToken();
-    } else if (typeof sessionStorage !== 'undefined') {
-      const demoRole = sessionStorage.getItem('smartexam_demo_role');
-      if (demoRole) token = `test_token_${demoRole}`;
     }
   } catch (e) {
     console.warn('Could not get auth token for homework submission:', e);

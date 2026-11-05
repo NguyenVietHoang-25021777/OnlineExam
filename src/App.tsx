@@ -95,9 +95,7 @@ import {
   GeminiLearningAnalysis
 } from './types';
 
-import { AlertCircle, CheckCircle2 } from 'lucide-react';
-
-const TEACHER_UID = 'teacher_demo_nguyenviethoang';
+import { AlertCircle, CheckCircle2, ShieldAlert } from 'lucide-react';
 
 const MainApp: React.FC = () => {
   const {
@@ -106,9 +104,7 @@ const MainApp: React.FC = () => {
     effectiveRole,
     isTeacherPendingApproval,
     loading,
-    demoLoginAsTeacher,
-    demoLoginAsStudent,
-    demoLoginAsAdmin
+    logout
   } = useAuth();
   const [currentTab, setCurrentTab] = useState<NavTab>('dashboard');
   const [authModalState, setAuthModalState] = useState<{ open: boolean; mode: 'login' | 'register' } | null>(null);
@@ -164,7 +160,7 @@ const MainApp: React.FC = () => {
     setTimeout(() => setToastMessage(null), 4000);
   };
 
-  const teacherId = currentUser?.uid || profile?.uid || TEACHER_UID;
+  const teacherId = currentUser?.uid || profile?.uid || 'user_guest';
 
   // Load all data from Firestore
   const loadData = useCallback(async () => {
@@ -771,11 +767,6 @@ const MainApp: React.FC = () => {
       <>
         <PublicLandingPage
           onOpenAuth={(mode = 'login') => setAuthModalState({ open: true, mode })}
-          onQuickDemo={(role) => {
-            if (role === 'teacher') demoLoginAsTeacher();
-            else if (role === 'student') demoLoginAsStudent();
-            else demoLoginAsAdmin();
-          }}
         />
         {authModalState?.open && (
           <AuthModal
@@ -784,6 +775,28 @@ const MainApp: React.FC = () => {
           />
         )}
       </>
+    );
+  }
+
+  if (profile.status === 'suspended') {
+    return (
+      <div className="min-h-screen bg-slate-100 flex items-center justify-center p-4">
+        <div className="max-w-md w-full bg-white rounded-2xl shadow-xl border border-rose-200 p-8 text-center">
+          <div className="w-14 h-14 mx-auto rounded-full bg-rose-100 flex items-center justify-center text-rose-600 mb-4">
+            <ShieldAlert className="w-8 h-8" />
+          </div>
+          <h2 className="text-xl font-bold text-slate-900 mb-2">Tài khoản đã bị tạm khóa</h2>
+          <p className="text-sm text-slate-600 mb-6">
+            Tài khoản ({profile.email}) hiện đang bị tạm khóa hoặc đình chỉ bởi Quản trị viên hệ thống. Vui lòng liên hệ với nhà trường hoặc ban quản trị SmartExam để được hỗ trợ.
+          </p>
+          <button
+            onClick={() => logout()}
+            className="w-full py-2.5 px-4 rounded-xl bg-slate-800 hover:bg-slate-900 text-white font-semibold text-sm transition-colors cursor-pointer"
+          >
+            Đăng xuất
+          </button>
+        </div>
+      </div>
     );
   }
 

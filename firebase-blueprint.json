@@ -45,6 +45,24 @@
       },
       "required": ["uid", "approvedAt"]
     },
+    "TeacherApplication": {
+      "title": "TeacherApplication",
+      "description": "Application submitted by student to request teacher role",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 256 },
+        "displayName": { "type": "string", "maxLength": 128 },
+        "schoolName": { "type": "string", "maxLength": 256 },
+        "subjectSpecialty": { "type": "string", "maxLength": 128 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "appliedAt": { "type": "string", "maxLength": 64 },
+        "reviewedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "userId", "email", "status", "appliedAt"]
+    },
     "Student": {
       "title": "Student",
       "description": "Student record managed by a teacher",
@@ -346,6 +364,10 @@
     "/users/{userId}": {
       "schema": "User",
       "description": "User profile with role definitions"
+    },
+    "/teacher_applications/{appId}": {
+      "schema": "TeacherApplication",
+      "description": "Teacher role applications submitted by students"
     },
     "/students/{studentId}": {
       "schema": "Student",

@@ -6,7 +6,6 @@ import {
   User,
   ShieldAlert,
   ArrowRight,
-  Sparkles,
   CheckCircle2,
   AlertCircle,
   GraduationCap,
@@ -27,10 +26,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onClose, initialMode = 'lo
     loginWithGoogle,
     loginWithEmail,
     registerUserAccount,
-    resetPassword,
-    demoLoginAsTeacher,
-    demoLoginAsStudent,
-    demoLoginAsAdmin
+    resetPassword
   } = useAuth();
 
   const [mode, setMode] = useState<AuthMode>(initialMode);
@@ -252,47 +248,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onClose, initialMode = 'lo
             </div>
           )}
 
-          {/* Quick Demo Logins for fast evaluation */}
-          {mode === 'login' && (
-            <div className="mb-5 p-3 rounded-xl bg-slate-50 border border-slate-200">
-              <p className="text-[11px] font-semibold text-slate-700 uppercase tracking-wider mb-2 flex items-center space-x-1.5">
-                <Sparkles className="w-3.5 h-3.5 text-blue-600" />
-                <span>Trải nghiệm nhanh theo vai trò (Demo)</span>
-              </p>
-              <div className="grid grid-cols-3 gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    demoLoginAsTeacher();
-                    onClose();
-                  }}
-                  className="py-1.5 px-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-medium text-[11px] transition-colors flex items-center justify-center space-x-1 shadow-xs"
-                >
-                  <span>Giáo viên</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    demoLoginAsStudent();
-                    onClose();
-                  }}
-                  className="py-1.5 px-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-medium text-[11px] transition-colors flex items-center justify-center space-x-1 shadow-xs"
-                >
-                  <span>Học sinh</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    demoLoginAsAdmin();
-                    onClose();
-                  }}
-                  className="py-1.5 px-2 rounded-lg bg-purple-600 hover:bg-purple-700 text-white font-medium text-[11px] transition-colors flex items-center justify-center space-x-1 shadow-xs"
-                >
-                  <span>Quản trị (Admin)</span>
-                </button>
-              </div>
-            </div>
-          )}
+
 
           {/* Google Sign In */}
           {mode === 'login' && (

@@ -16,12 +16,10 @@ import {
 
 interface PublicLandingPageProps {
   onOpenAuth: (mode?: 'login' | 'register') => void;
-  onQuickDemo: (role: 'teacher' | 'student' | 'admin') => void;
 }
 
 export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
-  onOpenAuth,
-  onQuickDemo
+  onOpenAuth
 }) => {
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col selection:bg-blue-600 selection:text-white">
@@ -95,31 +93,7 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
                 </button>
               </div>
 
-              {/* Fast interactive demo shortcuts */}
-              <div className="mt-8 p-3 rounded-xl bg-white border border-slate-200 shadow-xs inline-flex flex-wrap items-center justify-center gap-2 text-xs">
-                <span className="text-slate-500 font-medium flex items-center space-x-1">
-                  <Sparkles className="w-3.5 h-3.5 text-amber-500" />
-                  <span>Khám phá nhanh:</span>
-                </span>
-                <button
-                  onClick={() => onQuickDemo('teacher')}
-                  className="px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 font-semibold border border-blue-200 transition-colors"
-                >
-                  Xem vai: Giáo viên
-                </button>
-                <button
-                  onClick={() => onQuickDemo('student')}
-                  className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-semibold border border-emerald-200 transition-colors"
-                >
-                  Xem vai: Học sinh
-                </button>
-                <button
-                  onClick={() => onQuickDemo('admin')}
-                  className="px-2.5 py-1 rounded-lg bg-purple-50 hover:bg-purple-100 text-purple-700 font-semibold border border-purple-200 transition-colors"
-                >
-                  Xem vai: Quản trị (Admin)
-                </button>
-              </div>
+
             </div>
           </div>
         </section>

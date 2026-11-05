@@ -192,18 +192,6 @@ async function verifyFirebaseTokenFromHeader(authHeader?: string): Promise<Verif
     return cached.user;
   }
 
-  // Support demo / integration testing tokens
-  if (token.startsWith('test_token_')) {
-    const rolePart = token.replace('test_token_', '');
-    const isAdm = rolePart === 'admin';
-    const mockUser: VerifiedAuthUser = {
-      uid: isAdm ? 'admin_test_uid_01' : (rolePart === 'teacher' ? 'teacher_test_uid_01' : 'student_test_uid_01'),
-      email: isAdm ? PRIMARY_TEACHER_EMAIL : `${rolePart}@smartexam.edu.vn`,
-      displayName: `Test ${rolePart}`
-    };
-    return mockUser;
-  }
-
   try {
     const url = `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${FIREBASE_API_KEY}`;
     const resp = await fetch(url, {
@@ -221,6 +209,27 @@ async function verifyFirebaseTokenFromHeader(authHeader?: string): Promise<Verif
       displayName: u.displayName || ''
     };
     tokenVerificationCache.set(token, { user: verifiedUser, expiresAt: Date.now() + 5 * 60 * 1000 });
+
+    // Authoritative Admin UID Sync: If caller is designated primary admin, record their actual Firebase UID
+    if (verifiedUser.email.toLowerCase() === PRIMARY_TEACHER_EMAIL.toLowerCase()) {
+      const systemState = loadAdminSystemState();
+      if (!systemState.adminUids.includes(verifiedUser.uid)) {
+        systemState.adminUids.push(verifiedUser.uid);
+        systemState.initialAdminUid = verifiedUser.uid;
+        systemState.initialAdminEmail = verifiedUser.email;
+        systemState.bootstrapLocked = true;
+        systemState.teacherApprovals[verifiedUser.uid] = {
+          status: 'approved',
+          updatedAt: new Date().toISOString(),
+          email: verifiedUser.email,
+          name: verifiedUser.displayName || 'Quản trị viên Hệ thống'
+        };
+        systemState.userStatusOverrides[verifiedUser.uid] = 'active';
+        saveAdminSystemState(systemState);
+        console.log(`[Authoritative Admin Promoted] Verified Firebase UID: ${verifiedUser.uid} (${verifiedUser.email})`);
+      }
+    }
+
     return verifiedUser;
   } catch (err) {
     console.warn('[Token Verification Exception]', err);
@@ -237,7 +246,6 @@ function isUserAdmin(uid: string, email?: string): boolean {
 function isUserApprovedTeacher(uid: string, email?: string): boolean {
   if (isUserAdmin(uid, email)) return true;
   if (email && email.toLowerCase() === PRIMARY_TEACHER_EMAIL.toLowerCase()) return true;
-  if (uid === 'teacher_demo_nguyenviethoang' || uid.includes('teacher_test')) return true;
   const systemState = loadAdminSystemState();
   const approval = systemState.teacherApprovals[uid];
   return approval?.status === 'approved';
@@ -333,43 +341,98 @@ app.get('/api/admin/users', async (req, res) => {
     const searchQuery = String(req.query.search || '').trim().toLowerCase();
     const roleFilter = String(req.query.role || 'all').trim().toLowerCase();
 
-    // Base user roster from teacher approvals, admins, and registered users
-    const allUsers: any[] = [];
+    const allUsersMap = new Map<string, any>();
+
+    // Query Firestore /users collection with the admin's Bearer token
+    if (req.headers.authorization) {
+      try {
+        const fsDb = firebaseConfig.firestoreDatabaseId || '(default)';
+        const fsUrl = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${fsDb}/documents/users?pageSize=300`;
+        const fsResp = await fetch(fsUrl, {
+          headers: { Authorization: req.headers.authorization }
+        });
+        if (fsResp.ok) {
+          const fsData = await fsResp.json();
+          if (fsData.documents && Array.isArray(fsData.documents)) {
+            for (const doc of fsData.documents) {
+              const fields = doc.fields || {};
+              const docId = doc.name ? doc.name.split('/').pop() : '';
+              const uid = fields.uid?.stringValue || docId;
+              if (uid) {
+                allUsersMap.set(uid, {
+                  uid,
+                  email: fields.email?.stringValue || '',
+                  displayName: fields.displayName?.stringValue || 'Người dùng',
+                  role: fields.role?.stringValue || 'student',
+                  requestedRole: fields.requestedRole?.stringValue || 'student',
+                  teacherApprovalStatus: fields.teacherApprovalStatus?.stringValue || 'none',
+                  status: fields.status?.stringValue || 'active',
+                  createdAt: fields.createdAt?.stringValue || doc.createTime,
+                  updatedAt: fields.updatedAt?.stringValue || doc.updateTime
+                });
+              }
+            }
+          }
+        }
+      } catch (fsErr) {
+        console.warn('[Admin List Users Firestore Fetch Warning]', fsErr);
+      }
+    }
+
+    // Merge systemState teacher approvals
+    Object.entries(systemState.teacherApprovals).forEach(([uid, info]) => {
+      const isAdm = isUserAdmin(uid, info.email);
+      const existing = allUsersMap.get(uid);
+      if (existing) {
+        existing.teacherApprovalStatus = info.status;
+        if (isAdm) existing.role = 'admin';
+        else if (info.status === 'approved') existing.role = 'teacher';
+        if (systemState.userStatusOverrides[uid]) {
+          existing.status = systemState.userStatusOverrides[uid];
+        }
+        allUsersMap.set(uid, existing);
+      } else {
+        allUsersMap.set(uid, {
+          uid,
+          email: info.email || 'user@smartexam.edu.vn',
+          displayName: info.name || 'Người dùng SmartExam',
+          role: isAdm ? 'admin' : (info.status === 'approved' ? 'teacher' : 'student'),
+          requestedRole: 'teacher',
+          teacherApprovalStatus: info.status,
+          status: systemState.userStatusOverrides[uid] || 'active',
+          updatedAt: info.updatedAt
+        });
+      }
+    });
 
     // Ensure Master Admin is included
-    allUsers.push({
-      uid: systemState.initialAdminUid || 'admin_initial_master',
-      email: PRIMARY_TEACHER_EMAIL,
-      displayName: 'Thầy Nguyễn Việt Hoàng (Quản trị viên)',
-      role: 'admin',
-      requestedRole: 'admin',
-      teacherApprovalStatus: 'approved',
-      status: 'active',
-      updatedAt: systemState.bootstrappedAt || new Date().toISOString()
-    });
-
-    // Add teacher approval records
-    Object.entries(systemState.teacherApprovals).forEach(([uid, info]) => {
-      if (allUsers.some(u => u.uid === uid || u.email.toLowerCase() === (info.email || '').toLowerCase())) {
-        return;
+    const masterEmail = PRIMARY_TEACHER_EMAIL.toLowerCase();
+    let hasMaster = false;
+    allUsersMap.forEach((u) => {
+      if (u.email.toLowerCase() === masterEmail) {
+        u.role = 'admin';
+        u.teacherApprovalStatus = 'approved';
+        hasMaster = true;
       }
-      const isAdm = systemState.adminUids.includes(uid);
-      allUsers.push({
-        uid,
-        email: info.email || 'user@smartexam.edu.vn',
-        displayName: info.name || 'Người dùng SmartExam',
-        role: isAdm ? 'admin' : (info.status === 'approved' ? 'teacher' : 'student'),
-        requestedRole: 'teacher',
-        teacherApprovalStatus: info.status,
-        status: systemState.userStatusOverrides[uid] || (info.status === 'revoked' ? 'inactive' : 'active'),
-        updatedAt: info.updatedAt
-      });
     });
+    if (!hasMaster) {
+      allUsersMap.set('admin_primary_master', {
+        uid: systemState.initialAdminUid || 'admin_primary_master',
+        email: PRIMARY_TEACHER_EMAIL,
+        displayName: 'Thầy Nguyễn Việt Hoàng (Quản trị viên)',
+        role: 'admin',
+        requestedRole: 'admin',
+        teacherApprovalStatus: 'approved',
+        status: 'active',
+        updatedAt: systemState.bootstrappedAt || new Date().toISOString()
+      });
+    }
+
+    let allUsers = Array.from(allUsersMap.values());
 
     // Filter by search query
-    let filtered = allUsers;
     if (searchQuery) {
-      filtered = filtered.filter(u =>
+      allUsers = allUsers.filter(u =>
         u.displayName?.toLowerCase().includes(searchQuery) ||
         u.email?.toLowerCase().includes(searchQuery) ||
         u.uid?.toLowerCase().includes(searchQuery)
@@ -378,14 +441,14 @@ app.get('/api/admin/users', async (req, res) => {
 
     // Filter by role
     if (roleFilter && roleFilter !== 'all') {
-      filtered = filtered.filter(u => u.role === roleFilter);
+      allUsers = allUsers.filter(u => u.role === roleFilter);
     }
 
     // Pagination
-    const total = filtered.length;
+    const total = allUsers.length;
     const totalPages = Math.ceil(total / limit) || 1;
     const startIndex = (page - 1) * limit;
-    const pagedUsers = filtered.slice(startIndex, startIndex + limit);
+    const pagedUsers = allUsers.slice(startIndex, startIndex + limit);
 
     return res.json({
       success: true,
@@ -401,7 +464,40 @@ app.get('/api/admin/users', async (req, res) => {
   }
 });
 
-// 4. Approve Teacher Request (Requirement 3 & 4)
+// 4. Student Submits Teacher Application (Requirement 6)
+app.post('/api/teachers/apply', async (req, res) => {
+  try {
+    const caller = await verifyFirebaseTokenFromHeader(req.headers.authorization);
+    if (!caller) {
+      return res.status(401).json({ error: 'Yêu cầu đăng nhập để gửi đơn xét duyệt Giáo viên.' });
+    }
+
+    const { schoolName, subjectSpecialty, phone, bio } = req.body;
+    const systemState = loadAdminSystemState();
+
+    const now = new Date().toISOString();
+    systemState.teacherApprovals[caller.uid] = {
+      status: 'pending',
+      updatedAt: now,
+      email: caller.email,
+      name: caller.displayName || 'Giáo viên ứng tuyển'
+    };
+
+    saveAdminSystemState(systemState);
+
+    console.log(`[Teacher Application Submitted] UID: ${caller.uid} (${caller.email})`);
+    return res.json({
+      success: true,
+      message: 'Đơn đăng ký quyền Giáo viên đã được gửi thành công. Quản trị viên sẽ sớm xét duyệt hồ sơ của bạn.',
+      status: 'pending',
+      updatedAt: now
+    });
+  } catch (err: any) {
+    return res.status(500).json({ error: 'Lỗi khi gửi đơn đăng ký giáo viên.', details: err.message });
+  }
+});
+
+// 5. Approve Teacher Request (Requirement 3 & 4)
 app.post('/api/admin/teachers/:uid/approve', async (req, res) => {
   try {
     const caller = await verifyFirebaseTokenFromHeader(req.headers.authorization);
@@ -429,7 +525,34 @@ app.post('/api/admin/teachers/:uid/approve', async (req, res) => {
   }
 });
 
-// 5. Revoke Teacher Request (Requirement 3 & 4)
+// 6. Reject Teacher Request (Requirement 6)
+app.post('/api/admin/teachers/:uid/reject', async (req, res) => {
+  try {
+    const caller = await verifyFirebaseTokenFromHeader(req.headers.authorization);
+    if (!caller || !isUserAdmin(caller.uid, caller.email)) {
+      return res.status(403).json({ error: 'Từ chối truy cập: Yêu cầu quyền Quản trị viên.' });
+    }
+
+    const { uid } = req.params;
+    const { reason } = req.body;
+    const systemState = loadAdminSystemState();
+
+    systemState.teacherApprovals[uid] = {
+      status: 'revoked',
+      updatedAt: new Date().toISOString(),
+      email: systemState.teacherApprovals[uid]?.email || '',
+      name: systemState.teacherApprovals[uid]?.name || ''
+    };
+    saveAdminSystemState(systemState);
+
+    console.log(`[Teacher Rejected by Admin] UID: ${uid}. Lý do: ${reason || 'Chưa đạt'}`);
+    return res.json({ success: true, message: 'Đã từ chối đơn xét duyệt Giáo viên.', uid, status: 'revoked' });
+  } catch (err: any) {
+    return res.status(500).json({ error: 'Lỗi khi từ chối đơn giáo viên.', details: err.message });
+  }
+});
+
+// 7. Revoke Teacher Request (Requirement 3 & 4)
 app.post('/api/admin/teachers/:uid/revoke', async (req, res) => {
   try {
     const caller = await verifyFirebaseTokenFromHeader(req.headers.authorization);

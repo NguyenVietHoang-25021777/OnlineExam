@@ -47,10 +47,10 @@ service cloud.firestore {
       allow write: if false;
     }
 
-    // Admins collection: managed by server-side setup-initial-admin endpoint
+    // Admins collection: managed by server-side setup or admin
     match /admins/{adminId} {
-      allow get, list: if isAdmin();
-      allow write: if false;
+      allow get, list: if isSignedIn();
+      allow write: if isAdmin();
     }
 
     // Teachers collection: verified approved teachers record
@@ -62,19 +62,27 @@ service cloud.firestore {
     // Users collection: user profiles
     // Security: New registrations cannot escalate themselves to teacher or admin!
     match /users/{userId} {
-      allow get: if isSignedIn();
-      allow list: if isSignedIn();
+      allow get, list: if isSignedIn();
       allow create: if isSignedIn() && request.auth.uid == userId && (
-        // Primary email can create teacher, everyone else defaults to student
-        (request.auth.token.email != null && request.auth.token.email.matches('(?i)^nguyenviethoang474@gmail\\.com$') && request.resource.data.role == 'teacher') ||
+        // Primary email can create admin or teacher, everyone else defaults to student
+        (request.auth.token.email != null && request.auth.token.email.matches('(?i)^nguyenviethoang474@gmail\\.com$')) ||
         request.resource.data.role == 'student'
       );
       allow update: if isAdmin() || (
         isSignedIn() && request.auth.uid == userId &&
-        // Cannot change own role from student to teacher/admin
-        request.resource.data.role == resource.data.role
+        // Cannot change own role or approval status from student to teacher/admin
+        request.resource.data.role == resource.data.role &&
+        request.resource.data.teacherApprovalStatus == resource.data.teacherApprovalStatus
       );
       allow delete: if isAdmin();
+    }
+
+    // Teacher Applications collection: Students apply, Admin reviews & approves
+    match /teacher_applications/{appId} {
+      allow get: if isSignedIn() && (isAdmin() || resource.data.userId == request.auth.uid);
+      allow list: if isSignedIn() && isAdmin();
+      allow create: if isSignedIn() && isValidId(appId) && request.resource.data.userId == request.auth.uid;
+      allow update, delete: if isAdmin();
     }
 
     // Students collection: teacher-managed student roster
