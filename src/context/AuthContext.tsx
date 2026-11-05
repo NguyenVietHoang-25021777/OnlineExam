@@ -24,7 +24,7 @@ interface AuthContextType {
   loading: boolean;
   isSimulatingStudent: boolean;
   setIsSimulatingStudent: (simulating: boolean) => void;
-  loginWithGoogle: () => Promise<void>;
+  loginWithGoogle: (requestedRole?: 'student' | 'teacher') => Promise<void>;
   loginWithEmail: (email: string, pass: string) => Promise<void>;
   registerUserAccount: (email: string, pass: string, name: string, requestedRole: 'student' | 'teacher') => Promise<void>;
   registerStudentAccount: (email: string, pass: string, name: string) => Promise<void>;
@@ -173,12 +173,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return () => unsubscribe();
   }, []);
 
-  const loginWithGoogle = async () => {
+  const loginWithGoogle = async (requestedRole?: 'student' | 'teacher') => {
     setLoading(true);
     try {
       const provider = new GoogleAuthProvider();
       const result = await signInWithPopup(auth, provider);
-      await loadOrCreateProfile(result.user);
+      await loadOrCreateProfile(result.user, requestedRole);
     } finally {
       setLoading(false);
     }

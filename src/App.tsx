@@ -739,20 +739,24 @@ const MainApp: React.FC = () => {
   };
 
   // Current student object resolution
-  const currentStudent =
-    students.find(s => s.userId === profile?.uid || s.email === profile?.email) ||
-    students[0] || {
-      id: 'stu_1001',
-      fullName: profile?.displayName || 'Nguyễn Văn An',
-      studentCode: 'HS2025-001',
-      email: profile?.email || 'an.nguyen@student.smartexam.edu.vn',
-      classIds: classes.length > 0 ? [classes[0].id] : ['cls_10A1'],
-      classId: classes[0]?.id || 'cls_10A1',
-      status: 'active' as const,
-      createdAt: '',
-      updatedAt: '',
-      teacherId
-    };
+  const matchedStudent = students.find(s =>
+    s.userId === profile?.uid ||
+    (profile?.email && s.email && s.email.toLowerCase() === profile.email.toLowerCase())
+  );
+
+  const currentStudent: Student = matchedStudent || {
+    id: profile?.uid || (students[0]?.id || 'stu_1001'),
+    userId: profile?.uid,
+    fullName: profile?.displayName || 'Học sinh SmartExam',
+    studentCode: profile?.uid ? `HS-${profile.uid.substring(0, 6).toUpperCase()}` : 'HS2025-001',
+    email: profile?.email || 'an.nguyen@student.smartexam.edu.vn',
+    classIds: classes.length > 0 ? [classes[0].id] : ['cls_10A1'],
+    classId: classes[0]?.id || 'cls_10A1',
+    status: 'active' as const,
+    createdAt: '',
+    updatedAt: '',
+    teacherId
+  };
 
   if (loading) {
     return (

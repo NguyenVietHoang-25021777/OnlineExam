@@ -10,7 +10,8 @@ import {
   AlertCircle,
   GraduationCap,
   BookOpen,
-  ShieldCheck
+  ShieldCheck,
+  Sparkles
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 
@@ -96,6 +97,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onClose, initialMode = 'lo
         setErrorMsg('Email này đã được đăng ký trong hệ thống.');
       } else if (err.code === 'auth/popup-closed-by-user') {
         setErrorMsg('Cửa sổ đăng nhập đã bị đóng.');
+      } else if (err.code === 'auth/operation-not-allowed') {
+        setErrorMsg(
+          'Đăng ký bằng Email & Mật khẩu chưa được bật trong Firebase Console. Vui lòng nhấn nút "Tiếp tục với Google" (được hỗ trợ sẵn) ngay bên dưới.'
+        );
       } else {
         setErrorMsg(err.message || 'Có lỗi xảy ra, vui lòng thử lại.');
       }
@@ -108,11 +113,22 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onClose, initialMode = 'lo
     setErrorMsg('');
     setSubmitting(true);
     try {
-      await loginWithGoogle();
-      onClose();
+      await loginWithGoogle(mode === 'register' ? registerRole : undefined);
+      if (mode === 'register' && registerRole === 'teacher') {
+        setSuccessMsg('Đăng ký tài khoản Giáo viên qua Google thành công! Đang chờ Quản trị viên duyệt.');
+        setTimeout(() => onClose(), 1500);
+      } else {
+        onClose();
+      }
     } catch (err: any) {
       console.error(err);
-      setErrorMsg(err.message || 'Không thể đăng nhập bằng Google.');
+      if (err.code === 'auth/popup-closed-by-user') {
+        setErrorMsg('Cửa sổ đăng nhập Google đã bị đóng.');
+      } else if (err.code === 'auth/operation-not-allowed') {
+        setErrorMsg('Phương thức đăng nhập này chưa được kích hoạt trong Firebase Console.');
+      } else {
+        setErrorMsg(err.message || 'Không thể xác thực bằng Google.');
+      }
     } finally {
       setSubmitting(false);
     }
@@ -250,14 +266,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onClose, initialMode = 'lo
 
 
 
-          {/* Google Sign In */}
-          {mode === 'login' && (
+          {/* Google Sign In / Sign Up */}
+          {mode !== 'forgot_password' && (
             <div className="mb-5">
               <button
                 type="button"
                 onClick={handleGoogleLogin}
                 disabled={submitting}
-                className="w-full py-2.5 px-4 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-semibold text-xs transition-colors flex items-center justify-center space-x-2 shadow-xs disabled:opacity-60"
+                className="w-full py-2.5 px-4 rounded-xl border border-blue-200 bg-white hover:bg-blue-50/50 text-slate-800 font-semibold text-xs transition-colors flex items-center justify-center space-x-2 shadow-xs disabled:opacity-60 cursor-pointer"
               >
                 <svg className="w-4 h-4" viewBox="0 0 24 24">
                   <path
@@ -277,7 +293,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onClose, initialMode = 'lo
                     d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"
                   />
                 </svg>
-                <span>Đăng nhập với Google</span>
+                <span>
+                  {mode === 'login'
+                    ? 'Đăng nhập với Google'
+                    : `Đăng ký nhanh với Google (${registerRole === 'teacher' ? 'Giáo viên' : 'Học sinh'})`}
+                </span>
               </button>
 
               <div className="relative my-4">
@@ -285,7 +305,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onClose, initialMode = 'lo
                   <div className="w-full border-t border-slate-200" />
                 </div>
                 <div className="relative flex justify-center text-[10px] uppercase">
-                  <span className="bg-white px-2 text-slate-400">hoặc dùng Email</span>
+                  <span className="bg-white px-2 text-slate-400">
+                    {mode === 'login' ? 'hoặc dùng Email & Mật khẩu' : 'hoặc đăng ký bằng Email & Mật khẩu'}
+                  </span>
                 </div>
               </div>
             </div>

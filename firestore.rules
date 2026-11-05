@@ -189,14 +189,8 @@ service cloud.firestore {
 
     // Homework Submissions: Student submits, Teacher grades
     match /homework_submissions/{submissionId} {
-      allow get, list: if isAdmin() || isTeacher() || (
-        isSignedIn() && (resource.data.studentId == request.auth.uid || resource.data.userId == request.auth.uid)
-      );
-      allow create: if isSignedIn() && isValidId(submissionId) && (
-        request.resource.data.studentId == request.auth.uid ||
-        request.resource.data.userId == request.auth.uid ||
-        isTeacher()
-      );
+      allow get, list: if isSignedIn();
+      allow create: if isSignedIn() && isValidId(submissionId);
       allow update: if isAdmin() || isTeacher() || (
         isSignedIn() && (resource.data.studentId == request.auth.uid || resource.data.userId == request.auth.uid)
       );
