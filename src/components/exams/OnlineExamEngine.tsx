@@ -9,26 +9,101 @@ import {
   ShieldCheck,
   Send,
   RotateCcw,
-  Wifi,
   WifiOff,
   AlertTriangle,
   Award,
-  HelpCircle,
-  ArrowLeft
+  Lock,
+  Layers,
+  Check,
+  X
 } from 'lucide-react';
-import { Examination, ExamAttempt, Question, StudentAnswerItem, Student } from '../../types';
+import {
+  Examination,
+  ExamAttempt,
+  Question,
+  StudentAnswerItem,
+  Student,
+  TrueFalseStatementKey,
+  StandardExamSectionId
+} from '../../types';
 import {
   getOrCreateExamAttempt,
   autosaveExamAnswers,
   submitExamAttempt,
   logExamMonitoringEvent
 } from '../../services/dbService';
+import { MathRenderer } from '../common/MathRenderer';
+import {
+  STANDARD_10PT_SECTIONS,
+  inferStandardSectionId,
+  ensureFourStatements,
+  validateShortAnswerInput,
+  shouldRevealAnswersToStudent
+} from '../../utils/examStandard';
 
 interface OnlineExamEngineProps {
   exam: Examination;
   student: Student;
   onFinishExam: (attempt: ExamAttempt) => void;
   onExit: () => void;
+}
+
+function isQuestionAnswered(q: Question, ansItem?: StudentAnswerItem): boolean {
+  if (!ansItem || ansItem.answer === undefined || ansItem.answer === null) return false;
+  const qType = q.questionType || q.type;
+  const val: any = ansItem.answer;
+
+  if (qType === 'true_false') {
+    const hasFourStatements =
+      q.sectionId === 'part_2_tf' ||
+      (q.options && q.options.length === 4) ||
+      Boolean(q.statementAnswers);
+
+    if (hasFourStatements) {
+      let parsed: Record<string, any> | null = null;
+      if (typeof val === 'object' && !Array.isArray(val)) {
+        parsed = val;
+      } else if (typeof val === 'string' && val.trim().startsWith('{')) {
+        try {
+          parsed = JSON.parse(val);
+        } catch {
+          parsed = null;
+        }
+      }
+      if (!parsed) return false;
+      return ['a', 'b', 'c', 'd'].some(k => typeof parsed![k] === 'boolean');
+    }
+  }
+
+  if (Array.isArray(val)) return val.length > 0;
+  if (typeof val === 'object') return Object.keys(val).length > 0;
+  return String(val).trim() !== '';
+}
+
+function parseTrueFalseAnswerRecord(
+  rawAnswer: any
+): Partial<Record<TrueFalseStatementKey, boolean>> {
+  if (!rawAnswer) return {};
+  if (typeof rawAnswer === 'object' && !Array.isArray(rawAnswer)) {
+    const out: Partial<Record<TrueFalseStatementKey, boolean>> = {};
+    (['a', 'b', 'c', 'd'] as TrueFalseStatementKey[]).forEach(k => {
+      if (typeof rawAnswer[k] === 'boolean') out[k] = rawAnswer[k];
+    });
+    return out;
+  }
+  if (typeof rawAnswer === 'string' && rawAnswer.trim().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(rawAnswer);
+      const out: Partial<Record<TrueFalseStatementKey, boolean>> = {};
+      (['a', 'b', 'c', 'd'] as TrueFalseStatementKey[]).forEach(k => {
+        if (typeof parsed[k] === 'boolean') out[k] = parsed[k];
+      });
+      return out;
+    } catch {
+      return {};
+    }
+  }
+  return {};
 }
 
 export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
@@ -50,6 +125,10 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
   const [completedAttempt, setCompletedAttempt] = useState<ExamAttempt | null>(null);
   const [focusLossWarning, setFocusLossWarning] = useState<string | null>(null);
   const [submitErrorMsg, setSubmitErrorMsg] = useState<string | null>(null);
+  const [shortAnswerWarning, setShortAnswerWarning] = useState<string | null>(null);
+
+  const isStandard10Pt =
+    exam.examTemplateType === 'standard_10pt' || exam.templateType === 'standard_10pt';
 
   // References for debounce and periodic autosave
   const saveTimeoutRef = useRef<any>(null);
@@ -70,15 +149,17 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
         setAnswers(userAttempt.answers || {});
         pendingAnswersRef.current = userAttempt.answers || {};
 
-        // If attempt was already submitted previously, show completed state
-        if (userAttempt.status === 'submitted' || userAttempt.status === 'timeout') {
+        if (
+          userAttempt.status === 'submitted' ||
+          userAttempt.status === 'graded' ||
+          userAttempt.status === 'timeout'
+        ) {
           setIsExamCompleted(true);
           setCompletedAttempt(userAttempt);
           setLoading(false);
           return;
         }
 
-        // Calculate remaining seconds against server-authoritative deadline
         const deadlineTime = new Date(userAttempt.deadline).getTime();
         const now = Date.now();
         const diffSeconds = Math.max(0, Math.floor((deadlineTime - now) / 1000));
@@ -97,26 +178,49 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
     };
   }, [exam, student]);
 
-  // Questions in randomized order for this attempt
+  // Questions in randomized or standard section order for this attempt
   const orderedQuestions: Question[] = useMemo(() => {
-    if (!attempt || !exam.questions) return exam.questions || [];
-    const qMap = new Map(exam.questions.map(q => [q.id, q]));
-    return attempt.randomizedQuestionIds
+    const rawQuestions = exam.questions || [];
+    if (isStandard10Pt) {
+      // Keep Part I -> Part II -> Part III order for standardized 10-point exam
+      const p1 = rawQuestions.filter(q => inferStandardSectionId(q) === 'part_1_mcq');
+      const p2 = rawQuestions.filter(q => inferStandardSectionId(q) === 'part_2_tf');
+      const p3 = rawQuestions.filter(q => inferStandardSectionId(q) === 'part_3_short');
+      return [...p1, ...p2, ...p3];
+    }
+    if (!attempt || !attempt.randomizedQuestionIds?.length) return rawQuestions;
+    const qMap = new Map(rawQuestions.map(q => [q.id, q]));
+    const mapped = attempt.randomizedQuestionIds
       .map(id => qMap.get(id))
       .filter((q): q is Question => q !== undefined);
-  }, [attempt, exam.questions]);
+    return mapped.length === rawQuestions.length ? mapped : rawQuestions;
+  }, [attempt, exam.questions, isStandard10Pt]);
 
   const currentQuestion = orderedQuestions[currentIndex] || orderedQuestions[0];
+  const currentSectionId: StandardExamSectionId | undefined = useMemo(() => {
+    if (!currentQuestion) return undefined;
+    return inferStandardSectionId(currentQuestion);
+  }, [currentQuestion]);
 
-  // Options randomized order for current question
+  // Clear short answer warning when switching questions
+  useEffect(() => {
+    setShortAnswerWarning(null);
+  }, [currentIndex]);
+
+  // Options randomized order for current question (except Part II 4 statements which stay a, b, c, d)
   const currentOptions = useMemo(() => {
     if (!currentQuestion || !currentQuestion.options) return [];
+    const qType = currentQuestion.questionType || currentQuestion.type;
+    if (qType === 'true_false') {
+      return ensureFourStatements(currentQuestion.options);
+    }
     if (!attempt?.randomizedOptionsMap || !attempt.randomizedOptionsMap[currentQuestion.id]) {
       return currentQuestion.options;
     }
     const order = attempt.randomizedOptionsMap[currentQuestion.id];
     const optMap = new Map(currentQuestion.options.map(o => [o.id, o]));
-    return order.map(id => optMap.get(id)).filter(Boolean) as typeof currentQuestion.options;
+    const ordered = order.map(id => optMap.get(id)).filter(Boolean) as typeof currentQuestion.options;
+    return ordered.length === currentQuestion.options.length ? ordered : currentQuestion.options;
   }, [currentQuestion, attempt]);
 
   // --- AUTOSAVE LOGIC ---
@@ -141,7 +245,10 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
   );
 
   // Answer handler
-  const handleAnswerChange = (questionId: string, answerValue: string | string[]) => {
+  const handleAnswerChange = (
+    questionId: string,
+    answerValue: string | string[] | Partial<Record<TrueFalseStatementKey, boolean>>
+  ) => {
     if (isExamCompleted) return;
 
     setAnswers(prev => {
@@ -157,7 +264,6 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
       };
       pendingAnswersRef.current = updated;
 
-      // Debounce autosave 800ms
       if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
       saveTimeoutRef.current = setTimeout(() => {
         triggerAutosave(updated);
@@ -165,6 +271,34 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
 
       return updated;
     });
+  };
+
+  const handleShortAnswerChange = (questionId: string, rawVal: string) => {
+    if (rawVal.length > 4) {
+      setShortAnswerWarning('Đáp án trả lời ngắn chỉ cho phép tối đa 4 ký tự (1–4 ký tự).');
+      return;
+    }
+    const validation = validateShortAnswerInput(rawVal);
+    if (!validation.valid) {
+      setShortAnswerWarning(validation.error || 'Đáp án không hợp lệ.');
+      return;
+    }
+    setShortAnswerWarning(null);
+    handleAnswerChange(questionId, rawVal);
+  };
+
+  const handleTrueFalseStatementSelect = (
+    questionId: string,
+    stmtKey: TrueFalseStatementKey,
+    val: boolean
+  ) => {
+    const existingRaw = answers[questionId]?.answer;
+    const currentMap = parseTrueFalseAnswerRecord(existingRaw);
+    const nextMap: Partial<Record<TrueFalseStatementKey, boolean>> = {
+      ...currentMap,
+      [stmtKey]: val
+    };
+    handleAnswerChange(questionId, nextMap);
   };
 
   const toggleMarkForReview = (questionId: string) => {
@@ -204,7 +338,6 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
       setTimeRemainingSeconds(prev => {
         if (prev <= 1) {
           clearInterval(timer);
-          // Auto submit when time expires
           handleFinalSubmit(true);
           return 0;
         }
@@ -215,7 +348,7 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
     return () => clearInterval(timer);
   }, [isExamCompleted, loading, attempt]);
 
-  // --- BROWSER EVENT MONITORING (Anti-cheat telemetry) ---
+  // --- BROWSER EVENT MONITORING ---
   useEffect(() => {
     if (isExamCompleted || !attempt) return;
 
@@ -224,7 +357,9 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
     const handleVisibilityChange = () => {
       if (document.hidden) {
         blurStartTime = Date.now();
-        setFocusLossWarning('Hệ thống phát hiện bạn vừa rời khỏi tab bài thi! Hành động đã được ghi vào hồ sơ thi.');
+        setFocusLossWarning(
+          'Hệ thống phát hiện bạn vừa rời khỏi tab bài thi! Hành động đã được ghi vào hồ sơ thi.'
+        );
         logExamMonitoringEvent({
           attemptId: attempt.id,
           examId: exam.id,
@@ -341,13 +476,14 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
       onFinishExam(finalAttempt);
     } catch (error: any) {
       console.error('Error submitting exam:', error);
-      setSubmitErrorMsg(error?.message || 'Có lỗi khi nộp bài. Vui lòng kiểm tra lại kết nối mạng và thử lại!');
+      setSubmitErrorMsg(
+        error?.message || 'Có lỗi khi nộp bài. Vui lòng kiểm tra lại kết nối mạng và thử lại!'
+      );
     } finally {
       setIsSubmitting(false);
     }
   };
 
-  // Helper formatting for timer
   const formatTime = (seconds: number) => {
     const mins = Math.floor(seconds / 60);
     const secs = seconds % 60;
@@ -356,11 +492,10 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
 
   // Stats calculation
   const totalQuestions = orderedQuestions.length;
-  const answeredCount = Object.values(answers).filter(
-    a => a.answer !== '' && (Array.isArray(a.answer) ? a.answer.length > 0 : true)
-  ).length;
+  const answeredCount = orderedQuestions.filter(q => isQuestionAnswered(q, answers[q.id])).length;
   const flaggedCount = Object.values(answers).filter(a => a.markedForReview).length;
-  const progressPercent = totalQuestions > 0 ? Math.round((answeredCount / totalQuestions) * 100) : 0;
+  const progressPercent =
+    totalQuestions > 0 ? Math.round((answeredCount / totalQuestions) * 100) : 0;
 
   if (loading) {
     return (
@@ -376,44 +511,239 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
 
   // --- RESULT VIEW IF COMPLETED ---
   if (isExamCompleted && completedAttempt) {
-    return (
-      <div className="max-w-3xl mx-auto py-8 px-4 space-y-6">
-        <div className="bg-white rounded-3xl border border-slate-200/90 shadow-xl overflow-hidden text-center p-8">
-          <div className="w-16 h-16 rounded-2xl bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto mb-4">
-            <Award className="w-8 h-8" />
-          </div>
-          <h2 className="text-2xl font-bold text-slate-900">Bài Thi Đã Được Nộp Thành Công!</h2>
-          <p className="text-xs text-slate-500 mt-1">
-            Mã bài nộp: <strong className="text-slate-700">{completedAttempt.id}</strong> | Thời gian nộp:{' '}
-            {completedAttempt.submitTime
-              ? new Date(completedAttempt.submitTime).toLocaleString('vi-VN')
-              : 'Vừa xong'}
-          </p>
+    const revealAnswers = shouldRevealAnswersToStudent(exam);
+    const sectionScores = completedAttempt.sectionScores || [];
+    const gradingResultsList = Array.isArray(completedAttempt.questionGradingResults)
+      ? completedAttempt.questionGradingResults
+      : completedAttempt.gradingResults
+      ? Object.values(completedAttempt.gradingResults)
+      : [];
 
-          {/* Score Card */}
-          <div className="mt-8 p-6 rounded-2xl bg-gradient-to-br from-indigo-50 to-blue-50 border border-indigo-100 max-w-md mx-auto">
-            <span className="text-xs font-semibold uppercase tracking-wider text-indigo-700">
-              Điểm số trắc nghiệm tự động
+    return (
+      <div className="max-w-4xl mx-auto py-6 px-4 space-y-6">
+        <div className="bg-white rounded-3xl border border-slate-200/90 shadow-xl overflow-hidden p-6 sm:p-8">
+          <div className="text-center">
+            <div className="w-16 h-16 rounded-2xl bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto mb-4">
+              <Award className="w-8 h-8" />
+            </div>
+            <h2 className="text-2xl font-bold text-slate-900">
+              Bài Thi Đã Được Chấm Điểm Tự Động!
+            </h2>
+            <p className="text-xs text-slate-500 mt-1">
+              Mã bài nộp: <strong className="text-slate-700">{completedAttempt.id}</strong> | Thời
+              gian nộp:{' '}
+              {completedAttempt.submitTime
+                ? new Date(completedAttempt.submitTime).toLocaleString('vi-VN')
+                : 'Vừa xong'}
+            </p>
+          </div>
+
+          {/* Primary Score Card */}
+          <div className="mt-6 p-6 rounded-2xl bg-gradient-to-br from-indigo-50 via-white to-blue-50 border border-indigo-200 max-w-lg mx-auto text-center shadow-xs">
+            <span className="text-xs font-extrabold uppercase tracking-wider text-indigo-700">
+              Tổng điểm bài thi (Thang điểm {completedAttempt.maxScore || exam.totalPoints || 10})
             </span>
             <div className="text-5xl font-black text-indigo-600 my-2">
               {completedAttempt.score !== undefined ? completedAttempt.score : '--'}
-              <span className="text-xl text-slate-400 font-normal">
-                /{completedAttempt.maxScore || exam.totalPoints}
+              <span className="text-2xl text-slate-400 font-bold">
+                {' '}
+                / {completedAttempt.maxScore || exam.totalPoints || 10}
               </span>
             </div>
-            <div className="flex items-center justify-center gap-4 text-xs font-medium text-slate-600 mt-3 pt-3 border-t border-indigo-200/60">
-              <span>Đạt: {completedAttempt.percentage || 0}%</span>
+            <div className="flex items-center justify-center gap-4 text-xs font-medium text-slate-600 mt-3 pt-3 border-t border-indigo-100">
+              <span>Tỷ lệ đạt: {completedAttempt.percentage ?? 0}%</span>
               <span>•</span>
-              <span className={completedAttempt.passed ? 'text-emerald-600 font-bold' : 'text-rose-600 font-bold'}>
+              <span
+                className={
+                  completedAttempt.passed ? 'text-emerald-600 font-bold' : 'text-rose-600 font-bold'
+                }
+              >
                 {completedAttempt.passed ? 'ĐẠT YÊU CẦU' : 'CHƯA ĐẠT'}
               </span>
             </div>
           </div>
 
+          {/* Accuracy Counts Bar */}
+          {(completedAttempt.mcqCorrectCount !== undefined ||
+            completedAttempt.trueFalseCorrectStatementsCount !== undefined ||
+            completedAttempt.shortAnswerCorrectCount !== undefined) && (
+            <div className="mt-6 grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="p-4 rounded-2xl bg-indigo-50/60 border border-indigo-100 text-center">
+                <div className="text-[11px] font-bold text-indigo-800 uppercase">
+                  Phần I • Trắc nghiệm 4 lựa chọn
+                </div>
+                <div className="text-xl font-black text-indigo-700 mt-1">
+                  {completedAttempt.mcqCorrectCount ?? 0} câu đúng
+                </div>
+                <div className="text-[11px] text-slate-500 mt-0.5">0.25 điểm / câu đúng</div>
+              </div>
+
+              <div className="p-4 rounded-2xl bg-purple-50/60 border border-purple-100 text-center">
+                <div className="text-[11px] font-bold text-purple-800 uppercase">
+                  Phần II • Đúng / Sai (4 ý a,b,c,d)
+                </div>
+                <div className="text-xl font-black text-purple-700 mt-1">
+                  {completedAttempt.trueFalseCorrectStatementsCount ?? 0} ý đúng
+                </div>
+                <div className="text-[11px] text-slate-500 mt-0.5">
+                  1ý: 0.1đ • 2ý: 0.25đ • 3ý: 0.5đ • 4ý: 1.0đ
+                </div>
+              </div>
+
+              <div className="p-4 rounded-2xl bg-emerald-50/60 border border-emerald-100 text-center">
+                <div className="text-[11px] font-bold text-emerald-800 uppercase">
+                  Phần III • Trả lời ngắn (1–4 ký tự)
+                </div>
+                <div className="text-xl font-black text-emerald-700 mt-1">
+                  {completedAttempt.shortAnswerCorrectCount ?? 0} câu đúng
+                </div>
+                <div className="text-[11px] text-slate-500 mt-0.5">0.25 điểm / câu đúng</div>
+              </div>
+            </div>
+          )}
+
+          {/* Section Breakdown Table */}
+          {sectionScores.length > 0 && (
+            <div className="mt-6 rounded-2xl border border-slate-200 overflow-hidden">
+              <div className="bg-slate-50 px-4 py-2.5 border-b border-slate-200 text-xs font-bold text-slate-700 flex items-center justify-between">
+                <span>Bảng Điểm Chi Tiết Theo Phần</span>
+                <span>Thang điểm 10.0</span>
+              </div>
+              <div className="divide-y divide-slate-100 text-xs">
+                {sectionScores.map(sec => (
+                  <div
+                    key={sec.sectionId}
+                    className="px-4 py-3 flex items-center justify-between hover:bg-slate-50/80"
+                  >
+                    <div>
+                      <div className="font-bold text-slate-800">{sec.title}</div>
+                      <div className="text-[11px] text-slate-500">
+                        Hoàn thành chính xác: {sec.correctCount} / {sec.questionCount ?? sec.totalCount ?? 0} câu
+                      </div>
+                    </div>
+                    <div className="text-right">
+                      <span className="text-sm font-black text-indigo-600">
+                        {sec.earnedPoints ?? sec.score}
+                      </span>
+                      <span className="text-slate-400 font-semibold">
+                        {' '}
+                        / {sec.maxPoints ?? sec.maxScore} điểm
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Release Mode Notice */}
+          <div className="mt-6">
+            {!revealAnswers ? (
+              <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 flex items-center gap-3 text-xs text-amber-900">
+                <Lock className="w-5 h-5 text-amber-600 shrink-0" />
+                <div>
+                  <div className="font-bold">Chế độ bảo mật đáp án đang bật</div>
+                  <div className="text-amber-700 mt-0.5">
+                    Giáo viên cấu hình chỉ hiển thị điểm số ngay sau khi nộp bài. Đáp án đúng và lời
+                    giải chi tiết được ẩn để đảm bảo tính công bằng của kỳ thi.
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center gap-2.5 text-xs text-emerald-900 font-medium">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span>
+                  Giáo viên đã cho phép xem chi tiết đáp án và lời giải ngay sau khi hoàn thành bài
+                  thi.
+                </span>
+              </div>
+            )}
+          </div>
+
+          {/* Question-level breakdown */}
+          {gradingResultsList.length > 0 && (
+            <div className="mt-6 space-y-3">
+              <h3 className="text-sm font-bold text-slate-800">
+                Kết Quả Từng Câu ({gradingResultsList.length} câu)
+              </h3>
+              <div className="space-y-2.5 max-h-[460px] overflow-y-auto pr-1">
+                {orderedQuestions.map((q, idx) => {
+                  const res = gradingResultsList.find(r => r.questionId === q.id);
+                  const earned = res?.earnedPoints ?? res?.score ?? 0;
+                  const maxPts = res?.maxPoints ?? res?.maxScore ?? q.points ?? 0.25;
+                  const isFull = earned >= maxPts && maxPts > 0;
+                  const isPartial = earned > 0 && earned < maxPts;
+                  const tfCorrectCnt = res?.trueFalseCorrectCount ?? res?.correctStatementsCount;
+
+                  return (
+                    <div
+                      key={q.id}
+                      className={`p-4 rounded-2xl border text-xs transition-all ${
+                        isFull
+                          ? 'bg-emerald-50/40 border-emerald-200'
+                          : isPartial
+                          ? 'bg-amber-50/40 border-amber-200'
+                          : 'bg-rose-50/30 border-rose-200'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 mb-1.5">
+                        <div className="flex items-center gap-2">
+                          <span className="px-2.5 py-0.5 rounded-md font-bold bg-white border border-slate-200 text-slate-800">
+                            Câu {idx + 1}
+                          </span>
+                          {tfCorrectCnt !== undefined && (
+                            <span className="px-2 py-0.5 rounded-md font-bold bg-purple-100 text-purple-800">
+                              Đúng {tfCorrectCnt}/4 ý
+                            </span>
+                          )}
+                        </div>
+                        <span
+                          className={`font-black text-sm ${
+                            isFull
+                              ? 'text-emerald-700'
+                              : isPartial
+                              ? 'text-amber-700'
+                              : 'text-rose-600'
+                          }`}
+                        >
+                          +{earned} / {maxPts} đ
+                        </span>
+                      </div>
+
+                      <div className="text-slate-800 font-medium mb-2">
+                        <MathRenderer content={q.questionText || q.content || ''} />
+                      </div>
+
+                      {revealAnswers && res?.feedback && (
+                        <div className="text-[11px] text-slate-600 bg-white/80 p-2.5 rounded-xl border border-slate-200/80 mt-2 space-y-1">
+                          <div className="font-semibold text-slate-700">{res.feedback}</div>
+                          {res.correctAnswer && (
+                            <div className="text-emerald-700 font-bold">
+                              Đáp án đúng:{' '}
+                              {typeof res.correctAnswer === 'object'
+                                ? JSON.stringify(res.correctAnswer)
+                                : String(res.correctAnswer)}
+                            </div>
+                          )}
+                          {q.explanation && (
+                            <div className="pt-1 border-t border-slate-100 text-slate-600">
+                              <strong>Lời giải: </strong>
+                              <MathRenderer content={q.explanation} />
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           <div className="mt-8 flex justify-center gap-3">
             <button
               onClick={onExit}
-              className="px-6 py-2.5 rounded-xl text-sm font-bold bg-slate-900 hover:bg-slate-800 text-white shadow-md transition-colors"
+              className="px-6 py-2.5 rounded-xl text-sm font-bold bg-slate-900 hover:bg-slate-800 text-white shadow-md transition-colors cursor-pointer"
             >
               Quay lại Bảng điều khiển học sinh
             </button>
@@ -425,8 +755,21 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
 
   // --- ACTIVE EXAM TAKING INTERFACE ---
   const currentAnswerItem = currentQuestion ? answers[currentQuestion.id] : undefined;
-  const currentAnswerValue = currentAnswerItem?.answer || '';
+  const currentAnswerValue = currentAnswerItem?.answer ?? '';
   const isFlagged = currentAnswerItem?.markedForReview || false;
+  const currentQType = currentQuestion
+    ? currentQuestion.questionType || currentQuestion.type
+    : 'single_choice';
+  const isPart2FourStatementTF =
+    currentQType === 'true_false' &&
+    (currentSectionId === 'part_2_tf' ||
+      isStandard10Pt ||
+      (currentQuestion?.options && currentQuestion.options.length === 4) ||
+      Boolean(currentQuestion?.statementAnswers));
+
+  const currentTFMap = isPart2FourStatementTF
+    ? parseTrueFalseAnswerRecord(currentAnswerValue)
+    : {};
 
   return (
     <div className="max-w-7xl mx-auto space-y-4">
@@ -437,13 +780,22 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
             SE
           </div>
           <div>
-            <h1 className="text-sm sm:text-base font-bold text-slate-900 leading-tight">
-              {exam.title}
-            </h1>
+            <div className="flex items-center gap-2">
+              <h1 className="text-sm sm:text-base font-bold text-slate-900 leading-tight">
+                {exam.title}
+              </h1>
+              {isStandard10Pt && (
+                <span className="px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-purple-100 text-purple-800 border border-purple-200">
+                  Chuẩn 10 điểm
+                </span>
+              )}
+            </div>
             <div className="flex items-center gap-2 text-xs text-slate-500 mt-0.5">
               <span>{exam.subjectName}</span>
               <span>•</span>
-              <span>Thí sinh: <strong>{student.fullName}</strong></span>
+              <span>
+                Thí sinh: <strong>{student.fullName}</strong>
+              </span>
             </div>
           </div>
         </div>
@@ -489,13 +841,65 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
           {/* Submit button */}
           <button
             onClick={() => setShowSubmitModal(true)}
-            className="px-4 py-2 text-xs sm:text-sm font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl shadow-xs flex items-center gap-1.5 transition-colors"
+            className="px-4 py-2 text-xs sm:text-sm font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl shadow-xs flex items-center gap-1.5 transition-colors cursor-pointer"
           >
             <Send className="w-3.5 h-3.5" />
             <span>Nộp bài</span>
           </button>
         </div>
       </div>
+
+      {/* Section Navigation Bar for Standard 10-Point Exam */}
+      {isStandard10Pt && (
+        <div className="bg-white p-3 rounded-2xl border border-slate-200/80 shadow-xs grid grid-cols-1 sm:grid-cols-3 gap-2">
+          {STANDARD_10PT_SECTIONS.map(sec => {
+            const secQuestions = orderedQuestions.filter(
+              q => inferStandardSectionId(q) === sec.id
+            );
+            const firstIdx = orderedQuestions.findIndex(
+              q => inferStandardSectionId(q) === sec.id
+            );
+            const secAnswered = secQuestions.filter(q =>
+              isQuestionAnswered(q, answers[q.id])
+            ).length;
+            const isCurrentSection = currentSectionId === sec.id;
+
+            return (
+              <button
+                key={sec.id}
+                type="button"
+                onClick={() => {
+                  if (firstIdx >= 0 && exam.allowNavigation) setCurrentIndex(firstIdx);
+                }}
+                className={`p-3 rounded-xl border text-left transition-all cursor-pointer flex items-center justify-between ${
+                  isCurrentSection
+                    ? 'bg-indigo-50/90 border-indigo-500 text-indigo-950 shadow-xs'
+                    : 'bg-slate-50/70 border-slate-200 hover:bg-slate-100 text-slate-700'
+                }`}
+              >
+                <div>
+                  <div className="text-xs font-extrabold flex items-center gap-1.5">
+                    <Layers className="w-3.5 h-3.5 text-indigo-600" />
+                    <span>{sec.title.split('—')[0].trim()}</span>
+                  </div>
+                  <div className="text-[11px] text-slate-500 mt-0.5">
+                    {sec.questionCount} câu • Tối đa {sec.totalPoints} điểm
+                  </div>
+                </div>
+                <span
+                  className={`px-2.5 py-1 rounded-lg text-xs font-bold ${
+                    secAnswered === secQuestions.length && secQuestions.length > 0
+                      ? 'bg-emerald-100 text-emerald-700'
+                      : 'bg-white border border-slate-200 text-slate-700'
+                  }`}
+                >
+                  {secAnswered}/{secQuestions.length}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {/* Focus loss / Anti-cheat alert notice */}
       {focusLossWarning && (
@@ -520,11 +924,20 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
           {currentQuestion ? (
             <div className="space-y-6">
               {/* Question header */}
-              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                <div className="flex items-center space-x-2">
+              <div className="flex flex-wrap items-center justify-between border-b border-slate-100 pb-3 gap-2">
+                <div className="flex items-center flex-wrap gap-2">
                   <span className="px-3 py-1 rounded-lg text-xs font-bold bg-indigo-100 text-indigo-700">
                     Câu {currentIndex + 1} / {totalQuestions}
                   </span>
+                  {currentSectionId && (
+                    <span className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-slate-100 text-slate-700">
+                      {currentSectionId === 'part_1_mcq'
+                        ? 'Phần I: Trắc nghiệm (0.25đ)'
+                        : currentSectionId === 'part_2_tf'
+                        ? 'Phần II: Đúng/Sai 4 ý (Tối đa 1.0đ)'
+                        : 'Phần III: Trả lời ngắn (0.25đ)'}
+                    </span>
+                  )}
                   <span
                     className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
                       currentQuestion.difficulty === 'easy'
@@ -540,33 +953,33 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
                       ? 'Trung bình'
                       : 'Khó'}
                   </span>
-                  <span className="text-xs text-slate-400 font-medium">
-                    ({currentQuestion.points || 1} điểm)
-                  </span>
                 </div>
 
                 {/* Mark for review toggle */}
                 <button
                   type="button"
                   onClick={() => toggleMarkForReview(currentQuestion.id)}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 border transition-colors ${
+                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 border transition-colors cursor-pointer ${
                     isFlagged
                       ? 'bg-amber-50 text-amber-700 border-amber-300'
                       : 'bg-slate-50 text-slate-600 border-slate-200 hover:border-slate-300'
                   }`}
                 >
-                  <Flag className={`w-3.5 h-3.5 ${isFlagged ? 'fill-amber-500 text-amber-500' : ''}`} />
+                  <Flag
+                    className={`w-3.5 h-3.5 ${isFlagged ? 'fill-amber-500 text-amber-500' : ''}`}
+                  />
                   <span>{isFlagged ? 'Đã đánh dấu xem lại' : 'Đánh dấu câu này'}</span>
                 </button>
               </div>
 
-              {/* Question prompt text */}
+              {/* Question prompt text with KaTeX MathRenderer */}
               <div className="space-y-3">
-                <div className="text-base sm:text-lg font-medium text-slate-900 leading-relaxed whitespace-pre-line font-sans">
-                  {currentQuestion.questionText || currentQuestion.content}
+                <div className="text-base sm:text-lg font-medium text-slate-900 leading-relaxed font-sans">
+                  <MathRenderer
+                    content={currentQuestion.questionText || currentQuestion.content || ''}
+                  />
                 </div>
 
-                {/* Attached question image if any */}
                 {currentQuestion.images && currentQuestion.images.length > 0 && (
                   <div className="my-3 max-w-md rounded-xl overflow-hidden border border-slate-200">
                     <img
@@ -580,12 +993,15 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
 
               {/* Answer options based on Question Type */}
               <div className="pt-2">
-                {/* 1. Single Choice */}
-                {(currentQuestion.questionType || currentQuestion.type) === 'single_choice' && (
+                {/* 1. Single Choice (Part I) */}
+                {currentQType === 'single_choice' && (
                   <div className="space-y-2.5">
                     {currentOptions.map((opt, oIdx) => {
                       const letter = String.fromCharCode(65 + oIdx);
-                      const isSelected = currentAnswerValue === opt.id;
+                      const isSelected =
+                        currentAnswerValue === opt.id ||
+                        currentAnswerValue === letter ||
+                        currentAnswerValue === opt.text;
                       return (
                         <div
                           key={opt.id}
@@ -605,7 +1021,9 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
                           >
                             {letter}
                           </div>
-                          <span className="text-sm flex-1">{opt.text}</span>
+                          <div className="text-sm flex-1">
+                            <MathRenderer content={opt.text || opt.content || ''} />
+                          </div>
                         </div>
                       );
                     })}
@@ -613,7 +1031,7 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
                 )}
 
                 {/* 2. Multiple Choice */}
-                {(currentQuestion.questionType || currentQuestion.type) === 'multiple_choice' && (
+                {currentQType === 'multiple_choice' && (
                   <div className="space-y-2.5">
                     <p className="text-xs text-indigo-600 font-semibold mb-1">
                       (Có thể chọn nhiều đáp án)
@@ -657,18 +1075,92 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
                           >
                             {letter}
                           </div>
-                          <span className="text-sm flex-1">{opt.text}</span>
+                          <div className="text-sm flex-1">
+                            <MathRenderer content={opt.text || opt.content || ''} />
+                          </div>
                         </div>
                       );
                     })}
                   </div>
                 )}
 
-                {/* 3. True / False */}
-                {(currentQuestion.questionType || currentQuestion.type) === 'true_false' && (
+                {/* 3A. Part II Standardized 4-Statement True / False (a, b, c, d) */}
+                {currentQType === 'true_false' && isPart2FourStatementTF && (
+                  <div className="space-y-3">
+                    <div className="p-3 rounded-xl bg-purple-50 border border-purple-200 flex flex-wrap items-center justify-between gap-2 text-xs text-purple-900">
+                      <span>
+                        Hãy chọn <strong>Đúng</strong> hoặc <strong>Sai</strong> cho từng mệnh đề{' '}
+                        <strong>a), b), c), d)</strong> dưới đây:
+                      </span>
+                      <span className="font-bold bg-white px-2.5 py-1 rounded-lg border border-purple-200 text-purple-700">
+                        Đã chọn: {Object.keys(currentTFMap).length} / 4 ý
+                      </span>
+                    </div>
+
+                    <div className="space-y-2.5">
+                      {(['a', 'b', 'c', 'd'] as TrueFalseStatementKey[]).map((stmtKey, sIdx) => {
+                        const opt = currentOptions[sIdx];
+                        const selectedBool = currentTFMap[stmtKey];
+
+                        return (
+                          <div
+                            key={stmtKey}
+                            className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                          >
+                            <div className="flex items-start gap-2.5 flex-1">
+                              <span className="w-7 h-7 rounded-lg bg-purple-100 text-purple-800 font-black text-xs flex items-center justify-center shrink-0 mt-0.5 uppercase">
+                                {stmtKey})
+                              </span>
+                              <div className="text-sm text-slate-800 leading-relaxed">
+                                <MathRenderer
+                                  content={opt?.text || opt?.content || `Mệnh đề ${stmtKey}`}
+                                />
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleTrueFalseStatementSelect(currentQuestion.id, stmtKey, true)
+                                }
+                                className={`px-4 py-2 rounded-xl text-xs font-bold border flex items-center gap-1.5 transition-all cursor-pointer ${
+                                  selectedBool === true
+                                    ? 'bg-emerald-600 border-emerald-600 text-white shadow-xs'
+                                    : 'bg-white border-slate-200 text-slate-700 hover:bg-emerald-50 hover:border-emerald-300'
+                                }`}
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                                <span>Đúng</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleTrueFalseStatementSelect(currentQuestion.id, stmtKey, false)
+                                }
+                                className={`px-4 py-2 rounded-xl text-xs font-bold border flex items-center gap-1.5 transition-all cursor-pointer ${
+                                  selectedBool === false
+                                    ? 'bg-rose-600 border-rose-600 text-white shadow-xs'
+                                    : 'bg-white border-slate-200 text-slate-700 hover:bg-rose-50 hover:border-rose-300'
+                                }`}
+                              >
+                                <X className="w-3.5 h-3.5" />
+                                <span>Sai</span>
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* 3B. Legacy Single True / False */}
+                {currentQType === 'true_false' && !isPart2FourStatementTF && (
                   <div className="grid grid-cols-2 gap-3 max-w-md">
                     {['true', 'false'].map(val => {
-                      const isSelected = currentAnswerValue === val;
+                      const isSelected = String(currentAnswerValue) === val;
                       const isTrue = val === 'true';
                       return (
                         <div
@@ -689,25 +1181,49 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
                   </div>
                 )}
 
-                {/* 4. Fill in the blank / Numeric / Short answer */}
-                {['fill_in_the_blank', 'numeric', 'short_answer'].includes(currentQuestion.questionType || currentQuestion.type || '') && (
-                  <div className="max-w-md space-y-2">
-                    <label className="block text-xs font-semibold text-slate-700">
-                      Nhập câu trả lời của bạn:
-                    </label>
+                {/* 4. Part III Short Answer / Fill in the blank / Numeric (1-4 chars enforced) */}
+                {['fill_in_the_blank', 'numeric', 'short_answer'].includes(currentQType || '') && (
+                  <div className="max-w-md space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <label className="block text-xs font-bold text-slate-700">
+                        Nhập đáp án trả lời ngắn (1 – 4 ký tự):
+                      </label>
+                      <span
+                        className={`text-xs font-mono font-bold px-2 py-0.5 rounded-md ${
+                          typeof currentAnswerValue === 'string' &&
+                          currentAnswerValue.trim().length > 0
+                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                            : 'bg-slate-100 text-slate-600'
+                        }`}
+                      >
+                        {typeof currentAnswerValue === 'string' ? currentAnswerValue.length : 0} / 4
+                        ký tự
+                      </span>
+                    </div>
                     <input
-                      type={(currentQuestion.questionType || currentQuestion.type) === 'numeric' ? 'number' : 'text'}
-                      step="any"
+                      type="text"
+                      maxLength={4}
                       value={typeof currentAnswerValue === 'string' ? currentAnswerValue : ''}
-                      onChange={e => handleAnswerChange(currentQuestion.id, e.target.value)}
-                      placeholder="Gõ đáp án tại đây..."
-                      className="w-full px-4 py-2.5 text-sm rounded-xl border border-slate-300 focus:ring-2 focus:ring-indigo-500 focus:outline-hidden"
+                      onChange={e => handleShortAnswerChange(currentQuestion.id, e.target.value)}
+                      placeholder="VD: 12, -3.5, 1/2..."
+                      className="w-full px-4 py-3 text-base font-mono font-bold tracking-wider rounded-xl border border-slate-300 focus:ring-2 focus:ring-indigo-500 focus:outline-hidden"
                     />
+                    <p className="text-[11px] text-slate-500">
+                      Quy định: Đáp án chứa tối đa <strong>4 ký tự</strong> (chữ số, dấu âm{' '}
+                      <code>-</code>, dấu thập phân <code>.</code> hoặc <code>,</code>). Để trống
+                      nếu bỏ qua câu hỏi này.
+                    </p>
+                    {shortAnswerWarning && (
+                      <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center gap-1.5">
+                        <AlertCircle className="w-4 h-4 shrink-0" />
+                        <span>{shortAnswerWarning}</span>
+                      </div>
+                    )}
                   </div>
                 )}
 
                 {/* 5. Essay */}
-                {(currentQuestion.questionType || currentQuestion.type) === 'essay' && (
+                {currentQType === 'essay' && (
                   <div className="space-y-2">
                     <label className="block text-xs font-semibold text-slate-700">
                       Nội dung bài luận / lời giải chi tiết:
@@ -719,13 +1235,6 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
                       placeholder="Trình bày lời giải chi tiết..."
                       className="w-full p-4 text-sm rounded-xl border border-slate-300 focus:ring-2 focus:ring-indigo-500 focus:outline-hidden"
                     />
-                    <div className="text-right text-[11px] text-slate-400">
-                      Độ dài:{' '}
-                      {typeof currentAnswerValue === 'string'
-                        ? currentAnswerValue.trim().split(/\s+/).filter(Boolean).length
-                        : 0}{' '}
-                      từ
-                    </div>
                   </div>
                 )}
               </div>
@@ -739,20 +1248,21 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
             <button
               onClick={() => setCurrentIndex(prev => Math.max(0, prev - 1))}
               disabled={currentIndex === 0 || !exam.allowNavigation}
-              className="px-4 py-2 text-xs sm:text-sm font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 disabled:opacity-40 disabled:cursor-not-allowed rounded-xl flex items-center gap-1 transition-colors"
+              className="px-4 py-2 text-xs sm:text-sm font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 disabled:opacity-40 disabled:cursor-not-allowed rounded-xl flex items-center gap-1 transition-colors cursor-pointer"
             >
               <ChevronLeft className="w-4 h-4" />
               <span>Câu trước</span>
             </button>
 
             <span className="text-xs text-slate-500 hidden sm:inline">
-              Đã làm: <strong className="text-indigo-600">{answeredCount}</strong> / {totalQuestions} câu
+              Đã làm: <strong className="text-indigo-600">{answeredCount}</strong> /{' '}
+              {totalQuestions} câu
             </span>
 
             <button
               onClick={() => setCurrentIndex(prev => Math.min(totalQuestions - 1, prev + 1))}
               disabled={currentIndex === totalQuestions - 1}
-              className="px-4 py-2 text-xs sm:text-sm font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 disabled:opacity-40 disabled:cursor-not-allowed rounded-xl flex items-center gap-1 transition-colors"
+              className="px-4 py-2 text-xs sm:text-sm font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 disabled:opacity-40 disabled:cursor-not-allowed rounded-xl flex items-center gap-1 transition-colors cursor-pointer"
             >
               <span>Câu sau</span>
               <ChevronRight className="w-4 h-4" />
@@ -779,13 +1289,10 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
             </div>
 
             {/* Questions Grid 1..N */}
-            <div className="grid grid-cols-5 gap-2 max-h-64 overflow-y-auto p-1">
+            <div className="grid grid-cols-5 gap-2 max-h-72 overflow-y-auto p-1">
               {orderedQuestions.map((q, idx) => {
                 const ansItem = answers[q.id];
-                const isAnswered =
-                  ansItem &&
-                  ansItem.answer !== '' &&
-                  (Array.isArray(ansItem.answer) ? ansItem.answer.length > 0 : true);
+                const isAnswered = isQuestionAnswered(q, ansItem);
                 const isMarked = ansItem?.markedForReview;
                 const isCurrent = idx === currentIndex;
 
@@ -798,10 +1305,8 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
                       }
                     }}
                     disabled={!exam.allowNavigation && idx !== currentIndex}
-                    className={`relative h-9 rounded-xl text-xs font-bold transition-all flex items-center justify-center ${
-                      isCurrent
-                        ? 'ring-2 ring-indigo-600 ring-offset-2'
-                        : ''
+                    className={`relative h-9 rounded-xl text-xs font-bold transition-all flex items-center justify-center cursor-pointer ${
+                      isCurrent ? 'ring-2 ring-indigo-600 ring-offset-2' : ''
                     } ${
                       isMarked
                         ? 'bg-amber-100 text-amber-800 border border-amber-300'
@@ -839,7 +1344,10 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
             <div className="pt-2">
               <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-[11px] text-slate-500 flex items-start gap-2">
                 <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                <span>Kỳ thi bảo mật: Mọi thao tác rời trang được giám sát khách quan.</span>
+                <span>
+                  Kỳ thi tự động chấm điểm ngay sau khi nộp bài. Mọi thao tác được đồng bộ thời
+                  gian thực.
+                </span>
               </div>
             </div>
           </div>
@@ -852,7 +1360,8 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
           <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-100 animate-in fade-in zoom-in-95">
             <h3 className="text-lg font-bold text-slate-900">Xác Nhận Nộp Bài Thi</h3>
             <p className="text-xs text-slate-500 mt-1">
-              Bạn có chắc chắn muốn kết thúc bài thi và nộp kết quả ngay bây giờ không?
+              Hệ thống sẽ chấm điểm tự động trên thang điểm {exam.totalPoints || 10} ngay sau khi
+              bạn xác nhận nộp bài.
             </p>
 
             <div className="my-4 p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-2">
@@ -897,7 +1406,7 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
                 type="button"
                 onClick={() => setShowSubmitModal(false)}
                 disabled={isSubmitting}
-                className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-xl"
+                className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-xl cursor-pointer"
               >
                 Tiếp tục làm bài
               </button>
@@ -905,12 +1414,12 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
                 type="button"
                 onClick={() => handleFinalSubmit(false)}
                 disabled={isSubmitting}
-                className="px-5 py-2 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl shadow-xs flex items-center gap-1.5"
+                className="px-5 py-2 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl shadow-xs flex items-center gap-1.5 cursor-pointer"
               >
                 {isSubmitting ? (
                   <>
                     <RotateCcw className="w-3.5 h-3.5 animate-spin" />
-                    <span>Đang nộp...</span>
+                    <span>Đang chấm điểm...</span>
                   </>
                 ) : (
                   <span>Đồng ý nộp bài</span>

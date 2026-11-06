@@ -202,6 +202,12 @@ service cloud.firestore {
       allow create, update, delete: if isTeacher() && isValidId(keyId);
     }
 
+    // Examination Answer Keys: Strictly protected teacher/admin-only access (students cannot read before submission)
+    match /exam_answer_keys/{examId} {
+      allow get, list: if isTeacher() || isAdmin();
+      allow create, update, delete: if (isTeacher() || isAdmin()) && isValidId(examId);
+    }
+
     // Examinations: Created and managed by teacher, published exams readable
     match /examinations/{examId} {
       allow get, list: if isSignedIn();

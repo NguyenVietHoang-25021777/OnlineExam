@@ -259,7 +259,7 @@ export const DocumentUpload: React.FC<DocumentUploadProps> = ({
         <input
           ref={fileInputRef}
           type="file"
-          accept=".pdf,.docx,.xlsx,.jpg,.jpeg,.png"
+          accept=".pdf,.docx,.xlsx,.tex,.jpg,.jpeg,.png"
           onChange={handleFileChange}
           className="hidden"
         />
@@ -273,7 +273,7 @@ export const DocumentUpload: React.FC<DocumentUploadProps> = ({
             Kéo thả tệp đề thi vào đây, hoặc nhấn để duyệt tệp
           </h3>
           <p className="text-xs text-slate-500">
-            Hỗ trợ định dạng: <strong>PDF, DOCX, XLSX, JPG, PNG</strong> (Dung lượng tối đa 25MB)
+            Hỗ trợ định dạng: <strong>PDF, DOCX, XLSX, TEX, JPG, PNG</strong> (Dung lượng tối đa 25MB)
           </p>
 
           <button

@@ -8,6 +8,13 @@ import { z } from 'zod';
 import mammoth from 'mammoth';
 import * as XLSX from 'xlsx';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
+import {
+  gradeExaminationSubmission,
+  mergeAnswerKeysIntoExamination,
+  ProtectedExamAnswerKeyDocument,
+  shouldRevealAnswersToStudent,
+} from './src/utils/examStandard';
+import { parseLatexDeterministic } from './src/utils/latexParser';
 
 dotenv.config();
 
@@ -1583,11 +1590,11 @@ app.post('/api/storage/signed-upload-url', async (req, res) => {
     }
 
     const ext = (fileName.split('.').pop() || '').toLowerCase();
-    const ALLOWED_EXTS = ['pdf', 'docx', 'doc', 'xlsx', 'xls', 'pptx', 'ppt', 'jpg', 'jpeg', 'png', 'mp3', 'wav'];
+    const ALLOWED_EXTS = ['pdf', 'docx', 'doc', 'xlsx', 'xls', 'pptx', 'ppt', 'jpg', 'jpeg', 'png', 'mp3', 'wav', 'tex', 'latex', 'txt'];
 
     if (!ALLOWED_EXTS.includes(ext)) {
       return res.status(400).json({
-        error: `Định dạng tệp .${ext} không được hỗ trợ. Vui lòng chọn tệp PDF, DOCX, XLSX, PPTX hoặc ảnh JPG/PNG.`
+        error: `Định dạng tệp .${ext} không được hỗ trợ. Vui lòng chọn tệp PDF, DOCX, XLSX, PPTX, TEX hoặc ảnh JPG/PNG.`
       });
     }
 
@@ -2181,8 +2188,93 @@ app.get('/api/homework/submissions', (req, res) => {
 });
 
 // ============================================================
-// TASK 2: AUTHORITATIVE ONLINE EXAM FINALIZATION ENDPOINT
+// PROTECTED EXAM ANSWER KEY REGISTRY & AUTHORITATIVE GRADING
 // ============================================================
+
+const EXAM_ANSWER_KEYS_FILE = path.join(UPLOADS_ROOT, 'exam_answer_keys_registry.json');
+
+function loadExamAnswerKeysRegistry(): Record<string, ProtectedExamAnswerKeyDocument> {
+  try {
+    if (fs.existsSync(EXAM_ANSWER_KEYS_FILE)) {
+      const raw = fs.readFileSync(EXAM_ANSWER_KEYS_FILE, 'utf-8');
+      return JSON.parse(raw);
+    }
+  } catch (err) {
+    console.warn('[ExamAnswerKeys] Failed to read registry:', err);
+  }
+  return {};
+}
+
+function saveExamAnswerKeysRegistry(registry: Record<string, ProtectedExamAnswerKeyDocument>): void {
+  try {
+    fs.writeFileSync(EXAM_ANSWER_KEYS_FILE, JSON.stringify(registry, null, 2), 'utf-8');
+  } catch (err) {
+    console.warn('[ExamAnswerKeys] Failed to write registry:', err);
+  }
+}
+
+app.post('/api/exams/register-answer-key', async (req, res) => {
+  try {
+    const caller = await verifyFirebaseTokenFromHeader(req.headers.authorization);
+    const { examId, keyDoc } = req.body as {
+      examId?: string;
+      keyDoc?: ProtectedExamAnswerKeyDocument;
+    };
+
+    const resolvedExamId = examId || keyDoc?.examId;
+    if (!resolvedExamId || !keyDoc || typeof keyDoc !== 'object') {
+      return res.status(400).json({ error: 'Thiếu examId hoặc dữ liệu đáp án (keyDoc).' });
+    }
+
+    const registry = loadExamAnswerKeysRegistry();
+    registry[resolvedExamId] = {
+      ...keyDoc,
+      examId: resolvedExamId,
+      updatedAt: new Date().toISOString(),
+    };
+    saveExamAnswerKeysRegistry(registry);
+
+    console.log(
+      `[Protected Answer Key Saved] Exam ${resolvedExamId} (${Object.keys(keyDoc.entries || {}).length} keys) by ${caller?.email || 'teacher'}`
+    );
+
+    return res.json({
+      success: true,
+      examId: resolvedExamId,
+    });
+  } catch (error: any) {
+    console.error('[Register Answer Key Error]', error);
+    return res.status(500).json({ error: 'Lỗi khi lưu bảng đáp án bảo mật.', details: error.message });
+  }
+});
+
+app.get('/api/exams/:examId/answer-key', async (req, res) => {
+  try {
+    const caller = await verifyFirebaseTokenFromHeader(req.headers.authorization);
+    const callerRole = (req.query.role as string) || '';
+    const isAuthorized =
+      callerRole === 'teacher' ||
+      callerRole === 'admin' ||
+      (caller && isUserApprovedTeacher(caller.uid, caller.email));
+
+    if (!isAuthorized) {
+      return res.status(403).json({
+        error: 'Truy cập bị từ chối: Học sinh không có quyền xem bảng đáp án trước khi nộp bài.',
+      });
+    }
+
+    const { examId } = req.params;
+    const registry = loadExamAnswerKeysRegistry();
+    const keyDoc = registry[examId] || null;
+
+    return res.json({
+      success: true,
+      keyDoc,
+    });
+  } catch (error: any) {
+    return res.status(500).json({ error: 'Lỗi khi tải bảng đáp án.', details: error.message });
+  }
+});
 
 app.post('/api/exams/finalize-attempt', async (req, res) => {
   try {
@@ -2197,7 +2289,6 @@ app.post('/api/exams/finalize-attempt', async (req, res) => {
       answers = {},
       examSnapshot,
       reason = 'submitted',
-      clientTimestamp
     } = req.body;
 
     if (!attemptId) {
@@ -2218,130 +2309,110 @@ app.post('/api/exams/finalize-attempt', async (req, res) => {
     }
 
     const now = new Date().toISOString();
-    const questions = examSnapshot?.questions || [];
-    const maxPossibleScore = Number(examSnapshot?.totalPoints) || 10;
+    const resolvedExamId = examId || examSnapshot?.id || '';
 
-    // Helper string normalizer for robust objective grading
-    const cleanStr = (val: any) =>
-      typeof val === 'string'
-        ? val.trim().toLowerCase().replace(/\s+/g, ' ')
-        : String(val ?? '').trim().toLowerCase();
+    // Normalize incoming questions into canonical Examination format
+    const rawQuestions = Array.isArray(examSnapshot?.questions) ? examSnapshot.questions : [];
+    const normalizedQuestions = rawQuestions.map((q: any, idx: number) => {
+      const rawType = String(q.type || q.questionType || 'multiple_choice').toLowerCase();
+      const mappedType =
+        rawType === 'single_choice'
+          ? 'multiple_choice'
+          : rawType === 'numeric'
+          ? 'short_answer'
+          : rawType;
+      return {
+        ...q,
+        id: q.id || q.questionId || `q_${idx + 1}`,
+        questionId: q.questionId || q.id || `q_${idx + 1}`,
+        order: q.order || idx + 1,
+        type: mappedType,
+        content: q.content || q.questionText || '',
+        points: typeof q.points === 'number' && q.points > 0 ? q.points : 0.25,
+        options: Array.isArray(q.options)
+          ? q.options.map((o: any, oIdx: number) => ({
+              id: o.id || `opt_${idx}_${oIdx}`,
+              label: o.label || (mappedType === 'true_false' ? ['a', 'b', 'c', 'd'][oIdx] : ['A', 'B', 'C', 'D'][oIdx]),
+              content: o.content ?? o.text ?? '',
+              isCorrect: Boolean(o.isCorrect),
+            }))
+          : undefined,
+      };
+    });
 
-    // Authoritative deterministic evaluation of questions on the backend
-    let totalScore = 0;
-    let totalPossible = 0;
-    let hasEssayQuestions = false;
-    const questionGradingResults: any[] = [];
+    const baseExam: any = {
+      ...(examSnapshot || {}),
+      id: resolvedExamId,
+      examTemplateType: examSnapshot?.examTemplateType || 'custom',
+      resultReleaseMode: examSnapshot?.resultReleaseMode || 'score_only',
+      totalPoints: Number(examSnapshot?.totalPoints) || 10,
+      questions: normalizedQuestions,
+    };
 
-    for (const q of questions) {
-      const qPoints = typeof q.points === 'number' && q.points > 0 ? q.points : 1;
-      totalPossible += qPoints;
-      const rawAns = answers[q.id]?.answer;
-      const qType = q.questionType || 'single_choice';
+    // Merge protected answer keys from server registry (so student-facing snapshots without answer keys still grade accurately)
+    const answerKeysRegistry = loadExamAnswerKeysRegistry();
+    const protectedKeyDoc = resolvedExamId ? answerKeysRegistry[resolvedExamId] : null;
+    const examWithKeys = mergeAnswerKeysIntoExamination(baseExam, protectedKeyDoc);
 
-      if (qType === 'essay') {
-        hasEssayQuestions = true;
-        questionGradingResults.push({
-          questionId: q.id,
-          questionType: qType,
-          studentAnswer: rawAns,
-          score: 0,
-          maxScore: qPoints,
-          isCorrect: false,
-          needsTeacherReview: true,
-          rubricNotes: 'Câu tự luận chờ giáo viên chấm điểm trực tiếp.'
-        });
-        continue;
-      }
-
-      if (qType === 'single_choice') {
-        const targetOpt = (q.options || []).find((o: any) => o.isCorrect)?.id;
-        const target = cleanStr(targetOpt || q.correctAnswer);
-        const stuClean = cleanStr(rawAns);
-        const isCorr = stuClean !== '' && stuClean === target;
-        const qScore = isCorr ? qPoints : 0;
-        totalScore += qScore;
-        questionGradingResults.push({
-          questionId: q.id,
-          questionType: qType,
-          studentAnswer: rawAns,
-          correctAnswer: target,
-          score: qScore,
-          maxScore: qPoints,
-          isCorrect: isCorr
-        });
-      } else if (qType === 'multiple_choice') {
-        const correctIds = (q.options || []).filter((o: any) => o.isCorrect).map((o: any) => o.id);
-        const targetList = (correctIds.length > 0 ? correctIds : [q.correctAnswer]).flat().map(cleanStr);
-        const stuList = (Array.isArray(rawAns) ? rawAns : [rawAns]).filter(Boolean).map(cleanStr);
-        const isExact = targetList.length > 0 &&
-          targetList.length === stuList.length &&
-          targetList.every((t: string) => stuList.includes(t));
-        const qScore = isExact ? qPoints : 0;
-        totalScore += qScore;
-        questionGradingResults.push({
-          questionId: q.id,
-          questionType: qType,
-          studentAnswer: rawAns,
-          score: qScore,
-          maxScore: qPoints,
-          isCorrect: isExact
-        });
-      } else if (qType === 'true_false') {
-        const target = cleanStr(q.correctAnswer);
-        const stuClean = cleanStr(rawAns);
-        const isCorr = stuClean !== '' && stuClean === target;
-        const qScore = isCorr ? qPoints : 0;
-        totalScore += qScore;
-        questionGradingResults.push({
-          questionId: q.id,
-          questionType: qType,
-          studentAnswer: rawAns,
-          score: qScore,
-          maxScore: qPoints,
-          isCorrect: isCorr
-        });
-      } else if (qType === 'numeric' || qType === 'fill_in_the_blank' || qType === 'short_answer') {
-        const target = cleanStr(q.correctAnswer);
-        const stuClean = cleanStr(rawAns);
-        const isCorr = stuClean !== '' && (stuClean === target || stuClean.includes(target));
-        const qScore = isCorr ? qPoints : 0;
-        totalScore += qScore;
-        questionGradingResults.push({
-          questionId: q.id,
-          questionType: qType,
-          studentAnswer: rawAns,
-          score: qScore,
-          maxScore: qPoints,
-          isCorrect: isCorr
-        });
-      } else {
-        totalScore += 0;
+    // Flatten answers map (handle both { [qId]: { answer: val } } and { [qId]: val })
+    const flatAnswers: Record<string, any> = {};
+    if (answers && typeof answers === 'object') {
+      for (const [k, v] of Object.entries(answers)) {
+        if (v && typeof v === 'object' && 'answer' in (v as any)) {
+          flatAnswers[k] = (v as any).answer;
+        } else {
+          flatAnswers[k] = v;
+        }
       }
     }
 
-    const finalScore = totalPossible > 0
-      ? Number(Math.min(maxPossibleScore, Math.max(0, (totalScore / totalPossible) * maxPossibleScore)).toFixed(2))
-      : Number(Math.min(maxPossibleScore, Math.max(0, totalScore)).toFixed(2));
-    const percentage = maxPossibleScore > 0 ? Math.round((finalScore / maxPossibleScore) * 100) : 0;
+    const revealCorrectAnswers = shouldRevealAnswersToStudent(examWithKeys);
+    const gradingOutput = gradeExaminationSubmission(examWithKeys, flatAnswers, {
+      revealCorrectAnswers,
+    });
+
+    const finalScore = gradingOutput.totalScore;
+    const maxPossibleScore = gradingOutput.maxScore;
+    const percentage = gradingOutput.percentage;
     const passed = percentage >= 50;
+    const hasEssayQuestions = gradingOutput.gradingPending;
     const finalStatus = reason === 'timeout' ? 'timeout' : (hasEssayQuestions ? 'submitted' : 'graded');
+
+    const questionGradingResults = Object.values(gradingOutput.gradingResults).map((gr) => ({
+      ...gr,
+      questionType: examWithKeys.questions.find((q: any) => q.id === gr.questionId)?.type || 'multiple_choice',
+      needsTeacherReview: false,
+    }));
 
     const finalizedAttempt = {
       id: attemptId,
-      examId: examId || examSnapshot?.id,
+      examId: resolvedExamId,
       examTitle: examSnapshot?.title || 'Kỳ thi trực tuyến',
       subjectName: examSnapshot?.subjectName || 'Môn học',
+      examTemplateType: examWithKeys.examTemplateType,
+      resultReleaseMode: examWithKeys.resultReleaseMode,
       studentId: studentId || caller?.uid || 'student_test',
       studentName: studentName || caller?.displayName || 'Học sinh',
       teacherId: examSnapshot?.teacherId || 'teacher_assigned',
-      answers,
+      answers: flatAnswers,
       status: finalStatus,
       submitTime: now,
+      submittedAt: now,
       score: finalScore,
+      totalScore: finalScore,
       maxScore: maxPossibleScore,
       percentage,
       passed,
+      correctCount: gradingOutput.correctCount,
+      wrongCount: gradingOutput.wrongCount,
+      unansweredCount: gradingOutput.unansweredCount,
+      mcqCorrectCount: gradingOutput.mcqCorrectCount,
+      trueFalseCorrectStatementsCount: gradingOutput.trueFalseCorrectStatementsCount,
+      shortAnswerCorrectCount: gradingOutput.shortAnswerCorrectCount,
+      sectionScores: gradingOutput.sectionScores,
+      gradingResults: gradingOutput.gradingResults,
+      gradingCompletedAt: now,
+      gradingPending: hasEssayQuestions,
       hasPendingEssayGrading: hasEssayQuestions,
       questionGradingResults,
       updatedAt: now,
@@ -3872,13 +3943,271 @@ function gradeSingleQuestion(
   };
 }
 
-// Server endpoint for automatic grading
+// Server endpoint for LaTeX-to-Exercise conversion (Deterministic + AI-assisted fallback)
+app.post('/api/ai/parse-latex', async (req, res) => {
+  try {
+    const { latexSource, subjectId = 'math', grade = '12', deterministicDrafts } = req.body || {};
+    if (!latexSource || typeof latexSource !== 'string' || !latexSource.trim()) {
+      return res.status(400).json({ error: 'Nội dung LaTeX không được để trống.' });
+    }
+
+    const det = parseLatexDeterministic(latexSource);
+    const warnings = det.warnings.map((w) => w.message);
+
+    if (!process.env.GEMINI_API_KEY) {
+      return res.json({
+        success: true,
+        questions: det.questions,
+        warnings: [...warnings, 'Sử dụng bộ phân tích LaTeX chuẩn (chưa cấu hình GEMINI_API_KEY).'],
+      });
+    }
+
+    const prompt = `Bạn là bộ chuyển đổi mã nguồn LaTeX đề thi Toán/KHTN sang bài tập tương tác chuẩn cấu trúc 10 điểm của Bộ GD&ĐT.
+Hãy phân tích mã nguồn LaTeX dưới đây và trích xuất toàn bộ các câu hỏi.
+
+NGUYÊN TẮC BẮT BUỘC:
+1. BẢO TOÀN NGUYÊN VẸN mọi công thức toán học LaTeX ($...$, $$...$$, \\frac, \\sqrt, \\int, \\sum, \\lim, \\begin{cases}, \\begin{matrix}, ký hiệu Hy Lạp, chỉ số trên/dưới). KHÔNG làm mất dấu backslash \\ trong công thức.
+2. Phân loại chính xác từng câu hỏi vào 1 trong 3 dạng:
+   - "multiple_choice" (Phần I - Trắc nghiệm 4 lựa chọn A, B, C, D; 0.25 điểm/câu)
+   - "true_false" (Phần II - Trắc nghiệm Đúng/Sai gồm đúng 4 mệnh đề a, b, c, d; 1.0 điểm/câu)
+   - "short_answer" (Phần III - Trả lời ngắn có đáp số từ 1 đến 4 ký tự; 0.25 điểm/câu)
+3. TUYỆT ĐỐI KHÔNG tự bịa thêm câu hỏi, phương án hoặc đáp án nếu mã nguồn LaTeX không có. Nếu câu hỏi chưa có đáp án trong nguồn LaTeX, đặt "needsReview": true.
+
+MÃ NGUỒN LATEX:
+${latexSource.slice(0, 28000)}`;
+
+    const response = await ai.models.generateContent({
+      model: 'gemini-3.8-flash',
+      contents: prompt,
+      config: {
+        temperature: 0.1,
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            questions: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  number: { type: Type.INTEGER },
+                  type: { type: Type.STRING },
+                  content: { type: Type.STRING },
+                  options: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        label: { type: Type.STRING },
+                        content: { type: Type.STRING },
+                        isCorrect: { type: Type.BOOLEAN },
+                      },
+                    },
+                  },
+                  correctAnswer: { type: Type.STRING },
+                  explanation: { type: Type.STRING },
+                  needsReview: { type: Type.BOOLEAN },
+                },
+                required: ['content', 'type'],
+              },
+            },
+          },
+          required: ['questions'],
+        },
+      },
+    });
+
+    const parsed = JSON.parse(response.text || '{"questions":[]}');
+    const aiRawQuestions = Array.isArray(parsed.questions) ? parsed.questions : [];
+
+    if (aiRawQuestions.length === 0) {
+      return res.json({
+        success: true,
+        questions: det.questions,
+        warnings,
+      });
+    }
+
+    const mappedQuestions = aiRawQuestions.map((q: any, idx: number) => {
+      const qType =
+        q.type === 'true_false'
+          ? 'true_false'
+          : q.type === 'short_answer'
+          ? 'short_answer'
+          : 'multiple_choice';
+      const sectionId =
+        qType === 'true_false'
+          ? 'part_2_tf'
+          : qType === 'short_answer'
+          ? 'part_3_short'
+          : 'part_1_mcq';
+
+      const rawOpts = Array.isArray(q.options) ? q.options : [];
+      const options = rawOpts.map((o: any, oIdx: number) => ({
+        id: `ai_opt_${idx}_${oIdx}`,
+        label:
+          o.label ||
+          (qType === 'true_false'
+            ? ['a', 'b', 'c', 'd'][oIdx] || String(oIdx + 1)
+            : ['A', 'B', 'C', 'D'][oIdx] || String(oIdx + 1)),
+        content: String(o.content || '').trim(),
+        isCorrect: Boolean(o.isCorrect),
+      }));
+
+      const statementAnswers =
+        qType === 'true_false'
+          ? {
+              a: Boolean(options[0]?.isCorrect),
+              b: Boolean(options[1]?.isCorrect),
+              c: Boolean(options[2]?.isCorrect),
+              d: Boolean(options[3]?.isCorrect),
+            }
+          : undefined;
+
+      return {
+        tempId: `latex_ai_${Date.now()}_${idx}`,
+        number: q.number || idx + 1,
+        type: qType,
+        sectionId,
+        subjectId,
+        grade,
+        content: String(q.content || '').trim(),
+        options: qType === 'short_answer' ? undefined : options,
+        statementAnswers,
+        correctAnswer: q.correctAnswer ? String(q.correctAnswer).trim() : undefined,
+        explanation: q.explanation ? String(q.explanation).trim() : '',
+        points: qType === 'true_false' ? 1.0 : 0.25,
+        difficulty: 'medium',
+        confidence: q.needsReview ? 0.75 : 0.95,
+        needsReview: Boolean(q.needsReview),
+        warnings: q.needsReview ? ['Cần giáo viên kiểm tra và xác nhận đáp án.'] : [],
+        selected: true,
+      };
+    });
+
+    return res.json({
+      success: true,
+      questions: mappedQuestions,
+      warnings,
+    });
+  } catch (error: any) {
+    console.error('[LaTeX AI Parse Error]', error);
+    const fallbackDet = parseLatexDeterministic(req.body?.latexSource || '');
+    return res.json({
+      success: true,
+      questions: fallbackDet.questions,
+      warnings: [
+        ...fallbackDet.warnings.map((w) => w.message),
+        'Đã sử dụng bộ phân tích LaTeX chuẩn do dịch vụ AI bận.',
+      ],
+    });
+  }
+});
+
+// Server endpoint for automatic grading (supports both standardized 10-point exams and custom exams)
 app.post('/api/grading/auto-grade', (req, res) => {
   try {
-    const { questions, answers, totalPoints } = req.body as GradeSubmissionRequest;
+    const {
+      examId,
+      examTemplateType,
+      resultReleaseMode,
+      questions,
+      answers,
+      totalPoints,
+    } = req.body as GradeSubmissionRequest & {
+      examTemplateType?: 'standard_10pt' | 'custom';
+      resultReleaseMode?: 'score_only' | 'immediate_with_answers' | 'after_exam_ends';
+    };
 
     if (!Array.isArray(questions)) {
       return res.status(400).json({ error: 'Danh sách câu hỏi không hợp lệ.' });
+    }
+
+    // Check if this is a standardized 10-point exam or contains 4-statement True/False questions
+    const isStandardOr4Stmt =
+      examTemplateType === 'standard_10pt' ||
+      questions.some(
+        (q: any) =>
+          q.sectionId ||
+          q.statementAnswers ||
+          ((q.type === 'true_false' || q.questionType === 'true_false') &&
+            Array.isArray(q.options) &&
+            q.options.length === 4)
+      );
+
+    if (isStandardOr4Stmt) {
+      const normalizedQuestions = questions.map((q: any, idx: number) => {
+        const rawType = String(q.type || q.questionType || 'multiple_choice').toLowerCase();
+        const mappedType =
+          rawType === 'single_choice'
+            ? 'multiple_choice'
+            : rawType === 'numeric'
+            ? 'short_answer'
+            : rawType;
+        return {
+          ...q,
+          id: q.id || `q_${idx + 1}`,
+          questionId: q.questionId || q.id || `q_${idx + 1}`,
+          order: q.order || idx + 1,
+          type: mappedType,
+          content: q.content || q.questionText || '',
+          points: typeof q.points === 'number' && q.points > 0 ? q.points : 0.25,
+          options: Array.isArray(q.options)
+            ? q.options.map((o: any, oIdx: number) => ({
+                id: o.id || `opt_${idx}_${oIdx}`,
+                label: o.label || (mappedType === 'true_false' ? ['a', 'b', 'c', 'd'][oIdx] : ['A', 'B', 'C', 'D'][oIdx]),
+                content: o.content ?? o.text ?? '',
+                isCorrect: Boolean(o.isCorrect),
+              }))
+            : undefined,
+        };
+      });
+
+      const baseExam: any = {
+        id: examId || 'exam_auto_grade',
+        examTemplateType: examTemplateType || 'standard_10pt',
+        resultReleaseMode: resultReleaseMode || 'immediate_with_answers',
+        totalPoints: Number(totalPoints) || 10,
+        questions: normalizedQuestions,
+      };
+
+      const answerKeysRegistry = loadExamAnswerKeysRegistry();
+      const protectedKeyDoc = examId ? answerKeysRegistry[examId] : null;
+      const examWithKeys = mergeAnswerKeysIntoExamination(baseExam, protectedKeyDoc);
+
+      const flatAnswers: Record<string, any> = {};
+      if (answers && typeof answers === 'object') {
+        for (const [k, v] of Object.entries(answers)) {
+          if (v && typeof v === 'object' && 'answer' in (v as any)) {
+            flatAnswers[k] = (v as any).answer;
+          } else {
+            flatAnswers[k] = v;
+          }
+        }
+      }
+
+      const revealCorrectAnswers = shouldRevealAnswersToStudent(examWithKeys);
+      const gradingOutput = gradeExaminationSubmission(examWithKeys, flatAnswers, {
+        revealCorrectAnswers,
+      });
+
+      return res.json({
+        success: true,
+        score: gradingOutput.totalScore,
+        maxScore: gradingOutput.maxScore,
+        percentage: gradingOutput.percentage,
+        passed: gradingOutput.percentage >= 50,
+        hasPendingReview: gradingOutput.gradingPending,
+        correctCount: gradingOutput.correctCount,
+        wrongCount: gradingOutput.wrongCount,
+        unansweredCount: gradingOutput.unansweredCount,
+        mcqCorrectCount: gradingOutput.mcqCorrectCount,
+        trueFalseCorrectStatementsCount: gradingOutput.trueFalseCorrectStatementsCount,
+        shortAnswerCorrectCount: gradingOutput.shortAnswerCorrectCount,
+        sectionScores: gradingOutput.sectionScores,
+        gradingResults: gradingOutput.gradingResults,
+        questionResults: Object.values(gradingOutput.gradingResults),
+      });
     }
 
     const questionResults = questions.map(q => {

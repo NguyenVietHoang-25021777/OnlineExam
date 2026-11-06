@@ -18,7 +18,8 @@ import {
   CheckCircle2,
   ShieldCheck,
   ChevronRight,
-  FileText
+  FileText,
+  FileCode
 } from 'lucide-react';
 import {
   Question,
@@ -31,6 +32,7 @@ import {
 import { MathRenderer } from '../common/MathRenderer';
 import { QuestionEditorModal } from './QuestionEditorModal';
 import { QuestionPreviewModal } from './QuestionPreviewModal';
+import { LatexImportModal } from './LatexImportModal';
 
 interface QuestionBankProps {
   questions: Question[];
@@ -69,6 +71,7 @@ export const QuestionBank: React.FC<QuestionBankProps> = ({
 
   // Modal States
   const [isEditorOpen, setIsEditorOpen] = useState(false);
+  const [isLatexModalOpen, setIsLatexModalOpen] = useState(false);
   const [editingQuestion, setEditingQuestion] = useState<Question | null>(null);
   const [previewQuestion, setPreviewQuestion] = useState<Question | null>(null);
   const [isPreviewOpen, setIsPreviewOpen] = useState(false);
@@ -202,6 +205,14 @@ export const QuestionBank: React.FC<QuestionBankProps> = ({
               <span>{isSeeding ? 'Đang tạo...' : 'Nạp câu hỏi mẫu'}</span>
             </button>
           )}
+
+          <button
+            onClick={() => setIsLatexModalOpen(true)}
+            className="py-2.5 px-3.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-bold transition-colors flex items-center space-x-1.5"
+          >
+            <FileCode className="w-4 h-4 text-indigo-600" />
+            <span>Chuyển đổi từ LaTeX</span>
+          </button>
 
           <button
             onClick={onNavigateToUpload}
@@ -624,6 +635,21 @@ export const QuestionBank: React.FC<QuestionBankProps> = ({
             setPreviewQuestion(null);
           }}
           question={previewQuestion}
+        />
+      )}
+
+      {isLatexModalOpen && (
+        <LatexImportModal
+          isOpen={isLatexModalOpen}
+          onClose={() => setIsLatexModalOpen(false)}
+          subjects={subjects}
+          defaultSubjectId={subjectFilter !== 'all' ? subjectFilter : subjects[0]?.id}
+          mode="question_bank"
+          onImportQuestions={async (importedList) => {
+            for (const qData of importedList) {
+              await onAddQuestion(qData);
+            }
+          }}
         />
       )}
     </div>

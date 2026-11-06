@@ -42,6 +42,15 @@ import {
   ExtractionJob,
   ExtractionJobMode
 } from '../types';
+import {
+  buildProtectedAnswerKeyDocument,
+  gradeExaminationSubmission,
+  mergeAnswerKeysIntoExamination,
+  ProtectedExamAnswerKeyDocument,
+  shouldRevealAnswersToStudent,
+  stripAnswerKeysFromExamination,
+  validateExaminationForPublish,
+} from '../utils/examStandard';
 
 // Collections constants
 export const USERS_COLLECTION = 'users';
@@ -54,6 +63,7 @@ export const TOPICS_COLLECTION = 'topics';
 export const SKILLS_COLLECTION = 'skills';
 export const ASSIGNMENTS_COLLECTION = 'assignments';
 export const EXAMS_COLLECTION = 'examinations';
+export const EXAM_ANSWER_KEYS_COLLECTION = 'exam_answer_keys';
 export const DOCUMENTS_COLLECTION = 'documents';
 export const QUESTIONS_COLLECTION = 'questions';
 export const ANSWER_KEYS_COLLECTION = 'answer_keys';
@@ -1553,11 +1563,11 @@ export function validateUploadFile(file: File): void {
   }
 
   const ext = (file.name.split('.').pop() || '').toLowerCase();
-  const ALLOWED_EXTS = ['pdf', 'docx', 'doc', 'xlsx', 'xls', 'pptx', 'ppt', 'jpg', 'jpeg', 'png'];
+  const ALLOWED_EXTS = ['pdf', 'docx', 'doc', 'xlsx', 'xls', 'pptx', 'ppt', 'jpg', 'jpeg', 'png', 'tex', 'latex', 'txt'];
 
   if (!ALLOWED_EXTS.includes(ext)) {
     throw new Error(
-      `Định dạng tệp .${ext} không được hỗ trợ. Vui lòng chọn tệp PDF, DOCX, XLSX, PPTX hoặc JPG/PNG.`
+      `Định dạng tệp .${ext} không được hỗ trợ. Vui lòng chọn tệp PDF, DOCX, XLSX, PPTX, TEX hoặc JPG/PNG.`
     );
   }
 
@@ -2226,6 +2236,36 @@ export async function seedSampleQuestions(teacherId: string, subjects: Subject[]
 
 // --- PHASE 3: EXAMINATION SERVICES ---
 
+// Helper: Register protected answer keys in both Firestore (exam_answer_keys) and backend registry
+async function persistProtectedExamAnswerKey(exam: Examination): Promise<void> {
+  const keyDoc = buildProtectedAnswerKeyDocument(exam);
+  try {
+    await setDoc(
+      doc(db, EXAM_ANSWER_KEYS_COLLECTION, exam.id),
+      stripUndefinedFields(keyDoc)
+    );
+  } catch (err) {
+    console.warn('[ProtectedAnswerKey Firestore Save Notice]', err);
+  }
+
+  try {
+    const token = await auth.currentUser?.getIdToken().catch(() => null);
+    await fetch('/api/exams/register-answer-key', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({
+        examId: exam.id,
+        keyDoc,
+      }),
+    });
+  } catch (err) {
+    console.warn('[ProtectedAnswerKey Server Registry Notice]', err);
+  }
+}
+
 export async function fetchExaminations(teacherId: string, isStudent = false): Promise<Examination[]> {
   if (!isClientAuthorized()) return [];
   const colPath = EXAMS_COLLECTION;
@@ -2253,7 +2293,44 @@ export async function fetchExaminations(teacherId: string, isStudent = false): P
         classId: raw.classId || normalizedClassIds[0] || ''
       } as Examination);
     });
-    return exams.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+    if (isStudent) {
+      // Ensure student-facing exam objects have all answer keys stripped before submission
+      return exams
+        .map(exam => stripAnswerKeysFromExamination(exam))
+        .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    }
+
+    // For Teachers/Admins: Merge protected answer keys from exam_answer_keys collection or server registry
+    const mergedExams = await Promise.all(
+      exams.map(async exam => {
+        try {
+          const keySnap = await getDoc(doc(db, EXAM_ANSWER_KEYS_COLLECTION, exam.id));
+          if (keySnap.exists()) {
+            return mergeAnswerKeysIntoExamination(
+              exam,
+              keySnap.data() as ProtectedExamAnswerKeyDocument
+            );
+          }
+          // Fallback: check server registry
+          const token = await auth.currentUser?.getIdToken().catch(() => null);
+          const res = await fetch(`/api/exams/${encodeURIComponent(exam.id)}/answer-key?role=teacher`, {
+            headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+          });
+          if (res.ok) {
+            const data = await res.json();
+            if (data.keyDoc) {
+              return mergeAnswerKeysIntoExamination(exam, data.keyDoc);
+            }
+          }
+        } catch {
+          // Return exam as-is if key fetch fails
+        }
+        return exam;
+      })
+    );
+
+    return mergedExams.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, colPath);
     return [];
@@ -2273,10 +2350,12 @@ export async function createExamination(
   const frozenQuestions = JSON.parse(JSON.stringify(data.questions || []));
   const normalizedClassIds = Array.from(new Set(data.classIds || (data.classId ? [data.classId] : [])));
 
-  const newExam: Examination = {
+  const fullExam: Examination = {
     id: newId,
     type: 'examination',
     teacherId: effectiveTeacherId,
+    examTemplateType: data.examTemplateType || 'custom',
+    resultReleaseMode: data.resultReleaseMode || 'score_only',
     ...data,
     classIds: normalizedClassIds,
     classId: normalizedClassIds[0] || '',
@@ -2287,9 +2366,24 @@ export async function createExamination(
     updatedAt: now
   };
 
+  // Validate before publishing
+  if (['published', 'scheduled', 'active'].includes(fullExam.status)) {
+    const valRes = validateExaminationForPublish(fullExam);
+    if (!valRes.valid) {
+      throw new Error(valRes.issues[0]?.message || 'Đề thi chưa đủ điều kiện xuất bản.');
+    }
+  }
+
   try {
-    await setDoc(doc(db, colPath, newId), newExam);
-    return newExam;
+    // 1. Save protected answer keys in exam_answer_keys/{newId} & backend registry
+    await persistProtectedExamAnswerKey(fullExam);
+
+    // 2. Store sanitized student-facing snapshot in examinations/{newId} (no answer keys exposed to students)
+    const studentSafeExam = stripAnswerKeysFromExamination(fullExam);
+    await setDoc(doc(db, colPath, newId), stripUndefinedFields(studentSafeExam));
+
+    // Return full exam (with answer keys) to the teacher UI
+    return fullExam;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `${colPath}/${newId}`);
     throw error;
@@ -2303,20 +2397,55 @@ export async function updateExamination(
   const docPath = `${EXAMS_COLLECTION}/${id}`;
   try {
     const docRef = doc(db, EXAMS_COLLECTION, id);
-    await updateDoc(docRef, {
+    let sanitizedUpdates: Record<string, any> = {
       ...updates,
-      updatedAt: new Date().toISOString()
-    });
+      updatedAt: new Date().toISOString(),
+    };
+
+    // If questions or status are updated, validate and protect answer keys
+    if (updates.questions || updates.status) {
+      const existingSnap = await getDoc(docRef);
+      const existingData = existingSnap.exists() ? (existingSnap.data() as Examination) : ({} as Examination);
+      const keySnap = await getDoc(doc(db, EXAM_ANSWER_KEYS_COLLECTION, id)).catch(() => null);
+      const existingWithKeys =
+        keySnap && keySnap.exists()
+          ? mergeAnswerKeysIntoExamination(existingData, keySnap.data() as ProtectedExamAnswerKeyDocument)
+          : existingData;
+
+      const candidateFullExam: Examination = {
+        ...existingWithKeys,
+        ...updates,
+        id,
+      } as Examination;
+
+      if (['published', 'scheduled', 'active'].includes(candidateFullExam.status)) {
+        const valRes = validateExaminationForPublish(candidateFullExam);
+        if (!valRes.valid) {
+          throw new Error(valRes.issues[0]?.message || 'Đề thi chưa đủ điều kiện xuất bản.');
+        }
+      }
+
+      if (Array.isArray(updates.questions)) {
+        await persistProtectedExamAnswerKey(candidateFullExam);
+        const stripped = stripAnswerKeysFromExamination(candidateFullExam);
+        sanitizedUpdates.questions = stripped.questions;
+        sanitizedUpdates.totalQuestions = stripped.questions.length;
+      }
+    }
+
+    await updateDoc(docRef, stripUndefinedFields(sanitizedUpdates));
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, docPath);
+    throw error;
   }
 }
 
 export async function deleteExamination(id: string): Promise<void> {
   const docPath = `${EXAMS_COLLECTION}/${id}`;
   try {
-    // Clean up associated exam_attempts and monitoring_logs
+    // Clean up associated exam_attempts, monitoring_logs, and exam_answer_keys
     try {
+      await deleteDoc(doc(db, EXAM_ANSWER_KEYS_COLLECTION, id)).catch(() => null);
       const attSnap = await getDocs(
         query(collection(db, EXAM_ATTEMPTS_COLLECTION), where('examId', '==', id))
       );
@@ -2482,7 +2611,7 @@ export async function getOrCreateExamAttempt(
   const randomizedOptionsMap: Record<string, string[]> = {};
   if (exam.shuffleOptions) {
     exam.questions.forEach(q => {
-      if (q.options && q.options.length > 0) {
+      if (q.options && q.options.length > 0 && q.type !== 'true_false') {
         randomizedOptionsMap[q.id] = [...q.options].map(o => o.id).sort(() => 0.5 - Math.random());
       }
     });
@@ -2497,6 +2626,8 @@ export async function getOrCreateExamAttempt(
     examId: exam.id,
     examTitle: exam.title,
     subjectName: exam.subjectName,
+    examTemplateType: exam.examTemplateType || 'custom',
+    resultReleaseMode: exam.resultReleaseMode || 'score_only',
     studentId,
     studentName,
     teacherId,
@@ -2513,7 +2644,7 @@ export async function getOrCreateExamAttempt(
   };
 
   try {
-    await setDoc(doc(db, colPath, attemptId), newAttempt);
+    await setDoc(doc(db, colPath, attemptId), stripUndefinedFields(newAttempt));
     return newAttempt;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `${colPath}/${attemptId}`);
@@ -2524,16 +2655,16 @@ export async function getOrCreateExamAttempt(
 // Autosave answers in background
 export async function autosaveExamAnswers(
   attemptId: string,
-  answers: Record<string, StudentAnswerItem>
+  answers: Record<string, any>
 ): Promise<void> {
   const docPath = `${EXAM_ATTEMPTS_COLLECTION}/${attemptId}`;
   const now = new Date().toISOString();
   try {
-    await updateDoc(doc(db, EXAM_ATTEMPTS_COLLECTION, attemptId), {
+    await updateDoc(doc(db, EXAM_ATTEMPTS_COLLECTION, attemptId), stripUndefinedFields({
       answers,
       lastSavedAt: now,
       updatedAt: now
-    });
+    }));
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, docPath);
   }
@@ -2542,15 +2673,14 @@ export async function autosaveExamAnswers(
 // Submit exam attempt and calculate final score authoritatively via backend
 export async function submitExamAttempt(
   attemptId: string,
-  arg2: Examination | Record<string, StudentAnswerItem>,
-  arg3: Record<string, StudentAnswerItem> | Examination,
+  arg2: Examination | Record<string, any>,
+  arg3: Record<string, any> | Examination,
   arg4: boolean | 'submitted' | 'timeout' = false
 ): Promise<ExamAttempt> {
-  const docPath = `${EXAM_ATTEMPTS_COLLECTION}/${attemptId}`;
   const now = new Date().toISOString();
 
   const exam = ('questions' in arg2 ? arg2 : arg3) as Examination;
-  const answers = ('questions' in arg2 ? arg3 : arg2) as Record<string, StudentAnswerItem>;
+  const answers = ('questions' in arg2 ? arg3 : arg2) as Record<string, any>;
   const reason: 'submitted' | 'timeout' = typeof arg4 === 'boolean' ? (arg4 ? 'timeout' : 'submitted') : arg4;
 
   let token: string | null = null;
@@ -2594,46 +2724,56 @@ export async function submitExamAttempt(
     console.warn('[Backend Finalize Attempt Exception]', apiErr.message);
   }
 
-  // Fallback client grading if backend was unreachable
+  // Fallback grading using the same authoritative grading function if backend was unreachable
   if (!serverAttempt) {
-    let totalScore = 0;
-    let totalPossible = 0;
-    const maxPossibleScore = exam.totalPoints || 10;
-    const questionGradingResults: QuestionGradingResult[] = [];
+    const flatAnswers: Record<string, any> = {};
+    if (answers && typeof answers === 'object') {
+      for (const [k, v] of Object.entries(answers)) {
+        if (v && typeof v === 'object' && 'answer' in (v as any)) {
+          flatAnswers[k] = (v as any).answer;
+        } else {
+          flatAnswers[k] = v;
+        }
+      }
+    }
 
-    (exam.questions || []).forEach(q => {
-      const studentAns = answers[q.id]?.answer;
-      const res = evaluateQuestionAnswer(q, studentAns);
-      questionGradingResults.push(res);
-      totalScore += res.score;
-      totalPossible += res.maxScore;
+    const revealCorrectAnswers = shouldRevealAnswersToStudent(exam);
+    const gradingOut = gradeExaminationSubmission(exam, flatAnswers, {
+      revealCorrectAnswers,
     });
-
-    const finalScore = totalPossible > 0
-      ? Number(Math.min(maxPossibleScore, Math.max(0, (totalScore / totalPossible) * maxPossibleScore)).toFixed(2))
-      : Number(Math.min(maxPossibleScore, Math.max(0, totalScore)).toFixed(2));
-
-    const percentage = maxPossibleScore > 0 ? Math.round((finalScore / maxPossibleScore) * 100) : 0;
-    const passed = percentage >= 50;
 
     serverAttempt = {
       id: attemptId,
       examId: exam.id,
       examTitle: exam.title,
       subjectName: exam.subjectName,
+      examTemplateType: exam.examTemplateType || 'custom',
+      resultReleaseMode: exam.resultReleaseMode || 'score_only',
       studentId: auth.currentUser?.uid || 'student_user',
       studentName: auth.currentUser?.displayName || 'Học sinh',
       teacherId: exam.teacherId,
       startTime: now,
       deadline: now,
       randomizedQuestionIds: [],
-      status: reason,
-      answers,
+      status: reason === 'timeout' ? 'timeout' : gradingOut.gradingPending ? 'submitted' : 'graded',
+      answers: flatAnswers,
       submitTime: now,
-      score: finalScore,
-      maxScore: maxPossibleScore,
-      percentage,
-      passed,
+      submittedAt: now,
+      score: gradingOut.totalScore,
+      totalScore: gradingOut.totalScore,
+      maxScore: gradingOut.maxScore,
+      percentage: gradingOut.percentage,
+      passed: gradingOut.percentage >= 50,
+      correctCount: gradingOut.correctCount,
+      wrongCount: gradingOut.wrongCount,
+      unansweredCount: gradingOut.unansweredCount,
+      mcqCorrectCount: gradingOut.mcqCorrectCount,
+      trueFalseCorrectStatementsCount: gradingOut.trueFalseCorrectStatementsCount,
+      shortAnswerCorrectCount: gradingOut.shortAnswerCorrectCount,
+      sectionScores: gradingOut.sectionScores,
+      gradingResults: gradingOut.gradingResults,
+      gradingCompletedAt: now,
+      gradingPending: gradingOut.gradingPending,
       createdAt: now,
       updatedAt: now
     };
@@ -2641,10 +2781,10 @@ export async function submitExamAttempt(
 
   // Sync to Firestore
   try {
-    const firestorePayload = {
+    const firestorePayload = stripUndefinedFields({
       ...serverAttempt,
       userId: auth.currentUser?.uid || serverAttempt.studentId
-    };
+    });
     await updateDoc(doc(db, EXAM_ATTEMPTS_COLLECTION, attemptId), firestorePayload);
   } catch (error) {
     console.warn('Could not mirror attempt updates to Firestore (server has final copy):', error);

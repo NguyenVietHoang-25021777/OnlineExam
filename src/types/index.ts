@@ -207,12 +207,54 @@ export interface HomeworkSubmission {
   updatedAt: string;
 }
 
+export type ExamTemplateType = 'custom' | 'standard_10pt';
+
+export type TrueFalseStatementKey = 'a' | 'b' | 'c' | 'd';
+
+export type ExamResultReleaseMode =
+  | 'score_only'
+  | 'immediate_with_answers'
+  | 'after_exam_ends';
+
+export type StandardExamSectionId = 'part_1_mcq' | 'part_2_tf' | 'part_3_short';
+
+export interface ExamSectionConfig {
+  id: StandardExamSectionId;
+  title: string;
+  description?: string;
+  questionType: 'single_choice' | 'multiple_choice' | 'true_false' | 'short_answer';
+  questionCount: number;
+  pointsPerQuestion: number;
+  maxPoints?: number;
+  totalPoints?: number;
+}
+
+export interface ExamSectionScoreBreakdown {
+  sectionId: StandardExamSectionId;
+  title: string;
+  questionType?: 'single_choice' | 'multiple_choice' | 'true_false' | 'short_answer';
+  score: number;
+  maxScore: number;
+  earnedPoints?: number;
+  maxPoints?: number;
+  questionCount?: number;
+  totalCount?: number;
+  correctCount: number; // For Part I & III: number of correct questions; For Part II: number of fully correct questions
+  correctStatementsCount?: number; // For Part II: number of correct statements out of 16
+  totalStatementsCount?: number; // For Part II: 16
+}
+
 export interface Examination {
   id: string;
   type?: 'homework' | 'examination';
   teacherId: string;
   title: string;
   description?: string;
+  templateType?: ExamTemplateType;
+  examTemplateType?: ExamTemplateType;
+  scoringVersion?: string;
+  sections?: ExamSectionConfig[];
+  resultReleaseMode?: ExamResultReleaseMode;
   classIds: string[];
   classId?: string;
   classNames?: string[];
@@ -223,9 +265,11 @@ export interface Examination {
   totalQuestions: number;
   totalPoints: number;
   startTime?: string;
+  endTime?: string;
   deadline?: string;
+  dueDate?: string;
   attachments?: FileAttachment[];
-  status: 'draft' | 'scheduled' | 'active' | 'published' | 'completed' | 'archived';
+  status: 'draft' | 'scheduled' | 'active' | 'published' | 'completed' | 'closed' | 'archived';
   shuffleQuestions: boolean;
   shuffleOptions: boolean;
   allowNavigation: boolean;
@@ -239,7 +283,7 @@ export interface Examination {
 
 export interface StudentAnswerItem {
   questionId: string;
-  answer: string | string[];
+  answer: any;
   markedForReview?: boolean;
   updatedAt: string;
 }
@@ -249,21 +293,39 @@ export interface ExamAttempt {
   examId: string;
   examTitle?: string;
   subjectName?: string;
+  templateType?: ExamTemplateType;
+  examTemplateType?: ExamTemplateType;
+  resultReleaseMode?: ExamResultReleaseMode;
+  answersReleased?: boolean;
   studentId: string;
   studentName: string;
   studentEmail?: string;
   teacherId: string;
   startTime: string;
   submitTime?: string;
+  submittedAt?: string;
   deadline: string;
-  status: 'in_progress' | 'submitted' | 'timeout' | 'abandoned';
-  answers: Record<string, StudentAnswerItem>; // map questionId -> answer
+  status: 'in_progress' | 'submitted' | 'graded' | 'timeout' | 'abandoned';
+  answers: Record<string, any>; // map questionId -> StudentAnswerItem or raw answer
   randomizedQuestionIds: string[];
   randomizedOptionsMap?: Record<string, string[]>; // questionId -> optionIds order
   score?: number;
+  totalScore?: number;
   maxScore?: number;
   percentage?: number;
   passed?: boolean;
+  correctCount?: number;
+  wrongCount?: number;
+  unansweredCount?: number;
+  mcqCorrectCount?: number;
+  trueFalseCorrectStatementsCount?: number;
+  shortAnswerCorrectCount?: number;
+  sectionScores?: ExamSectionScoreBreakdown[];
+  gradingResults?: Record<string, QuestionGradingResult>;
+  questionGradingResults?: QuestionGradingResult[];
+  gradingCompletedAt?: string;
+  gradingPending?: boolean;
+  hasPendingEssayGrading?: boolean;
   feedback?: string;
   gradedAt?: string;
   lastSavedAt?: string;
@@ -336,18 +398,27 @@ export type QuestionType =
 export type DifficultyLevel = 'easy' | 'medium' | 'hard';
 
 export interface QuestionOption {
-  id: string; // 'A', 'B', 'C', 'D' or 'opt_1'
+  id: string; // 'A', 'B', 'C', 'D' or 'a', 'b', 'c', 'd'
+  label?: string;
   text: string;
+  content?: string;
   isCorrect?: boolean;
 }
 
 export interface Question {
   id: string;
-  teacherId: string;
+  questionId?: string;
+  order?: number;
+  teacherId?: string;
+  createdBy?: string;
   questionText: string;
   content?: string; // alias for questionText
+  latexSource?: string; // Original LaTeX snippet when converted from LaTeX
+  sectionId?: StandardExamSectionId;
   subjectId: string;
-  subjectName: string;
+  subjectName?: string;
+  grade?: string;
+  topic?: string;
   topicId?: string;
   topicName?: string;
   skillId?: string;
@@ -357,21 +428,28 @@ export interface Question {
   difficulty: DifficultyLevel;
   options: QuestionOption[];
   correctAnswer?: string | string[]; // Can be option ID ('A') or text or array
+  statementAnswers?: Record<string, boolean>; // For Part II True/False statements: { a: true, b: false, c: true, d: false }
+  acceptedAnswers?: string[]; // Alternative accepted answers for short_answer
+  maxLength?: number;
+  gradingRule?: QuestionGradingRule | string;
   points: number;
   explanation?: string;
-  tags: string[];
-  images: string[];
+  tags?: string[];
+  images?: string[];
+  source?: string;
   sourceDocumentId?: string;
   sourceFileName?: string;
   sourcePage?: number;
-  status: 'draft' | 'approved' | 'archived';
-  usageCount: number;
+  status?: 'draft' | 'approved' | 'archived';
+  usageCount?: number;
   isUncertain?: boolean;
   uncertaintyReason?: string;
   confidenceScore?: number; // 0 to 1
   createdAt: string;
-  updatedAt: string;
+  updatedAt?: string;
 }
+
+export type ExamQuestion = Question;
 
 export type ExtractionJobMode = 'quality' | 'fast';
 
@@ -421,7 +499,7 @@ export interface UploadedDocument {
   fileId?: string;
   fileName: string;
   title?: string; // alias
-  fileType: 'pdf' | 'docx' | 'xlsx' | 'jpg' | 'jpeg' | 'png';
+  fileType: 'pdf' | 'docx' | 'xlsx' | 'jpg' | 'jpeg' | 'png' | 'tex';
   fileSize: number;
   fileUrl: string;
   storagePath: string;
@@ -440,9 +518,45 @@ export interface UploadedDocument {
   updatedAt: string;
 }
 
-export interface ExtractedQuestionDraft extends Omit<Question, 'id' | 'teacherId' | 'createdAt' | 'updatedAt' | 'usageCount'> {
+export interface ExtractedQuestionDraft {
   tempId: string;
-  approved: boolean;
+  number?: number;
+  approved?: boolean;
+  selected?: boolean;
+  questionText: string;
+  content?: string;
+  latexSource?: string;
+  sectionId?: StandardExamSectionId;
+  subjectId?: string;
+  subjectName?: string;
+  grade?: string;
+  topic?: string;
+  topicId?: string;
+  topicName?: string;
+  skillId?: string;
+  skillName?: string;
+  questionType: QuestionType;
+  type?: QuestionType;
+  difficulty: DifficultyLevel;
+  options: QuestionOption[];
+  correctAnswer?: string | string[];
+  statementAnswers?: Record<string, boolean>;
+  acceptedAnswers?: string[];
+  gradingRule?: QuestionGradingRule | string;
+  points: number;
+  explanation?: string;
+  tags?: string[];
+  images?: string[];
+  sourceDocumentId?: string;
+  sourceFileName?: string;
+  sourcePage?: number;
+  status?: 'draft' | 'approved' | 'archived';
+  isUncertain?: boolean;
+  uncertaintyReason?: string;
+  confidenceScore?: number;
+  confidence?: number;
+  needsReview?: boolean;
+  warnings?: string[];
 }
 
 // ==========================================
@@ -456,17 +570,35 @@ export interface QuestionGradingRule {
   acceptedAnswers?: string[]; // Alternative accepted answers
   numericTolerance?: number; // E.g., 0.05 tolerance for floating-point answers
   allowPartialCredit?: boolean;
+  maxCharacters?: number; // E.g. 4 for Standardized Short Answer
 }
 
 export interface QuestionGradingResult {
   questionId: string;
-  questionType: QuestionType;
-  studentAnswer: string | string[];
-  correctAnswer?: string | string[]; // Protected: only revealed to teachers or when exam results are published
+  questionType?: QuestionType;
+  sectionId?: StandardExamSectionId;
+  studentAnswer?: any;
+  correctAnswer?: any; // Protected: only revealed to teachers or when exam results are published
   score: number;
   maxScore: number;
+  earnedPoints?: number;
+  maxPoints?: number;
   isCorrect: boolean;
   isPartial?: boolean;
+  trueFalseCorrectCount?: number;
+  correctStatementsCount?: number; // For Part II True/False (0..4)
+  totalStatementsCount?: number; // For Part II True/False (4)
+  statementBreakdown?: Array<{
+    id?: string;
+    key?: string;
+    label?: string;
+    studentChoice?: boolean | null;
+    correctChoice?: boolean; // Only populated when answers are released
+    isCorrect: boolean;
+  }>;
+  gradingStatus?: 'graded' | 'correct' | 'incorrect' | 'partial' | 'unanswered' | 'invalid_length' | 'pending_review';
+  feedback?: string;
+  explanation?: string;
   rubricNotes?: string;
   aiSuggestedScore?: number;
   aiFeedback?: string;

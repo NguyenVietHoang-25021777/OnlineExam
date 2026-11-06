@@ -302,10 +302,17 @@ export const ExamManagement: React.FC<ExamManagementProps> = ({
                 className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-xs hover:shadow-md transition-shadow flex flex-col justify-between"
               >
                 <div className="space-y-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="px-2.5 py-0.5 rounded-md text-[11px] font-bold bg-indigo-50 text-indigo-700">
-                      {exam.subjectName}
-                    </span>
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="px-2.5 py-0.5 rounded-md text-[11px] font-bold bg-indigo-50 text-indigo-700">
+                        {exam.subjectName}
+                      </span>
+                      {(exam.examTemplateType === 'standard_10pt' || exam.templateType === 'standard_10pt') && (
+                        <span className="px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-purple-100 text-purple-800 border border-purple-200">
+                          Chuẩn 10 điểm (28 câu)
+                        </span>
+                      )}
+                    </div>
 
                     <span
                       className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider ${
