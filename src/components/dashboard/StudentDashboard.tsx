@@ -10,7 +10,10 @@ import {
   FileText,
   Play,
   ArrowRight,
-  Sparkles
+  Sparkles,
+  School,
+  PlusCircle,
+  Hourglass
 } from 'lucide-react';
 import {
   BarChart,
@@ -22,16 +25,19 @@ import {
   ResponsiveContainer
 } from 'recharts';
 import { useAuth } from '../../context/AuthContext';
-import { Student, ClassRoom, Examination, Assignment } from '../../types';
+import { Student, ClassRoom, Examination, Assignment, ExamAttempt, ClassJoinRequest } from '../../types';
 
 interface StudentDashboardProps {
   students: Student[];
   classes: ClassRoom[];
   examinations?: Examination[];
   assignments?: Assignment[];
+  examAttempts?: ExamAttempt[];
+  joinRequests?: ClassJoinRequest[];
   onNavigateTab: (tab: any) => void;
   onStartExam?: (exam: Examination) => void;
   onViewHomework?: () => void;
+  onOpenJoinClass?: () => void;
 }
 
 export const StudentDashboard: React.FC<StudentDashboardProps> = ({
@@ -39,115 +45,105 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
   classes,
   examinations = [],
   assignments = [],
+  examAttempts = [],
+  joinRequests = [],
   onNavigateTab,
   onStartExam,
-  onViewHomework
+  onViewHomework,
+  onOpenJoinClass
 }) => {
-  const { profile } = useAuth();
+  const { profile, currentUser } = useAuth();
 
-  // Find linked student profile or demo student
-  const currentStudent = students.find(s => s.userId === profile?.uid || s.email === profile?.email)
-    || students[0]
-    || {
-      id: 'stu_1001',
-      fullName: profile?.displayName || 'Nguyễn Văn An',
-      studentCode: 'HS2025-001',
-      email: profile?.email || 'an.nguyen@student.smartexam.edu.vn',
+  // Find linked student profile without falling back to students[0]
+  const currentStudent: Student =
+    students.find(s => s.userId === profile?.uid || (profile?.email && s.email && s.email.toLowerCase() === profile.email.toLowerCase())) ||
+    {
+      id: profile?.uid || 'stu_guest',
+      userId: profile?.uid,
+      fullName: profile?.displayName || currentUser?.displayName || 'Học sinh',
+      studentCode: profile?.uid ? `HS-${profile.uid.substring(0, 6).toUpperCase()}` : 'HS-000000',
+      email: profile?.email || currentUser?.email || '',
       classIds: [],
       status: 'active' as const,
-      averageScore: 8.8,
       createdAt: '',
       updatedAt: '',
       teacherId: ''
     };
 
-  // Student's classes
+  // Student's classes (only classes where student is officially enrolled)
   const myClasses = classes.filter(c =>
-    currentStudent.classIds?.includes(c.id) || c.studentIds?.includes(currentStudent.id)
+    c.studentIds?.includes(currentStudent.id) ||
+    c.studentIds?.includes(profile?.uid || '') ||
+    currentStudent.classIds?.includes(c.id)
   );
 
-  // Active / Ready examinations for student's class
-  const studentExams = examinations.length > 0
-    ? examinations.filter(e => e.status === 'active' || e.status === 'scheduled')
-    : [
-        {
-          id: 'ex_1',
-          title: 'Kiểm tra 15 phút: Dấu của tam thức bậc hai',
-          subjectName: 'Toán học 10',
-          durationMinutes: 15,
-          totalQuestions: 15,
-          status: 'active' as const,
-          teacherId: '',
-          classIds: [],
-          subjectId: '',
-          totalPoints: 10,
-          shuffleQuestions: true,
-          shuffleOptions: true,
-          allowNavigation: true,
-          questions: [],
-          createdAt: '',
-          updatedAt: ''
-        }
-      ];
+  const myClassIds = new Set(myClasses.map(c => c.id));
 
-  // Assigned assignments for student's class
-  const studentAssignments = assignments.length > 0
-    ? assignments.filter(a => a.status === 'published')
-    : [
-        {
-          id: 'asg_1',
-          title: 'Bài tập 3: Khảo sát sự biến thiên của hàm bậc hai',
-          subjectName: 'Toán học 10',
-          deadline: '2026-11-05',
-          status: 'published' as const,
-          teacherId: '',
-          classIds: [],
-          subjectId: '',
-          totalPoints: 10,
-          description: '',
-          attachments: [],
-          submissionsCount: 0,
-          createdAt: '',
-          updatedAt: ''
-        }
-      ];
+  // Active examinations for student's enrolled classes
+  const studentExams = examinations.filter(e => {
+    const isActive = e.status === 'active' || e.status === 'scheduled';
+    if (!isActive) return false;
+    if (!e.classIds || e.classIds.length === 0) return true;
+    return e.classIds.some(cid => myClassIds.has(cid));
+  });
 
-  // Recent results
-  const recentResults = [
-    {
-      id: 'res_1',
-      examTitle: 'Giữa kỳ I: Lập trình Python căn bản',
-      subjectName: 'Tin học 10',
-      score: 9.0,
-      maxScore: 10,
-      date: '25/10/2026',
-      passed: true,
-      teacherFeedback: 'Làm bài xuất sắc, thuật toán tối ưu và sạch sẽ.'
-    },
-    {
-      id: 'res_2',
-      examTitle: 'Kiểm tra 15 phút: Hàm số bậc hai',
-      subjectName: 'Toán học 10',
-      score: 8.5,
-      maxScore: 10,
-      date: '15/10/2026',
-      passed: true,
-      teacherFeedback: 'Nắm chắc kiến thức tọa độ đỉnh, chú ý bài toán đồ thị.'
-    }
-  ];
+  // Assigned assignments for student's enrolled classes
+  const studentAssignments = assignments.filter(a => {
+    const isPublished = a.status === 'published';
+    if (!isPublished) return false;
+    if (!a.classIds || a.classIds.length === 0) return true;
+    return a.classIds.some(cid => myClassIds.has(cid));
+  });
 
-  // Personal skill progress data for Recharts
-  const skillProgress = [
-    { skill: 'Mệnh đề', mastery: 95 },
-    { skill: 'Bất PT', mastery: 80 },
-    { skill: 'Hàm bậc hai', mastery: 88 },
-    { skill: 'Biến Python', mastery: 92 },
-    { skill: 'Vòng lặp', mastery: 75 },
-    { skill: 'Hàm & Module', mastery: 70 }
-  ];
+  // Real completed attempts for this student
+  const studentAttempts = examAttempts.filter(
+    a => (a.studentId === currentStudent.id || a.studentId === profile?.uid) &&
+         (a.status === 'submitted' || a.status === 'timeout')
+  );
+
+  // Compute actual average score from real submitted attempts
+  const validScores = studentAttempts.filter(a => typeof a.score === 'number');
+  const avgScore = validScores.length > 0
+    ? Number((validScores.reduce((sum, a) => sum + (a.score || 0), 0) / validScores.length).toFixed(1))
+    : 0;
+
+  // Pending class join requests for this student
+  const pendingJoinRequests = joinRequests.filter(
+    r => (r.studentUid === profile?.uid || r.studentId === currentStudent.id) && r.status === 'pending'
+  );
 
   return (
     <div className="space-y-6">
+      {/* Pending Class Join Notice Banner */}
+      {pendingJoinRequests.length > 0 && (
+        <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-start justify-between gap-3 shadow-xs">
+          <div className="flex items-start space-x-2.5">
+            <Hourglass className="w-4 h-4 text-amber-600 shrink-0 mt-0.5 animate-spin" />
+            <div>
+              <p className="font-bold">
+                Bạn có {pendingJoinRequests.length} yêu cầu tham gia lớp học đang chờ Giáo viên phê duyệt:
+              </p>
+              <div className="mt-1 flex flex-wrap gap-1.5">
+                {pendingJoinRequests.map(req => (
+                  <span
+                    key={req.id}
+                    className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-800 font-semibold text-[11px] border border-amber-300"
+                  >
+                    Lớp: {req.className} ({req.classCode}) &bull; Gửi lúc: {new Date(req.requestedAt).toLocaleDateString('vi-VN')}
+                  </span>
+                ))}
+              </div>
+            </div>
+          </div>
+          <button
+            onClick={() => onNavigateTab('my_classes')}
+            className="px-3 py-1 rounded-xl bg-amber-600 text-white font-semibold text-[11px] hover:bg-amber-700 transition shrink-0"
+          >
+            Xem chi tiết
+          </button>
+        </div>
+      )}
+
       {/* Student Welcome Header */}
       <div className="rounded-2xl bg-gradient-to-r from-emerald-600 via-teal-600 to-blue-700 p-6 sm:p-8 text-white shadow-lg shadow-emerald-900/10 relative overflow-hidden">
         <div className="relative z-10 max-w-2xl">
@@ -161,7 +157,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
           <p className="mt-2 text-sm text-emerald-100 leading-relaxed">
             Mã học sinh: <strong className="text-white">{currentStudent.studentCode}</strong> &bull; Lớp:{' '}
             <strong className="text-white">
-              {myClasses.length > 0 ? myClasses.map(c => c.name).join(', ') : 'Lớp 10A1'}
+              {myClasses.length > 0 ? myClasses.map(c => c.name).join(', ') : 'Chưa tham gia lớp nào'}
             </strong>
           </p>
 
@@ -171,15 +167,24 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
               className="px-4 py-2 rounded-xl bg-white text-emerald-800 font-semibold text-xs shadow-md hover:bg-emerald-50 transition-colors flex items-center space-x-1.5"
             >
               <Award className="w-4 h-4" />
-              <span>Xem lịch sử thi ({recentResults.length} bài đã nộp)</span>
+              <span>Xem lịch sử thi ({studentAttempts.length} bài đã nộp)</span>
             </button>
             <button
               onClick={() => onNavigateTab('my_classes')}
               className="px-4 py-2 rounded-xl bg-emerald-700/60 border border-white/20 text-white font-semibold text-xs hover:bg-emerald-700 transition-colors flex items-center space-x-1.5"
             >
-              <BookOpen className="w-4 h-4" />
-              <span>Xem lớp & bạn cùng lớp</span>
+              <School className="w-4 h-4" />
+              <span>Lớp học của tôi ({myClasses.length})</span>
             </button>
+            {myClasses.length === 0 && (
+              <button
+                onClick={() => onOpenJoinClass ? onOpenJoinClass() : onNavigateTab('my_classes')}
+                className="px-4 py-2 rounded-xl bg-amber-400 text-slate-900 font-bold text-xs hover:bg-amber-300 transition-colors flex items-center space-x-1.5 shadow-md"
+              >
+                <PlusCircle className="w-4 h-4" />
+                <span>Nhập mã tham gia lớp học</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -198,59 +203,64 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
           </div>
           <div className="mt-3 flex items-baseline space-x-2">
             <span className="text-2xl font-bold text-slate-900">
-              {currentStudent.averageScore?.toFixed(1) || '8.8'}
+              {validScores.length > 0 ? avgScore : '0.0'}
             </span>
             <span className="text-xs font-semibold text-slate-400">/ 10</span>
           </div>
-          <p className="text-[11px] text-emerald-600 mt-1 flex items-center font-medium">
-            <TrendingUp className="w-3 h-3 mr-1" />
-            <span>Xếp loại: Giỏi (Top 5 lớp)</span>
+          <p className="text-[11px] text-slate-400 mt-1">
+            {validScores.length > 0 ? `Tính trên ${validScores.length} bài thi` : 'Chưa có điểm thi'}
           </p>
         </div>
 
         {/* Pending Assignments */}
         <div className="p-5 rounded-2xl bg-white border border-slate-200/80 shadow-xs">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-500">Bài tập cần nộp</span>
+            <span className="text-xs font-semibold text-slate-500">Bài tập được giao</span>
             <div className="w-8 h-8 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center">
               <Clock className="w-4 h-4" />
             </div>
           </div>
           <div className="mt-3 flex items-baseline space-x-2">
-            <span className="text-2xl font-bold text-slate-900">2</span>
-            <span className="text-xs font-medium text-amber-600">bài đang chờ</span>
+            <span className="text-2xl font-bold text-slate-900">{studentAssignments.length}</span>
+            <span className="text-xs font-medium text-amber-600">bài tập</span>
           </div>
-          <p className="text-[11px] text-slate-400 mt-1">Hạn nộp gần nhất: 05/11</p>
+          <p className="text-[11px] text-slate-400 mt-1">
+            {studentAssignments.length > 0 ? 'Có bài tập cần hoàn thành' : 'Không có bài tập tồn đọng'}
+          </p>
         </div>
 
         {/* Available Exams */}
         <div className="p-5 rounded-2xl bg-white border border-slate-200/80 shadow-xs">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-500">Kỳ thi sắp tới</span>
+            <span className="text-xs font-semibold text-slate-500">Kỳ thi trực tuyến</span>
             <div className="w-8 h-8 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center">
               <FileText className="w-4 h-4" />
             </div>
           </div>
           <div className="mt-3 flex items-baseline space-x-2">
-            <span className="text-2xl font-bold text-slate-900">1</span>
-            <span className="text-xs font-medium text-blue-600">đang mở</span>
+            <span className="text-2xl font-bold text-slate-900">{studentExams.length}</span>
+            <span className="text-xs font-medium text-blue-600">kỳ thi</span>
           </div>
-          <p className="text-[11px] text-slate-400 mt-1">Toán 10 - 15 phút</p>
+          <p className="text-[11px] text-slate-400 mt-1">
+            {studentExams.length > 0 ? 'Đang mở làm bài' : 'Chưa có kỳ thi mở'}
+          </p>
         </div>
 
-        {/* Learning streak */}
+        {/* Enrolled Classes */}
         <div className="p-5 rounded-2xl bg-white border border-slate-200/80 shadow-xs">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-500">Kỹ năng đạt chuẩn</span>
+            <span className="text-xs font-semibold text-slate-500">Lớp học tham gia</span>
             <div className="w-8 h-8 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
-              <CheckCircle className="w-4 h-4" />
+              <School className="w-4 h-4" />
             </div>
           </div>
           <div className="mt-3 flex items-baseline space-x-2">
-            <span className="text-2xl font-bold text-slate-900">5 / 6</span>
-            <span className="text-xs font-medium text-emerald-600">83%</span>
+            <span className="text-2xl font-bold text-slate-900">{myClasses.length}</span>
+            <span className="text-xs font-medium text-indigo-600">lớp chính thức</span>
           </div>
-          <p className="text-[11px] text-slate-400 mt-1">Toán & Tin học 10</p>
+          <p className="text-[11px] text-slate-400 mt-1">
+            {myClasses.length > 0 ? myClasses.map(c => c.name).join(', ') : 'Chưa tham gia lớp nào'}
+          </p>
         </div>
       </div>
 
@@ -261,53 +271,63 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
           <div className="flex items-center justify-between mb-4">
             <div>
               <h2 className="text-sm font-bold text-slate-900">Kỳ Thi Khả Dụng</h2>
-              <p className="text-xs text-slate-500">Các bài kiểm tra trực tuyến được giáo viên chỉ định</p>
+              <p className="text-xs text-slate-500">Các bài kiểm tra trực tuyến được giáo viên chỉ định cho lớp</p>
             </div>
             <span className="text-xs px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 font-semibold border border-blue-200">
               Trực tuyến
             </span>
           </div>
 
-          <div className="space-y-3">
-            {studentExams.map((exam) => (
-              <div
-                key={exam.id}
-                className="p-4 rounded-xl border border-slate-200 bg-slate-50/50 hover:bg-slate-50 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-              >
-                <div>
-                  <div className="flex items-center space-x-2">
-                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-blue-100 text-blue-800">
-                      {exam.subjectName}
-                    </span>
-                    <span className="text-xs text-slate-500 flex items-center space-x-1">
-                      <Clock className="w-3 h-3" />
-                      <span>{exam.durationMinutes} phút ({exam.totalQuestions || exam.questions?.length || 0} câu)</span>
-                    </span>
+          {studentExams.length === 0 ? (
+            <div className="py-10 text-center text-slate-500">
+              <FileText className="w-8 h-8 text-slate-300 mx-auto mb-2" />
+              <p className="text-xs font-semibold text-slate-600">Hiện chưa có kỳ thi nào khả dụng</p>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                Khi giáo viên xuất bản bài thi cho lớp của bạn, đề thi sẽ hiển thị tại đây.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {studentExams.map((exam) => (
+                <div
+                  key={exam.id}
+                  className="p-4 rounded-xl border border-slate-200 bg-slate-50/50 hover:bg-slate-50 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                >
+                  <div>
+                    <div className="flex items-center space-x-2">
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-blue-100 text-blue-800">
+                        {exam.subjectName || 'Môn học'}
+                      </span>
+                      <span className="text-xs text-slate-500 flex items-center space-x-1">
+                        <Clock className="w-3 h-3" />
+                        <span>{exam.durationMinutes} phút ({exam.totalQuestions || exam.questions?.length || 0} câu)</span>
+                      </span>
+                    </div>
+                    <h3 className="text-xs font-bold text-slate-900 mt-1.5">{exam.title}</h3>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      {exam.deadline ? `Hạn chót: ${new Date(exam.deadline).toLocaleDateString('vi-VN')}` : 'Đang mở làm bài'}
+                    </p>
                   </div>
-                  <h3 className="text-xs font-bold text-slate-900 mt-1.5">{exam.title}</h3>
-                  <p className="text-[11px] text-slate-400 mt-0.5">
-                    {exam.deadline ? `Hạn nộp: ${new Date(exam.deadline).toLocaleDateString('vi-VN')}` : 'Đang mở làm bài'}
-                  </p>
-                </div>
 
-                <div className="shrink-0">
-                  {exam.status === 'active' ? (
-                    <button
-                      onClick={() => onStartExam && onStartExam(exam as any)}
-                      className="w-full sm:w-auto px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs shadow-xs transition-colors flex items-center justify-center space-x-1.5"
-                    >
-                      <Play className="w-3.5 h-3.5 fill-current" />
-                      <span>Vào thi ngay</span>
-                    </button>
-                  ) : (
-                    <span className="inline-flex items-center px-3 py-1.5 rounded-xl bg-slate-100 text-slate-500 text-xs font-medium">
-                      Sắp mở
-                    </span>
-                  )}
+                  <div className="shrink-0">
+                    {exam.status === 'active' ? (
+                      <button
+                        onClick={() => onStartExam && onStartExam(exam as any)}
+                        className="w-full sm:w-auto px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs shadow-xs transition-colors flex items-center justify-center space-x-1.5"
+                      >
+                        <Play className="w-3.5 h-3.5 fill-current" />
+                        <span>Vào thi ngay</span>
+                      </button>
+                    ) : (
+                      <span className="inline-flex items-center px-3 py-1.5 rounded-xl bg-slate-100 text-slate-500 text-xs font-medium">
+                        Sắp mở
+                      </span>
+                    )}
+                  </div>
                 </div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* Assigned Assignments */}
@@ -315,79 +335,112 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
           <div className="flex items-center justify-between mb-4">
             <div>
               <h2 className="text-sm font-bold text-slate-900">Bài Tập Được Giao</h2>
-              <p className="text-xs text-slate-500">Nhiệm vụ rèn luyện và tự học</p>
+              <p className="text-xs text-slate-500">Nhiệm vụ rèn luyện và nộp bài tự luận trực tuyến</p>
             </div>
             <span className="text-xs px-2.5 py-1 rounded-full bg-amber-50 text-amber-700 font-semibold border border-amber-200">
               Cần nộp
             </span>
           </div>
 
-          <div className="space-y-3">
-            {studentAssignments.map((asg) => (
-              <div
-                key={asg.id}
-                className="p-4 rounded-xl border border-slate-200 bg-white hover:border-slate-300 transition-colors flex items-center justify-between"
-              >
-                <div className="min-w-0 pr-3">
-                  <div className="flex items-center space-x-2">
-                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-slate-100 text-slate-700">
-                      {asg.subjectName}
-                    </span>
-                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-50 text-amber-700">
-                      Hạn: {new Date(asg.deadline).toLocaleDateString('vi-VN')}
-                    </span>
-                  </div>
-                  <h3 className="text-xs font-semibold text-slate-900 mt-1 truncate">{asg.title}</h3>
-                  <p className="text-[11px] text-slate-400 mt-0.5">{asg.totalPoints} điểm</p>
-                </div>
-
-                <button
-                  onClick={() => onViewHomework && onViewHomework()}
-                  className="shrink-0 p-2 text-slate-400 hover:text-indigo-600 hover:bg-slate-50 rounded-lg transition-colors"
-                  title="Xem và nộp bài"
+          {studentAssignments.length === 0 ? (
+            <div className="py-10 text-center text-slate-500">
+              <BookOpen className="w-8 h-8 text-slate-300 mx-auto mb-2" />
+              <p className="text-xs font-semibold text-slate-600">Chưa có bài tập nào được giao</p>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                Bạn đã hoàn thành hết nhiệm vụ hoặc giáo viên chưa giao bài tập mới.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {studentAssignments.map((asg) => (
+                <div
+                  key={asg.id}
+                  className="p-4 rounded-xl border border-slate-200 bg-white hover:border-slate-300 transition-colors flex items-center justify-between"
                 >
-                  <ArrowRight className="w-4 h-4" />
-                </button>
-              </div>
-            ))}
-          </div>
+                  <div className="min-w-0 pr-3">
+                    <div className="flex items-center space-x-2">
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-slate-100 text-slate-700">
+                        {asg.subjectName || 'Môn học'}
+                      </span>
+                      {asg.deadline && (
+                        <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-50 text-amber-700">
+                          Hạn: {new Date(asg.deadline).toLocaleDateString('vi-VN')}
+                        </span>
+                      )}
+                    </div>
+                    <h3 className="text-xs font-semibold text-slate-900 mt-1 truncate">{asg.title}</h3>
+                    <p className="text-[11px] text-slate-400 mt-0.5">{asg.totalPoints || 10} điểm</p>
+                  </div>
+
+                  <button
+                    onClick={() => onViewHomework && onViewHomework()}
+                    className="shrink-0 p-2 text-slate-400 hover:text-indigo-600 hover:bg-slate-50 rounded-lg transition-colors"
+                    title="Xem và nộp bài"
+                  >
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 
       {/* Progress & Recent Results */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Personal Learning Progress Recharts */}
+        {/* Classes List Card */}
         <div className="p-6 rounded-2xl bg-white border border-slate-200/80 shadow-xs">
           <div className="flex items-center justify-between mb-4">
             <div>
-              <h2 className="text-sm font-bold text-slate-900">Mức Độ Thuần Thục Kỹ Năng</h2>
-              <p className="text-xs text-slate-500">Đánh giá theo chuẩn đầu ra các chủ đề môn học</p>
+              <h2 className="text-sm font-bold text-slate-900">Lớp Học Của Tôi</h2>
+              <p className="text-xs text-slate-500">Các lớp học bạn đã được giáo viên phê duyệt</p>
             </div>
-            <span className="text-xs px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 font-semibold border border-emerald-200">
-              Năng lực
-            </span>
+            <button
+              onClick={() => onNavigateTab('my_classes')}
+              className="text-xs font-semibold text-indigo-600 hover:text-indigo-700 flex items-center space-x-1"
+            >
+              <span>Quản lý lớp</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
           </div>
 
-          <div className="h-64 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={skillProgress} layout="vertical" margin={{ top: 10, right: 20, left: 20, bottom: 10 }}>
-                <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="#f1f5f9" />
-                <XAxis type="number" domain={[0, 100]} unit="%" tick={{ fontSize: 11, fill: '#64748b' }} />
-                <YAxis dataKey="skill" type="category" tick={{ fontSize: 11, fill: '#64748b' }} axisLine={false} width={85} />
-                <Tooltip
-                  formatter={(val: any) => [`${val}%`, 'Mức độ nắm vững']}
-                  contentStyle={{
-                    backgroundColor: '#1e293b',
-                    color: '#fff',
-                    borderRadius: '8px',
-                    fontSize: '12px',
-                    border: 'none'
-                  }}
-                />
-                <Bar dataKey="mastery" fill="#10b981" radius={[0, 4, 4, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
+          {myClasses.length === 0 ? (
+            <div className="py-10 text-center text-slate-500">
+              <School className="w-8 h-8 text-slate-300 mx-auto mb-2" />
+              <p className="text-xs font-semibold text-slate-600">Bạn chưa tham gia lớp học nào</p>
+              <p className="text-[11px] text-slate-400 mt-1 mb-4">
+                Hãy lấy mã lớp từ Giáo viên của bạn và nhấn nút bên dưới để gửi yêu cầu tham gia.
+              </p>
+              <button
+                onClick={() => onOpenJoinClass ? onOpenJoinClass() : onNavigateTab('my_classes')}
+                className="px-4 py-2 rounded-xl bg-indigo-600 text-white font-semibold text-xs hover:bg-indigo-700 transition shadow-xs inline-flex items-center space-x-1.5"
+              >
+                <PlusCircle className="w-3.5 h-3.5" />
+                <span>Tham gia lớp học bằng mã</span>
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {myClasses.map(cls => (
+                <div key={cls.id} className="p-4 rounded-xl border border-slate-200 bg-slate-50/40 flex items-center justify-between">
+                  <div>
+                    <div className="flex items-center space-x-2">
+                      <span className="font-bold text-xs text-slate-900">{cls.name}</span>
+                      <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 font-semibold">
+                        Mã: {cls.code}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 mt-1">
+                      {cls.grade} &bull; Niên khóa {cls.academicYear}
+                    </p>
+                  </div>
+                  <span className="text-[10px] font-bold px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800">
+                    Đã ghi danh
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* Recent Results */}
@@ -395,7 +448,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
           <div className="flex items-center justify-between mb-4">
             <div>
               <h2 className="text-sm font-bold text-slate-900">Kết Quả Thi Gần Đây</h2>
-              <p className="text-xs text-slate-500">Điểm số và nhận xét từ thầy giáo</p>
+              <p className="text-xs text-slate-500">Điểm số và lịch sử bài thi bạn đã nộp</p>
             </div>
             <button
               onClick={() => onNavigateTab('my_exams')}
@@ -405,38 +458,38 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
             </button>
           </div>
 
-          <div className="space-y-4">
-            {recentResults.map((res) => (
-              <div
-                key={res.id}
-                className="p-4 rounded-xl border border-slate-200 bg-slate-50/60 space-y-2"
-              >
-                <div className="flex items-start justify-between">
+          {studentAttempts.length === 0 ? (
+            <div className="py-10 text-center text-slate-500">
+              <Award className="w-8 h-8 text-slate-300 mx-auto mb-2" />
+              <p className="text-xs font-semibold text-slate-600">Chưa có kết quả bài thi nào</p>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                Sau khi hoàn thành bài thi trắc nghiệm hoặc tự luận, kết quả sẽ hiển thị tại đây.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {studentAttempts.slice(0, 3).map((att) => (
+                <div
+                  key={att.id}
+                  className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/60 flex items-center justify-between"
+                >
                   <div>
                     <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-blue-100 text-blue-800">
-                      {res.subjectName}
+                      {att.subjectName || 'Bài thi'}
                     </span>
-                    <h3 className="text-xs font-bold text-slate-900 mt-1">{res.examTitle}</h3>
-                    <p className="text-[11px] text-slate-400 mt-0.5">Ngày nộp bài: {res.date}</p>
+                    <h3 className="text-xs font-bold text-slate-900 mt-1">{att.examTitle}</h3>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      Nộp lúc: {att.submitTime ? new Date(att.submitTime).toLocaleString('vi-VN') : 'Đã nộp'}
+                    </p>
                   </div>
                   <div className="text-right">
-                    <span className="text-xl font-extrabold text-blue-600">{res.score}</span>
-                    <span className="text-xs font-medium text-slate-400">/{res.maxScore}</span>
-                    <div className="mt-0.5">
-                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
-                        Đạt chuẩn
-                      </span>
-                    </div>
+                    <span className="text-lg font-extrabold text-blue-600">{att.score ?? '--'}</span>
+                    <span className="text-xs font-medium text-slate-400">/{att.maxScore || 10}</span>
                   </div>
                 </div>
-
-                <div className="pt-2 border-t border-slate-200/60 text-[11px] text-slate-600 bg-white/70 p-2.5 rounded-lg border">
-                  <span className="font-semibold text-slate-700">Nhận xét của giáo viên:</span>{' '}
-                  <span className="italic">{res.teacherFeedback}</span>
-                </div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
     </div>

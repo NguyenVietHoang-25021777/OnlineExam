@@ -45,10 +45,11 @@ interface AdminStats {
 }
 
 export const AdminDashboard: React.FC = () => {
-  const { getIdToken, profile } = useAuth();
+  const { getIdToken, profile, refreshProfile } = useAuth();
   const [users, setUsers] = useState<UserRecord[]>([]);
   const [stats, setStats] = useState<AdminStats | null>(null);
   const [loading, setLoading] = useState(true);
+  const [reconciling, setReconciling] = useState(false);
   const [activeTab, setActiveTab] = useState<'approvals' | 'users' | 'quotas'>('approvals');
   const [searchQuery, setSearchQuery] = useState('');
   const [roleFilter, setRoleFilter] = useState<string>('all');
@@ -142,6 +143,7 @@ export const AdminDashboard: React.FC = () => {
 
       showNotification(`Đã phê duyệt quyền Giáo viên cho ${displayName || email}`);
       await loadData();
+      await refreshProfile();
     } catch (err: any) {
       showNotification(err.message, true);
     } finally {
@@ -264,6 +266,30 @@ export const AdminDashboard: React.FC = () => {
       await loadData();
     } catch (err: any) {
       showNotification(err.message, true);
+    }
+  };
+
+  const handleReconcileTeachers = async () => {
+    setReconciling(true);
+    try {
+      const token = await getIdToken();
+      const res = await fetch('/api/admin/reconcile-teachers', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
+        }
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Lỗi đối soát quyền giáo viên.');
+
+      showNotification(`Đối soát hoàn tất! Đã đồng bộ ${data.reconciledCount || 0} giáo viên vào cơ sở dữ liệu.`);
+      await loadData();
+      await refreshProfile();
+    } catch (err: any) {
+      showNotification(err.message, true);
+    } finally {
+      setReconciling(false);
     }
   };
 
@@ -439,13 +465,22 @@ export const AdminDashboard: React.FC = () => {
       {/* TAB 1: PENDING TEACHER APPROVALS */}
       {activeTab === 'approvals' && (
         <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-          <div className="p-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+          <div className="p-4 bg-slate-50 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h2 className="text-sm font-bold text-slate-800">Danh sách đăng ký Giáo viên chờ xét duyệt</h2>
               <p className="text-xs text-slate-500">
                 Chỉ sau khi được Quản trị viên duyệt, tài khoản mới có quyền tạo đề thi, quản lý lớp và dùng AI.
               </p>
             </div>
+            <button
+              onClick={handleReconcileTeachers}
+              disabled={reconciling || loading}
+              className="px-3 py-1.5 rounded-xl bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 text-xs font-semibold flex items-center space-x-1.5 transition-colors shadow-xs disabled:opacity-50 self-start sm:self-auto"
+              title="Đồng bộ lại toàn bộ quyền Giáo viên từ hệ thống vào Firestore"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${reconciling ? 'animate-spin' : ''}`} />
+              <span>{reconciling ? 'Đang đối soát...' : 'Đối soát & Đồng bộ quyền Giáo viên'}</span>
+            </button>
           </div>
 
           {pendingApprovals.length === 0 ? (

@@ -48,6 +48,21 @@ export const StudentManagement: React.FC<StudentManagementProps> = ({
   const [editingStudent, setEditingStudent] = useState<Student | null>(null);
   const [detailStudent, setDetailStudent] = useState<Student | null>(null);
   const [isDetailModalOpen, setIsDetailModalOpen] = useState(false);
+  const [confirmDeleteStudent, setConfirmDeleteStudent] = useState<Student | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
+
+  const handleConfirmDelete = async () => {
+    if (!confirmDeleteStudent) return;
+    setIsDeleting(true);
+    try {
+      await onDeleteStudent(confirmDeleteStudent.id);
+      setConfirmDeleteStudent(null);
+    } catch (_err) {
+      // Error toast handled in parent
+    } finally {
+      setIsDeleting(false);
+    }
+  };
 
   // Filter & Search logic
   const filteredStudents = useMemo(() => {
@@ -323,13 +338,10 @@ export const StudentManagement: React.FC<StudentManagementProps> = ({
                             <Edit2 className="w-4 h-4" />
                           </button>
                           <button
-                            onClick={() => {
-                              if (confirm(`Bạn có chắc chắn muốn xóa học sinh "${student.fullName}"?`)) {
-                                onDeleteStudent(student.id);
-                              }
-                            }}
+                            type="button"
+                            onClick={() => setConfirmDeleteStudent(student)}
                             title="Xóa học sinh"
-                            className="p-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
+                            className="p-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
                           >
                             <Trash2 className="w-4 h-4" />
                           </button>
@@ -372,6 +384,42 @@ export const StudentManagement: React.FC<StudentManagementProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Delete Confirmation Modal */}
+      {confirmDeleteStudent && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-100 animate-in fade-in zoom-in-95 duration-150">
+            <div className="flex items-center space-x-3 text-rose-600 mb-3">
+              <div className="w-10 h-10 rounded-full bg-rose-100 flex items-center justify-center shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <h3 className="text-base font-bold text-slate-900">Xác nhận xóa học sinh</h3>
+            </div>
+            <p className="text-xs text-slate-600 leading-relaxed mb-5">
+              Bạn có chắc chắn muốn xóa hồ sơ học sinh <strong>"{confirmDeleteStudent.fullName}"</strong> ({confirmDeleteStudent.studentCode})? Học sinh sẽ được gỡ khỏi tất cả danh sách lớp liên quan.
+            </p>
+            <div className="flex items-center justify-end space-x-2">
+              <button
+                type="button"
+                disabled={isDeleting}
+                onClick={() => setConfirmDeleteStudent(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-slate-700 text-xs font-semibold hover:bg-slate-50 cursor-pointer"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                disabled={isDeleting}
+                onClick={handleConfirmDelete}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold flex items-center space-x-1.5 disabled:opacity-60 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{isDeleting ? 'Đang xóa...' : 'Xóa vĩnh viễn'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Modals */}
       {isEditModalOpen && (

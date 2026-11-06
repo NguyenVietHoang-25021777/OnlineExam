@@ -175,7 +175,6 @@ export const ClassAnalyticsDashboard: React.FC<ClassAnalyticsDashboardProps> = (
   // CSV Export functionality
   const handleExportCSV = () => {
     if (filteredTopicStats.length === 0) {
-      alert('Không có dữ liệu để xuất file.');
       return;
     }
 

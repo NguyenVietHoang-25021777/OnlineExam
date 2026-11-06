@@ -36,13 +36,19 @@ import {
   GeminiLearningAnalysis,
   UploadedFileRecord,
   StorageUsageInfo,
-  StorageConfigStatus
+  StorageConfigStatus,
+  ClassJoinRequest,
+  ClassEnrollment,
+  ExtractionJob,
+  ExtractionJobMode
 } from '../types';
 
 // Collections constants
 export const USERS_COLLECTION = 'users';
 export const STUDENTS_COLLECTION = 'students';
 export const CLASSES_COLLECTION = 'classes';
+export const CLASS_JOIN_REQUESTS_COLLECTION = 'class_join_requests';
+export const CLASS_ENROLLMENTS_COLLECTION = 'class_enrollments';
 export const SUBJECTS_COLLECTION = 'subjects';
 export const TOPICS_COLLECTION = 'topics';
 export const SKILLS_COLLECTION = 'skills';
@@ -66,11 +72,13 @@ export function isClientAuthorized(): boolean {
 
 // --- STUDENT SERVICES ---
 
-export async function fetchStudents(teacherId: string): Promise<Student[]> {
+export async function fetchStudents(_teacherId?: string): Promise<Student[]> {
   if (!isClientAuthorized()) return [];
   const colPath = STUDENTS_COLLECTION;
   try {
-    const q = query(collection(db, colPath), where('teacherId', '==', teacherId));
+    // Load all student profiles so both self-registered students (teacherId: 'system')
+    // and teacher-created students are available for class rosters and membership sync
+    const q = query(collection(db, colPath));
     const snapshot = await getDocs(q);
     const students: Student[] = [];
     snapshot.forEach(docSnap => {
@@ -128,19 +136,57 @@ export async function updateStudent(
 export async function deleteStudent(id: string): Promise<void> {
   const docPath = `${STUDENTS_COLLECTION}/${id}`;
   try {
+    // 1. Clean up student ID from any classes
+    try {
+      const clsSnap = await getDocs(collection(db, CLASSES_COLLECTION));
+      for (const clsDoc of clsSnap.docs) {
+        const clsData = clsDoc.data() as ClassRoom;
+        if (Array.isArray(clsData.studentIds) && clsData.studentIds.includes(id)) {
+          await updateDoc(clsDoc.ref, {
+            studentIds: clsData.studentIds.filter(sid => sid !== id),
+            updatedAt: new Date().toISOString()
+          }).catch(() => null);
+        }
+      }
+    } catch (e) {
+      console.warn('[DeleteStudent Class Cleanup Warning]', e);
+    }
+
+    // 2. Clean up join requests & enrollments for this student
+    try {
+      const reqSnap = await getDocs(
+        query(collection(db, CLASS_JOIN_REQUESTS_COLLECTION), where('studentUid', '==', id))
+      );
+      for (const d of reqSnap.docs) {
+        await deleteDoc(d.ref).catch(() => null);
+      }
+      const enrSnap = await getDocs(
+        query(collection(db, CLASS_ENROLLMENTS_COLLECTION), where('studentUid', '==', id))
+      );
+      for (const d of enrSnap.docs) {
+        await deleteDoc(d.ref).catch(() => null);
+      }
+    } catch (e) {
+      console.warn('[DeleteStudent Enrollment Cleanup Warning]', e);
+    }
+
+    // 3. Delete the student document
     await deleteDoc(doc(db, STUDENTS_COLLECTION, id));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, docPath);
+    throw error;
   }
 }
 
 // --- CLASS SERVICES ---
 
-export async function fetchClasses(teacherId: string): Promise<ClassRoom[]> {
+export async function fetchClasses(teacherId: string, isStudent = false): Promise<ClassRoom[]> {
   if (!isClientAuthorized()) return [];
   const colPath = CLASSES_COLLECTION;
   try {
-    const q = query(collection(db, colPath), where('teacherId', '==', teacherId));
+    const q = isStudent
+      ? query(collection(db, colPath))
+      : query(collection(db, colPath), where('teacherId', '==', teacherId));
     const snapshot = await getDocs(q);
     const classes: ClassRoom[] = [];
     snapshot.forEach(docSnap => {
@@ -153,6 +199,31 @@ export async function fetchClasses(teacherId: string): Promise<ClassRoom[]> {
   }
 }
 
+export async function generateUniqueClassCode(): Promise<string> {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let isUnique = false;
+  let code = '';
+  let attempts = 0;
+
+  while (!isUnique && attempts < 10) {
+    attempts++;
+    code = '';
+    for (let i = 0; i < 6; i++) {
+      code += chars.charAt(Math.floor(Math.random() * chars.length));
+    }
+    try {
+      const q = query(collection(db, CLASSES_COLLECTION), where('code', '==', code));
+      const snap = await getDocs(q);
+      if (snap.empty) {
+        isUnique = true;
+      }
+    } catch {
+      isUnique = true;
+    }
+  }
+  return code || `CLS${Math.floor(1000 + Math.random() * 9000)}`;
+}
+
 export async function createClass(
   teacherId: string,
   data: Omit<ClassRoom, 'id' | 'teacherId' | 'createdAt' | 'updatedAt'>
@@ -162,10 +233,18 @@ export async function createClass(
   const now = new Date().toISOString();
   const effectiveTeacherId = auth.currentUser?.uid || teacherId;
 
+  // Ensure unique, clean uppercase code
+  let classCode = (data.code || '').trim().toUpperCase();
+  if (!classCode) {
+    classCode = await generateUniqueClassCode();
+  }
+
   const newClass: ClassRoom = {
     id: newId,
     teacherId: effectiveTeacherId,
     ...data,
+    code: classCode,
+    studentIds: data.studentIds || [],
     createdAt: now,
     updatedAt: now
   };
@@ -198,10 +277,476 @@ export async function updateClass(
 export async function deleteClass(id: string): Promise<void> {
   const docPath = `${CLASSES_COLLECTION}/${id}`;
   try {
+    // 1. Clean up classId from students who belong to this class
+    try {
+      const stuSnap = await getDocs(collection(db, STUDENTS_COLLECTION));
+      for (const stuDoc of stuSnap.docs) {
+        const stuData = stuDoc.data() as Student;
+        const hasClass =
+          (Array.isArray(stuData.classIds) && stuData.classIds.includes(id)) ||
+          stuData.classId === id;
+        if (hasClass) {
+          const nextClassIds = (stuData.classIds || []).filter(cid => cid !== id);
+          await updateDoc(stuDoc.ref, {
+            classIds: nextClassIds,
+            classId: stuData.classId === id ? (nextClassIds[0] || '') : (stuData.classId || ''),
+            updatedAt: new Date().toISOString()
+          }).catch(() => null);
+        }
+      }
+    } catch (e) {
+      console.warn('[DeleteClass Student Cleanup Warning]', e);
+    }
+
+    // 2. Clean up join requests and enrollments for this class
+    try {
+      const reqSnap = await getDocs(
+        query(collection(db, CLASS_JOIN_REQUESTS_COLLECTION), where('classId', '==', id))
+      );
+      for (const d of reqSnap.docs) {
+        await deleteDoc(d.ref).catch(() => null);
+      }
+      const enrSnap = await getDocs(
+        query(collection(db, CLASS_ENROLLMENTS_COLLECTION), where('classId', '==', id))
+      );
+      for (const d of enrSnap.docs) {
+        await deleteDoc(d.ref).catch(() => null);
+      }
+    } catch (e) {
+      console.warn('[DeleteClass JoinRequest Cleanup Warning]', e);
+    }
+
+    // 3. Delete the class document
     await deleteDoc(doc(db, CLASSES_COLLECTION, id));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, docPath);
+    throw error;
   }
+}
+
+// Authoritative helper to remove a student from a class and clean up join requests/enrollments
+export async function removeStudentFromClassMembership(
+  classId: string,
+  studentId: string
+): Promise<void> {
+  const now = new Date().toISOString();
+
+  // 1. Update class.studentIds
+  const clsRef = doc(db, CLASSES_COLLECTION, classId);
+  const clsSnap = await getDoc(clsRef).catch(() => null);
+  if (clsSnap && clsSnap.exists()) {
+    const clsData = clsSnap.data() as ClassRoom;
+    const updatedStudentIds = (clsData.studentIds || []).filter(id => id !== studentId);
+    await updateDoc(clsRef, {
+      studentIds: updatedStudentIds,
+      updatedAt: now
+    });
+  }
+
+  // 2. Update student.classIds
+  const stuRef = doc(db, STUDENTS_COLLECTION, studentId);
+  const stuSnap = await getDoc(stuRef).catch(() => null);
+  if (stuSnap && stuSnap.exists()) {
+    const stuData = stuSnap.data() as Student;
+    const updatedClassIds = (stuData.classIds || []).filter(cid => cid !== classId);
+    await updateDoc(stuRef, {
+      classIds: updatedClassIds,
+      classId: stuData.classId === classId ? (updatedClassIds[0] || '') : (stuData.classId || ''),
+      updatedAt: now
+    }).catch(() => null);
+  }
+
+  // 3. Delete deterministic and queried join requests & enrollments so student is not re-added on sync
+  await deleteDoc(doc(db, CLASS_JOIN_REQUESTS_COLLECTION, `req_${classId}_${studentId}`)).catch(() => null);
+  await deleteDoc(doc(db, CLASS_ENROLLMENTS_COLLECTION, `enr_${classId}_${studentId}`)).catch(() => null);
+
+  try {
+    const reqQuery = query(
+      collection(db, CLASS_JOIN_REQUESTS_COLLECTION),
+      where('classId', '==', classId),
+      where('studentUid', '==', studentId)
+    );
+    const reqDocs = await getDocs(reqQuery);
+    for (const d of reqDocs.docs) {
+      await deleteDoc(d.ref).catch(() => null);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+// --- CLASS JOIN REQUESTS & ENROLLMENT SERVICES (Issue 4) ---
+
+export async function fetchClassByCode(code: string): Promise<ClassRoom | null> {
+  if (!isClientAuthorized()) return null;
+  const cleanCode = code.trim().toUpperCase();
+  const colPath = CLASSES_COLLECTION;
+  try {
+    const q = query(collection(db, colPath), where('code', '==', cleanCode));
+    const snapshot = await getDocs(q);
+    if (snapshot.empty) return null;
+    const docSnap = snapshot.docs[0];
+    return { id: docSnap.id, ...docSnap.data() } as ClassRoom;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, colPath);
+    return null;
+  }
+}
+
+export async function createClassJoinRequest(
+  classCode: string,
+  studentUid: string,
+  studentName: string,
+  studentEmail: string
+): Promise<{ success: boolean; message: string; request?: ClassJoinRequest }> {
+  if (!isClientAuthorized()) throw new Error('Vui lòng đăng nhập để gửi yêu cầu tham gia lớp.');
+  const cleanCode = classCode.trim().toUpperCase();
+  if (!cleanCode || cleanCode.length < 3) {
+    throw new Error('Mã lớp học không hợp lệ. Vui lòng kiểm tra lại.');
+  }
+
+  // 1. Look up class by code
+  const targetClass = await fetchClassByCode(cleanCode);
+  if (!targetClass) {
+    throw new Error(`Không tìm thấy lớp học với mã "${cleanCode}". Vui lòng hỏi lại Giáo viên của bạn.`);
+  }
+
+  if (targetClass.status === 'archived') {
+    throw new Error(`Lớp học "${targetClass.name}" đã được lưu trữ và hiện không nhận học sinh mới.`);
+  }
+
+  // 2. Check if student is already in class
+  if (targetClass.studentIds?.includes(studentUid)) {
+    throw new Error(`Bạn đã là thành viên chính thức của lớp "${targetClass.name}".`);
+  }
+
+  // 3. Check if request is already pending or approved
+  const qReq = query(
+    collection(db, CLASS_JOIN_REQUESTS_COLLECTION),
+    where('classId', '==', targetClass.id),
+    where('studentUid', '==', studentUid)
+  );
+  const reqSnap = await getDocs(qReq);
+  const existingDocs = reqSnap.docs.map(d => ({ id: d.id, ...d.data() } as ClassJoinRequest));
+  if (existingDocs.some(r => r.status === 'approved')) {
+    throw new Error(`Bạn đã được phê duyệt vào lớp "${targetClass.name}".`);
+  }
+  if (existingDocs.some(r => r.status === 'pending')) {
+    throw new Error(`Bạn đã gửi yêu cầu tham gia lớp "${targetClass.name}" rồi. Vui lòng đợi Giáo viên phê duyệt.`);
+  }
+
+  // 4. Create real pending join request (deterministic ID per class + student to prevent duplicates)
+  const reqId = `req_${targetClass.id}_${studentUid}`;
+  const now = new Date().toISOString();
+  const joinReq: ClassJoinRequest = {
+    id: reqId,
+    classId: targetClass.id,
+    className: targetClass.name,
+    classCode: targetClass.code,
+    studentId: studentUid,
+    studentUid,
+    studentName: studentName || 'Học sinh',
+    studentEmail: studentEmail || '',
+    teacherId: targetClass.teacherId,
+    status: 'pending',
+    requestedAt: now
+  };
+
+  try {
+    await setDoc(doc(db, CLASS_JOIN_REQUESTS_COLLECTION, reqId), joinReq);
+    return {
+      success: true,
+      message: `Đã gửi yêu cầu tham gia lớp "${targetClass.name}" thành công! Giáo viên sẽ xét duyệt hồ sơ của bạn.`,
+      request: joinReq
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `${CLASS_JOIN_REQUESTS_COLLECTION}/${reqId}`);
+    throw error;
+  }
+}
+
+export async function fetchClassJoinRequests(teacherId: string): Promise<ClassJoinRequest[]> {
+  if (!isClientAuthorized()) return [];
+  const colPath = CLASS_JOIN_REQUESTS_COLLECTION;
+  try {
+    const q = query(collection(db, colPath), where('teacherId', '==', teacherId));
+    const snapshot = await getDocs(q);
+    const requests: ClassJoinRequest[] = [];
+    snapshot.forEach(d => requests.push({ id: d.id, ...d.data() } as ClassJoinRequest));
+    return requests.sort((a, b) => new Date(b.requestedAt).getTime() - new Date(a.requestedAt).getTime());
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, colPath);
+    return [];
+  }
+}
+
+export async function fetchStudentJoinRequests(studentUid: string): Promise<ClassJoinRequest[]> {
+  if (!isClientAuthorized()) return [];
+  const colPath = CLASS_JOIN_REQUESTS_COLLECTION;
+  try {
+    const q = query(collection(db, colPath), where('studentUid', '==', studentUid));
+    const snapshot = await getDocs(q);
+    const requests: ClassJoinRequest[] = [];
+    snapshot.forEach(d => requests.push({ id: d.id, ...d.data() } as ClassJoinRequest));
+    return requests.sort((a, b) => new Date(b.requestedAt).getTime() - new Date(a.requestedAt).getTime());
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, colPath);
+    return [];
+  }
+}
+
+export async function approveClassJoinRequest(
+  requestId: string,
+  teacherUid: string
+): Promise<{ success: boolean; message: string }> {
+  const reqRef = doc(db, CLASS_JOIN_REQUESTS_COLLECTION, requestId);
+  const snap = await getDoc(reqRef);
+  if (!snap.exists()) throw new Error('Không tìm thấy yêu cầu tham gia lớp học.');
+  const reqData = snap.data() as ClassJoinRequest;
+
+  // Authorization check: Must be class teacher or admin
+  const isOwner = reqData.teacherId === teacherUid;
+  if (!isOwner) {
+    const adminSnap = await getDoc(doc(db, 'admins', teacherUid)).catch(() => null);
+    if (!adminSnap || !adminSnap.exists()) {
+      throw new Error('Từ chối truy cập: Bạn không có quyền phê duyệt học sinh cho lớp học của giáo viên khác.');
+    }
+  }
+
+  const now = new Date().toISOString();
+
+  // 1. Update request status to approved
+  await updateDoc(reqRef, {
+    status: 'approved',
+    approvedAt: now,
+    approvedBy: teacherUid,
+    reviewedAt: now,
+    reviewedBy: teacherUid
+  });
+
+  // 2. Add student to class in /classes
+  const clsRef = doc(db, CLASSES_COLLECTION, reqData.classId);
+  const clsSnap = await getDoc(clsRef);
+  if (clsSnap.exists()) {
+    const clsData = clsSnap.data() as ClassRoom;
+    const currentStudentIds = new Set(clsData.studentIds || []);
+    currentStudentIds.add(reqData.studentUid);
+    if (reqData.studentId) currentStudentIds.add(reqData.studentId);
+
+    await updateDoc(clsRef, {
+      studentIds: Array.from(currentStudentIds),
+      updatedAt: now
+    });
+  }
+
+  // 3. Ensure student profile exists and has classId in /students
+  const stuRef = doc(db, STUDENTS_COLLECTION, reqData.studentUid);
+  const stuSnap = await getDoc(stuRef).catch(() => null);
+  if (stuSnap && stuSnap.exists()) {
+    const stuData = stuSnap.data() as Student;
+    const classIds = new Set(stuData.classIds || []);
+    if (stuData.classId) classIds.add(stuData.classId);
+    classIds.add(reqData.classId);
+    await updateDoc(stuRef, {
+      classIds: Array.from(classIds),
+      classId: reqData.classId,
+      fullName: stuData.fullName && stuData.fullName !== 'Học sinh' ? stuData.fullName : (reqData.studentName || 'Học sinh'),
+      email: stuData.email || reqData.studentEmail || '',
+      updatedAt: now
+    }).catch(err => console.warn('[Update Student classIds Warning]', err));
+  } else {
+    // Create missing Student profile for self-registered user
+    const newStu: Student = {
+      id: reqData.studentUid,
+      teacherId: reqData.teacherId || 'system',
+      fullName: reqData.studentName || 'Học sinh',
+      studentCode: `HS-${reqData.studentUid.slice(0, 6).toUpperCase()}`,
+      email: reqData.studentEmail || '',
+      phone: '',
+      dateOfBirth: '2010-01-01',
+      gender: 'other',
+      classIds: [reqData.classId],
+      classId: reqData.classId,
+      status: 'active',
+      notes: '',
+      averageScore: 0,
+      examHistory: [],
+      createdAt: now,
+      updatedAt: now
+    };
+    await setDoc(stuRef, newStu).catch(err => console.warn('[Create Student on Approve Warning]', err));
+  }
+
+  // 4. Create/Update deterministic official enrollment record
+  const enrId = `enr_${reqData.classId}_${reqData.studentUid}`;
+  const enrollment: ClassEnrollment = {
+    id: enrId,
+    classId: reqData.classId,
+    studentId: reqData.studentId || reqData.studentUid,
+    studentUid: reqData.studentUid,
+    teacherId: reqData.teacherId,
+    requestedAt: reqData.requestedAt || now,
+    enrolledAt: now,
+    approvedAt: now,
+    approvedBy: teacherUid,
+    status: 'approved'
+  };
+  await setDoc(doc(db, CLASS_ENROLLMENTS_COLLECTION, enrId), enrollment).catch(() => null);
+
+  return {
+    success: true,
+    message: `Đã phê duyệt cho học sinh ${reqData.studentName} tham gia lớp ${reqData.className}.`
+  };
+}
+
+export async function rejectClassJoinRequest(
+  requestId: string,
+  teacherUid: string
+): Promise<{ success: boolean; message: string }> {
+  const reqRef = doc(db, CLASS_JOIN_REQUESTS_COLLECTION, requestId);
+  const snap = await getDoc(reqRef);
+  if (!snap.exists()) throw new Error('Không tìm thấy yêu cầu tham gia lớp học.');
+  const reqData = snap.data() as ClassJoinRequest;
+
+  // Authorization check: Must be class teacher or admin
+  const isOwner = reqData.teacherId === teacherUid;
+  if (!isOwner) {
+    const adminSnap = await getDoc(doc(db, 'admins', teacherUid)).catch(() => null);
+    if (!adminSnap || !adminSnap.exists()) {
+      throw new Error('Từ chối truy cập: Bạn không có quyền từ chối học sinh cho lớp học của giáo viên khác.');
+    }
+  }
+
+  const now = new Date().toISOString();
+  await updateDoc(reqRef, {
+    status: 'rejected',
+    reviewedAt: now,
+    reviewedBy: teacherUid
+  });
+
+  return {
+    success: true,
+    message: `Đã từ chối yêu cầu tham gia lớp của học sinh ${reqData.studentName}.`
+  };
+}
+
+// Reconcile existing class memberships safely so approved students and class rosters stay in sync
+export async function reconcileClassMemberships(
+  classes: ClassRoom[],
+  students: Student[],
+  joinRequests: ClassJoinRequest[]
+): Promise<{ reconciledClasses: ClassRoom[]; reconciledStudents: Student[] }> {
+  const classMap = new Map<string, ClassRoom>();
+  classes.forEach(c => classMap.set(c.id, { ...c, studentIds: Array.from(new Set(c.studentIds || [])) }));
+
+  const studentMap = new Map<string, Student>();
+  students.forEach(s => {
+    const cIds = new Set<string>(s.classIds || []);
+    if (s.classId) cIds.add(s.classId);
+    studentMap.set(s.id, { ...s, classIds: Array.from(cIds) });
+  });
+
+  const classesToPatch = new Set<string>();
+  const studentsToPatch = new Set<string>();
+  const studentsToCreate = new Set<string>();
+  const now = new Date().toISOString();
+
+  // 1. Reconcile from approved joinRequests
+  for (const req of joinRequests) {
+    if (req.status !== 'approved') continue;
+    const stuUid = req.studentUid || req.studentId;
+    if (!stuUid || !req.classId) continue;
+
+    const cls = classMap.get(req.classId);
+    if (cls && !cls.studentIds.includes(stuUid)) {
+      cls.studentIds = Array.from(new Set([...cls.studentIds, stuUid]));
+      classesToPatch.add(cls.id);
+    }
+
+    const existingStu = studentMap.get(stuUid);
+    if (existingStu) {
+      if (!existingStu.classIds.includes(req.classId)) {
+        existingStu.classIds = Array.from(new Set([...existingStu.classIds, req.classId]));
+        studentsToPatch.add(stuUid);
+      }
+    } else {
+      const synthesized: Student = {
+        id: stuUid,
+        teacherId: req.teacherId || 'system',
+        fullName: req.studentName || 'Học sinh',
+        studentCode: `HS-${stuUid.slice(0, 6).toUpperCase()}`,
+        email: req.studentEmail || '',
+        phone: '',
+        dateOfBirth: '2010-01-01',
+        gender: 'other',
+        classIds: [req.classId],
+        classId: req.classId,
+        status: 'active',
+        notes: '',
+        averageScore: 0,
+        examHistory: [],
+        createdAt: req.requestedAt || now,
+        updatedAt: now
+      };
+      studentMap.set(stuUid, synthesized);
+      studentsToCreate.add(stuUid);
+    }
+  }
+
+  // 2. Bidirectional sync between class.studentIds and student.classIds
+  for (const cls of classMap.values()) {
+    for (const stuId of cls.studentIds) {
+      const stu = studentMap.get(stuId);
+      if (stu && !stu.classIds.includes(cls.id)) {
+        stu.classIds = Array.from(new Set([...stu.classIds, cls.id]));
+        studentsToPatch.add(stu.id);
+      }
+    }
+  }
+
+  for (const stu of studentMap.values()) {
+    for (const cid of stu.classIds) {
+      const cls = classMap.get(cid);
+      if (cls && !cls.studentIds.includes(stu.id)) {
+        cls.studentIds = Array.from(new Set([...cls.studentIds, stu.id]));
+        classesToPatch.add(cls.id);
+      }
+    }
+  }
+
+  // Persist repairs in background without blocking UI
+  if (isClientAuthorized()) {
+    for (const cid of classesToPatch) {
+      const cls = classMap.get(cid);
+      if (cls) {
+        updateDoc(doc(db, CLASSES_COLLECTION, cid), {
+          studentIds: cls.studentIds,
+          updatedAt: now
+        }).catch(() => null);
+      }
+    }
+    for (const sid of studentsToCreate) {
+      const stu = studentMap.get(sid);
+      if (stu) {
+        setDoc(doc(db, STUDENTS_COLLECTION, sid), stu).catch(() => null);
+      }
+    }
+    for (const sid of studentsToPatch) {
+      if (studentsToCreate.has(sid)) continue;
+      const stu = studentMap.get(sid);
+      if (stu) {
+        updateDoc(doc(db, STUDENTS_COLLECTION, sid), {
+          classIds: stu.classIds,
+          updatedAt: now
+        }).catch(() => null);
+      }
+    }
+  }
+
+  return {
+    reconciledClasses: Array.from(classMap.values()),
+    reconciledStudents: Array.from(studentMap.values())
+  };
 }
 
 // --- SUBJECT SERVICES ---
@@ -268,9 +813,28 @@ export async function updateSubject(
 export async function deleteSubject(id: string): Promise<void> {
   const docPath = `${SUBJECTS_COLLECTION}/${id}`;
   try {
+    // Clean up child topics and skills belonging to this subject
+    try {
+      const topicsSnap = await getDocs(
+        query(collection(db, TOPICS_COLLECTION), where('subjectId', '==', id))
+      );
+      for (const tDoc of topicsSnap.docs) {
+        await deleteDoc(tDoc.ref).catch(() => null);
+      }
+      const skillsSnap = await getDocs(
+        query(collection(db, SKILLS_COLLECTION), where('subjectId', '==', id))
+      );
+      for (const sDoc of skillsSnap.docs) {
+        await deleteDoc(sDoc.ref).catch(() => null);
+      }
+    } catch (e) {
+      console.warn('[DeleteSubject Cascade Warning]', e);
+    }
+
     await deleteDoc(doc(db, SUBJECTS_COLLECTION, id));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, docPath);
+    throw error;
   }
 }
 
@@ -324,9 +888,22 @@ export async function createTopic(
 export async function deleteTopic(id: string): Promise<void> {
   const docPath = `${TOPICS_COLLECTION}/${id}`;
   try {
+    // Clean up child skills belonging to this topic
+    try {
+      const skillsSnap = await getDocs(
+        query(collection(db, SKILLS_COLLECTION), where('topicId', '==', id))
+      );
+      for (const sDoc of skillsSnap.docs) {
+        await deleteDoc(sDoc.ref).catch(() => null);
+      }
+    } catch (e) {
+      console.warn('[DeleteTopic Cascade Warning]', e);
+    }
+
     await deleteDoc(doc(db, TOPICS_COLLECTION, id));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, docPath);
+    throw error;
   }
 }
 
@@ -383,6 +960,7 @@ export async function deleteSkill(id: string): Promise<void> {
     await deleteDoc(doc(db, SKILLS_COLLECTION, id));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, docPath);
+    throw error;
   }
 }
 
@@ -775,6 +1353,16 @@ export async function fetchDocuments(teacherId: string): Promise<UploadedDocumen
   }
 }
 
+function stripUndefinedFields<T extends Record<string, any>>(obj: T): T {
+  const cleaned: Record<string, any> = {};
+  for (const [key, value] of Object.entries(obj)) {
+    if (value !== undefined) {
+      cleaned[key] = value;
+    }
+  }
+  return cleaned as T;
+}
+
 export async function createUploadedDocument(
   teacherId: string,
   data: Omit<UploadedDocument, 'id' | 'teacherId' | 'createdAt' | 'updatedAt'>
@@ -782,14 +1370,16 @@ export async function createUploadedDocument(
   const colPath = DOCUMENTS_COLLECTION;
   const newId = `doc_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
   const now = new Date().toISOString();
+  const effectiveTeacherId =
+    auth.currentUser?.uid || (teacherId && teacherId !== 'teacher_user' ? teacherId : '');
 
-  const newDoc: UploadedDocument = {
+  const newDoc: UploadedDocument = stripUndefinedFields({
     id: newId,
-    teacherId,
+    teacherId: effectiveTeacherId,
     ...data,
     createdAt: now,
     updatedAt: now
-  };
+  });
 
   try {
     await setDoc(doc(db, colPath, newId), newDoc);
@@ -807,10 +1397,13 @@ export async function updateUploadedDocument(
   const docPath = `${DOCUMENTS_COLLECTION}/${id}`;
   try {
     const docRef = doc(db, DOCUMENTS_COLLECTION, id);
-    await updateDoc(docRef, {
-      ...updates,
-      updatedAt: new Date().toISOString()
-    });
+    await updateDoc(
+      docRef,
+      stripUndefinedFields({
+        ...updates,
+        updatedAt: new Date().toISOString()
+      })
+    );
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, docPath);
   }
@@ -819,10 +1412,132 @@ export async function updateUploadedDocument(
 export async function deleteUploadedDocument(id: string): Promise<void> {
   const docPath = `${DOCUMENTS_COLLECTION}/${id}`;
   try {
-    await deleteDoc(doc(db, DOCUMENTS_COLLECTION, id));
+    // 1. Fetch document record first so we can delete its storage file and uploadedFiles metadata
+    const docRef = doc(db, DOCUMENTS_COLLECTION, id);
+    const snap = await getDoc(docRef).catch(() => null);
+    if (snap && snap.exists()) {
+      const docData = snap.data() as UploadedDocument;
+      const downloadMatch = (docData.fileUrl || '').match(/\/api\/storage\/download\/([a-zA-Z0-9_-]+)/);
+      const extractedFileId = downloadMatch ? downloadMatch[1] : undefined;
+
+      if (docData.storagePath || docData.fileUrl || extractedFileId) {
+        await fetch('/api/storage/delete-file', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            objectPath: docData.storagePath,
+            fileUrl: docData.fileUrl,
+            fileId: extractedFileId,
+            requesterRole: 'teacher'
+          })
+        }).catch(err => console.warn('[Delete Document Storage File Warning]', err));
+      }
+
+      if (extractedFileId) {
+        await deleteDoc(doc(db, 'uploadedFiles', extractedFileId)).catch(() => null);
+        await deleteDoc(doc(db, UPLOADED_FILES_COLLECTION, extractedFileId)).catch(() => null);
+      }
+    }
+
+    // 2. Delete the document record in Firestore
+    await deleteDoc(docRef);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, docPath);
+    throw error;
   }
+}
+
+// --- AI EXTRACTION JOB CLIENT HELPERS ---
+
+export async function startExtractionJob(params: {
+  documentId?: string;
+  fileId?: string;
+  fileUrl?: string;
+  storagePath?: string;
+  fileData?: string;
+  fileName: string;
+  fileType: string;
+  subjectId?: string;
+  subjectName?: string;
+  gradeHint?: string;
+  mode?: ExtractionJobMode;
+  forceRestart?: boolean;
+}): Promise<ExtractionJob> {
+  const token = await auth.currentUser?.getIdToken().catch(() => null);
+  const res = await fetch('/api/ai/extraction-jobs', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {})
+    },
+    body: JSON.stringify({
+      ...params,
+      userId: auth.currentUser?.uid
+    })
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.job) {
+    throw new Error(data.error || data.details || 'Không thể khởi tạo tiến trình trích xuất câu hỏi.');
+  }
+  return data.job as ExtractionJob;
+}
+
+export async function pollExtractionJob(jobId: string): Promise<ExtractionJob> {
+  const res = await fetch(`/api/ai/extraction-jobs/${encodeURIComponent(jobId)}`);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.job) {
+    throw new Error(data.error || 'Không thể kiểm tra tiến trình trích xuất.');
+  }
+  return data.job as ExtractionJob;
+}
+
+export async function retryExtractionJob(jobId: string, mode?: ExtractionJobMode): Promise<ExtractionJob> {
+  const token = await auth.currentUser?.getIdToken().catch(() => null);
+  const res = await fetch(`/api/ai/extraction-jobs/${encodeURIComponent(jobId)}/retry`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {})
+    },
+    body: JSON.stringify({ mode })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.job) {
+    throw new Error(data.error || 'Không thể thử lại tiến trình trích xuất.');
+  }
+  return data.job as ExtractionJob;
+}
+
+export async function cancelExtractionJob(jobId: string): Promise<ExtractionJob> {
+  const token = await auth.currentUser?.getIdToken().catch(() => null);
+  const res = await fetch(`/api/ai/extraction-jobs/${encodeURIComponent(jobId)}/cancel`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {})
+    },
+    body: JSON.stringify({})
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.job) {
+    throw new Error(data.error || 'Không thể hủy tiến trình trích xuất.');
+  }
+  return data.job as ExtractionJob;
+}
+
+export async function fetchExtractionJobs(params?: {
+  documentId?: string;
+  teacherId?: string;
+}): Promise<ExtractionJob[]> {
+  const search = new URLSearchParams();
+  if (params?.documentId) search.set('documentId', params.documentId);
+  if (params?.teacherId) search.set('teacherId', params.teacherId);
+  const qs = search.toString();
+  const res = await fetch(`/api/ai/extraction-jobs${qs ? `?${qs}` : ''}`);
+  if (!res.ok) return [];
+  const data = await res.json().catch(() => ({}));
+  return Array.isArray(data.jobs) ? (data.jobs as ExtractionJob[]) : [];
 }
 
 // ==========================================
@@ -1093,34 +1808,15 @@ export async function uploadDocumentFile(
   onProgress?: (percent: number, loaded?: number, total?: number) => void
 ): Promise<{ fileId: string; fileUrl: string; storagePath: string }> {
   validateUploadFile(file);
+  const effectiveTeacherId =
+    auth.currentUser?.uid || (teacherId && teacherId !== 'teacher_user' ? teacherId : 'teacher_user');
 
   const res = await uploadFileToSupabaseStorage(file, {
     purpose: 'documents',
-    uploaderId: teacherId,
+    uploaderId: effectiveTeacherId,
     uploaderRole: 'teacher',
     onProgress
   });
-
-  // Save metadata to Firestore documents collection for extraction pipeline
-  try {
-    const ext = file.name.split('.').pop()?.toLowerCase() || 'pdf';
-    const docData: UploadedDocument = {
-      id: res.fileId,
-      teacherId,
-      fileName: file.name,
-      fileType: ext as any,
-      fileSize: file.size,
-      fileUrl: res.fileUrl,
-      storagePath: res.storagePath,
-      status: 'uploaded',
-      extractedQuestionsCount: 0,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString()
-    };
-    await setDoc(doc(db, DOCUMENTS_COLLECTION, res.fileId), docData);
-  } catch (e) {
-    console.warn('Could not record document in Firestore:', e);
-  }
 
   return { fileId: res.fileId, fileUrl: res.fileUrl, storagePath: res.storagePath };
 }
@@ -1191,6 +1887,27 @@ export async function getAuthenticatedFileUrl(
   }
 
   return storagePathOrUrl.startsWith('/') ? storagePathOrUrl : `/uploads/${storagePathOrUrl}`;
+}
+
+export async function downloadFileWithAuth(att: {
+  fileId?: string;
+  storagePath?: string;
+  url?: string;
+  name?: string;
+}): Promise<void> {
+  const pathOrUrl = att.storagePath || att.url || (att.fileId ? `/api/storage/download/${att.fileId}` : '');
+  const resolvedUrl = await getAuthenticatedFileUrl(pathOrUrl, auth.currentUser?.uid);
+  if (!resolvedUrl) {
+    throw new Error('Không tìm thấy đường dẫn tải tệp.');
+  }
+  const link = document.createElement('a');
+  link.href = resolvedUrl;
+  link.download = att.name || 'tai-lieu';
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
 }
 
 // Upload question illustrations and images
@@ -1327,9 +2044,13 @@ export async function updateQuestion(
 export async function deleteQuestion(id: string): Promise<void> {
   const docPath = `${QUESTIONS_COLLECTION}/${id}`;
   try {
+    // Also clean up any protected answer_keys document for this question
+    await deleteDoc(doc(db, ANSWER_KEYS_COLLECTION, `ans_${id}`)).catch(() => null);
+    await deleteDoc(doc(db, ANSWER_KEYS_COLLECTION, `key_${id}`)).catch(() => null);
     await deleteDoc(doc(db, QUESTIONS_COLLECTION, id));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, docPath);
+    throw error;
   }
 }
 
@@ -1511,14 +2232,26 @@ export async function fetchExaminations(teacherId: string, isStudent = false): P
   try {
     let q;
     if (isStudent) {
-      q = query(collection(db, colPath), where('status', 'in', ['published', 'active', 'completed']));
+      q = query(collection(db, colPath), where('status', 'in', ['published', 'scheduled', 'active', 'completed']));
     } else {
       q = query(collection(db, colPath), where('teacherId', '==', teacherId));
     }
     const snapshot = await getDocs(q);
     const exams: Examination[] = [];
     snapshot.forEach(docSnap => {
-      exams.push({ id: docSnap.id, ...docSnap.data() } as Examination);
+      const raw = docSnap.data();
+      const normalizedClassIds = Array.isArray(raw.classIds)
+        ? raw.classIds
+        : raw.classId
+        ? [raw.classId]
+        : [];
+      exams.push({
+        id: docSnap.id,
+        type: 'examination',
+        ...raw,
+        classIds: normalizedClassIds,
+        classId: raw.classId || normalizedClassIds[0] || ''
+      } as Examination);
     });
     return exams.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
   } catch (error) {
@@ -1534,14 +2267,19 @@ export async function createExamination(
   const colPath = EXAMS_COLLECTION;
   const newId = `exm_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
   const now = new Date().toISOString();
+  const effectiveTeacherId = auth.currentUser?.uid || teacherId;
 
   // Immutable snapshots of questions: copy them deeply
   const frozenQuestions = JSON.parse(JSON.stringify(data.questions || []));
+  const normalizedClassIds = Array.from(new Set(data.classIds || (data.classId ? [data.classId] : [])));
 
   const newExam: Examination = {
     id: newId,
-    teacherId,
+    type: 'examination',
+    teacherId: effectiveTeacherId,
     ...data,
+    classIds: normalizedClassIds,
+    classId: normalizedClassIds[0] || '',
     questions: frozenQuestions,
     totalQuestions: frozenQuestions.length,
     submissionsCount: 0,
@@ -1577,9 +2315,28 @@ export async function updateExamination(
 export async function deleteExamination(id: string): Promise<void> {
   const docPath = `${EXAMS_COLLECTION}/${id}`;
   try {
+    // Clean up associated exam_attempts and monitoring_logs
+    try {
+      const attSnap = await getDocs(
+        query(collection(db, EXAM_ATTEMPTS_COLLECTION), where('examId', '==', id))
+      );
+      for (const aDoc of attSnap.docs) {
+        await deleteDoc(aDoc.ref).catch(() => null);
+      }
+      const monSnap = await getDocs(
+        query(collection(db, MONITORING_LOGS_COLLECTION), where('examId', '==', id))
+      );
+      for (const mDoc of monSnap.docs) {
+        await deleteDoc(mDoc.ref).catch(() => null);
+      }
+    } catch (e) {
+      console.warn('[DeleteExamination Cascade Warning]', e);
+    }
+
     await deleteDoc(doc(db, EXAMS_COLLECTION, id));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, docPath);
+    throw error;
   }
 }
 
@@ -1971,7 +2728,19 @@ export async function fetchAssignments(teacherId: string, isStudent = false): Pr
     const snapshot = await getDocs(q);
     const assignments: Assignment[] = [];
     snapshot.forEach(docSnap => {
-      assignments.push({ id: docSnap.id, ...docSnap.data() } as Assignment);
+      const raw = docSnap.data();
+      const normalizedClassIds = Array.isArray(raw.classIds)
+        ? raw.classIds
+        : raw.classId
+        ? [raw.classId]
+        : [];
+      assignments.push({
+        id: docSnap.id,
+        type: 'homework',
+        ...raw,
+        classIds: normalizedClassIds,
+        classId: raw.classId || normalizedClassIds[0] || ''
+      } as Assignment);
     });
     return assignments.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
   } catch (error) {
@@ -1988,11 +2757,15 @@ export async function createAssignment(
   const newId = `asg_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
   const now = new Date().toISOString();
   const effectiveTeacherId = auth.currentUser?.uid || teacherId;
+  const normalizedClassIds = Array.from(new Set(data.classIds || (data.classId ? [data.classId] : [])));
 
   const newAssignment: Assignment = {
     id: newId,
+    type: 'homework',
     teacherId: effectiveTeacherId,
     ...data,
+    classIds: normalizedClassIds,
+    classId: normalizedClassIds[0] || '',
     submissionsCount: 0,
     createdAt: now,
     updatedAt: now
@@ -2233,6 +3006,31 @@ export async function gradeHomework(
       grade,
       feedback,
       status: 'graded',
+      gradedAt: now,
+      updatedAt: now
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, docPath);
+  }
+}
+
+export async function gradeExamAttempt(
+  attemptId: string,
+  score: number,
+  feedback: string
+): Promise<void> {
+  const docPath = `${EXAM_ATTEMPTS_COLLECTION}/${attemptId}`;
+  const now = new Date().toISOString();
+  try {
+    const attRef = doc(db, EXAM_ATTEMPTS_COLLECTION, attemptId);
+    const snap = await getDoc(attRef);
+    const maxScore = snap.exists() ? (snap.data().maxScore || 10) : 10;
+    const percentage = maxScore > 0 ? Math.round((score / maxScore) * 100) : 0;
+    await updateDoc(attRef, {
+      score,
+      percentage,
+      passed: percentage >= 50,
+      feedback,
       gradedAt: now,
       updatedAt: now
     });

@@ -22,12 +22,13 @@ import {
   ResponsiveContainer,
   Cell
 } from 'recharts';
-import { Student, ClassRoom, Subject, ActivityItem } from '../../types';
+import { Student, ClassRoom, Subject, ActivityItem, Examination } from '../../types';
 
 interface TeacherDashboardProps {
   students: Student[];
   classes: ClassRoom[];
   subjects: Subject[];
+  examinations?: Examination[];
   examinationsCount?: number;
   assignmentsCount?: number;
   onNavigateTab: (tab: any) => void;
@@ -39,6 +40,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
   students,
   classes,
   subjects,
+  examinations = [],
   examinationsCount = 0,
   assignmentsCount = 0,
   onNavigateTab,
@@ -52,10 +54,10 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
   const totalSubjects = subjects.length;
 
   // Compute average score from student exam history / averageScore
-  const scoredStudents = students.filter(s => s.averageScore !== undefined);
+  const scoredStudents = students.filter(s => s.averageScore !== undefined && s.averageScore !== null);
   const averageScore = scoredStudents.length > 0
     ? (scoredStudents.reduce((acc, s) => acc + (s.averageScore || 0), 0) / scoredStudents.length).toFixed(1)
-    : '7.8';
+    : '—';
 
   // Calculate score distribution
   const scoreDistribution = [
@@ -65,69 +67,51 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
     { grade: 'Cần cố gắng (< 5.0)', count: 0, color: '#ef4444' }
   ];
 
-  if (students.length > 0) {
-    students.forEach(s => {
-      const score = s.averageScore ?? 7.5;
+  if (scoredStudents.length > 0) {
+    scoredStudents.forEach(s => {
+      const score = s.averageScore ?? 0;
       if (score >= 8.5) scoreDistribution[0].count++;
       else if (score >= 7.0) scoreDistribution[1].count++;
       else if (score >= 5.0) scoreDistribution[2].count++;
       else scoreDistribution[3].count++;
     });
-  } else {
-    // default sample distribution
-    scoreDistribution[0].count = 14;
-    scoreDistribution[1].count = 22;
-    scoreDistribution[2].count = 11;
-    scoreDistribution[3].count = 3;
   }
 
   // Class comparison chart data
   const classScoreData = classes.map(cls => {
-    const classStudents = students.filter(s => cls.studentIds?.includes(s.id));
-    const avg = classStudents.length > 0
-      ? Number((classStudents.reduce((acc, s) => acc + (s.averageScore || 7.0), 0) / classStudents.length).toFixed(1))
-      : 7.5;
+    const classStudents = students.filter(s => cls.studentIds?.includes(s.id) || (s.userId && cls.studentIds?.includes(s.userId)));
+    const scoredClassStudents = classStudents.filter(s => s.averageScore !== undefined);
+    const avg = scoredClassStudents.length > 0
+      ? Number((scoredClassStudents.reduce((acc, s) => acc + (s.averageScore || 0), 0) / scoredClassStudents.length).toFixed(1))
+      : 0;
     return {
       className: cls.name,
       avgScore: avg,
-      studentCount: classStudents.length || cls.studentIds?.length || 0
+      studentCount: classStudents.length
     };
   });
 
-  const recentActivities: ActivityItem[] = [
-    {
-      id: 'act_1',
-      title: 'Học sinh nộp bài thi',
-      description: 'Nguyễn Văn An (10A1) vừa hoàn thành bài kiểm tra Giữa kỳ I - Điểm: 9.2/10',
-      timestamp: '10 phút trước',
-      type: 'exam',
-      actorName: 'Nguyễn Văn An'
-    },
-    {
-      id: 'act_2',
-      title: 'Cập nhật danh sách lớp',
-      description: 'Lớp 10A2 đã được thêm 2 học sinh mới vào danh sách',
-      timestamp: '45 phút trước',
+  const recentActivities: ActivityItem[] = [];
+  classes.slice(0, 2).forEach(c => {
+    recentActivities.push({
+      id: `cls_${c.id}`,
+      title: `Lớp ${c.name}`,
+      description: `Mã lớp: ${c.code || c.id} • Sĩ số: ${c.studentIds?.length || 0} học sinh`,
+      timestamp: 'Gần đây',
       type: 'class',
-      actorName: 'Hệ thống'
-    },
-    {
-      id: 'act_3',
-      title: 'Tạo bài tập tự luận mới',
-      description: 'Đã giao bài tập "Bài tập chuyên đề Hàm số bậc hai" cho Lớp 10A1',
-      timestamp: '2 giờ trước',
-      type: 'system',
-      actorName: 'Thầy Hoàng'
-    },
-    {
-      id: 'act_4',
-      title: 'Đánh giá kỹ năng',
-      description: '18 học sinh đạt chuẩn kỹ năng "Xác định tọa độ đỉnh Parabol"',
-      timestamp: 'Hôm qua',
-      type: 'student',
-      actorName: 'Toán học 10'
-    }
-  ];
+      actorName: c.name
+    });
+  });
+  examinations.slice(0, 2).forEach(ex => {
+    recentActivities.push({
+      id: `ex_${ex.id}`,
+      title: `Kỳ thi: ${ex.title}`,
+      description: `Thời lượng: ${ex.durationMinutes} phút • ${ex.questions?.length || 0} câu hỏi`,
+      timestamp: 'Gần đây',
+      type: 'exam',
+      actorName: 'Giáo viên'
+    });
+  });
 
   return (
     <div className="space-y-6">
@@ -342,31 +326,34 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
           </div>
 
           <div className="h-64 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart
-                data={classScoreData.length > 0 ? classScoreData : [
-                  { className: 'Lớp 10A1', avgScore: 8.2, studentCount: 20 },
-                  { className: 'Lớp 10A2', avgScore: 7.4, studentCount: 18 },
-                  { className: 'Lớp 11B1', avgScore: 7.9, studentCount: 12 }
-                ]}
-                margin={{ top: 10, right: 10, left: -20, bottom: 20 }}
-              >
-                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
-                <XAxis dataKey="className" tick={{ fontSize: 11, fill: '#64748b' }} tickLine={false} />
-                <YAxis domain={[0, 10]} tick={{ fontSize: 11, fill: '#64748b' }} axisLine={false} />
-                <Tooltip
-                  formatter={(val: any) => [`${val} / 10 điểm`, 'Điểm trung bình']}
-                  contentStyle={{
-                    backgroundColor: '#1e293b',
-                    color: '#fff',
-                    borderRadius: '8px',
-                    fontSize: '12px',
-                    border: 'none'
-                  }}
-                />
-                <Bar dataKey="avgScore" fill="#3b82f6" radius={[6, 6, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
+            {classScoreData.length > 0 ? (
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart
+                  data={classScoreData}
+                  margin={{ top: 10, right: 10, left: -20, bottom: 20 }}
+                >
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
+                  <XAxis dataKey="className" tick={{ fontSize: 11, fill: '#64748b' }} tickLine={false} />
+                  <YAxis domain={[0, 10]} tick={{ fontSize: 11, fill: '#64748b' }} axisLine={false} />
+                  <Tooltip
+                    formatter={(val: any) => [`${val} / 10 điểm`, 'Điểm trung bình']}
+                    contentStyle={{
+                      backgroundColor: '#1e293b',
+                      color: '#fff',
+                      borderRadius: '8px',
+                      fontSize: '12px',
+                      border: 'none'
+                    }}
+                  />
+                  <Bar dataKey="avgScore" fill="#3b82f6" radius={[6, 6, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            ) : (
+              <div className="h-full flex flex-col items-center justify-center text-slate-400 text-xs">
+                <School className="w-8 h-8 text-slate-300 mb-1" />
+                <p>Chưa có lớp học nào để tính điểm trung bình</p>
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -384,23 +371,29 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
           </div>
 
           <div className="space-y-3">
-            {recentActivities.map((act) => (
-              <div
-                key={act.id}
-                className="p-3.5 rounded-xl bg-slate-50 border border-slate-100 flex items-start space-x-3 hover:bg-slate-100/70 transition-colors"
-              >
-                <div className="w-7 h-7 rounded-lg bg-blue-100 text-blue-700 flex items-center justify-center shrink-0 mt-0.5">
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                </div>
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center justify-between">
-                    <p className="text-xs font-semibold text-slate-800 truncate">{act.title}</p>
-                    <span className="text-[10px] text-slate-400">{act.timestamp}</span>
+            {recentActivities.length > 0 ? (
+              recentActivities.map((act) => (
+                <div
+                  key={act.id}
+                  className="p-3.5 rounded-xl bg-slate-50 border border-slate-100 flex items-start space-x-3 hover:bg-slate-100/70 transition-colors"
+                >
+                  <div className="w-7 h-7 rounded-lg bg-blue-100 text-blue-700 flex items-center justify-center shrink-0 mt-0.5">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
                   </div>
-                  <p className="text-xs text-slate-600 mt-0.5">{act.description}</p>
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center justify-between">
+                      <p className="text-xs font-semibold text-slate-800 truncate">{act.title}</p>
+                      <span className="text-[10px] text-slate-400">{act.timestamp}</span>
+                    </div>
+                    <p className="text-xs text-slate-600 mt-0.5">{act.description}</p>
+                  </div>
                 </div>
+              ))
+            ) : (
+              <div className="py-8 text-center text-slate-400 text-xs">
+                Chưa có hoạt động gần đây được ghi nhận.
               </div>
-            ))}
+            )}
           </div>
         </div>
 
@@ -408,36 +401,31 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
         <div className="p-6 rounded-2xl bg-white border border-slate-200/80 shadow-xs flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between mb-4">
-              <h2 className="text-sm font-bold text-slate-900">Kỳ Thi Sắp Diễn Ra</h2>
-              <span className="text-[11px] font-semibold text-blue-600">3 bài</span>
+              <h2 className="text-sm font-bold text-slate-900">Kỳ Thi Gần Đây</h2>
+              <span className="text-[11px] font-semibold text-blue-600">{examinations.length} bài</span>
             </div>
 
             <div className="space-y-3">
-              <div className="p-3 rounded-xl border border-blue-100 bg-blue-50/50">
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-bold text-blue-800">Toán học 10</span>
-                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-blue-200/60 text-blue-800 font-semibold">
-                    15 Phút
-                  </span>
+              {examinations.length > 0 ? (
+                examinations.slice(0, 3).map(ex => (
+                  <div key={ex.id} className="p-3 rounded-xl border border-blue-100 bg-blue-50/50">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-bold text-blue-800">{ex.subjectName || 'Kỳ thi'}</span>
+                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-blue-200/60 text-blue-800 font-semibold">
+                        {ex.durationMinutes} Phút
+                      </span>
+                    </div>
+                    <p className="text-xs font-semibold text-slate-900 mt-1 truncate">
+                      {ex.title}
+                    </p>
+                    <p className="text-[11px] text-slate-500 mt-0.5">{ex.questions?.length || 0} câu hỏi trắc nghiệm & tự luận</p>
+                  </div>
+                ))
+              ) : (
+                <div className="py-8 text-center text-slate-400 text-xs">
+                  Chưa có kỳ thi nào được lên lịch.
                 </div>
-                <p className="text-xs font-semibold text-slate-900 mt-1">
-                  Kiểm tra 15 phút: Dấu tam thức bậc hai
-                </p>
-                <p className="text-[11px] text-slate-500 mt-0.5">Áp dụng: Lớp 10A1, 10A2</p>
-              </div>
-
-              <div className="p-3 rounded-xl border border-emerald-100 bg-emerald-50/50">
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-bold text-emerald-800">Tin học 10</span>
-                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-200/60 text-emerald-800 font-semibold">
-                    45 Phút
-                  </span>
-                </div>
-                <p className="text-xs font-semibold text-slate-900 mt-1">
-                  Kiểm tra 1 tiết: Cấu trúc lặp trong Python
-                </p>
-                <p className="text-[11px] text-slate-500 mt-0.5">Áp dụng: Lớp 10A1, 11B1</p>
-              </div>
+              )}
             </div>
           </div>
 
@@ -445,7 +433,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
             onClick={() => onNavigateTab('assignments_exams')}
             className="w-full mt-4 py-2.5 px-3 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 hover:text-blue-600 transition-colors flex items-center justify-center space-x-1"
           >
-            <span>Xem lịch trình chi tiết</span>
+            <span>Quản lý kỳ thi</span>
             <ChevronRight className="w-3.5 h-3.5" />
           </button>
         </div>

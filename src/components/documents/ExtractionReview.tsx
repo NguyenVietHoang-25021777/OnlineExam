@@ -57,6 +57,7 @@ export const ExtractionReview: React.FC<ExtractionReviewProps> = ({
   const [editForm, setEditForm] = useState<Partial<ExtractedQuestionDraft>>({});
   const [saving, setSaving] = useState(false);
   const [targetSubjectId, setTargetSubjectId] = useState<string>(subjects[0]?.id || '');
+  const [validationMsg, setValidationMsg] = useState<string>('');
 
   // Exam Creation Modal State
   const [isExamModalOpen, setIsExamModalOpen] = useState(false);
@@ -182,9 +183,10 @@ export const ExtractionReview: React.FC<ExtractionReviewProps> = ({
 
   // Save to Question Bank
   const handleFinalSave = async () => {
+    setValidationMsg('');
     const toSave = questions.filter(q => q.approved);
     if (toSave.length === 0) {
-      alert('Vui lòng chọn phê duyệt ít nhất 1 câu hỏi trước khi lưu vào Ngân hàng câu hỏi.');
+      setValidationMsg('Vui lòng chọn phê duyệt ít nhất 1 câu hỏi trước khi lưu vào Ngân hàng câu hỏi.');
       return;
     }
 
@@ -225,9 +227,10 @@ export const ExtractionReview: React.FC<ExtractionReviewProps> = ({
 
   // Open Exam Creation Modal
   const handleOpenCreateExamModal = () => {
+    setValidationMsg('');
     const toSave = questions.filter(q => q.approved);
     if (toSave.length === 0) {
-      alert('Vui lòng phê duyệt ít nhất 1 câu hỏi để tạo đề thi trực tuyến.');
+      setValidationMsg('Vui lòng phê duyệt ít nhất 1 câu hỏi để tạo đề thi trực tuyến.');
       return;
     }
 
@@ -387,6 +390,12 @@ export const ExtractionReview: React.FC<ExtractionReviewProps> = ({
               <span className="flex items-center gap-1.5 text-amber-700 font-semibold bg-amber-50 px-2 py-0.5 rounded-full">
                 <AlertTriangle className="w-4 h-4" />
                 <span>Cần kiểm tra kỹ: {uncertainCount} câu</span>
+              </span>
+            )}
+            {validationMsg && (
+              <span className="flex items-center gap-1.5 text-rose-700 font-semibold bg-rose-50 px-2.5 py-0.5 rounded-full">
+                <AlertTriangle className="w-4 h-4" />
+                <span>{validationMsg}</span>
               </span>
             )}
           </div>

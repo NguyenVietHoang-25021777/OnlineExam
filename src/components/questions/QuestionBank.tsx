@@ -72,6 +72,34 @@ export const QuestionBank: React.FC<QuestionBankProps> = ({
   const [editingQuestion, setEditingQuestion] = useState<Question | null>(null);
   const [previewQuestion, setPreviewQuestion] = useState<Question | null>(null);
   const [isPreviewOpen, setIsPreviewOpen] = useState(false);
+  const [confirmDeleteTarget, setConfirmDeleteTarget] = useState<Question | 'bulk' | null>(null);
+  const [selectedQuestionIds, setSelectedQuestionIds] = useState<string[]>([]);
+  const [isDeleting, setIsDeleting] = useState(false);
+
+  const toggleSelectQuestion = (id: string) => {
+    setSelectedQuestionIds(prev => (prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]));
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!confirmDeleteTarget) return;
+    setIsDeleting(true);
+    try {
+      if (confirmDeleteTarget === 'bulk') {
+        for (const qId of selectedQuestionIds) {
+          await onDeleteQuestion(qId);
+        }
+        setSelectedQuestionIds([]);
+      } else {
+        await onDeleteQuestion(confirmDeleteTarget.id);
+        setSelectedQuestionIds(prev => prev.filter(x => x !== confirmDeleteTarget.id));
+      }
+      setConfirmDeleteTarget(null);
+    } catch (_err) {
+      // Error toast handled in parent
+    } finally {
+      setIsDeleting(false);
+    }
+  };
 
   // Filtering Logic
   const filteredQuestions = useMemo(() => {
@@ -302,6 +330,17 @@ export const QuestionBank: React.FC<QuestionBankProps> = ({
             <option value="archived">Lưu trữ</option>
           </select>
 
+          {selectedQuestionIds.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setConfirmDeleteTarget('bulk')}
+              className="py-1.5 px-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center space-x-1.5 shadow-xs cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Xóa {selectedQuestionIds.length} câu đã chọn</span>
+            </button>
+          )}
+
           <span className="text-xs text-slate-400 ml-auto font-medium">
             Tìm thấy <strong>{filteredQuestions.length}</strong> câu
           </span>
@@ -328,14 +367,25 @@ export const QuestionBank: React.FC<QuestionBankProps> = ({
               hard: 'bg-amber-50 text-amber-700 border-amber-200'
             }[q.difficulty] || 'bg-slate-50 text-slate-600';
 
+            const isSelected = selectedQuestionIds.includes(q.id);
+
             return (
               <div
                 key={q.id}
-                className="bg-white rounded-2xl border border-slate-200/80 shadow-xs hover:border-blue-300 transition-all p-5 space-y-3 group"
+                className={`bg-white rounded-2xl border shadow-xs transition-all p-5 space-y-3 group ${
+                  isSelected ? 'border-blue-500 ring-1 ring-blue-500/30' : 'border-slate-200/80 hover:border-blue-300'
+                }`}
               >
                 {/* Meta Header */}
                 <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
                   <div className="flex items-center space-x-2">
+                    <input
+                      type="checkbox"
+                      checked={isSelected}
+                      onChange={() => toggleSelectQuestion(q.id)}
+                      className="rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                      title="Chọn câu hỏi"
+                    />
                     <span className="w-6 h-6 rounded-lg bg-blue-100 text-blue-700 text-xs font-bold flex items-center justify-center">
                       {idx + 1}
                     </span>
@@ -361,43 +411,43 @@ export const QuestionBank: React.FC<QuestionBankProps> = ({
                     </span>
 
                     <button
+                      type="button"
                       onClick={() => {
                         setPreviewQuestion(q);
                         setIsPreviewOpen(true);
                       }}
                       title="Xem trước (Góc nhìn HS/GV)"
-                      className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-slate-100 rounded-lg transition-colors"
+                      className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
                     >
                       <Eye className="w-4 h-4" />
                     </button>
 
                     <button
+                      type="button"
                       onClick={() => {
                         setEditingQuestion(q);
                         setIsEditorOpen(true);
                       }}
                       title="Chỉnh sửa câu hỏi"
-                      className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-slate-100 rounded-lg transition-colors"
+                      className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
                     >
                       <Edit2 className="w-4 h-4" />
                     </button>
 
                     <button
+                      type="button"
                       onClick={() => onDuplicateQuestion(q)}
                       title="Nhân bản câu hỏi"
-                      className="p-1.5 text-slate-400 hover:text-emerald-600 hover:bg-slate-100 rounded-lg transition-colors"
+                      className="p-1.5 text-slate-400 hover:text-emerald-600 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
                     >
                       <Copy className="w-4 h-4" />
                     </button>
 
                     <button
-                      onClick={() => {
-                        if (confirm(`Bạn có chắc muốn xóa câu hỏi này khỏi ngân hàng?`)) {
-                          onDeleteQuestion(q.id);
-                        }
-                      }}
+                      type="button"
+                      onClick={() => setConfirmDeleteTarget(q)}
                       title="Xóa câu hỏi"
-                      className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
+                      className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>
@@ -505,6 +555,44 @@ export const QuestionBank: React.FC<QuestionBankProps> = ({
           </div>
         )}
       </div>
+
+      {/* Delete Confirmation Modal */}
+      {confirmDeleteTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-100 animate-in fade-in zoom-in-95 duration-150">
+            <div className="flex items-center space-x-3 text-rose-600 mb-3">
+              <div className="w-10 h-10 rounded-full bg-rose-100 flex items-center justify-center shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <h3 className="text-base font-bold text-slate-900">Xác nhận xóa câu hỏi</h3>
+            </div>
+            <p className="text-xs text-slate-600 leading-relaxed mb-5">
+              {confirmDeleteTarget === 'bulk'
+                ? `Bạn có chắc chắn muốn xóa ${selectedQuestionIds.length} câu hỏi đã chọn khỏi Ngân hàng câu hỏi?`
+                : `Bạn có chắc chắn muốn xóa câu hỏi "${confirmDeleteTarget.questionText.slice(0, 100)}..." khỏi Ngân hàng câu hỏi?`}
+            </p>
+            <div className="flex items-center justify-end space-x-2">
+              <button
+                type="button"
+                disabled={isDeleting}
+                onClick={() => setConfirmDeleteTarget(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-slate-700 text-xs font-semibold hover:bg-slate-50 cursor-pointer"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                disabled={isDeleting}
+                onClick={handleConfirmDelete}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold flex items-center space-x-1.5 disabled:opacity-60 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{isDeleting ? 'Đang xóa...' : 'Xóa vĩnh viễn'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Modals */}
       {isEditorOpen && (

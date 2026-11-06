@@ -47,13 +47,15 @@ export const EssayManualGradingModal: React.FC<EssayManualGradingModalProps> = (
   }>>({});
   const [loadingAi, setLoadingAi] = useState<Record<string, boolean>>({});
   const [saving, setSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   if (!isOpen) return null;
 
   const handleRequestAiSuggestion = async (q: Question) => {
+    setErrorMsg(null);
     const studentAns = attempt.answers?.[q.id]?.answer || '';
     if (!studentAns) {
-      alert('Học sinh chưa điền bài làm cho câu hỏi này.');
+      setErrorMsg('Học sinh chưa điền bài làm cho câu hỏi này.');
       return;
     }
 
@@ -78,11 +80,11 @@ export const EssayManualGradingModal: React.FC<EssayManualGradingModalProps> = (
           [q.id]: data
         }));
       } else {
-        alert(data.error || 'Không thể lấy gợi ý từ AI.');
+        setErrorMsg(data.error || 'Không thể lấy gợi ý từ AI.');
       }
     } catch (err: any) {
       console.error(err);
-      alert('Lỗi kết nối khi gọi AI chấm tự luận.');
+      setErrorMsg('Lỗi kết nối khi gọi AI chấm tự luận.');
     } finally {
       setLoadingAi(prev => ({ ...prev, [q.id]: false }));
     }
@@ -96,13 +98,14 @@ export const EssayManualGradingModal: React.FC<EssayManualGradingModalProps> = (
   };
 
   const handleSubmit = async () => {
+    setErrorMsg(null);
     setSaving(true);
     try {
       await onSaveGrading(attempt.id, scores, feedback);
       onClose();
     } catch (e: any) {
       console.error(e);
-      alert('Lỗi khi lưu điểm chấm.');
+      setErrorMsg('Lỗi khi lưu điểm chấm.');
     } finally {
       setSaving(false);
     }
@@ -140,6 +143,13 @@ export const EssayManualGradingModal: React.FC<EssayManualGradingModalProps> = (
             <strong>Lưu ý nghiệp vụ:</strong> Gemini AI chỉ hỗ trợ đưa ra điểm số và nhận xét <strong>gợi ý tham khảo</strong> dựa theo rubric. Giáo viên luôn là người quyết định và xác nhận điểm số cuối cùng.
           </span>
         </div>
+
+        {errorMsg && (
+          <div className="mx-6 mt-4 p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-center justify-between">
+            <span>{errorMsg}</span>
+            <button onClick={() => setErrorMsg(null)} className="text-rose-500 hover:text-rose-700 font-bold">✕</button>
+          </div>
+        )}
 
         {/* Content list of essay questions */}
         <div className="flex-1 overflow-y-auto p-6 space-y-6">

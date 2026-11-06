@@ -3,7 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
 import { z } from 'zod';
 import mammoth from 'mammoth';
 import * as XLSX from 'xlsx';
@@ -88,6 +88,8 @@ try {
 }
 const FIREBASE_API_KEY = firebaseConfig.apiKey || process.env.VITE_FIREBASE_API_KEY || '';
 const PRIMARY_TEACHER_EMAIL = 'nguyenviethoang474@gmail.com';
+const fsDb = firebaseConfig.firestoreDatabaseId || '(default)';
+const baseDocUrl = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${fsDb}/documents`;
 
 // --- RATE LIMITING & SLIDING WINDOW ABUSIVE PROTECTION ---
 interface RateLimitRecord {
@@ -251,7 +253,188 @@ function isUserApprovedTeacher(uid: string, email?: string): boolean {
   return approval?.status === 'approved';
 }
 
+async function syncTeacherApprovalToFirestore(
+  authToken: string,
+  uid: string,
+  email: string,
+  displayName: string,
+  action: 'approve' | 'reject' | 'revoke',
+  approverUid: string
+): Promise<void> {
+  const fsDb = firebaseConfig.firestoreDatabaseId || '(default)';
+  const baseDocUrl = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${fsDb}/documents`;
+  const headers = {
+    'Content-Type': 'application/json',
+    Authorization: authToken.startsWith('Bearer ') ? authToken : `Bearer ${authToken}`
+  };
+
+  const now = new Date().toISOString();
+
+  if (action === 'approve') {
+    // 1. Write /teachers/{uid}
+    try {
+      await fetch(`${baseDocUrl}/teachers/${uid}`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({
+          fields: {
+            uid: { stringValue: uid },
+            email: { stringValue: email || '' },
+            displayName: { stringValue: displayName || 'Giáo viên' },
+            approvedAt: { stringValue: now },
+            approvedBy: { stringValue: approverUid }
+          }
+        })
+      });
+      console.log(`[Firestore Synced] /teachers/${uid} written`);
+    } catch (e) {
+      console.warn('[Sync Firestore /teachers Exception]', e);
+    }
+
+    // 2. Patch /users/{uid}
+    try {
+      const userPatchUrl = `${baseDocUrl}/users/${uid}?updateMask.fieldPaths=role&updateMask.fieldPaths=teacherApprovalStatus&updateMask.fieldPaths=status&updateMask.fieldPaths=updatedAt`;
+      await fetch(userPatchUrl, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({
+          fields: {
+            role: { stringValue: 'teacher' },
+            teacherApprovalStatus: { stringValue: 'approved' },
+            status: { stringValue: 'active' },
+            updatedAt: { stringValue: now }
+          }
+        })
+      });
+      console.log(`[Firestore Synced] /users/${uid} updated to role: teacher`);
+    } catch (e) {
+      console.warn('[Sync Firestore /users Exception]', e);
+    }
+
+    // 3. Patch matching /teacher_applications
+    try {
+      const appsUrl = `${baseDocUrl}/teacher_applications?pageSize=100`;
+      const appsResp = await fetch(appsUrl, { headers }).catch(() => null);
+      if (appsResp && appsResp.ok) {
+        const appsData = await appsResp.json();
+        if (appsData.documents) {
+          for (const appDoc of appsData.documents) {
+            if (appDoc.fields?.userId?.stringValue === uid) {
+              const patchUrl = `https://firestore.googleapis.com/v1/${appDoc.name}?updateMask.fieldPaths=status&updateMask.fieldPaths=approvedAt&updateMask.fieldPaths=approvedBy&updateMask.fieldPaths=updatedAt`;
+              await fetch(patchUrl, {
+                method: 'PATCH',
+                headers,
+                body: JSON.stringify({
+                  fields: {
+                    status: { stringValue: 'approved' },
+                    approvedAt: { stringValue: now },
+                    approvedBy: { stringValue: approverUid },
+                    updatedAt: { stringValue: now }
+                  }
+                })
+              }).catch(() => null);
+            }
+          }
+        }
+      }
+    } catch (e) {
+      console.warn('[Sync Firestore /teacher_applications Exception]', e);
+    }
+  } else {
+    // Action is 'reject' or 'revoke'
+    // 1. Delete /teachers/{uid}
+    try {
+      await fetch(`${baseDocUrl}/teachers/${uid}`, {
+        method: 'DELETE',
+        headers
+      });
+      console.log(`[Firestore Synced] /teachers/${uid} deleted`);
+    } catch (e) {
+      console.warn('[Delete Firestore /teachers Exception]', e);
+    }
+
+    // 2. Patch /users/{uid}
+    try {
+      const statusValue = action === 'reject' ? 'rejected' : 'revoked';
+      const userPatchUrl = `${baseDocUrl}/users/${uid}?updateMask.fieldPaths=role&updateMask.fieldPaths=teacherApprovalStatus&updateMask.fieldPaths=updatedAt`;
+      await fetch(userPatchUrl, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({
+          fields: {
+            role: { stringValue: 'student' },
+            teacherApprovalStatus: { stringValue: statusValue },
+            updatedAt: { stringValue: now }
+          }
+        })
+      });
+      console.log(`[Firestore Synced] /users/${uid} updated to role: student, status: ${statusValue}`);
+    } catch (e) {
+      console.warn('[Sync Firestore /users Exception]', e);
+    }
+
+    // 3. Patch matching /teacher_applications
+    try {
+      const appsUrl = `${baseDocUrl}/teacher_applications?pageSize=100`;
+      const appsResp = await fetch(appsUrl, { headers }).catch(() => null);
+      if (appsResp && appsResp.ok) {
+        const appsData = await appsResp.json();
+        if (appsData.documents) {
+          for (const appDoc of appsData.documents) {
+            if (appDoc.fields?.userId?.stringValue === uid) {
+              const patchUrl = `https://firestore.googleapis.com/v1/${appDoc.name}?updateMask.fieldPaths=status&updateMask.fieldPaths=updatedAt`;
+              await fetch(patchUrl, {
+                method: 'PATCH',
+                headers,
+                body: JSON.stringify({
+                  fields: {
+                    status: { stringValue: action === 'reject' ? 'rejected' : 'revoked' },
+                    updatedAt: { stringValue: now }
+                  }
+                })
+              }).catch(() => null);
+            }
+          }
+        }
+      }
+    } catch (e) {
+      console.warn('[Sync Firestore /teacher_applications Exception]', e);
+    }
+  }
+}
+
 // --- API ROUTES ---
+
+// Me: get authoritative current authenticated user profile & roles
+app.get('/api/auth/me', async (req, res) => {
+  try {
+    const caller = await verifyFirebaseTokenFromHeader(req.headers.authorization);
+    if (!caller) {
+      return res.status(401).json({ error: 'Yêu cầu đăng nhập.' });
+    }
+    const isMaster = caller.email?.toLowerCase() === PRIMARY_TEACHER_EMAIL.toLowerCase();
+    const isAdmin = isUserAdmin(caller.uid, caller.email) || isMaster;
+    const isTeacher = isUserApprovedTeacher(caller.uid, caller.email);
+    const systemState = loadAdminSystemState();
+    const teacherApproval = systemState.teacherApprovals[caller.uid];
+    const statusOverride = systemState.userStatusOverrides[caller.uid] || 'active';
+
+    const role: string = isAdmin ? 'admin' : (isTeacher ? 'teacher' : 'student');
+    const teacherApprovalStatus = isAdmin ? 'approved' : (teacherApproval?.status || (isTeacher ? 'approved' : 'none'));
+
+    return res.json({
+      success: true,
+      uid: caller.uid,
+      email: caller.email,
+      displayName: caller.displayName,
+      role,
+      teacherApprovalStatus,
+      status: statusOverride
+    });
+  } catch (err: any) {
+    return res.status(500).json({ error: 'Lỗi xác thực.', details: err.message });
+  }
+});
 
 // Health check
 app.get('/api/health', (req, res) => {
@@ -507,19 +690,46 @@ app.post('/api/admin/teachers/:uid/approve', async (req, res) => {
 
     const { uid } = req.params;
     const { email, displayName } = req.body;
+
+    // Requirement 3.5: Prevent the user from approving their own application
+    if (caller.uid === uid) {
+      return res.status(400).json({ error: 'Quản trị viên không thể tự phê duyệt đơn giáo viên của chính mình.' });
+    }
+
     const systemState = loadAdminSystemState();
+    const targetEmail = email || systemState.teacherApprovals[uid]?.email || '';
+    const targetName = displayName || systemState.teacherApprovals[uid]?.name || 'Giáo viên';
 
     systemState.teacherApprovals[uid] = {
       status: 'approved',
       updatedAt: new Date().toISOString(),
-      email: email || systemState.teacherApprovals[uid]?.email || '',
-      name: displayName || systemState.teacherApprovals[uid]?.name || ''
+      email: targetEmail,
+      name: targetName
     };
     systemState.userStatusOverrides[uid] = 'active';
     saveAdminSystemState(systemState);
 
-    console.log(`[Teacher Approved by Admin] UID: ${uid}`);
-    return res.json({ success: true, message: 'Đã phê duyệt tài khoản Giáo viên thành công.', uid, status: 'approved' });
+    // Authoritative Sync to Firestore /teachers, /users, and /teacher_applications
+    if (req.headers.authorization) {
+      await syncTeacherApprovalToFirestore(
+        req.headers.authorization,
+        uid,
+        targetEmail,
+        targetName,
+        'approve',
+        caller.uid
+      );
+    }
+
+    console.log(`[Teacher Approved by Admin] UID: ${uid} (${targetEmail}) by Admin: ${caller.uid}`);
+    return res.json({
+      success: true,
+      message: 'Đã phê duyệt tài khoản Giáo viên thành công.',
+      uid,
+      role: 'teacher',
+      teacherApprovalStatus: 'approved',
+      status: 'approved'
+    });
   } catch (err: any) {
     return res.status(500).json({ error: 'Lỗi khi phê duyệt giáo viên.', details: err.message });
   }
@@ -545,8 +755,26 @@ app.post('/api/admin/teachers/:uid/reject', async (req, res) => {
     };
     saveAdminSystemState(systemState);
 
+    if (req.headers.authorization) {
+      await syncTeacherApprovalToFirestore(
+        req.headers.authorization,
+        uid,
+        '',
+        '',
+        'reject',
+        caller.uid
+      );
+    }
+
     console.log(`[Teacher Rejected by Admin] UID: ${uid}. Lý do: ${reason || 'Chưa đạt'}`);
-    return res.json({ success: true, message: 'Đã từ chối đơn xét duyệt Giáo viên.', uid, status: 'revoked' });
+    return res.json({
+      success: true,
+      message: 'Đã từ chối đơn xét duyệt Giáo viên.',
+      uid,
+      role: 'student',
+      teacherApprovalStatus: 'rejected',
+      status: 'revoked'
+    });
   } catch (err: any) {
     return res.status(500).json({ error: 'Lỗi khi từ chối đơn giáo viên.', details: err.message });
   }
@@ -574,10 +802,100 @@ app.post('/api/admin/teachers/:uid/revoke', async (req, res) => {
     }
     saveAdminSystemState(systemState);
 
+    if (req.headers.authorization) {
+      await syncTeacherApprovalToFirestore(
+        req.headers.authorization,
+        uid,
+        '',
+        '',
+        'revoke',
+        caller.uid
+      );
+    }
+
     console.log(`[Teacher Revoked by Admin] UID: ${uid}`);
-    return res.json({ success: true, message: 'Đã thu hồi quyền Giáo viên.', uid, status: 'revoked' });
+    return res.json({
+      success: true,
+      message: 'Đã thu hồi quyền Giáo viên.',
+      uid,
+      role: 'student',
+      teacherApprovalStatus: 'revoked',
+      status: 'revoked'
+    });
   } catch (err: any) {
     return res.status(500).json({ error: 'Lỗi khi thu hồi quyền giáo viên.', details: err.message });
+  }
+});
+
+// 8. Reconcile Existing Approved Teachers (Requirement 8)
+app.post('/api/admin/reconcile-teachers', async (req, res) => {
+  try {
+    const caller = await verifyFirebaseTokenFromHeader(req.headers.authorization);
+    if (!caller || !isUserAdmin(caller.uid, caller.email)) {
+      return res.status(403).json({ error: 'Từ chối truy cập: Yêu cầu quyền Quản trị viên.' });
+    }
+
+    const systemState = loadAdminSystemState();
+    const reconciledUsers: { uid: string; email: string; reason: string }[] = [];
+
+    const fsDb = firebaseConfig.firestoreDatabaseId || '(default)';
+    const baseDocUrl = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${fsDb}/documents`;
+    const headers = {
+      'Content-Type': 'application/json',
+      Authorization: req.headers.authorization!
+    };
+
+    // 1. Reconcile from systemState.teacherApprovals
+    for (const [uid, info] of Object.entries(systemState.teacherApprovals)) {
+      if (info.status === 'approved' && !isUserAdmin(uid, info.email)) {
+        await syncTeacherApprovalToFirestore(
+          req.headers.authorization!,
+          uid,
+          info.email || '',
+          info.name || '',
+          'approve',
+          caller.uid
+        );
+        reconciledUsers.push({ uid, email: info.email || '', reason: 'Đồng bộ từ hồ sơ hệ thống' });
+      }
+    }
+
+    // 2. Reconcile from Firestore /teacher_applications
+    try {
+      const appsResp = await fetch(`${baseDocUrl}/teacher_applications?pageSize=100`, { headers }).catch(() => null);
+      if (appsResp && appsResp.ok) {
+        const appsData = await appsResp.json();
+        if (appsData.documents) {
+          for (const appDoc of appsData.documents) {
+            const fields = appDoc.fields || {};
+            const appUid = fields.userId?.stringValue;
+            const appStatus = fields.status?.stringValue;
+            if (appUid && appStatus === 'approved' && !reconciledUsers.some(u => u.uid === appUid)) {
+              await syncTeacherApprovalToFirestore(
+                req.headers.authorization!,
+                appUid,
+                fields.userEmail?.stringValue || '',
+                fields.userName?.stringValue || '',
+                'approve',
+                caller.uid
+              );
+              reconciledUsers.push({ uid: appUid, email: fields.userEmail?.stringValue || '', reason: 'Đồng bộ từ đơn xét duyệt teacher_applications' });
+            }
+          }
+        }
+      }
+    } catch (appsErr) {
+      console.warn('[Reconcile Applications Exception]', appsErr);
+    }
+
+    return res.json({
+      success: true,
+      message: `Đã đối soát và chuẩn hóa thành công ${reconciledUsers.length} tài khoản Giáo viên.`,
+      reconciledCount: reconciledUsers.length,
+      reconciledUsers
+    });
+  } catch (err: any) {
+    return res.status(500).json({ error: 'Lỗi khi đối soát giáo viên.', details: err.message });
   }
 });
 
@@ -660,29 +978,331 @@ app.post('/api/students/seed-sample', async (req, res) => {
   }
 });
 
-// 8. Class Join / Enrollment by Code (Requirement 3: Student Joins Class)
+// 8. Class Join / Request Workflow (Issue 4)
 app.post('/api/classes/join', async (req, res) => {
   try {
-    const { classCode, studentId, studentName } = req.body;
-    if (!classCode || !studentId) {
-      return res.status(400).json({ error: 'Vui lòng cung cấp mã lớp học (classCode) và mã học sinh (studentId).' });
+    const caller = await verifyFirebaseTokenFromHeader(req.headers.authorization);
+    const { classCode, studentId, studentName, studentEmail } = req.body;
+    const cleanCode = (classCode || '').trim().toUpperCase();
+
+    if (!cleanCode) {
+      return res.status(400).json({ error: 'Vui lòng cung cấp mã lớp học (classCode).' });
+    }
+
+    const effectiveUid = caller?.uid || studentId;
+    if (!effectiveUid) {
+      return res.status(401).json({ error: 'Yêu cầu đăng nhập để gửi yêu cầu tham gia lớp.' });
     }
 
     // Rate limit class join attempts to prevent brute force: 10 per 5 mins
-    const rateCheck = checkRateLimit(`join_class_${studentId}`, 10, 5 * 60 * 1000);
+    const rateCheck = checkRateLimit(`join_class_${effectiveUid}`, 10, 5 * 60 * 1000);
     if (!rateCheck.allowed) {
       return res.status(429).json({ error: 'Bạn đã thử nhập mã lớp quá nhiều lần. Vui lòng chờ 5 phút.' });
     }
 
+    // Query Firestore to find class by code
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      ...(req.headers.authorization ? { Authorization: req.headers.authorization } : {})
+    };
+
+    const classesResp = await fetch(`${baseDocUrl}/classes?pageSize=100`, { headers }).catch(() => null);
+    let targetClass: { id: string; name: string; code: string; teacherId: string; studentIds: string[]; status: string } | null = null;
+
+    if (classesResp && classesResp.ok) {
+      const data = await classesResp.json();
+      const docs = data.documents || [];
+      for (const d of docs) {
+        const fields = d.fields || {};
+        const codeVal = fields.code?.stringValue || '';
+        if (codeVal.toUpperCase() === cleanCode) {
+          const docId = d.name.split('/').pop() || '';
+          const rawStudentIds = fields.studentIds?.arrayValue?.values || [];
+          const studentIds = rawStudentIds.map((v: any) => v.stringValue).filter(Boolean);
+          targetClass = {
+            id: docId,
+            name: fields.name?.stringValue || 'Lớp học',
+            code: codeVal,
+            teacherId: fields.teacherId?.stringValue || '',
+            studentIds,
+            status: fields.status?.stringValue || 'active'
+          };
+          break;
+        }
+      }
+    }
+
+    if (!targetClass) {
+      return res.status(404).json({ error: `Không tìm thấy lớp học với mã "${cleanCode}". Vui lòng hỏi lại Giáo viên.` });
+    }
+
+    if (targetClass.status === 'archived') {
+      return res.status(400).json({ error: `Lớp "${targetClass.name}" đã lưu trữ và không nhận học sinh mới.` });
+    }
+
+    if (targetClass.studentIds.includes(effectiveUid)) {
+      return res.status(400).json({ error: `Bạn đã là thành viên chính thức của lớp "${targetClass.name}".` });
+    }
+
+    // Create pending join request in Firestore
+    const reqId = `req_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+    const now = new Date().toISOString();
+    const reqPayload = {
+      fields: {
+        id: { stringValue: reqId },
+        classId: { stringValue: targetClass.id },
+        className: { stringValue: targetClass.name },
+        classCode: { stringValue: targetClass.code },
+        studentId: { stringValue: effectiveUid },
+        studentUid: { stringValue: effectiveUid },
+        studentName: { stringValue: studentName || caller?.displayName || 'Học sinh' },
+        studentEmail: { stringValue: studentEmail || caller?.email || '' },
+        teacherId: { stringValue: targetClass.teacherId },
+        status: { stringValue: 'pending' },
+        requestedAt: { stringValue: now }
+      }
+    };
+
+    const createResp = await fetch(`${baseDocUrl}/class_join_requests?documentId=${reqId}`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(reqPayload)
+    }).catch(() => null);
+
     return res.json({
       success: true,
-      message: 'Ghi danh tham gia lớp học thành công.',
-      classCode: classCode.trim().toUpperCase(),
-      studentId,
-      studentName: studentName || 'Học sinh'
+      message: `Đã gửi yêu cầu tham gia lớp "${targetClass.name}". Vui lòng đợi Giáo viên phê duyệt.`,
+      requestId: reqId,
+      status: 'pending',
+      classId: targetClass.id,
+      className: targetClass.name
     });
   } catch (err: any) {
-    return res.status(500).json({ error: 'Lỗi khi tham gia lớp học.', details: err.message });
+    return res.status(500).json({ error: 'Lỗi khi gửi yêu cầu tham gia lớp.', details: err.message });
+  }
+});
+
+// Teacher views join requests for their classes
+app.get('/api/classes/requests', async (req, res) => {
+  try {
+    const caller = await verifyFirebaseTokenFromHeader(req.headers.authorization);
+    if (!caller) {
+      return res.status(401).json({ error: 'Yêu cầu đăng nhập.' });
+    }
+
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      ...(req.headers.authorization ? { Authorization: req.headers.authorization } : {})
+    };
+
+    const resp = await fetch(`${baseDocUrl}/class_join_requests?pageSize=100`, { headers }).catch(() => null);
+    const requests: any[] = [];
+    if (resp && resp.ok) {
+      const data = await resp.json();
+      const docs = data.documents || [];
+      const isAdminUser = isUserAdmin(caller.uid, caller.email);
+
+      for (const d of docs) {
+        const fields = d.fields || {};
+        const tId = fields.teacherId?.stringValue || '';
+        if (isAdminUser || tId === caller.uid) {
+          requests.push({
+            id: fields.id?.stringValue || d.name.split('/').pop(),
+            classId: fields.classId?.stringValue || '',
+            className: fields.className?.stringValue || '',
+            classCode: fields.classCode?.stringValue || '',
+            studentId: fields.studentId?.stringValue || '',
+            studentUid: fields.studentUid?.stringValue || '',
+            studentName: fields.studentName?.stringValue || '',
+            studentEmail: fields.studentEmail?.stringValue || '',
+            teacherId: tId,
+            status: fields.status?.stringValue || 'pending',
+            requestedAt: fields.requestedAt?.stringValue || '',
+            reviewedAt: fields.reviewedAt?.stringValue,
+            reviewedBy: fields.reviewedBy?.stringValue
+          });
+        }
+      }
+    }
+
+    return res.json({ success: true, requests });
+  } catch (err: any) {
+    return res.status(500).json({ error: 'Lỗi khi tải danh sách yêu cầu tham gia.', details: err.message });
+  }
+});
+
+// Teacher approves join request
+app.post('/api/classes/requests/:id/approve', async (req, res) => {
+  try {
+    const caller = await verifyFirebaseTokenFromHeader(req.headers.authorization);
+    if (!caller) {
+      return res.status(401).json({ error: 'Yêu cầu đăng nhập.' });
+    }
+
+    const { id } = req.params;
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      ...(req.headers.authorization ? { Authorization: req.headers.authorization } : {})
+    };
+
+    // 1. Fetch join request
+    const reqResp = await fetch(`${baseDocUrl}/class_join_requests/${id}`, { headers }).catch(() => null);
+    if (!reqResp || !reqResp.ok) {
+      return res.status(404).json({ error: 'Không tìm thấy yêu cầu tham gia lớp.' });
+    }
+
+    const reqDoc = await reqResp.json();
+    const reqFields = reqDoc.fields || {};
+    const teacherId = reqFields.teacherId?.stringValue || '';
+    const classId = reqFields.classId?.stringValue || '';
+    const studentUid = reqFields.studentUid?.stringValue || '';
+    const studentName = reqFields.studentName?.stringValue || 'Học sinh';
+    const className = reqFields.className?.stringValue || 'Lớp học';
+
+    if (teacherId !== caller.uid && !isUserAdmin(caller.uid, caller.email)) {
+      return res.status(403).json({ error: 'Từ chối: Bạn không sở hữu lớp học này.' });
+    }
+
+    const now = new Date().toISOString();
+
+    // 2. Patch join request status to approved
+    await fetch(`${baseDocUrl}/class_join_requests/${id}?updateMask.fieldPaths=status&updateMask.fieldPaths=approvedAt&updateMask.fieldPaths=approvedBy&updateMask.fieldPaths=reviewedAt&updateMask.fieldPaths=reviewedBy`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({
+        fields: {
+          status: { stringValue: 'approved' },
+          approvedAt: { stringValue: now },
+          approvedBy: { stringValue: caller.uid },
+          reviewedAt: { stringValue: now },
+          reviewedBy: { stringValue: caller.uid }
+        }
+      })
+    });
+
+    // 3. Fetch class and append studentUid
+    const clsResp = await fetch(`${baseDocUrl}/classes/${classId}`, { headers }).catch(() => null);
+    if (clsResp && clsResp.ok) {
+      const clsDoc = await clsResp.json();
+      const existingValues = clsDoc.fields?.studentIds?.arrayValue?.values || [];
+      const studentIdsSet = new Set(existingValues.map((v: any) => v.stringValue).filter(Boolean));
+      studentIdsSet.add(studentUid);
+
+      const updatedArray = Array.from(studentIdsSet).map(s => ({ stringValue: s }));
+      await fetch(`${baseDocUrl}/classes/${classId}?updateMask.fieldPaths=studentIds&updateMask.fieldPaths=updatedAt`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({
+          fields: {
+            studentIds: { arrayValue: { values: updatedArray } },
+            updatedAt: { stringValue: now }
+          }
+        })
+      });
+    }
+
+    // 4. Update or create student profile in /students/{studentUid}
+    const stuResp = await fetch(`${baseDocUrl}/students/${studentUid}`, { headers }).catch(() => null);
+    if (stuResp && stuResp.ok) {
+      const stuDoc = await stuResp.json();
+      const existingClassValues = stuDoc.fields?.classIds?.arrayValue?.values || [];
+      const classIdsSet = new Set(existingClassValues.map((v: any) => v.stringValue).filter(Boolean));
+      classIdsSet.add(classId);
+      const updatedClassArray = Array.from(classIdsSet).map(c => ({ stringValue: c }));
+
+      await fetch(`${baseDocUrl}/students/${studentUid}?updateMask.fieldPaths=classIds&updateMask.fieldPaths=classId&updateMask.fieldPaths=updatedAt`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({
+          fields: {
+            classIds: { arrayValue: { values: updatedClassArray } },
+            classId: { stringValue: classId },
+            updatedAt: { stringValue: now }
+          }
+        })
+      }).catch(() => null);
+    }
+
+    // 5. Create/Update deterministic class_enrollments record
+    const enrId = `enr_${classId}_${studentUid}`;
+    await fetch(`${baseDocUrl}/class_enrollments/${enrId}`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({
+        fields: {
+          id: { stringValue: enrId },
+          classId: { stringValue: classId },
+          studentId: { stringValue: studentUid },
+          studentUid: { stringValue: studentUid },
+          teacherId: { stringValue: teacherId },
+          enrolledAt: { stringValue: now },
+          approvedAt: { stringValue: now },
+          approvedBy: { stringValue: caller.uid },
+          status: { stringValue: 'approved' }
+        }
+      })
+    }).catch(() => null);
+
+    console.log(`[Class Join Approved] Class: ${className} (${classId}), Student: ${studentName} (${studentUid}) by Teacher: ${caller.uid}`);
+    return res.json({
+      success: true,
+      message: `Đã phê duyệt cho học sinh ${studentName} tham gia lớp ${className}.`,
+      classId,
+      studentUid
+    });
+  } catch (err: any) {
+    return res.status(500).json({ error: 'Lỗi khi phê duyệt tham gia lớp.', details: err.message });
+  }
+});
+
+// Teacher rejects join request
+app.post('/api/classes/requests/:id/reject', async (req, res) => {
+  try {
+    const caller = await verifyFirebaseTokenFromHeader(req.headers.authorization);
+    if (!caller) {
+      return res.status(401).json({ error: 'Yêu cầu đăng nhập.' });
+    }
+
+    const { id } = req.params;
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      ...(req.headers.authorization ? { Authorization: req.headers.authorization } : {})
+    };
+
+    const reqResp = await fetch(`${baseDocUrl}/class_join_requests/${id}`, { headers }).catch(() => null);
+    if (!reqResp || !reqResp.ok) {
+      return res.status(404).json({ error: 'Không tìm thấy yêu cầu tham gia lớp.' });
+    }
+
+    const reqDoc = await reqResp.json();
+    const reqFields = reqDoc.fields || {};
+    const teacherId = reqFields.teacherId?.stringValue || '';
+    const studentName = reqFields.studentName?.stringValue || 'Học sinh';
+
+    if (teacherId !== caller.uid && !isUserAdmin(caller.uid, caller.email)) {
+      return res.status(403).json({ error: 'Từ chối: Bạn không sở hữu lớp học này.' });
+    }
+
+    const now = new Date().toISOString();
+    await fetch(`${baseDocUrl}/class_join_requests/${id}?updateMask.fieldPaths=status&updateMask.fieldPaths=reviewedAt&updateMask.fieldPaths=reviewedBy`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({
+        fields: {
+          status: { stringValue: 'rejected' },
+          reviewedAt: { stringValue: now },
+          reviewedBy: { stringValue: caller.uid }
+        }
+      })
+    });
+
+    console.log(`[Class Join Rejected] Request: ${id}, Student: ${studentName} by Teacher: ${caller.uid}`);
+    return res.json({
+      success: true,
+      message: `Đã từ chối yêu cầu của học sinh ${studentName}.`
+    });
+  } catch (err: any) {
+    return res.status(500).json({ error: 'Lỗi khi từ chối yêu cầu.', details: err.message });
   }
 });
 
@@ -1278,30 +1898,79 @@ app.get('/api/storage/download/:fileId', async (req, res) => {
   }
 });
 
-// Delete file endpoint (Teacher authorized)
+// Delete file endpoint (Teacher or file owner authorized)
 app.post('/api/storage/delete-file', async (req, res) => {
   try {
-    const { objectPath, fileId, requesterRole = 'teacher' } = req.body;
+    const { objectPath, fileId, fileUrl, requesterRole = 'teacher', requesterId } = req.body;
 
-    if (requesterRole !== 'teacher') {
-      return res.status(403).json({ error: 'Chỉ giáo viên mới có quyền xóa tài liệu học liệu.' });
+    // Extract fileId from fileUrl if present (e.g. /api/storage/download/file_...)
+    let resolvedFileId = fileId;
+    if (!resolvedFileId && typeof fileUrl === 'string') {
+      const m = fileUrl.match(/\/api\/storage\/download\/([a-zA-Z0-9_-]+)/);
+      if (m) resolvedFileId = m[1];
     }
 
-    if (supabaseAdmin && objectPath) {
-      await supabaseAdmin.storage.from(SUPABASE_BUCKET).remove([objectPath]);
-    }
-
-    // Update registry
     const registry = loadRegistry();
+    const targetRecords = registry.filter(
+      r =>
+        (resolvedFileId && r.fileId === resolvedFileId) ||
+        (objectPath && r.objectPath === objectPath) ||
+        (fileUrl && r.downloadUrl === fileUrl)
+    );
+
+    if (requesterRole !== 'teacher' && requesterRole !== 'admin') {
+      // Allow students to delete only files they uploaded themselves
+      const isOwner =
+        requesterId &&
+        targetRecords.length > 0 &&
+        targetRecords.every(r => r.uploadedBy === requesterId || r.uploadedByRole === 'student');
+      if (!isOwner) {
+        return res.status(403).json({ error: 'Chỉ giáo viên hoặc người tải tệp mới có quyền xóa tệp này.' });
+      }
+    }
+
+    // Delete from Supabase Storage if applicable
+    const pathsToRemove = new Set<string>();
+    if (objectPath) pathsToRemove.add(objectPath);
+    targetRecords.forEach(r => {
+      if (r.objectPath) pathsToRemove.add(r.objectPath);
+    });
+
+    if (supabaseAdmin && pathsToRemove.size > 0) {
+      await supabaseAdmin.storage.from(SUPABASE_BUCKET).remove(Array.from(pathsToRemove)).catch(e => {
+        console.warn('[Supabase Delete Warning]', e);
+      });
+    }
+
+    // Delete local file fallback if applicable
+    for (const rec of targetRecords) {
+      if (rec.localFilePath && fs.existsSync(rec.localFilePath)) {
+        try {
+          fs.unlinkSync(rec.localFilePath);
+        } catch (uErr) {
+          console.warn('[Local File Unlink Warning]', uErr);
+        }
+      }
+    }
+
+    // Update registry status to deleted
     const updated = registry.map(r => {
-      if (r.fileId === fileId || r.objectPath === objectPath) {
+      if (
+        (resolvedFileId && r.fileId === resolvedFileId) ||
+        (objectPath && r.objectPath === objectPath) ||
+        (fileUrl && r.downloadUrl === fileUrl)
+      ) {
         return { ...r, status: 'deleted' as const };
       }
       return r;
     });
     saveRegistry(updated);
 
-    return res.json({ success: true, message: 'Đã xóa tệp thành công.' });
+    return res.json({
+      success: true,
+      deletedCount: targetRecords.length || (objectPath ? 1 : 0),
+      message: 'Đã xóa tệp thành công.'
+    });
   } catch (error: any) {
     console.error('[Delete File Error]', error);
     return res.status(500).json({ error: 'Lỗi khi xóa tệp.', details: error.message });
@@ -1702,175 +2371,497 @@ app.post('/api/exams/finalize-attempt', async (req, res) => {
 
 
 
-// AI Question Extraction from Document Content, Base64 File or Storage URL
-const handleExtractQuestions = async (req: express.Request, res: express.Response) => {
+// ============================================================================
+// PART 1: UPGRADED AI QUESTION EXTRACTION PIPELINE & RESUMABLE CHUNKED JOBS
+// ============================================================================
+
+export type ExtractionMode = 'quality' | 'fast';
+
+// Centralized AI Model Configuration for Question Extraction
+export const EXTRACTION_AI_CONFIG: Record<
+  ExtractionMode,
+  {
+    primaryModel: string;
+    fallbackModel: string;
+    thinkingLevel: ThinkingLevel;
+    temperature: number;
+    maxCharsPerChunk: number;
+    concurrency: number;
+  }
+> = {
+  quality: {
+    primaryModel: process.env.GEMINI_EXTRACTION_MODEL_QUALITY || 'gemini-3.8-flash',
+    fallbackModel: 'gemini-3.8-flash',
+    thinkingLevel: ThinkingLevel.HIGH,
+    temperature: 0.1,
+    maxCharsPerChunk: 10000,
+    concurrency: 2
+  },
+  fast: {
+    primaryModel: process.env.GEMINI_EXTRACTION_MODEL_FAST || 'gemini-3.8-flash',
+    fallbackModel: 'gemini-3.8-flash',
+    thinkingLevel: ThinkingLevel.LOW,
+    temperature: 0.1,
+    maxCharsPerChunk: 14000,
+    concurrency: 3
+  }
+};
+
+interface StoredExtractionChunk {
+  chunkIndex: number;
+  status: 'pending' | 'processing' | 'completed' | 'failed';
+  charLength: number;
+  rawText?: string;
+  questionsCount: number;
+  questions: any[];
+  error?: string;
+  attempts: number;
+  startedAt?: string;
+  completedAt?: string;
+}
+
+interface StoredExtractionJob {
+  id: string;
+  documentId: string;
+  teacherId: string;
+  fileName: string;
+  fileType: string;
+  fileUrl?: string;
+  storagePath?: string;
+  subjectId?: string;
+  subjectName?: string;
+  gradeHint?: string;
+  mode: ExtractionMode;
+  modelUsed: string;
+  thinkingLevel: 'HIGH' | 'LOW';
+  status: 'pending' | 'processing' | 'completed' | 'failed' | 'cancelled';
+  totalChunks: number;
+  processedChunks: number;
+  failedChunks: number;
+  progressPercent: number;
+  extractedQuestionsCount: number;
+  questions: any[];
+  chunks: StoredExtractionChunk[];
+  answerKeyContext?: string;
+  inlineMediaMimeType?: string;
+  inlineMediaBase64?: string;
+  error?: string;
+  createdAt: string;
+  updatedAt: string;
+  completedAt?: string;
+}
+
+const EXTRACTION_JOBS_FILE = path.join(UPLOADS_ROOT, 'extraction_jobs_registry.json');
+const activeJobRunners = new Map<string, Promise<StoredExtractionJob>>();
+
+function loadExtractionJobsRegistry(): Record<string, StoredExtractionJob> {
   try {
-    // 1. Sliding window rate limiting
-    const ip = req.ip || req.socket.remoteAddress || 'unknown';
-    const rateCheck = checkRateLimit(`ai_extract_${ip}`, 15, 10 * 60 * 1000);
-    if (!rateCheck.allowed) {
-      return res.status(429).json({ error: 'Quá nhiều yêu cầu trích xuất AI trong thời gian ngắn. Vui lòng chờ vài phút.' });
+    if (fs.existsSync(EXTRACTION_JOBS_FILE)) {
+      const raw = fs.readFileSync(EXTRACTION_JOBS_FILE, 'utf-8');
+      return JSON.parse(raw);
     }
+  } catch (err) {
+    console.warn('[ExtractionJobs] Failed to read registry:', err);
+  }
+  return {};
+}
 
-    // 2. Role-based authorization & quota tracking
-    const caller = await verifyFirebaseTokenFromHeader(req.headers.authorization);
-    const callerUid = caller?.uid || req.body.userId || 'teacher_demo_nguyenviethoang';
-    const callerEmail = caller?.email || (callerUid === 'teacher_demo_nguyenviethoang' ? PRIMARY_TEACHER_EMAIL : undefined);
-
-    const isTeacher = isUserApprovedTeacher(callerUid, callerEmail);
-    if (!isTeacher && callerUid !== 'teacher_demo_nguyenviethoang') {
-      return res.status(403).json({
-        error: 'Chỉ giáo viên đã được phê duyệt mới có quyền sử dụng tính năng trích xuất đề thi bằng AI.'
-      });
-    }
-
-    // 3. Daily quota enforcement (Requirement: Gemini API Quota Protection)
-    const quota = checkAndIncrementAiQuota(callerUid);
-    if (!quota.allowed) {
-      return res.status(429).json({ error: quota.error });
-    }
-
-    const {
-      fileData, // base64 encoded string
-      fileUrl, // Firebase Storage or remote URL
-      fileName,
-      fileType, // 'pdf' | 'docx' | 'xlsx' | 'pptx' | 'jpg' | 'jpeg' | 'png' | 'text'
-      rawText,
-      subjectName,
-      gradeHint
-    } = req.body;
-
-    let contentToAnalyze: string = rawText || '';
-    let inlineImagePart: any = null;
-    let base64Data: string = fileData || '';
-    const normFileType = (fileType || fileName?.split('.').pop() || '').toLowerCase();
-
-    // If fileUrl is provided but fileData is missing, fetch the buffer from the URL
-    if (!base64Data && fileUrl && !contentToAnalyze) {
-      try {
-        let fetchUrl = fileUrl;
-        if (fileUrl.startsWith('/')) {
-          fetchUrl = `http://localhost:${process.env.PORT || 3000}${fileUrl}`;
-        }
-        const fetchRes = await fetch(fetchUrl);
-        if (fetchRes.ok) {
-          const arrayBuf = await fetchRes.arrayBuffer();
-          base64Data = Buffer.from(arrayBuf).toString('base64');
-        }
-      } catch (fErr) {
-        console.warn('Could not fetch fileUrl, continuing if other content exists:', fErr);
-      }
-    }
-
-    // Parse office docs or extract text if rawText not supplied
-    if (base64Data && !contentToAnalyze) {
-      const buffer = Buffer.from(base64Data, 'base64');
-
-      if (normFileType === 'docx') {
-        try {
-          const mammothResult = await mammoth.extractRawText({ buffer });
-          contentToAnalyze = mammothResult.value;
-        } catch (mErr) {
-          console.warn('Mammoth extraction failed, passing to multimodal Gemini:', mErr);
-        }
-      } else if (normFileType === 'xlsx') {
-        try {
-          const workbook = XLSX.read(buffer, { type: 'buffer' });
-          const sheetNames = workbook.SheetNames;
-          const rows: string[] = [];
-          sheetNames.forEach(sheetName => {
-            const sheet = workbook.Sheets[sheetName];
-            const csv = XLSX.utils.sheet_to_csv(sheet);
-            rows.push(`--- Bảng tính: ${sheetName} ---\n${csv}`);
-          });
-          contentToAnalyze = rows.join('\n\n');
-        } catch (xErr) {
-          console.warn('XLSX extraction failed, passing to multimodal Gemini:', xErr);
-        }
-      } else if (['jpg', 'jpeg', 'png'].includes(normFileType)) {
-        inlineImagePart = {
-          inlineData: {
-            mimeType: normFileType === 'png' ? 'image/png' : 'image/jpeg',
-            data: base64Data
-          }
-        };
-      } else if (normFileType === 'pdf') {
-        inlineImagePart = {
-          inlineData: {
-            mimeType: 'application/pdf',
-            data: base64Data
-          }
+function saveExtractionJobsRegistry(jobs: Record<string, StoredExtractionJob>): void {
+  try {
+    // Strip large inlineMediaBase64 from completed jobs before writing to disk to keep registry compact
+    const serializable: Record<string, StoredExtractionJob> = {};
+    for (const [id, job] of Object.entries(jobs)) {
+      if (job.status === 'completed' || job.status === 'cancelled') {
+        const { inlineMediaBase64, ...rest } = job;
+        serializable[id] = {
+          ...rest,
+          chunks: (rest.chunks || []).map(({ rawText, ...c }) => c)
         };
       } else {
-        // Fallback text decode for generic text files
-        try {
-          const textDecoded = buffer.toString('utf-8');
-          if (textDecoded && textDecoded.length > 20) {
-            contentToAnalyze = textDecoded;
-          }
-        } catch {
-          // ignore
+        serializable[id] = job;
+      }
+    }
+    fs.writeFileSync(EXTRACTION_JOBS_FILE, JSON.stringify(serializable, null, 2), 'utf-8');
+  } catch (err) {
+    console.warn('[ExtractionJobs] Failed to write registry:', err);
+  }
+}
+
+function sanitizeJobForClient(job: StoredExtractionJob) {
+  const { inlineMediaBase64, answerKeyContext, ...rest } = job;
+  return {
+    ...rest,
+    chunks: (rest.chunks || []).map(({ rawText, ...c }) => c)
+  };
+}
+
+// Helper: Resolve document buffer from base64, storagePath, fileId, or URL without failing on private buckets
+async function resolveDocumentBuffer(params: {
+  fileData?: string;
+  fileUrl?: string;
+  storagePath?: string;
+  documentId?: string;
+}): Promise<Buffer | null> {
+  const { fileData, fileUrl, storagePath } = params;
+  if (fileData && fileData.length > 16) {
+    const cleanBase64 = fileData.includes('base64,') ? fileData.split('base64,')[1] : fileData;
+    return Buffer.from(cleanBase64, 'base64');
+  }
+
+  // Check if fileUrl or storagePath matches a file in our local/Supabase storage registry
+  const registry = loadRegistry();
+  let matchedRecord: StoredFileMetadata | undefined;
+
+  if (fileUrl) {
+    const downloadMatch = fileUrl.match(/\/api\/storage\/download\/([a-zA-Z0-9_-]+)/);
+    if (downloadMatch) {
+      const fileId = downloadMatch[1];
+      matchedRecord = registry.find(r => r.fileId === fileId);
+    } else {
+      matchedRecord = registry.find(r => r.downloadUrl === fileUrl || r.objectPath === fileUrl);
+    }
+  }
+
+  if (!matchedRecord && storagePath) {
+    matchedRecord = registry.find(
+      r => r.objectPath === storagePath || r.fileId === storagePath
+    );
+  }
+
+  if (matchedRecord) {
+    // 1. Try localFilePath if available
+    if (matchedRecord.localFilePath && fs.existsSync(matchedRecord.localFilePath)) {
+      return fs.readFileSync(matchedRecord.localFilePath);
+    }
+    // 2. Try Supabase Storage download if configured
+    if (matchedRecord.storageProvider === 'supabase' && supabaseAdmin && matchedRecord.objectPath) {
+      try {
+        const { data, error } = await supabaseAdmin.storage
+          .from(matchedRecord.bucketName || SUPABASE_BUCKET)
+          .download(matchedRecord.objectPath);
+        if (!error && data) {
+          const arrBuf = await data.arrayBuffer();
+          return Buffer.from(arrBuf);
+        }
+      } catch (sErr) {
+        console.warn('[Extraction] Direct Supabase download warning:', sErr);
+      }
+    }
+  }
+
+  // Direct Supabase objectPath download if storagePath was provided directly
+  if (storagePath && supabaseAdmin && !storagePath.startsWith('http')) {
+    try {
+      const { data, error } = await supabaseAdmin.storage
+        .from(SUPABASE_BUCKET)
+        .download(storagePath);
+      if (!error && data) {
+        const arrBuf = await data.arrayBuffer();
+        return Buffer.from(arrBuf);
+      }
+    } catch {
+      // continue to URL fetch
+    }
+  }
+
+  // Fallback: HTTP fetch
+  if (fileUrl) {
+    try {
+      let fetchUrl = fileUrl;
+      if (fileUrl.startsWith('/')) {
+        fetchUrl = `http://localhost:${process.env.PORT || 3000}${fileUrl}`;
+      }
+      const fetchRes = await fetch(fetchUrl);
+      if (fetchRes.ok) {
+        const arrayBuf = await fetchRes.arrayBuffer();
+        return Buffer.from(arrayBuf);
+      }
+    } catch (fErr) {
+      console.warn('[Extraction] Could not fetch fileUrl:', fErr);
+    }
+  }
+
+  return null;
+}
+
+// Helper: Extract global Answer Key section (BẢNG ĐÁP ÁN / ANSWER KEY) and split long text along question boundaries
+function splitDocumentIntoSmartChunks(
+  fullText: string,
+  maxCharsPerChunk = 10000
+): { chunks: string[]; answerKeyContext: string } {
+  const cleaned = fullText.replace(/\r\n/g, '\n').trim();
+  if (!cleaned) return { chunks: [], answerKeyContext: '' };
+
+  // Detect global Answer Key / Scoring Guide at the bottom half of the document
+  let answerKeyContext = '';
+  const answerKeyHeaderRegex = /(?:^|\n)\s*(?:BẢNG\s+ĐÁP\s+ÁN|ĐÁP\s+ÁN\s+VÀ\s+HƯỚNG\s+DẪN|ĐÁP\s+ÁN\s+THAM\s+KHẢO|ĐÁP\s+ÁN\s+ĐỀ\s+THI|HƯỚNG\s+DẪN\s+CHẤM|ANSWER\s+KEY)\b[\s\S]*$/i;
+  const ansKeyMatch = cleaned.match(answerKeyHeaderRegex);
+  if (ansKeyMatch && ansKeyMatch.index !== undefined && ansKeyMatch.index > cleaned.length * 0.25) {
+    answerKeyContext = ansKeyMatch[0].trim().substring(0, 6000);
+  }
+
+  if (cleaned.length <= maxCharsPerChunk) {
+    return { chunks: [cleaned], answerKeyContext };
+  }
+
+  // Split by question headers ("Câu 1:", "Câu 1.", "Question 1:", "Bài 1:") so no question is cut in half
+  const segments = cleaned.split(/(?=\n\s*(?:Câu|Question|Bài)\s+\d+\s*[:.)])/i);
+
+  if (segments.length <= 1) {
+    // Fallback: split by paragraph boundaries
+    const paragraphs = cleaned.split(/\n{2,}/);
+    const chunks: string[] = [];
+    let current = '';
+    for (const p of paragraphs) {
+      if (current.length + p.length + 2 > maxCharsPerChunk && current.trim().length > 0) {
+        chunks.push(current.trim());
+        current = p;
+      } else {
+        current = current ? `${current}\n\n${p}` : p;
+      }
+    }
+    if (current.trim().length > 0) chunks.push(current.trim());
+    return { chunks, answerKeyContext };
+  }
+
+  const chunks: string[] = [];
+  let currentChunk = '';
+
+  for (const seg of segments) {
+    if (currentChunk.length + seg.length > maxCharsPerChunk && currentChunk.trim().length > 0) {
+      chunks.push(currentChunk.trim());
+      currentChunk = seg;
+    } else {
+      currentChunk += seg;
+    }
+  }
+  if (currentChunk.trim().length > 0) {
+    chunks.push(currentChunk.trim());
+  }
+
+  return { chunks, answerKeyContext };
+}
+
+// Helper: Validate, normalize, and deduplicate extracted questions
+function normalizeAndValidateExtractedQuestions(rawQuestions: any[]): any[] {
+  const validTypes = new Set([
+    'single_choice',
+    'multiple_choice',
+    'true_false',
+    'fill_in_the_blank',
+    'numeric',
+    'short_answer',
+    'essay'
+  ]);
+  const validDifficulties = new Set(['easy', 'medium', 'hard']);
+  const seenKeys = new Set<string>();
+  const normalizedList: any[] = [];
+
+  for (let i = 0; i < rawQuestions.length; i++) {
+    const raw = rawQuestions[i];
+    if (!raw || typeof raw !== 'object') continue;
+
+    const questionText = String(raw.questionText || '').trim();
+    if (!questionText || questionText.length < 2) continue;
+
+    let questionType = String(raw.questionType || 'single_choice').toLowerCase().trim();
+    if (!validTypes.has(questionType)) {
+      questionType = Array.isArray(raw.options) && raw.options.length >= 2 ? 'single_choice' : 'short_answer';
+    }
+
+    let difficulty = String(raw.difficulty || 'medium').toLowerCase().trim();
+    if (!validDifficulties.has(difficulty)) {
+      difficulty = 'medium';
+    }
+
+    // Normalize options
+    const rawOptions = Array.isArray(raw.options) ? raw.options : [];
+    const letters = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'];
+    const options: Array<{ id: string; text: string; isCorrect: boolean }> = rawOptions
+      .map((opt: any, idx: number) => {
+        if (!opt) return null;
+        const rawId = String(opt.id || letters[idx] || `opt_${idx + 1}`).trim().replace(/^[(\[]|[)\].:]$/g, '').toUpperCase();
+        const id = rawId || letters[idx] || `opt_${idx + 1}`;
+        const text = String(opt.text || '').trim();
+        if (!text) return null;
+        return {
+          id,
+          text,
+          isCorrect: Boolean(opt.isCorrect)
+        };
+      })
+      .filter((o: any): o is { id: string; text: string; isCorrect: boolean } => o !== null);
+
+    // Determine explicit correctAnswer without ever inventing one
+    let correctAnswer: string | undefined = undefined;
+    if (raw.correctAnswer !== undefined && raw.correctAnswer !== null && String(raw.correctAnswer).trim() !== '') {
+      const cleanedAns = String(raw.correctAnswer).trim();
+      // Reject placeholder strings like "undefined", "null", "unknown", "Chưa có"
+      if (!/^(undefined|null|none|unknown|n\/a|chưa rõ|không có)$/i.test(cleanedAns)) {
+        correctAnswer = cleanedAns;
+      }
+    }
+
+    // Sync options.isCorrect and correctAnswer for choice questions
+    if (questionType === 'single_choice' || questionType === 'multiple_choice') {
+      if (correctAnswer && options.length > 0) {
+        const cleanOptionKey = correctAnswer.replace(/^(?:Đáp án|Answer)\s*[:.]?\s*/i, '').trim().toUpperCase();
+        const matchingOption = options.find(
+          o => o.id.toUpperCase() === cleanOptionKey || o.text.toLowerCase() === correctAnswer!.toLowerCase()
+        );
+        if (matchingOption) {
+          correctAnswer = matchingOption.id;
+          options.forEach(o => {
+            o.isCorrect = o.id === matchingOption.id;
+          });
+        }
+      } else if (!correctAnswer && options.some(o => o.isCorrect)) {
+        const markedCorrect = options.filter(o => o.isCorrect).map(o => o.id);
+        if (markedCorrect.length === 1) {
+          correctAnswer = markedCorrect[0];
+        } else if (markedCorrect.length > 1) {
+          correctAnswer = markedCorrect.join(', ');
         }
       }
     }
 
-    if (!contentToAnalyze && !inlineImagePart) {
-      return res.status(400).json({
-        error: 'Vui lòng cung cấp nội dung văn bản hoặc tệp đề thi hợp lệ (PDF, DOCX, XLSX, Ảnh JPG/PNG).'
-      });
+    // Flag uncertainty if a multiple-choice question has fewer than 2 options
+    let isUncertain = Boolean(raw.isUncertain);
+    let uncertaintyReason = String(raw.uncertaintyReason || '').trim();
+
+    if ((questionType === 'single_choice' || questionType === 'multiple_choice') && options.length < 2) {
+      isUncertain = true;
+      uncertaintyReason = uncertaintyReason || 'Câu hỏi trắc nghiệm thiếu các phương án lựa chọn (A, B, C, D).';
     }
 
-    // System instruction and prompt
-    const systemPrompt = `Bạn là chuyên gia sư phạm và AI trích xuất đề thi chuyên nghiệp cho nền tảng SmartExam Việt Nam.
-Nhiệm vụ của bạn là đọc và phân tích tài liệu đề thi, bài tập hoặc bảng câu hỏi, sau đó bóc tách từng câu hỏi một cách trung thực và chính xác tuyệt đối.
+    // Confidence-based deduplication across chunks (match normalized stem + options)
+    const dedupFingerprint = `${questionText
+      .toLowerCase()
+      .replace(/^(?:câu|question|bài)\s*\d+\s*[:.)]?\s*/i, '')
+      .replace(/\s+/g, ' ')
+      .trim()}||${options.map(o => o.text.toLowerCase().trim()).join('|')}`;
+
+    if (dedupFingerprint.length > 15 && seenKeys.has(dedupFingerprint)) {
+      continue;
+    }
+    seenKeys.add(dedupFingerprint);
+
+    normalizedList.push({
+      questionText,
+      questionType,
+      difficulty,
+      options,
+      ...(correctAnswer ? { correctAnswer } : {}),
+      points: typeof raw.points === 'number' && raw.points > 0 ? raw.points : 1,
+      explanation: String(raw.explanation || '').trim(),
+      tags: Array.isArray(raw.tags) ? raw.tags.map((t: any) => String(t).trim()).filter(Boolean) : [],
+      sourcePage: typeof raw.sourcePage === 'number' && raw.sourcePage > 0 ? raw.sourcePage : 1,
+      isUncertain,
+      uncertaintyReason,
+      confidenceScore: typeof raw.confidenceScore === 'number' ? raw.confidenceScore : isUncertain ? 0.65 : 0.95
+    });
+  }
+
+  return normalizedList;
+}
+
+// Helper: Extract questions from a single chunk or multimodal file using configured Gemini model
+async function extractQuestionsFromSingleChunk(params: {
+  chunkText?: string;
+  chunkIndex: number;
+  totalChunks: number;
+  answerKeyContext?: string;
+  inlineMediaMimeType?: string;
+  inlineMediaBase64?: string;
+  fileName: string;
+  subjectName?: string;
+  gradeHint?: string;
+  mode: ExtractionMode;
+}): Promise<any[]> {
+  const {
+    chunkText,
+    chunkIndex,
+    totalChunks,
+    answerKeyContext,
+    inlineMediaMimeType,
+    inlineMediaBase64,
+    fileName,
+    subjectName,
+    gradeHint,
+    mode
+  } = params;
+
+  const modeConfig = EXTRACTION_AI_CONFIG[mode] || EXTRACTION_AI_CONFIG.quality;
+  const candidateModels = Array.from(new Set([modeConfig.primaryModel, modeConfig.fallbackModel]));
+
+  const systemPrompt = `Bạn là chuyên gia sư phạm và hệ thống AI trích xuất đề thi chuẩn xác cao cho nền tảng giáo dục SmartExam Việt Nam.
+Nhiệm vụ của bạn là đọc kỹ nội dung đề thi / tài liệu học tập được cung cấp và trích xuất TẤT CẢ các câu hỏi theo đúng thứ tự xuất hiện trong tài liệu.
 
 CÁC NGUYÊN TẮC BẮT BUỘC:
-1. KHÔNG BAO GIỜ TỰ BỊA ĐẶT câu hỏi hoặc đáp án không có trong tài liệu.
-2. Giữ nguyên ngữ nghĩa, định dạng công thức toán học/khoa học bằng chuẩn LaTeX (ví dụ: $x^2 + 2x - 3 = 0$, $\\frac{-b}{2a}$, $\\sqrt{x}$, $\\in \\mathbb{R}$).
-3. Bóc tách các lựa chọn trả lời (A, B, C, D...) đầy đủ.
-4. CHỈ TRÍCH XUẤT ĐÁP ÁN ĐÚNG KHI TÀI LIỆU CÓ NÊU RÕ RÀNG (ví dụ: có bảng đáp án, có gạch chân, hoặc chú thích 'Đáp án: B'). Nếu tài liệu KHÔNG cung cấp đáp án, hãy để trống hoặc undefined, không được tự suy đoán.
-5. CẮM CỜ NGHI NGỜ (isUncertain = true): Nếu câu hỏi bị mờ, scan mất góc, công thức không rõ ràng hoặc thiếu thông tin, phải đặt isUncertain: true và ghi rõ uncertaintyReason.
-6. Xác định đúng loại câu hỏi (questionType):
+1. TRUNG THỰC TUYỆT ĐỐI VỚI NGUỒN: Không bao giờ tự bịa đặt câu hỏi, phương án lựa chọn hoặc đáp án không có trong tài liệu.
+2. BẢO TOÀN ĐỊNH DẠNG & CÔNG THỨC TOÁN/KHOA HỌC:
+   - Giữ nguyên công thức Toán, Vật lý, Hóa học, Sinh học dưới dạng chuẩn LaTeX đặt trong dấu $...$ (ví dụ: $x^2 + 2x - 3 = 0$, $\\frac{-b \\pm \\sqrt{\\Delta}}{2a}$, $\\int_0^1 f(x)dx$, $\\text{Fe}_2\\text{O}_3$).
+   - Nếu câu hỏi có bảng số liệu, đoạn văn đọc hiểu, hoặc mô tả hình vẽ đi kèm, hãy đưa đầy đủ dữ liệu bảng/đoạn văn đó vào trường questionText của các câu hỏi liên quan để câu hỏi không bị mất ngữ cảnh.
+3. PHÂN LOẠI ĐÚNG DẠNG CÂU HỎI (questionType):
    - 'single_choice': Trắc nghiệm 1 đáp án đúng (A, B, C, D)
-   - 'multiple_choice': Trắc nghiệm chọn nhiều đáp án
-   - 'true_false': Dạng Đúng / Sai (mỗi ý a, b, c, d là đúng hoặc sai)
-   - 'fill_in_the_blank': Điền khuyết
-   - 'numeric': Trả lời bằng số thực/nguyên
-   - 'short_answer': Trả lời ngắn
-   - 'essay': Tự luận
-7. Ước tính độ khó (difficulty): 'easy' (Nhận biết), 'medium' (Thông hiểu), 'hard' (Vận dụng cao).
-8. Nếu có số điểm ghi trong đề (ví dụ: [0.5 điểm]), trích xuất vào 'points', nếu không mặc định 1.
-9. Đưa ra nhãn phân loại (tags) phù hợp với chủ đề bài học.`;
+   - 'multiple_choice': Trắc nghiệm nhiều đáp án đúng
+   - 'true_false': Trắc nghiệm Đúng / Sai (bao gồm dạng 4 mệnh đề a, b, c, d; đưa từng mệnh đề vào options với id 'a', 'b', 'c', 'd' hoặc vào questionText)
+   - 'fill_in_the_blank': Điền khuyết / Điền từ hoặc cụm từ vào chỗ trống
+   - 'numeric': Trả lời ngắn bằng con số (ví dụ: tính giá trị biểu thức, điền kết quả số)
+   - 'short_answer': Trả lời ngắn bằng văn bản
+   - 'essay': Tự luận / Bài toán giải chi tiết (nếu một bài tự luận có nhiều ý nhỏ a, b, c thuộc cùng một đề bài chung, hãy giữ chung trong 1 câu hỏi essay hoặc tách rõ kèm giả thiết chung)
+4. ĐÁP ÁN ĐÚNG (correctAnswer) & LỜI GIẢI (explanation):
+   - Chỉ điền correctAnswer khi tài liệu hoặc BẢNG ĐÁP ÁN đính kèm có chỉ rõ đáp án của câu đó (ví dụ: có bảng đáp án 1-A, 2-C; hoặc có đánh dấu * / gạch chân / chữ "Đáp án: B").
+   - Nếu tài liệu KHÔNG có đáp án cho câu hỏi đó, bắt buộc để trống correctAnswer (không được tự giải hoặc đoán đáp án).
+   - Nếu tài liệu có phần "Lời giải" hoặc "Hướng dẫn giải", hãy trích xuất đầy đủ vào trường explanation.
+5. CẢNH BÁO CÂU HỎI KHÔNG CHẮC CHẮN (isUncertain):
+   - Đặt isUncertain = true và ghi rõ lý do bằng tiếng Việt vào uncertaintyReason nếu câu hỏi bị mờ, thiếu phương án lựa chọn, công thức bị lỗi ký tự, hoặc phụ thuộc vào hình vẽ không có mô tả.`;
 
-    const userPrompt = `Hãy trích xuất danh sách câu hỏi từ tài liệu sau:
-Tên tệp: ${fileName || 'tailieu_dethi'}
-Môn học gợi ý: ${subjectName || 'Tự động nhận diện'}
-Khối lớp gợi ý: ${gradeHint || 'Khối 10'}
+  let userPrompt = `Hãy trích xuất toàn bộ câu hỏi từ tài liệu dưới đây (Phần ${chunkIndex + 1}/${totalChunks}):
+- Tên tài liệu: ${fileName || 'tailieu_dethi'}
+- Môn học gợi ý: ${subjectName || 'Tự động nhận diện'}
+- Khối lớp gợi ý: ${gradeHint || 'THPT / THCS'}
+`;
 
-${contentToAnalyze ? `NỘI DUNG TÀI LIỆU:\n${contentToAnalyze.substring(0, 50000)}` : 'Vui lòng phân tích tệp đính kèm.'}`;
+  if (chunkText) {
+    userPrompt += `\n================ NỘI DUNG PHẦN ${chunkIndex + 1}/${totalChunks} ================\n${chunkText}\n`;
+  } else {
+    userPrompt += `\nVui lòng đọc toàn bộ các trang của tệp đính kèm và trích xuất tất cả các câu hỏi có trong tài liệu.\n`;
+  }
 
-    const parts: any[] = [];
-    if (inlineImagePart) {
-      parts.push(inlineImagePart);
-    }
-    parts.push({ text: userPrompt });
+  if (answerKeyContext && (!chunkText || !chunkText.includes(answerKeyContext.substring(0, 120)))) {
+    userPrompt += `\n================ BẢNG ĐÁP ÁN & HƯỚNG DẪN CHẤM (THAM CHIẾU TỪ CUỐI TÀI LIỆU) ================\nHãy đối chiếu số thứ tự câu hỏi (Câu 1, Câu 2...) với bảng đáp án dưới đây để khớp chính xác trường correctAnswer và explanation:\n${answerKeyContext}\n`;
+  }
 
-    // Call Gemini model with retry, fallback and resilient document parsing
-    let response: any = null;
-    const candidateModels = ['gemini-3.8-flash', 'gemini-flash-latest'];
-    let aiError: any = null;
+  const parts: any[] = [];
+  if (inlineMediaMimeType && inlineMediaBase64) {
+    parts.push({
+      inlineData: {
+        mimeType: inlineMediaMimeType,
+        data: inlineMediaBase64
+      }
+    });
+  }
+  parts.push({ text: userPrompt });
 
-    for (const modelName of candidateModels) {
+  let lastError: any = null;
+
+  for (const modelName of candidateModels) {
+    for (let attempt = 1; attempt <= 2; attempt++) {
       try {
-        console.log(`[AI Document Extraction] Calling model: ${modelName}`);
-        const timeoutPromise = new Promise((_, reject) =>
-          setTimeout(() => reject(new Error(`Yêu cầu AI mô hình ${modelName} vượt quá thời gian 10s`)), 10000)
+        console.log(
+          `[AI Extraction] Processing chunk ${chunkIndex + 1}/${totalChunks} with model=${modelName} (mode=${mode}, attempt=${attempt})`
         );
-        const aiPromise = ai.models.generateContent({
+
+        const response = await ai.models.generateContent({
           model: modelName,
           contents: { parts },
           config: {
             systemInstruction: systemPrompt,
+            temperature: modeConfig.temperature,
+            thinkingConfig: {
+              thinkingLevel: modeConfig.thinkingLevel
+            },
             responseMimeType: 'application/json',
             responseSchema: {
               type: Type.OBJECT,
@@ -1883,7 +2874,10 @@ ${contentToAnalyze ? `NỘI DUNG TÀI LIỆU:\n${contentToAnalyze.substring(0, 5
                   items: {
                     type: Type.OBJECT,
                     properties: {
-                      questionText: { type: Type.STRING, description: 'Nội dung câu hỏi, giữ nguyên LaTeX' },
+                      questionText: {
+                        type: Type.STRING,
+                        description: 'Nội dung câu hỏi đầy đủ (giữ nguyên số thứ tự Câu X nếu có và công thức LaTeX $...$)'
+                      },
                       questionType: {
                         type: Type.STRING,
                         enum: [
@@ -1902,14 +2896,17 @@ ${contentToAnalyze ? `NỘI DUNG TÀI LIỆU:\n${contentToAnalyze.substring(0, 5
                         items: {
                           type: Type.OBJECT,
                           properties: {
-                            id: { type: Type.STRING, description: 'A, B, C, D hoặc opt_1' },
+                            id: { type: Type.STRING, description: 'A, B, C, D' },
                             text: { type: Type.STRING },
                             isCorrect: { type: Type.BOOLEAN }
                           },
                           required: ['id', 'text']
                         }
                       },
-                      correctAnswer: { type: Type.STRING, description: 'Chỉ điền khi có đáp án rõ ràng trong đề' },
+                      correctAnswer: {
+                        type: Type.STRING,
+                        description: 'Chỉ điền khi có đáp án rõ ràng trong đề hoặc bảng đáp án. Để trống nếu không có.'
+                      },
                       points: { type: Type.NUMBER },
                       explanation: { type: Type.STRING },
                       tags: { type: Type.ARRAY, items: { type: Type.STRING } },
@@ -1922,134 +2919,633 @@ ${contentToAnalyze ? `NỘI DUNG TÀI LIỆU:\n${contentToAnalyze.substring(0, 5
                   }
                 }
               },
-              required: ['totalQuestions', 'questions']
+              required: ['questions']
             }
           }
         });
-        response = await Promise.race([aiPromise, timeoutPromise]);
-        if (response && response.text) break;
+
+        const rawJsonStr = (response.text ?? '{}').trim();
+        const parsed = JSON.parse(rawJsonStr);
+        const rawQuestions = Array.isArray(parsed.questions) ? parsed.questions : [];
+        return normalizeAndValidateExtractedQuestions(rawQuestions);
       } catch (err: any) {
-        console.warn(`[AI Document Extraction] Model ${modelName} error:`, err.message);
-        aiError = err;
-        await new Promise(r => setTimeout(r, 600));
+        lastError = err;
+        console.warn(
+          `[AI Extraction] Chunk ${chunkIndex + 1}/${totalChunks} attempt ${attempt} on ${modelName} failed:`,
+          err.message
+        );
+        if (attempt < 2) {
+          await new Promise(r => setTimeout(r, 1200 * attempt));
+        }
       }
     }
+  }
 
-    // Helper: Structured text question parser fallback if upstream AI model experiences spikes
-    function parseQuestionsFromTextFallback(text: string): any[] {
-      const questions: any[] = [];
-      const regex = /(?:Câu|Question)\s*([0-9]+)\s*[:.]\s*([\s\S]*?)(?=(?:Câu|Question)\s*[0-9]+\s*[:.]|$)/gi;
-      let match;
-      while ((match = regex.exec(text)) !== null) {
-        const qNum = match[1];
-        const qBody = match[2].trim();
-        if (!qBody) continue;
+  throw lastError || new Error(`Không thể xử lý phần ${chunkIndex + 1}/${totalChunks} bằng mô hình AI.`);
+}
 
-        const optRegex = /(?:^|\n|\s*)([A-D])\s*[\.\)]\s*([^\n\r]+)/g;
-        const options: any[] = [];
-        let optMatch;
-        let mainText = qBody;
+// Background Runner: Process all pending/failed chunks of an ExtractionJob with controlled concurrency
+async function executeExtractionJobRunner(jobId: string): Promise<StoredExtractionJob> {
+  const existingRunner = activeJobRunners.get(jobId);
+  if (existingRunner) return existingRunner;
 
-        const ansMatch = qBody.match(/(?:Đáp án|Answer)\s*[:.]\s*([A-D])/i);
-        const correctOpt = ansMatch ? ansMatch[1].toUpperCase() : undefined;
+  const runnerPromise = (async (): Promise<StoredExtractionJob> => {
+    const jobs = loadExtractionJobsRegistry();
+    const job = jobs[jobId];
+    if (!job) {
+      throw new Error(`Không tìm thấy tiến trình trích xuất ${jobId}`);
+    }
 
-        while ((optMatch = optRegex.exec(qBody)) !== null) {
-          const optId = optMatch[1].toUpperCase();
-          const optText = optMatch[2].replace(/(?:Đáp án|Answer)[\s\S]*$/i, '').trim();
-          options.push({
-            id: optId,
-            text: optText,
-            isCorrect: optId === correctOpt
+    job.status = 'processing';
+    job.error = undefined;
+    job.updatedAt = new Date().toISOString();
+    saveExtractionJobsRegistry(jobs);
+
+    const modeConfig = EXTRACTION_AI_CONFIG[job.mode] || EXTRACTION_AI_CONFIG.quality;
+    const concurrency = Math.max(1, modeConfig.concurrency || 2);
+
+    // Identify chunks that need processing
+    const pendingChunkIndices = job.chunks
+      .filter(c => c.status === 'pending' || c.status === 'failed')
+      .map(c => c.chunkIndex);
+
+    // Helper to recompute job aggregate state after any chunk finishes
+    const recomputeJobAggregates = (currentJob: StoredExtractionJob) => {
+      const completedChunks = currentJob.chunks.filter(c => c.status === 'completed');
+      const failedChunks = currentJob.chunks.filter(c => c.status === 'failed');
+      currentJob.processedChunks = completedChunks.length;
+      currentJob.failedChunks = failedChunks.length;
+      currentJob.progressPercent =
+        currentJob.totalChunks > 0
+          ? Math.min(99, Math.round((completedChunks.length / currentJob.totalChunks) * 100))
+          : 0;
+
+      // Combine questions in strict chunk order and deduplicate
+      const orderedQuestions: any[] = [];
+      const sortedChunks = [...currentJob.chunks].sort((a, b) => a.chunkIndex - b.chunkIndex);
+      for (const ch of sortedChunks) {
+        if (Array.isArray(ch.questions)) {
+          orderedQuestions.push(...ch.questions);
+        }
+      }
+      const deduped = normalizeAndValidateExtractedQuestions(orderedQuestions);
+      currentJob.questions = deduped;
+      currentJob.extractedQuestionsCount = deduped.length;
+      currentJob.updatedAt = new Date().toISOString();
+    };
+
+    // Process queue with worker pool
+    let cursor = 0;
+    const workers = Array.from({ length: Math.min(concurrency, pendingChunkIndices.length || 1) }, async () => {
+      while (cursor < pendingChunkIndices.length) {
+        const idx = pendingChunkIndices[cursor++];
+        const latestJobs = loadExtractionJobsRegistry();
+        const latestJob = latestJobs[jobId];
+        if (!latestJob || latestJob.status === 'cancelled') {
+          return;
+        }
+
+        const chunkObj = latestJob.chunks.find(c => c.chunkIndex === idx);
+        if (!chunkObj || chunkObj.status === 'completed') continue;
+
+        chunkObj.status = 'processing';
+        chunkObj.attempts = (chunkObj.attempts || 0) + 1;
+        chunkObj.startedAt = new Date().toISOString();
+        chunkObj.error = undefined;
+        saveExtractionJobsRegistry(latestJobs);
+
+        try {
+          const chunkQuestions = await extractQuestionsFromSingleChunk({
+            chunkText: chunkObj.rawText,
+            chunkIndex: chunkObj.chunkIndex,
+            totalChunks: latestJob.totalChunks,
+            answerKeyContext: latestJob.answerKeyContext,
+            inlineMediaMimeType: latestJob.inlineMediaMimeType,
+            inlineMediaBase64: latestJob.inlineMediaBase64,
+            fileName: latestJob.fileName,
+            subjectName: latestJob.subjectName,
+            gradeHint: latestJob.gradeHint,
+            mode: latestJob.mode
           });
-        }
 
-        if (options.length > 0) {
-          const firstOptIndex = qBody.search(/(?:^|\n|\s*)[A-D]\s*[\.\)]/);
-          if (firstOptIndex > 0) {
-            mainText = qBody.substring(0, firstOptIndex).trim();
+          const updatedJobs = loadExtractionJobsRegistry();
+          const targetJob = updatedJobs[jobId];
+          if (!targetJob || targetJob.status === 'cancelled') return;
+
+          const targetChunk = targetJob.chunks.find(c => c.chunkIndex === idx);
+          if (targetChunk) {
+            targetChunk.status = 'completed';
+            targetChunk.questions = chunkQuestions;
+            targetChunk.questionsCount = chunkQuestions.length;
+            targetChunk.completedAt = new Date().toISOString();
+            targetChunk.error = undefined;
           }
-        }
 
-        questions.push({
-          questionText: mainText || `Câu ${qNum}`,
-          questionType: options.length >= 2 ? 'single_choice' : 'essay',
-          difficulty: 'medium',
-          options,
-          correctAnswer: correctOpt,
-          points: 1,
-          explanation: '',
-          tags: ['Trích xuất từ tài liệu'],
-          sourcePage: 1,
-          isUncertain: false,
-          uncertaintyReason: '',
-          confidenceScore: 0.95
-        });
+          recomputeJobAggregates(targetJob);
+          saveExtractionJobsRegistry(updatedJobs);
+        } catch (chunkErr: any) {
+          const updatedJobs = loadExtractionJobsRegistry();
+          const targetJob = updatedJobs[jobId];
+          if (!targetJob) return;
+
+          const targetChunk = targetJob.chunks.find(c => c.chunkIndex === idx);
+          if (targetChunk) {
+            targetChunk.status = 'failed';
+            targetChunk.error = chunkErr.message || 'Lỗi trích xuất phần tài liệu này';
+            targetChunk.completedAt = new Date().toISOString();
+          }
+
+          recomputeJobAggregates(targetJob);
+          saveExtractionJobsRegistry(updatedJobs);
+        }
       }
-      return questions;
+    });
+
+    await Promise.all(workers);
+
+    const finalJobs = loadExtractionJobsRegistry();
+    const finalJob = finalJobs[jobId];
+    if (!finalJob) throw new Error('Tiến trình trích xuất đã bị xóa.');
+
+    if (finalJob.status !== 'cancelled') {
+      recomputeJobAggregates(finalJob);
+      const anyFailed = finalJob.chunks.some(c => c.status === 'failed');
+      const allCompleted = finalJob.chunks.every(c => c.status === 'completed');
+
+      if (allCompleted) {
+        finalJob.status = 'completed';
+        finalJob.progressPercent = 100;
+        finalJob.completedAt = new Date().toISOString();
+        finalJob.error = undefined;
+      } else if (anyFailed && finalJob.extractedQuestionsCount === 0) {
+        finalJob.status = 'failed';
+        const firstErr = finalJob.chunks.find(c => c.error)?.error;
+        finalJob.error = firstErr || 'Không thể trích xuất câu hỏi từ tài liệu. Vui lòng thử lại.';
+      } else if (anyFailed) {
+        // Partial completion: some chunks succeeded, some failed -> mark failed so teacher can retry failed chunks or use extracted questions
+        finalJob.status = 'failed';
+        finalJob.error = `Đã trích xuất ${finalJob.extractedQuestionsCount} câu hỏi từ ${finalJob.processedChunks}/${finalJob.totalChunks} phần, nhưng có ${finalJob.failedChunks} phần gặp lỗi. Bạn có thể nhấn "Thử lại phần lỗi" hoặc duyệt ngay các câu đã trích xuất.`;
+      }
+      saveExtractionJobsRegistry(finalJobs);
     }
 
-    if (!response && contentToAnalyze) {
-      console.log('[AI Document Extraction] Upstream model spike - using fallback document parser');
-      const fallbackQuestions = parseQuestionsFromTextFallback(contentToAnalyze);
-      if (fallbackQuestions.length > 0) {
+    return finalJob;
+  })().finally(() => {
+    activeJobRunners.delete(jobId);
+  });
+
+  activeJobRunners.set(jobId, runnerPromise);
+  return runnerPromise;
+}
+
+// Helper: Initialize a new StoredExtractionJob from request payload
+async function initializeExtractionJobFromRequest(params: {
+  callerUid: string;
+  documentId?: string;
+  fileData?: string;
+  fileUrl?: string;
+  storagePath?: string;
+  fileName?: string;
+  fileType?: string;
+  rawText?: string;
+  subjectId?: string;
+  subjectName?: string;
+  gradeHint?: string;
+  mode?: ExtractionMode;
+}): Promise<StoredExtractionJob> {
+  const {
+    callerUid,
+    documentId,
+    fileData,
+    fileUrl,
+    storagePath,
+    fileName,
+    fileType,
+    rawText,
+    subjectId,
+    subjectName,
+    gradeHint,
+    mode = 'quality'
+  } = params;
+
+  const validMode: ExtractionMode = mode === 'fast' ? 'fast' : 'quality';
+  const modeConfig = EXTRACTION_AI_CONFIG[validMode];
+  const normFileType = (fileType || fileName?.split('.').pop() || '').toLowerCase();
+
+  let contentToAnalyze: string = (rawText || '').trim();
+  let inlineMediaMimeType: string | undefined;
+  let inlineMediaBase64: string | undefined;
+
+  if (!contentToAnalyze) {
+    const buffer = await resolveDocumentBuffer({
+      fileData,
+      fileUrl,
+      storagePath,
+      documentId
+    });
+
+    if (buffer) {
+      if (normFileType === 'docx') {
+        try {
+          const mammothResult = await mammoth.extractRawText({ buffer });
+          contentToAnalyze = (mammothResult.value || '').trim();
+        } catch (mErr) {
+          console.warn('[Extraction] Mammoth DOCX extraction failed:', mErr);
+        }
+      } else if (normFileType === 'xlsx') {
+        try {
+          const workbook = XLSX.read(buffer, { type: 'buffer' });
+          const rows: string[] = [];
+          workbook.SheetNames.forEach(sheetName => {
+            const sheet = workbook.Sheets[sheetName];
+            const csv = XLSX.utils.sheet_to_csv(sheet);
+            rows.push(`--- Bảng tính: ${sheetName} ---\n${csv}`);
+          });
+          contentToAnalyze = rows.join('\n\n').trim();
+        } catch (xErr) {
+          console.warn('[Extraction] XLSX extraction failed:', xErr);
+        }
+      } else if (['jpg', 'jpeg', 'png', 'webp'].includes(normFileType)) {
+        inlineMediaMimeType =
+          normFileType === 'png'
+            ? 'image/png'
+            : normFileType === 'webp'
+            ? 'image/webp'
+            : 'image/jpeg';
+        inlineMediaBase64 = buffer.toString('base64');
+      } else if (normFileType === 'pdf') {
+        inlineMediaMimeType = 'application/pdf';
+        inlineMediaBase64 = buffer.toString('base64');
+      } else {
+        try {
+          const decoded = buffer.toString('utf-8').trim();
+          if (decoded.length > 10) {
+            contentToAnalyze = decoded;
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
+  if (!contentToAnalyze && !inlineMediaBase64) {
+    throw new Error(
+      'Không tìm thấy nội dung tài liệu để trích xuất. Vui lòng kiểm tra lại tệp tải lên (PDF, DOCX, XLSX, Ảnh JPG/PNG).'
+    );
+  }
+
+  const now = new Date().toISOString();
+  const jobId = `extjob_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
+  const effectiveDocId = documentId || `doc_${Date.now()}`;
+
+  let chunks: StoredExtractionChunk[] = [];
+  let answerKeyContext = '';
+
+  if (contentToAnalyze) {
+    const splitResult = splitDocumentIntoSmartChunks(contentToAnalyze, modeConfig.maxCharsPerChunk);
+    answerKeyContext = splitResult.answerKeyContext;
+    chunks = splitResult.chunks.map((textChunk, idx) => ({
+      chunkIndex: idx,
+      status: 'pending',
+      charLength: textChunk.length,
+      rawText: textChunk,
+      questionsCount: 0,
+      questions: [],
+      attempts: 0
+    }));
+  } else {
+    // Multimodal PDF or Image: processed as a full multimodal unit with no 10s artificial timeout
+    chunks = [
+      {
+        chunkIndex: 0,
+        status: 'pending',
+        charLength: inlineMediaBase64 ? Math.round((inlineMediaBase64.length * 3) / 4) : 0,
+        questionsCount: 0,
+        questions: [],
+        attempts: 0
+      }
+    ];
+  }
+
+  const newJob: StoredExtractionJob = {
+    id: jobId,
+    documentId: effectiveDocId,
+    teacherId: callerUid,
+    fileName: fileName || 'tailieu_dethi',
+    fileType: normFileType || 'docx',
+    fileUrl,
+    storagePath,
+    subjectId,
+    subjectName,
+    gradeHint,
+    mode: validMode,
+    modelUsed: modeConfig.primaryModel,
+    thinkingLevel: validMode === 'fast' ? 'LOW' : 'HIGH',
+    status: 'pending',
+    totalChunks: chunks.length,
+    processedChunks: 0,
+    failedChunks: 0,
+    progressPercent: 5,
+    extractedQuestionsCount: 0,
+    questions: [],
+    chunks,
+    answerKeyContext,
+    inlineMediaMimeType,
+    inlineMediaBase64,
+    createdAt: now,
+    updatedAt: now
+  };
+
+  const registry = loadExtractionJobsRegistry();
+  registry[jobId] = newJob;
+  saveExtractionJobsRegistry(registry);
+
+  return newJob;
+}
+
+// 1. POST /api/ai/extraction-jobs — Start or resume an asynchronous chunked extraction job
+app.post('/api/ai/extraction-jobs', async (req, res) => {
+  try {
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    const rateCheck = checkRateLimit(`ai_extract_${ip}`, 25, 10 * 60 * 1000);
+    if (!rateCheck.allowed) {
+      return res.status(429).json({
+        error: 'Quá nhiều yêu cầu trích xuất AI trong thời gian ngắn. Vui lòng chờ vài phút.'
+      });
+    }
+
+    const caller = await verifyFirebaseTokenFromHeader(req.headers.authorization);
+    const callerUid = caller?.uid || req.body.userId || 'teacher_demo_nguyenviethoang';
+    const callerEmail = caller?.email || (callerUid === 'teacher_demo_nguyenviethoang' ? PRIMARY_TEACHER_EMAIL : undefined);
+
+    const isTeacher = isUserApprovedTeacher(callerUid, callerEmail);
+    if (!isTeacher && callerUid !== 'teacher_demo_nguyenviethoang') {
+      return res.status(403).json({
+        error: 'Chỉ giáo viên đã được phê duyệt mới có quyền sử dụng tính năng trích xuất đề thi bằng AI.'
+      });
+    }
+
+    const { documentId, forceRestart, waitForCompletion } = req.body;
+
+    // If an active processing job already exists for this documentId and forceRestart is false, return it
+    if (documentId && !forceRestart) {
+      const existingRegistry = loadExtractionJobsRegistry();
+      const existingJob = Object.values(existingRegistry)
+        .filter(j => j.documentId === documentId)
+        .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())[0];
+
+      if (existingJob && (existingJob.status === 'processing' || existingJob.status === 'pending')) {
+        // Ensure runner is active
+        executeExtractionJobRunner(existingJob.id).catch(err =>
+          console.error('[ExtractionJob Runner Error]', err)
+        );
         return res.json({
           success: true,
-          documentTitle: fileName?.replace(/\.[^/.]+$/, '') || 'Tài liệu đề thi',
-          subjectEstimated: subjectName || 'Chung',
-          totalQuestions: fallbackQuestions.length,
-          extractedCount: fallbackQuestions.length,
-          questions: fallbackQuestions
+          resumed: true,
+          job: sanitizeJobForClient(existingJob)
         });
       }
     }
 
-    if (!response) {
-      throw aiError || new Error('Không thể kết nối đến dịch vụ AI trích xuất câu hỏi.');
+    const quota = checkAndIncrementAiQuota(callerUid);
+    if (!quota.allowed) {
+      return res.status(429).json({ error: quota.error });
     }
 
-    const rawJsonStr = (response.text ?? '{}').trim();
-    const parsedJson = JSON.parse(rawJsonStr);
+    const job = await initializeExtractionJobFromRequest({
+      callerUid,
+      documentId: req.body.documentId,
+      fileData: req.body.fileData,
+      fileUrl: req.body.fileUrl,
+      storagePath: req.body.storagePath,
+      fileName: req.body.fileName,
+      fileType: req.body.fileType,
+      rawText: req.body.rawText,
+      subjectId: req.body.subjectId,
+      subjectName: req.body.subjectName,
+      gradeHint: req.body.gradeHint,
+      mode: req.body.mode
+    });
 
-    // Validate with Zod
-    const validatedData = ExtractedDocumentResponseSchema.safeParse(parsedJson);
+    if (waitForCompletion) {
+      const finishedJob = await executeExtractionJobRunner(job.id);
+      return res.json({
+        success: finishedJob.status === 'completed' || finishedJob.extractedQuestionsCount > 0,
+        job: sanitizeJobForClient(finishedJob)
+      });
+    }
 
-    if (!validatedData.success) {
-      console.warn('Zod validation warning:', validatedData.error);
-      // Fallback: clean up questions
-      const sanitizedQuestions = (parsedJson.questions || []).map((q: any) => ({
-        questionText: q.questionText || 'Câu hỏi chưa rõ nội dung',
-        questionType: q.questionType || 'single_choice',
-        difficulty: q.difficulty || 'medium',
-        options: Array.isArray(q.options) ? q.options : [],
-        correctAnswer: q.correctAnswer || undefined,
-        points: typeof q.points === 'number' ? q.points : 1,
-        explanation: q.explanation || '',
-        tags: Array.isArray(q.tags) ? q.tags : [],
-        sourcePage: q.sourcePage || 1,
-        isUncertain: Boolean(q.isUncertain),
-        uncertaintyReason: q.uncertaintyReason || '',
-        confidenceScore: typeof q.confidenceScore === 'number' ? q.confidenceScore : 0.85
-      }));
+    // Launch background chunk processor immediately without blocking response
+    executeExtractionJobRunner(job.id).catch(err =>
+      console.error(`[ExtractionJob ${job.id} Background Error]`, err)
+    );
 
+    return res.json({
+      success: true,
+      job: sanitizeJobForClient(job)
+    });
+  } catch (error: any) {
+    console.error('[Create Extraction Job Error]', error);
+    return res.status(400).json({
+      error: error.message || 'Không thể khởi tạo tiến trình trích xuất câu hỏi.',
+      details: error.message
+    });
+  }
+});
+
+// 2. GET /api/ai/extraction-jobs — List extraction jobs (optionally by documentId or teacherId)
+app.get('/api/ai/extraction-jobs', (req, res) => {
+  try {
+    const documentId = req.query.documentId as string | undefined;
+    const teacherId = req.query.teacherId as string | undefined;
+    const registry = loadExtractionJobsRegistry();
+
+    let jobs = Object.values(registry);
+    if (documentId) {
+      jobs = jobs.filter(j => j.documentId === documentId);
+    }
+    if (teacherId) {
+      jobs = jobs.filter(j => j.teacherId === teacherId);
+    }
+
+    jobs.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+
+    return res.json({
+      success: true,
+      jobs: jobs.slice(0, 30).map(sanitizeJobForClient)
+    });
+  } catch (error: any) {
+    return res.status(500).json({ error: error.message || 'Lỗi khi truy vấn tiến trình trích xuất.' });
+  }
+});
+
+// 3. GET /api/ai/extraction-jobs/:jobId — Poll a specific extraction job's status and real-time progress
+app.get('/api/ai/extraction-jobs/:jobId', (req, res) => {
+  try {
+    const { jobId } = req.params;
+    const registry = loadExtractionJobsRegistry();
+    const job = registry[jobId];
+    if (!job) {
+      return res.status(404).json({ error: 'Không tìm thấy tiến trình trích xuất câu hỏi.' });
+    }
+    return res.json({
+      success: true,
+      job: sanitizeJobForClient(job)
+    });
+  } catch (error: any) {
+    return res.status(500).json({ error: error.message || 'Lỗi khi kiểm tra tiến trình trích xuất.' });
+  }
+});
+
+// 4. POST /api/ai/extraction-jobs/:jobId/retry — Retry only failed or pending chunks without restarting completed chunks
+app.post('/api/ai/extraction-jobs/:jobId/retry', async (req, res) => {
+  try {
+    const { jobId } = req.params;
+    const registry = loadExtractionJobsRegistry();
+    const job = registry[jobId];
+    if (!job) {
+      return res.status(404).json({ error: 'Không tìm thấy tiến trình trích xuất để thử lại.' });
+    }
+
+    // Reset failed chunks to pending while preserving completed chunks
+    let resetCount = 0;
+    for (const chunk of job.chunks) {
+      if (chunk.status === 'failed' || chunk.status === 'pending') {
+        chunk.status = 'pending';
+        chunk.error = undefined;
+        resetCount++;
+      }
+    }
+
+    if (resetCount === 0 && job.status === 'completed') {
       return res.json({
         success: true,
-        documentTitle: parsedJson.documentTitle || fileName || 'Tài liệu đề thi',
-        subjectEstimated: parsedJson.subjectEstimated || subjectName || 'Chung',
-        totalQuestions: sanitizedQuestions.length,
-        extractedCount: sanitizedQuestions.length,
-        questions: sanitizedQuestions
+        message: 'Tất cả các phần của tài liệu đã được trích xuất hoàn tất.',
+        job: sanitizeJobForClient(job)
+      });
+    }
+
+    job.status = 'processing';
+    job.error = undefined;
+    job.updatedAt = new Date().toISOString();
+    saveExtractionJobsRegistry(registry);
+
+    if (req.body?.waitForCompletion) {
+      const finishedJob = await executeExtractionJobRunner(job.id);
+      return res.json({
+        success: true,
+        job: sanitizeJobForClient(finishedJob)
+      });
+    }
+
+    executeExtractionJobRunner(job.id).catch(err =>
+      console.error(`[ExtractionJob Retry ${job.id} Error]`, err)
+    );
+
+    return res.json({
+      success: true,
+      job: sanitizeJobForClient(job)
+    });
+  } catch (error: any) {
+    return res.status(500).json({ error: error.message || 'Không thể thử lại tiến trình trích xuất.' });
+  }
+});
+
+// 5. POST /api/ai/extraction-jobs/:jobId/cancel — Safely cancel an active extraction job
+app.post('/api/ai/extraction-jobs/:jobId/cancel', (req, res) => {
+  try {
+    const { jobId } = req.params;
+    const registry = loadExtractionJobsRegistry();
+    const job = registry[jobId];
+    if (!job) {
+      return res.status(404).json({ error: 'Không tìm thấy tiến trình trích xuất.' });
+    }
+
+    job.status = 'cancelled';
+    job.updatedAt = new Date().toISOString();
+    saveExtractionJobsRegistry(registry);
+
+    return res.json({
+      success: true,
+      job: sanitizeJobForClient(job)
+    });
+  } catch (error: any) {
+    return res.status(500).json({ error: error.message || 'Không thể hủy tiến trình trích xuất.' });
+  }
+});
+
+// 6. POST /api/ai/extract-questions — Unified synchronous/compatible endpoint backed by the upgraded chunked engine (NO 10s timeout)
+const handleExtractQuestions = async (req: express.Request, res: express.Response) => {
+  try {
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    const rateCheck = checkRateLimit(`ai_extract_${ip}`, 25, 10 * 60 * 1000);
+    if (!rateCheck.allowed) {
+      return res.status(429).json({
+        error: 'Quá nhiều yêu cầu trích xuất AI trong thời gian ngắn. Vui lòng chờ vài phút.'
+      });
+    }
+
+    const caller = await verifyFirebaseTokenFromHeader(req.headers.authorization);
+    const callerUid = caller?.uid || req.body.userId || 'teacher_demo_nguyenviethoang';
+    const callerEmail = caller?.email || (callerUid === 'teacher_demo_nguyenviethoang' ? PRIMARY_TEACHER_EMAIL : undefined);
+
+    const isTeacher = isUserApprovedTeacher(callerUid, callerEmail);
+    if (!isTeacher && callerUid !== 'teacher_demo_nguyenviethoang') {
+      return res.status(403).json({
+        error: 'Chỉ giáo viên đã được phê duyệt mới có quyền sử dụng tính năng trích xuất đề thi bằng AI.'
+      });
+    }
+
+    const quota = checkAndIncrementAiQuota(callerUid);
+    if (!quota.allowed) {
+      return res.status(429).json({ error: quota.error });
+    }
+
+    const job = await initializeExtractionJobFromRequest({
+      callerUid,
+      documentId: req.body.documentId,
+      fileData: req.body.fileData,
+      fileUrl: req.body.fileUrl,
+      storagePath: req.body.storagePath,
+      fileName: req.body.fileName,
+      fileType: req.body.fileType,
+      rawText: req.body.rawText,
+      subjectId: req.body.subjectId,
+      subjectName: req.body.subjectName,
+      gradeHint: req.body.gradeHint,
+      mode: req.body.mode
+    });
+
+    const finishedJob = await executeExtractionJobRunner(job.id);
+
+    if (finishedJob.status === 'failed' && finishedJob.extractedQuestionsCount === 0) {
+      return res.status(500).json({
+        error: finishedJob.error || 'Không thể trích xuất câu hỏi từ tài liệu bằng AI.',
+        jobId: finishedJob.id,
+        job: sanitizeJobForClient(finishedJob)
       });
     }
 
     return res.json({
       success: true,
-      extractedCount: validatedData.data.questions.length,
-      ...validatedData.data
+      jobId: finishedJob.id,
+      mode: finishedJob.mode,
+      modelUsed: finishedJob.modelUsed,
+      totalChunks: finishedJob.totalChunks,
+      processedChunks: finishedJob.processedChunks,
+      failedChunks: finishedJob.failedChunks,
+      documentTitle: (req.body.fileName || 'Tài liệu đề thi').replace(/\.[^/.]+$/, ''),
+      subjectEstimated: req.body.subjectName || 'Chung',
+      totalQuestions: finishedJob.questions.length,
+      extractedCount: finishedJob.questions.length,
+      questions: finishedJob.questions,
+      job: sanitizeJobForClient(finishedJob)
     });
   } catch (error: any) {
-    console.error('Extraction error:', error);
-    res.status(500).json({
-      error: 'Không thể trích xuất câu hỏi từ tài liệu bằng AI.',
+    console.error('[AI Extraction Error]', error);
+    return res.status(500).json({
+      error: error.message || 'Không thể trích xuất câu hỏi từ tài liệu bằng AI.',
       details: error.message
     });
   }
@@ -2057,6 +3553,7 @@ ${contentToAnalyze ? `NỘI DUNG TÀI LIỆU:\n${contentToAnalyze.substring(0, 5
 
 app.post('/api/ai/extract-questions', handleExtractQuestions);
 app.post('/api/extract-questions', handleExtractQuestions);
+
 
 // ==========================================
 // PHASE 4: AUTOMATIC SERVER-SIDE GRADING

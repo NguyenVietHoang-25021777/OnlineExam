@@ -54,6 +54,31 @@ export const SubjectManagement: React.FC<SubjectManagementProps> = ({
 
   const [isSkillModalOpen, setIsSkillModalOpen] = useState(false);
   const [targetTopicIdForSkill, setTargetTopicIdForSkill] = useState<string | undefined>(undefined);
+  const [confirmDeleteTarget, setConfirmDeleteTarget] = useState<{
+    type: 'subject' | 'topic' | 'skill';
+    id: string;
+    name: string;
+  } | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
+
+  const handleConfirmDelete = async () => {
+    if (!confirmDeleteTarget) return;
+    setIsDeleting(true);
+    try {
+      if (confirmDeleteTarget.type === 'subject') {
+        await onDeleteSubject(confirmDeleteTarget.id);
+      } else if (confirmDeleteTarget.type === 'topic') {
+        await onDeleteTopic(confirmDeleteTarget.id);
+      } else {
+        await onDeleteSkill(confirmDeleteTarget.id);
+      }
+      setConfirmDeleteTarget(null);
+    } catch (_err) {
+      // Error toast handled in parent
+    } finally {
+      setIsDeleting(false);
+    }
+  };
 
   // Active Subject
   const activeSubject = subjects.find(s => s.id === selectedSubjectId) || subjects[0];
@@ -130,19 +155,21 @@ export const SubjectManagement: React.FC<SubjectManagementProps> = ({
                     >
                       <Edit2 className="w-3.5 h-3.5" />
                     </button>
-                    {subjects.length > 1 && (
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          if (confirm(`Bạn có chắc muốn xóa môn "${sub.name}"?`)) {
-                            onDeleteSubject(sub.id);
-                          }
-                        }}
-                        className="p-1 text-slate-400 hover:text-rose-600 rounded-md"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setConfirmDeleteTarget({
+                          type: 'subject',
+                          id: sub.id,
+                          name: sub.name
+                        });
+                      }}
+                      title="Xóa môn học"
+                      className="p-1 text-slate-400 hover:text-rose-600 rounded-md cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
                   </div>
                 </div>
 
@@ -187,22 +214,24 @@ export const SubjectManagement: React.FC<SubjectManagementProps> = ({
 
             <div className="flex items-center space-x-2">
               <button
+                type="button"
                 onClick={() => {
                   setEditingTopic(null);
                   setIsTopicModalOpen(true);
                 }}
-                className="py-2 px-3.5 rounded-xl border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-semibold transition-colors flex items-center space-x-1.5"
+                className="py-2 px-3.5 rounded-xl border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-semibold transition-colors flex items-center space-x-1.5 cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>Thêm chủ đề</span>
               </button>
 
               <button
+                type="button"
                 onClick={() => {
                   setTargetTopicIdForSkill(undefined);
                   setIsSkillModalOpen(true);
                 }}
-                className="py-2 px-3.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-xs transition-colors flex items-center space-x-1.5"
+                className="py-2 px-3.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-xs transition-colors flex items-center space-x-1.5 cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>Thêm kỹ năng</span>
@@ -237,23 +266,28 @@ export const SubjectManagement: React.FC<SubjectManagementProps> = ({
 
                       <div className="flex items-center space-x-2">
                         <button
+                          type="button"
                           onClick={() => {
                             setTargetTopicIdForSkill(topic.id);
                             setIsSkillModalOpen(true);
                           }}
-                          className="text-[11px] font-semibold text-blue-600 hover:text-blue-800 bg-white px-2.5 py-1 rounded-lg border border-slate-200 shadow-2xs flex items-center space-x-1"
+                          className="text-[11px] font-semibold text-blue-600 hover:text-blue-800 bg-white px-2.5 py-1 rounded-lg border border-slate-200 shadow-2xs flex items-center space-x-1 cursor-pointer"
                         >
                           <Plus className="w-3 h-3" />
                           <span>Gán kỹ năng</span>
                         </button>
 
                         <button
-                          onClick={() => {
-                            if (confirm(`Bạn có chắc muốn xóa chủ đề "${topic.name}"?`)) {
-                              onDeleteTopic(topic.id);
-                            }
-                          }}
-                          className="p-1 text-slate-400 hover:text-rose-600 rounded-md"
+                          type="button"
+                          onClick={() =>
+                            setConfirmDeleteTarget({
+                              type: 'topic',
+                              id: topic.id,
+                              name: topic.name
+                            })
+                          }
+                          title="Xóa chủ đề"
+                          className="p-1 text-slate-400 hover:text-rose-600 rounded-md cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -299,12 +333,16 @@ export const SubjectManagement: React.FC<SubjectManagementProps> = ({
                                 </div>
 
                                 <button
-                                  onClick={() => {
-                                    if (confirm(`Xóa kỹ năng "${skill.name}"?`)) {
-                                      onDeleteSkill(skill.id);
-                                    }
-                                  }}
-                                  className="p-1 text-slate-300 hover:text-rose-600 opacity-0 group-hover:opacity-100 transition-opacity"
+                                  type="button"
+                                  onClick={() =>
+                                    setConfirmDeleteTarget({
+                                      type: 'skill',
+                                      id: skill.id,
+                                      name: skill.name
+                                    })
+                                  }
+                                  title="Xóa kỹ năng"
+                                  className="p-1 text-slate-400 hover:text-rose-600 transition-colors cursor-pointer"
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
                                 </button>
@@ -330,6 +368,52 @@ export const SubjectManagement: React.FC<SubjectManagementProps> = ({
                 </p>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Delete Confirmation Modal */}
+      {confirmDeleteTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-100 animate-in fade-in zoom-in-95 duration-150">
+            <div className="flex items-center space-x-3 text-rose-600 mb-3">
+              <div className="w-10 h-10 rounded-full bg-rose-100 flex items-center justify-center shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <h3 className="text-base font-bold text-slate-900">
+                {confirmDeleteTarget.type === 'subject'
+                  ? 'Xác nhận xóa môn học'
+                  : confirmDeleteTarget.type === 'topic'
+                  ? 'Xác nhận xóa chủ đề'
+                  : 'Xác nhận xóa kỹ năng'}
+              </h3>
+            </div>
+            <p className="text-xs text-slate-600 leading-relaxed mb-5">
+              {confirmDeleteTarget.type === 'subject'
+                ? `Bạn có chắc chắn muốn xóa môn học "${confirmDeleteTarget.name}"? Các chủ đề và kỹ năng thuộc môn học này cũng sẽ bị xóa.`
+                : confirmDeleteTarget.type === 'topic'
+                ? `Bạn có chắc chắn muốn xóa chủ đề "${confirmDeleteTarget.name}" và các kỹ năng trực thuộc?`
+                : `Bạn có chắc chắn muốn xóa kỹ năng "${confirmDeleteTarget.name}"?`}
+            </p>
+            <div className="flex items-center justify-end space-x-2">
+              <button
+                type="button"
+                disabled={isDeleting}
+                onClick={() => setConfirmDeleteTarget(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-slate-700 text-xs font-semibold hover:bg-slate-50 cursor-pointer"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                disabled={isDeleting}
+                onClick={handleConfirmDelete}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold flex items-center space-x-1.5 disabled:opacity-60 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{isDeleting ? 'Đang xóa...' : 'Xóa vĩnh viễn'}</span>
+              </button>
+            </div>
           </div>
         </div>
       )}

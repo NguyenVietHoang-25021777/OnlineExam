@@ -33,6 +33,7 @@ export const StudentPracticeSessionModal: React.FC<StudentPracticeSessionModalPr
   const [submitting, setSubmitting] = useState(false);
   const [completed, setCompleted] = useState(false);
   const [result, setResult] = useState<PersonalizedPracticeSet | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   if (!isOpen) return null;
 
@@ -56,6 +57,7 @@ export const StudentPracticeSessionModal: React.FC<StudentPracticeSessionModalPr
   };
 
   const handleSubmit = async () => {
+    setErrorMsg(null);
     setSubmitting(true);
     try {
       const res = await completePracticeSet(practiceSet.id, answers);
@@ -64,7 +66,7 @@ export const StudentPracticeSessionModal: React.FC<StudentPracticeSessionModalPr
       onPracticeFinished(res);
     } catch (err: any) {
       console.error(err);
-      alert('Lỗi khi nộp bài luyện tập.');
+      setErrorMsg('Lỗi khi nộp bài luyện tập.');
     } finally {
       setSubmitting(false);
     }
@@ -91,6 +93,12 @@ export const StudentPracticeSessionModal: React.FC<StudentPracticeSessionModalPr
 
         {/* Content */}
         <div className="flex-1 overflow-y-auto p-6">
+          {errorMsg && (
+            <div className="mb-4 p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-center justify-between">
+              <span>{errorMsg}</span>
+              <button onClick={() => setErrorMsg(null)} className="text-rose-500 hover:text-rose-700 font-bold">✕</button>
+            </div>
+          )}
           {completed && result ? (
             <div className="text-center py-10 space-y-4">
               <div className="w-16 h-16 rounded-2xl bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto">

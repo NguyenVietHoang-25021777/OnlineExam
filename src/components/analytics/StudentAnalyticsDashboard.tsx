@@ -71,15 +71,6 @@ export const StudentAnalyticsDashboard: React.FC<StudentAnalyticsDashboardProps>
       title: a.examTitle || 'Bài kiểm tra'
     }));
 
-  // Fallback demo score progression if empty
-  const displayProgressionData = progressionData.length > 0 ? progressionData : [
-    { date: '15/10', score: 6.5, maxScore: 10, title: 'Kỳ thi khởi động' },
-    { date: '18/10', score: 7.0, maxScore: 10, title: 'Kiểm tra 15p' },
-    { date: '22/10', score: 6.8, maxScore: 10, title: 'Luyện tập tam thức' },
-    { date: '25/10', score: 8.2, maxScore: 10, title: 'Sau luyện tập cá nhân' },
-    { date: '28/10', score: 9.0, maxScore: 10, title: 'Kiểm tra 1 tiết' }
-  ];
-
   // 2. Average Score by Subject
   const subjectAgg: Record<string, { totalEarned: number; totalPossible: number; count: number; name: string }> = {};
   topicStats.forEach(st => {
@@ -92,7 +83,7 @@ export const StudentAnalyticsDashboard: React.FC<StudentAnalyticsDashboardProps>
   });
   const subjectScoreData = Object.values(subjectAgg).map(s => ({
     subject: s.name,
-    avgScore: s.count > 0 ? Number((s.totalEarned / s.count).toFixed(1)) : 7.5
+    avgScore: s.count > 0 ? Number((s.totalEarned / s.count).toFixed(1)) : 0
   }));
 
   // 3. Accuracy by Topic
@@ -125,9 +116,9 @@ export const StudentAnalyticsDashboard: React.FC<StudentAnalyticsDashboardProps>
   });
 
   const difficultyData = [
-    { difficulty: 'Nhận biết (Dễ)', accuracy: sumEasyTotal > 0 ? Math.round((sumEasyCorr / sumEasyTotal) * 100) : 85 },
-    { difficulty: 'Thông hiểu (Vừa)', accuracy: sumMedTotal > 0 ? Math.round((sumMedCorr / sumMedTotal) * 100) : 65 },
-    { difficulty: 'Vận dụng (Khó)', accuracy: sumHardTotal > 0 ? Math.round((sumHardCorr / sumHardTotal) * 100) : 38 }
+    { difficulty: 'Nhận biết (Dễ)', accuracy: sumEasyTotal > 0 ? Math.round((sumEasyCorr / sumEasyTotal) * 100) : 0 },
+    { difficulty: 'Thông hiểu (Vừa)', accuracy: sumMedTotal > 0 ? Math.round((sumMedCorr / sumMedTotal) * 100) : 0 },
+    { difficulty: 'Vận dụng (Khó)', accuracy: sumHardTotal > 0 ? Math.round((sumHardCorr / sumHardTotal) * 100) : 0 }
   ];
 
   // Strongest and Weakest topics
@@ -278,25 +269,33 @@ export const StudentAnalyticsDashboard: React.FC<StudentAnalyticsDashboardProps>
                 </span>
               </div>
               <div className="h-64">
-                <ResponsiveContainer width="100%" height="100%">
-                  <LineChart data={displayProgressionData}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
-                    <XAxis dataKey="date" tick={{ fontSize: 11 }} />
-                    <YAxis domain={[0, 10]} tick={{ fontSize: 11 }} />
-                    <Tooltip
-                      contentStyle={{ backgroundColor: '#1e293b', border: 'none', borderRadius: '8px', color: '#fff', fontSize: '12px' }}
-                      formatter={(val: any) => [`${val} điểm`, 'Điểm số']}
-                    />
-                    <Line
-                      type="monotone"
-                      dataKey="score"
-                      stroke="#4f46e5"
-                      strokeWidth={3}
-                      dot={{ r: 5, fill: '#4f46e5', stroke: '#fff', strokeWidth: 2 }}
-                      activeDot={{ r: 7 }}
-                    />
-                  </LineChart>
-                </ResponsiveContainer>
+                {progressionData.length > 0 ? (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <LineChart data={progressionData}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
+                      <XAxis dataKey="date" tick={{ fontSize: 11 }} />
+                      <YAxis domain={[0, 10]} tick={{ fontSize: 11 }} />
+                      <Tooltip
+                        contentStyle={{ backgroundColor: '#1e293b', border: 'none', borderRadius: '8px', color: '#fff', fontSize: '12px' }}
+                        formatter={(val: any) => [`${val} điểm`, 'Điểm số']}
+                      />
+                      <Line
+                        type="monotone"
+                        dataKey="score"
+                        stroke="#4f46e5"
+                        strokeWidth={3}
+                        dot={{ r: 5, fill: '#4f46e5', stroke: '#fff', strokeWidth: 2 }}
+                        activeDot={{ r: 7 }}
+                      />
+                    </LineChart>
+                  </ResponsiveContainer>
+                ) : (
+                  <div className="h-full flex flex-col items-center justify-center text-slate-400 text-xs">
+                    <Clock className="w-8 h-8 text-slate-300 mb-2" />
+                    <p>Chưa có dữ liệu biến động điểm số</p>
+                    <p className="text-[11px] text-slate-400 mt-0.5">Hoàn thành bài kiểm tra để theo dõi tiến độ học tập</p>
+                  </div>
+                )}
               </div>
             </div>
 

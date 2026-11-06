@@ -1,283 +1,1141 @@
-import React, { useState } from 'react';
-import { School, BookOpen, Users, Calendar, PlusCircle, CheckCircle2, AlertCircle, ArrowRight } from 'lucide-react';
-import { ClassRoom, Student, Subject } from '../../types';
+import React, { useState, useMemo } from 'react';
+import {
+  School,
+  Users,
+  BookOpen,
+  Calendar,
+  MapPin,
+  Plus,
+  Clock,
+  CheckCircle2,
+  XCircle,
+  KeyRound,
+  AlertCircle,
+  Loader2,
+  GraduationCap,
+  ArrowLeft,
+  FileText,
+  ClipboardList,
+  Download,
+  Upload,
+  Send,
+  Play,
+  Award,
+  MessageSquare,
+  Filter
+} from 'lucide-react';
+import {
+  ClassRoom,
+  Subject,
+  ClassJoinRequest,
+  Assignment,
+  Examination,
+  HomeworkSubmission,
+  ExamAttempt,
+  Student,
+  StudentLearningItemStatus
+} from '../../types';
 import { useAuth } from '../../context/AuthContext';
-import { updateClass } from '../../services/dbService';
+import {
+  createClassJoinRequest,
+  submitHomework,
+  uploadFileToSupabaseStorage,
+  downloadFileWithAuth,
+  validateUploadFile
+} from '../../services/dbService';
 
 interface StudentClassesViewProps {
   classes: ClassRoom[];
-  students: Student[];
+  students?: Student[];
   subjects: Subject[];
-  onRefresh?: () => void;
+  joinRequests: ClassJoinRequest[];
+  approvedClassIds?: string[];
+  assignments?: Assignment[];
+  examinations?: Examination[];
+  homeworkSubmissions?: HomeworkSubmission[];
+  examAttempts?: ExamAttempt[];
+  currentStudent?: Student;
+  onStartExam?: (exam: Examination) => void;
+  onRefresh: () => Promise<void>;
+  showToast?: (message: string, type?: 'success' | 'error' | 'info') => void;
 }
 
-export const StudentClassesView: React.FC<StudentClassesViewProps> = ({
+const STATUS_META: Record<
+  StudentLearningItemStatus,
+  { label: string; enLabel: string; badgeClass: string }
+> = {
+  not_started: {
+    label: 'Chưa làm',
+    enLabel: 'Not started',
+    badgeClass: 'bg-slate-100 text-slate-700 border border-slate-200'
+  },
+  in_progress: {
+    label: 'Đang làm',
+    enLabel: 'In progress',
+    badgeClass: 'bg-amber-50 text-amber-700 border border-amber-200'
+  },
+  submitted: {
+    label: 'Đã nộp',
+    enLabel: 'Submitted',
+    badgeClass: 'bg-blue-50 text-blue-700 border border-blue-200'
+  },
+  graded: {
+    label: 'Đã chấm điểm',
+    enLabel: 'Graded',
+    badgeClass: 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+  },
+  overdue: {
+    label: 'Quá hạn',
+    enLabel: 'Overdue',
+    badgeClass: 'bg-rose-50 text-rose-700 border border-rose-200'
+  }
+};
+
+const StudentClassesView: React.FC<StudentClassesViewProps> = ({
   classes,
-  students,
+  students = [],
   subjects,
-  onRefresh
+  joinRequests,
+  approvedClassIds = [],
+  assignments = [],
+  examinations = [],
+  homeworkSubmissions = [],
+  examAttempts = [],
+  currentStudent,
+  onStartExam,
+  onRefresh,
+  showToast
 }) => {
-  const { profile } = useAuth();
-  const [showJoinModal, setShowJoinModal] = useState(false);
+  const { currentUser: user } = useAuth();
+  const [isJoinModalOpen, setIsJoinModalOpen] = useState(false);
   const [classCodeInput, setClassCodeInput] = useState('');
-  const [joining, setJoining] = useState(false);
-  const [joinMsg, setJoinMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [isSubmittingJoin, setIsSubmittingJoin] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const studentUid = profile?.uid || 'stu_1001';
-  const currentStudent = students.find(s => s.userId === profile?.uid || s.email === profile?.email)
-    || students[0];
+  // Selected class for the Central Class Learning Workspace
+  const [selectedClassId, setSelectedClassId] = useState<string | null>(null);
+  const [workspaceTab, setWorkspaceTab] = useState<'items' | 'classmates' | 'info'>('items');
+  const [itemTypeFilter, setItemTypeFilter] = useState<'all' | 'homework' | 'examination'>('all');
 
-  const myClasses = classes.filter(c =>
-    currentStudent?.classIds?.includes(c.id) ||
-    c.studentIds?.includes(currentStudent?.id || '') ||
-    c.studentIds?.includes(studentUid)
+  // Homework submission modal state inside class view
+  const [activeHomework, setActiveHomework] = useState<Assignment | null>(null);
+  const [submissionText, setSubmissionText] = useState('');
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<number>(0);
+  const [isSubmittingHomework, setIsSubmittingHomework] = useState(false);
+
+  const studentUid = currentStudent?.id || user?.uid || '';
+  const studentName = currentStudent?.fullName || user?.displayName || 'Học sinh';
+
+  // Canonical set of approved class IDs for this student
+  const effectiveApprovedClassIds = useMemo(() => {
+    const set = new Set<string>(approvedClassIds);
+    classes.forEach(cls => {
+      if (cls.studentIds?.includes(studentUid)) {
+        set.add(cls.id);
+      }
+    });
+    joinRequests.forEach(req => {
+      if ((req.studentUid === studentUid || req.studentId === studentUid) && req.status === 'approved') {
+        set.add(req.classId);
+      }
+    });
+    if (currentStudent?.classIds) {
+      currentStudent.classIds.forEach(cid => set.add(cid));
+    }
+    return set;
+  }, [approvedClassIds, classes, joinRequests, studentUid, currentStudent]);
+
+  // Classes the student is officially enrolled & approved in
+  const myClasses = useMemo(
+    () => classes.filter(c => effectiveApprovedClassIds.has(c.id)),
+    [classes, effectiveApprovedClassIds]
+  );
+
+  const selectedClass = useMemo(
+    () => myClasses.find(c => c.id === selectedClassId) || null,
+    [myClasses, selectedClassId]
   );
 
   const handleJoinClass = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!classCodeInput.trim()) return;
-    setJoining(true);
-    setJoinMsg(null);
+    if (!user) return;
+    setErrorMsg(null);
 
-    const codeToSearch = classCodeInput.trim().toUpperCase();
+    const cleanCode = classCodeInput.trim().toUpperCase();
+    if (!cleanCode) {
+      setErrorMsg('Vui lòng nhập mã lớp học do giáo viên cung cấp.');
+      return;
+    }
 
+    setIsSubmittingJoin(true);
     try {
-      // Find class matching code
-      const targetClass = classes.find(c =>
-        c.code?.toUpperCase() === codeToSearch ||
-        c.id.toUpperCase() === codeToSearch ||
-        c.name.toUpperCase() === codeToSearch
+      const result = await createClassJoinRequest(
+        cleanCode,
+        user.uid,
+        studentName,
+        user.email || ''
       );
-
-      if (!targetClass) {
-        setJoinMsg({ type: 'error', text: `Không tìm thấy lớp học với mã "${classCodeInput}". Vui lòng kiểm tra lại mã do giáo viên cung cấp.` });
-        setJoining(false);
-        return;
-      }
-
-      // Check if already in class
-      if (targetClass.studentIds?.includes(studentUid) || targetClass.studentIds?.includes(currentStudent?.id || '')) {
-        setJoinMsg({ type: 'error', text: `Bạn đã tham gia lớp "${targetClass.name}" rồi.` });
-        setJoining(false);
-        return;
-      }
-
-      // Add to class
-      const updatedStudentIds = [...(targetClass.studentIds || []), studentUid];
-      if (currentStudent?.id && !updatedStudentIds.includes(currentStudent.id)) {
-        updatedStudentIds.push(currentStudent.id);
-      }
-
-      await updateClass(targetClass.id, { studentIds: updatedStudentIds });
-
-      setJoinMsg({ type: 'success', text: `Chúc mừng bạn đã tham gia thành công lớp ${targetClass.name}!` });
+      showToast?.(result.message, 'success');
       setClassCodeInput('');
-      if (onRefresh) onRefresh();
-      setTimeout(() => {
-        setShowJoinModal(false);
-        setJoinMsg(null);
-      }, 1500);
+      setIsJoinModalOpen(false);
+      await onRefresh();
     } catch (err: any) {
-      console.error(err);
-      setJoinMsg({ type: 'error', text: err.message || 'Không thể tham gia lớp học lúc này.' });
+      setErrorMsg(err.message || 'Không thể gửi yêu cầu tham gia lớp.');
     } finally {
-      setJoining(false);
+      setIsSubmittingJoin(false);
     }
   };
 
-  return (
-    <div className="space-y-6">
-      <div className="bg-white p-6 rounded-2xl border border-slate-200/80 shadow-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <div className="flex items-center space-x-2">
-            <div className="w-8 h-8 rounded-lg bg-blue-100 text-blue-700 flex items-center justify-center">
-              <School className="w-4 h-4" />
+  const handleOpenHomeworkModal = (asg: Assignment, existingSub?: HomeworkSubmission) => {
+    setActiveHomework(asg);
+    setSubmissionText(existingSub?.content || '');
+    setSelectedFile(null);
+    setUploadProgress(0);
+  };
+
+  const handleSubmitHomeworkInClass = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeHomework || !studentUid) return;
+
+    if (!submissionText.trim() && !selectedFile) {
+      showToast?.('Vui lòng nhập nội dung bài làm hoặc đính kèm tệp bài làm.', 'error');
+      return;
+    }
+
+    setIsSubmittingHomework(true);
+    try {
+      const uploadedAttachments: {
+        id: string;
+        name: string;
+        url: string;
+        type: string;
+        size: number;
+        fileId?: string;
+        storagePath?: string;
+      }[] = [];
+
+      if (selectedFile) {
+        validateUploadFile(selectedFile);
+        const uploaded = await uploadFileToSupabaseStorage(selectedFile, {
+          purpose: 'submissions',
+          uploaderId: studentUid,
+          uploaderRole: 'student',
+          assignmentId: activeHomework.id,
+          classId: selectedClass?.id || activeHomework.classIds?.[0],
+          onProgress: pct => setUploadProgress(pct)
+        });
+        uploadedAttachments.push({
+          id: uploaded.fileId || `att_${Date.now()}`,
+          name: uploaded.name,
+          url: uploaded.fileUrl,
+          type: uploaded.type,
+          size: uploaded.size,
+          fileId: uploaded.fileId,
+          storagePath: uploaded.storagePath
+        });
+      }
+
+      await submitHomework({
+        assignmentId: activeHomework.id,
+        assignmentTitle: activeHomework.title,
+        studentId: studentUid,
+        studentName,
+        teacherId: activeHomework.teacherId,
+        content: submissionText.trim() || (selectedFile ? `Nộp tệp đính kèm: ${selectedFile.name}` : ''),
+        attachments: uploadedAttachments,
+        submittedAt: new Date().toISOString()
+      });
+
+      showToast?.(`Đã nộp bài tập "${activeHomework.title}" thành công!`, 'success');
+      setActiveHomework(null);
+      setSubmissionText('');
+      setSelectedFile(null);
+      await onRefresh();
+    } catch (err: any) {
+      showToast?.(err.message || 'Lỗi khi nộp bài tập.', 'error');
+    } finally {
+      setIsSubmittingHomework(false);
+    }
+  };
+
+  // Compute learning items (Homework + Examinations) strictly for the selected approved class
+  const selectedClassWorkspace = useMemo(() => {
+    if (!selectedClass) return null;
+
+    const nowMs = Date.now();
+
+    // Only items assigned to this approved class
+    const classHomework = assignments.filter(
+      a =>
+        (a.status === 'published' || a.status === 'closed') &&
+        (a.classIds?.includes(selectedClass.id) || a.classId === selectedClass.id)
+    );
+
+    const classExaminations = examinations.filter(
+      e =>
+        ['published', 'scheduled', 'active', 'completed'].includes(e.status) &&
+        (e.classIds?.includes(selectedClass.id) || e.classId === selectedClass.id)
+    );
+
+    const unifiedItems = [
+      ...classHomework.map(asg => {
+        const matchingSubs = homeworkSubmissions
+          .filter(s => s.assignmentId === asg.id && s.studentId === studentUid)
+          .sort((a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime());
+        const submission = matchingSubs[0];
+        const dueStr = asg.deadline || asg.dueDate;
+        const dueMs = dueStr ? new Date(dueStr).getTime() : Infinity;
+
+        let itemStatus: StudentLearningItemStatus = 'not_started';
+        if (submission) {
+          if (submission.status === 'graded' && typeof submission.grade === 'number') {
+            itemStatus = 'graded';
+          } else {
+            itemStatus = 'submitted';
+          }
+        } else if (nowMs > dueMs || asg.status === 'closed') {
+          itemStatus = 'overdue';
+        }
+
+        return {
+          id: asg.id,
+          type: 'homework' as const,
+          title: asg.title,
+          description: asg.description,
+          subjectName:
+            subjects.find(s => s.id === asg.subjectId)?.name || 'Môn học',
+          assignedDate: asg.createdAt,
+          deadline: asg.deadline || asg.dueDate || asg.createdAt,
+          durationMinutes: undefined as number | undefined,
+          totalPoints: asg.totalPoints || 10,
+          attachments: asg.attachments || [],
+          status: itemStatus,
+          grade: submission?.status === 'graded' ? submission.grade : undefined,
+          feedback: submission?.feedback,
+          rawAssignment: asg,
+          rawSubmission: submission,
+          rawExam: undefined as Examination | undefined,
+          rawAttempt: undefined as ExamAttempt | undefined
+        };
+      }),
+      ...classExaminations.map(exm => {
+        const matchingAttempts = examAttempts
+          .filter(att => att.examId === exm.id && att.studentId === studentUid)
+          .sort(
+            (a, b) =>
+              new Date(b.updatedAt || b.createdAt).getTime() -
+              new Date(a.updatedAt || a.createdAt).getTime()
+          );
+        const attempt = matchingAttempts[0];
+        const deadlineMs = exm.deadline ? new Date(exm.deadline).getTime() : Infinity;
+
+        let itemStatus: StudentLearningItemStatus = 'not_started';
+        if (attempt) {
+          if (attempt.status === 'in_progress') {
+            itemStatus = 'in_progress';
+          } else if (typeof attempt.score === 'number') {
+            itemStatus = 'graded';
+          } else {
+            itemStatus = 'submitted';
+          }
+        } else if (nowMs > deadlineMs || exm.status === 'completed') {
+          itemStatus = 'overdue';
+        }
+
+        return {
+          id: exm.id,
+          type: 'examination' as const,
+          title: exm.title,
+          description: exm.description || `${exm.totalQuestions} câu hỏi trắc nghiệm & tự luận`,
+          subjectName: exm.subjectName || subjects.find(s => s.id === exm.subjectId)?.name || 'Môn học',
+          assignedDate: exm.createdAt,
+          deadline: exm.deadline || exm.startTime || exm.createdAt,
+          durationMinutes: exm.durationMinutes,
+          totalPoints: exm.totalPoints || 10,
+          attachments: [] as {
+            name: string;
+            url: string;
+            type: string;
+            size: number;
+            fileId?: string;
+            storagePath?: string;
+          }[],
+          status: itemStatus,
+          grade: typeof attempt?.score === 'number' ? attempt.score : undefined,
+          feedback: attempt?.feedback,
+          rawAssignment: undefined as Assignment | undefined,
+          rawSubmission: undefined as HomeworkSubmission | undefined,
+          rawExam: exm,
+          rawAttempt: attempt
+        };
+      })
+    ].sort((a, b) => new Date(b.assignedDate).getTime() - new Date(a.assignedDate).getTime());
+
+    // Classmates in this class
+    const approvedReqUids = new Set(
+      joinRequests
+        .filter(r => r.classId === selectedClass.id && r.status === 'approved')
+        .map(r => r.studentUid || r.studentId)
+    );
+    const classmates = students.filter(
+      s =>
+        selectedClass.studentIds?.includes(s.id) ||
+        s.classIds?.includes(selectedClass.id) ||
+        s.classId === selectedClass.id ||
+        approvedReqUids.has(s.id)
+    );
+
+    const classSubjects = subjects.filter(s => selectedClass.subjectIds?.includes(s.id));
+
+    return {
+      unifiedItems,
+      classmates,
+      classSubjects
+    };
+  }, [
+    selectedClass,
+    assignments,
+    examinations,
+    homeworkSubmissions,
+    examAttempts,
+    studentUid,
+    subjects,
+    students,
+    joinRequests
+  ]);
+
+  // ============================================================================
+  // RENDER: CENTRAL CLASS LEARNING WORKSPACE (Inside a Selected Approved Class)
+  // ============================================================================
+  if (selectedClass && selectedClassWorkspace) {
+    const filteredItems = selectedClassWorkspace.unifiedItems.filter(item =>
+      itemTypeFilter === 'all' ? true : item.type === itemTypeFilter
+    );
+
+    return (
+      <div className="space-y-6 animate-fadeIn">
+        {/* Top Class Banner */}
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-5 border-b border-slate-100">
+            <div className="flex items-start gap-4">
+              <button
+                onClick={() => setSelectedClassId(null)}
+                className="p-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 transition flex items-center gap-1.5 text-xs font-bold shrink-0"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                <span>Lớp học của tôi</span>
+              </button>
+              <div>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <h2 className="text-2xl font-bold text-slate-900">{selectedClass.name}</h2>
+                  <span className="px-2.5 py-1 rounded-lg text-xs font-mono font-bold bg-blue-50 text-blue-700 border border-blue-200">
+                    Mã lớp: {selectedClass.code}
+                  </span>
+                  <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                    Đã tham gia chính thức
+                  </span>
+                </div>
+                <p className="text-sm text-slate-600 mt-1">
+                  Giáo viên phụ trách: <strong className="text-slate-800">{selectedClass.homeroomTeacher || 'Giáo viên bộ môn'}</strong> •{' '}
+                  {selectedClass.grade} • Năm học {selectedClass.academicYear}
+                  {selectedClass.room ? ` • Phòng ${selectedClass.room}` : ''}
+                </p>
+              </div>
             </div>
-            <h1 className="text-xl font-bold text-slate-900">Lớp Học Của Tôi</h1>
-            <span className="text-xs px-2.5 py-0.5 rounded-full font-bold bg-blue-50 text-blue-700 border border-blue-200">
-              {myClasses.length} lớp tham gia
-            </span>
+
+            {/* Quick Class Stats */}
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="px-4 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs">
+                <span className="text-slate-500">Tổng bài giao: </span>
+                <strong className="text-slate-900">{selectedClassWorkspace.unifiedItems.length}</strong>
+              </div>
+              <div className="px-4 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs">
+                <span className="text-emerald-700">Đã nộp / Đã chấm: </span>
+                <strong className="text-emerald-900">
+                  {
+                    selectedClassWorkspace.unifiedItems.filter(
+                      i => i.status === 'submitted' || i.status === 'graded'
+                    ).length
+                  }
+                </strong>
+              </div>
+            </div>
           </div>
-          <p className="text-xs text-slate-500 mt-1">
-            Danh sách lớp học, giáo viên phụ trách và bạn cùng lớp
-          </p>
+
+          {/* Sub-tabs inside Class Workspace */}
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-4">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                onClick={() => setWorkspaceTab('items')}
+                className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition ${
+                  workspaceTab === 'items'
+                    ? 'bg-blue-600 text-white shadow-sm'
+                    : 'text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                <ClipboardList className="w-4 h-4" />
+                <span>Bài tập & Bài thi ({selectedClassWorkspace.unifiedItems.length})</span>
+              </button>
+              <button
+                onClick={() => setWorkspaceTab('classmates')}
+                className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition ${
+                  workspaceTab === 'classmates'
+                    ? 'bg-blue-600 text-white shadow-sm'
+                    : 'text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                <Users className="w-4 h-4" />
+                <span>Bạn cùng lớp ({selectedClassWorkspace.classmates.length})</span>
+              </button>
+              <button
+                onClick={() => setWorkspaceTab('info')}
+                className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition ${
+                  workspaceTab === 'info'
+                    ? 'bg-blue-600 text-white shadow-sm'
+                    : 'text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                <BookOpen className="w-4 h-4" />
+                <span>Thông tin lớp & Môn học</span>
+              </button>
+            </div>
+
+            {workspaceTab === 'items' && (
+              <div className="flex items-center gap-1.5 bg-slate-100 p-1 rounded-xl">
+                {(
+                  [
+                    { id: 'all', label: 'Tất cả' },
+                    { id: 'homework', label: 'Bài tập (Homework)' },
+                    { id: 'examination', label: 'Bài thi (Examination)' }
+                  ] as const
+                ).map(f => (
+                  <button
+                    key={f.id}
+                    onClick={() => setItemTypeFilter(f.id)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                      itemTypeFilter === f.id
+                        ? 'bg-white text-blue-600 shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
 
+        {/* WORKSPACE TAB 1: HOMEWORK & EXAMINATIONS ASSIGNED TO THIS CLASS */}
+        {workspaceTab === 'items' && (
+          <div className="space-y-4">
+            {filteredItems.length === 0 ? (
+              <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center shadow-sm">
+                <ClipboardList className="w-12 h-12 text-slate-300 mx-auto mb-3" />
+                <h3 className="text-base font-bold text-slate-700 mb-1">
+                  Chưa có Bài tập hoặc Bài thi nào trong mục này
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Khi giáo viên giao bài tập hoặc đề thi mới cho lớp {selectedClass.name}, nội dung sẽ hiển thị tại đây.
+                </p>
+              </div>
+            ) : (
+              filteredItems.map(item => {
+                const statusInfo = STATUS_META[item.status];
+                return (
+                  <div
+                    key={`${item.type}_${item.id}`}
+                    className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm hover:border-blue-300 transition space-y-4"
+                  >
+                    <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
+                      <div className="space-y-2 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold ${
+                              item.type === 'homework'
+                                ? 'bg-indigo-50 text-indigo-700 border border-indigo-200'
+                                : 'bg-blue-50 text-blue-700 border border-blue-200'
+                            }`}
+                          >
+                            {item.type === 'homework' ? (
+                              <>
+                                <FileText className="w-3.5 h-3.5" />
+                                <span>Bài tập về nhà</span>
+                              </>
+                            ) : (
+                              <>
+                                <ClipboardList className="w-3.5 h-3.5" />
+                                <span>Bài thi trực tuyến</span>
+                              </>
+                            )}
+                          </span>
+
+                          <span className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-100 text-slate-700">
+                            {item.subjectName}
+                          </span>
+
+                          <span className={`px-2.5 py-1 rounded-lg text-xs font-bold ${statusInfo.badgeClass}`}>
+                            {statusInfo.label} ({statusInfo.enLabel})
+                          </span>
+                        </div>
+
+                        <h3 className="text-lg font-bold text-slate-900">{item.title}</h3>
+                        {item.description && (
+                          <p className="text-sm text-slate-600 whitespace-pre-line">{item.description}</p>
+                        )}
+
+                        {/* Metadata row: Assigned date, Deadline, Duration */}
+                        <div className="flex flex-wrap items-center gap-4 pt-1 text-xs text-slate-500">
+                          <span className="flex items-center gap-1.5">
+                            <Calendar className="w-3.5 h-3.5 text-slate-400" />
+                            <span>Ngày giao: {new Date(item.assignedDate).toLocaleDateString('vi-VN')}</span>
+                          </span>
+                          <span className="flex items-center gap-1.5 font-medium text-slate-700">
+                            <Clock className="w-3.5 h-3.5 text-rose-500" />
+                            <span>
+                              Hạn nộp:{' '}
+                              {item.deadline
+                                ? new Date(item.deadline).toLocaleString('vi-VN')
+                                : 'Không giới hạn'}
+                            </span>
+                          </span>
+                          {item.durationMinutes && (
+                            <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-800 font-semibold">
+                              Thời gian làm bài: {item.durationMinutes} phút
+                            </span>
+                          )}
+                          <span className="font-semibold text-slate-700">
+                            Thang điểm: {item.totalPoints}
+                          </span>
+                        </div>
+
+                        {/* Teacher Attachments */}
+                        {item.attachments && item.attachments.length > 0 && (
+                          <div className="pt-2">
+                            <p className="text-xs font-bold text-slate-700 mb-1.5">Tài liệu đính kèm:</p>
+                            <div className="flex flex-wrap gap-2">
+                              {item.attachments.map((att, idx) => (
+                                <button
+                                  key={idx}
+                                  type="button"
+                                  onClick={() => downloadFileWithAuth(att)}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-50 hover:bg-blue-50 text-blue-600 border border-slate-200 text-xs font-bold transition"
+                                >
+                                  <Download className="w-3.5 h-3.5" />
+                                  <span>{att.name}</span>
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Right column: Grade display & Action button */}
+                      <div className="flex flex-col sm:flex-row lg:flex-col items-stretch sm:items-center lg:items-end justify-between gap-3 shrink-0">
+                        {typeof item.grade === 'number' && (
+                          <div className="px-4 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-right">
+                            <p className="text-[11px] font-bold text-emerald-700 uppercase">Điểm đạt được</p>
+                            <p className="text-xl font-black text-emerald-800">
+                              {item.grade} / {item.totalPoints}
+                            </p>
+                          </div>
+                        )}
+
+                        {item.type === 'homework' && item.rawAssignment && (
+                          <button
+                            onClick={() => handleOpenHomeworkModal(item.rawAssignment!, item.rawSubmission)}
+                            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-sm transition"
+                          >
+                            <Upload className="w-4 h-4" />
+                            <span>
+                              {item.rawSubmission ? 'Xem / Nộp lại bài tập' : 'Mở & Nộp bài tập'}
+                            </span>
+                          </button>
+                        )}
+
+                        {item.type === 'examination' && item.rawExam && onStartExam && (
+                          <button
+                            disabled={
+                              item.status === 'submitted' ||
+                              item.status === 'graded' ||
+                              item.status === 'overdue'
+                            }
+                            onClick={() => onStartExam(item.rawExam!)}
+                            className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold shadow-sm transition ${
+                              item.status === 'submitted' || item.status === 'graded'
+                                ? 'bg-emerald-100 text-emerald-800 cursor-default'
+                                : item.status === 'overdue'
+                                ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
+                                : 'bg-blue-600 hover:bg-blue-700 text-white'
+                            }`}
+                          >
+                            <Play className="w-4 h-4" />
+                            <span>
+                              {item.status === 'in_progress'
+                                ? 'Tiếp tục làm bài thi'
+                                : item.status === 'submitted' || item.status === 'graded'
+                                ? 'Đã hoàn thành bài thi'
+                                : item.status === 'overdue'
+                                ? 'Đã quá hạn thi'
+                                : 'Bắt đầu làm bài thi'}
+                            </span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Teacher Feedback Box when available */}
+                    {item.feedback && (
+                      <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200 flex items-start gap-2.5 text-xs text-emerald-900">
+                        <MessageSquare className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                        <div>
+                          <span className="font-bold">Nhận xét của Giáo viên: </span>
+                          <span>{item.feedback}</span>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+        )}
+
+        {/* WORKSPACE TAB 2: CLASSMATES */}
+        {workspaceTab === 'classmates' && (
+          <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
+            <h3 className="text-base font-bold text-slate-800 mb-4">
+              Danh sách thành viên lớp {selectedClass.name} ({selectedClassWorkspace.classmates.length} học sinh)
+            </h3>
+            {selectedClassWorkspace.classmates.length === 0 ? (
+              <p className="text-xs text-slate-500">Chưa có thông tin thành viên.</p>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {selectedClassWorkspace.classmates.map(mate => (
+                  <div
+                    key={mate.id}
+                    className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/60 flex items-center gap-3"
+                  >
+                    <div className="w-9 h-9 rounded-full bg-blue-600 text-white font-bold text-xs flex items-center justify-center shrink-0">
+                      {mate.fullName.charAt(0).toUpperCase()}
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-slate-800 truncate">
+                        {mate.fullName} {mate.id === studentUid ? '(Bạn)' : ''}
+                      </p>
+                      <p className="text-[11px] text-slate-500 truncate">
+                        {mate.studentCode || 'Thành viên lớp'}
+                      </p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* WORKSPACE TAB 3: CLASS INFO & SUBJECTS */}
+        {workspaceTab === 'info' && (
+          <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-5">
+            <div>
+              <h3 className="text-base font-bold text-slate-800 mb-2">Giới thiệu lớp học</h3>
+              <p className="text-sm text-slate-600 bg-slate-50 p-4 rounded-xl border border-slate-100">
+                {selectedClass.description || 'Không có ghi chú thêm cho lớp học này.'}
+              </p>
+            </div>
+            <div>
+              <h3 className="text-base font-bold text-slate-800 mb-3">
+                Các môn học trong lớp ({selectedClassWorkspace.classSubjects.length})
+              </h3>
+              <div className="flex flex-wrap gap-2.5">
+                {selectedClassWorkspace.classSubjects.map(sub => (
+                  <span
+                    key={sub.id}
+                    className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs font-bold text-slate-800"
+                  >
+                    <span
+                      className="w-2.5 h-2.5 rounded-full"
+                      style={{ backgroundColor: sub.color || '#2563eb' }}
+                    />
+                    <span>{sub.name}</span>
+                  </span>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* HOMEWORK SUBMISSION MODAL */}
+        {activeHomework && (
+          <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+            <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-xl overflow-hidden animate-fadeIn">
+              <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50">
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">Nộp bài tập: {activeHomework.title}</h3>
+                  <p className="text-xs text-slate-500">
+                    Lớp {selectedClass.name} • Hạn nộp:{' '}
+                    {new Date(activeHomework.deadline || activeHomework.dueDate || activeHomework.createdAt).toLocaleString('vi-VN')}
+                  </p>
+                </div>
+                <button
+                  onClick={() => setActiveHomework(null)}
+                  className="text-slate-400 hover:text-slate-700 text-sm font-bold px-2 py-1"
+                >
+                  ✕
+                </button>
+              </div>
+
+              <form onSubmit={handleSubmitHomeworkInClass} className="p-6 space-y-4">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                    Nội dung bài làm / Ghi chú gửi giáo viên
+                  </label>
+                  <textarea
+                    rows={4}
+                    value={submissionText}
+                    onChange={e => setSubmissionText(e.target.value)}
+                    placeholder="Nhập câu trả lời trực tiếp hoặc ghi chú kèm theo tệp bài làm..."
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                    Đính kèm tệp bài làm (PDF, DOCX, XLSX, PPTX, JPG, PNG - Tối đa 25MB)
+                  </label>
+                  <input
+                    type="file"
+                    accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.jpg,.jpeg,.png"
+                    onChange={e => setSelectedFile(e.target.files?.[0] || null)}
+                    className="w-full text-xs text-slate-600 file:mr-3 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100"
+                  />
+                  {isSubmittingHomework && uploadProgress > 0 && (
+                    <div className="mt-2">
+                      <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+                        <div
+                          className="h-full bg-blue-600 transition-all"
+                          style={{ width: `${uploadProgress}%` }}
+                        />
+                      </div>
+                      <p className="text-[11px] text-slate-500 mt-1">Đang tải tệp: {uploadProgress}%</p>
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex items-center justify-end gap-2.5 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setActiveHomework(null)}
+                    className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold"
+                  >
+                    Đóng
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSubmittingHomework}
+                    className="inline-flex items-center gap-2 px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-bold shadow-sm"
+                  >
+                    {isSubmittingHomework ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>Đang nộp bài...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Send className="w-4 h-4" />
+                        <span>Xác nhận nộp bài</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // ============================================================================
+  // RENDER: TOP-LEVEL STUDENT "MY CLASSES" OVERVIEW
+  // ============================================================================
+  return (
+    <div className="space-y-6 animate-fadeIn">
+      {/* Header Banner */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white p-6 rounded-2xl border border-slate-200/80 shadow-sm">
+        <div className="flex items-center gap-4">
+          <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-blue-600 to-indigo-600 text-white flex items-center justify-center shadow-md shadow-blue-500/20">
+            <School className="w-6 h-6" />
+          </div>
+          <div>
+            <h2 className="text-xl font-bold text-slate-800">Lớp học của tôi (My Classes)</h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Chọn một lớp học đã tham gia để xem toàn bộ Bài tập, Bài thi, nộp bài và theo dõi kết quả học tập.
+            </p>
+          </div>
+        </div>
         <button
-          onClick={() => setShowJoinModal(true)}
-          className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs transition-colors flex items-center justify-center space-x-1.5 shadow-sm shadow-blue-500/20"
+          onClick={() => {
+            setErrorMsg(null);
+            setIsJoinModalOpen(true);
+          }}
+          className="flex items-center justify-center gap-2 px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-semibold text-xs shadow-md shadow-blue-600/20 transition cursor-pointer"
         >
-          <PlusCircle className="w-4 h-4" />
+          <Plus className="w-4 h-4" />
           <span>Tham gia lớp bằng mã</span>
         </button>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-        {myClasses.length > 0 ? (
-          myClasses.map(cls => {
-            const classmates = students.filter(s =>
-              cls.studentIds?.includes(s.id) || s.classIds?.includes(cls.id) || cls.studentIds?.includes(s.userId || '')
-            );
-            const classSubjects = subjects.filter(sub => cls.subjectIds?.includes(sub.id));
-
-            return (
+      {/* Pending / History Join Requests */}
+      {joinRequests.length > 0 && (
+        <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
+          <div className="px-6 py-4 bg-slate-50 border-b border-slate-100 flex items-center justify-between">
+            <h3 className="text-sm font-bold text-slate-800 flex items-center gap-2">
+              <Clock className="w-4 h-4 text-blue-600" />
+              <span>Trạng thái yêu cầu tham gia lớp học ({joinRequests.length})</span>
+            </h3>
+          </div>
+          <div className="divide-y divide-slate-100">
+            {joinRequests.map(req => (
               <div
-                key={cls.id}
-                className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-6 space-y-4"
+                key={req.id}
+                className="px-6 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
               >
-                <div className="flex items-start justify-between">
-                  <div>
-                    <h2 className="text-lg font-bold text-slate-900">{cls.name}</h2>
-                    <p className="text-xs text-slate-500 mt-0.5">
-                      Mã lớp: <span className="font-mono font-semibold text-blue-600">{cls.code}</span> &bull; {cls.grade}
-                    </p>
-                  </div>
-                  <span className="text-xs px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 font-semibold border border-emerald-200">
-                    Đang theo học
-                  </span>
-                </div>
-
-                <div className="p-3 rounded-xl bg-slate-50 text-xs space-y-2 border border-slate-100">
-                  <div className="flex items-center justify-between text-slate-600">
-                    <span className="flex items-center space-x-1.5">
-                      <Calendar className="w-3.5 h-3.5 text-slate-400" />
-                      <span>Niên khóa:</span>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="font-bold text-slate-800 text-sm">{req.className}</span>
+                    <span className="text-xs font-mono px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold">
+                      Mã: {req.classCode}
                     </span>
-                    <strong className="text-slate-800">{cls.academicYear}</strong>
                   </div>
-                  <div className="flex items-center justify-between text-slate-600">
-                    <span className="flex items-center space-x-1.5">
-                      <Users className="w-3.5 h-3.5 text-slate-400" />
-                      <span>Sĩ số bạn cùng lớp:</span>
-                    </span>
-                    <strong className="text-blue-600">{classmates.length} học sinh</strong>
-                  </div>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Đã gửi yêu cầu lúc: {new Date(req.requestedAt).toLocaleString('vi-VN')}
+                  </p>
                 </div>
 
                 <div>
-                  <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider mb-2 flex items-center space-x-1">
-                    <BookOpen className="w-3.5 h-3.5 text-blue-600" />
-                    <span>Môn học trong chương trình:</span>
-                  </h3>
-                  <div className="flex flex-wrap gap-1.5">
-                    {classSubjects.map(sub => (
-                      <span
-                        key={sub.id}
-                        className="text-xs font-semibold px-2.5 py-1 rounded-lg text-white shadow-2xs"
-                        style={{ backgroundColor: sub.color || '#3b82f6' }}
-                      >
-                        {sub.name}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-
-                <div>
-                  <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider mb-2">
-                    Một số bạn cùng lớp:
-                  </h3>
-                  <div className="flex flex-wrap gap-1.5">
-                    {classmates.slice(0, 6).map(mate => (
-                      <span
-                        key={mate.id}
-                        className="text-[11px] px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 border border-slate-200"
-                      >
-                        {mate.fullName}
-                      </span>
-                    ))}
-                    {classmates.length > 6 && (
-                      <span className="text-[11px] px-2 py-1 rounded-lg bg-slate-50 text-slate-500 italic">
-                        +{classmates.length - 6} bạn khác
-                      </span>
-                    )}
-                  </div>
+                  {req.status === 'pending' && (
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-amber-50 text-amber-700 border border-amber-200">
+                      <Clock className="w-3.5 h-3.5" />
+                      Chờ giáo viên phê duyệt
+                    </span>
+                  )}
+                  {req.status === 'approved' && (
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      Đã phê duyệt
+                    </span>
+                  )}
+                  {req.status === 'rejected' && (
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-rose-50 text-rose-700 border border-rose-200">
+                      <XCircle className="w-3.5 h-3.5" />
+                      Đã từ chối
+                    </span>
+                  )}
                 </div>
               </div>
-            );
-          })
-        ) : (
-          <div className="col-span-full py-16 text-center text-slate-400 bg-white rounded-2xl border border-slate-200 p-8">
-            <School className="w-10 h-10 mx-auto mb-3 text-slate-300" />
-            <h3 className="font-bold text-sm text-slate-700">Bạn chưa tham gia lớp học nào</h3>
-            <p className="text-xs text-slate-500 mt-1 max-w-sm mx-auto">
-              Hãy hỏi thầy cô giáo mã lớp học (ví dụ: CLS-10A1) và bấm "Tham gia lớp bằng mã" ở trên để ghi danh.
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Enrolled Classes Grid */}
+      <div>
+        <h3 className="text-sm font-bold text-slate-700 uppercase tracking-wider mb-3">
+          Lớp học chính thức ({myClasses.length})
+        </h3>
+        {myClasses.length === 0 ? (
+          <div className="bg-white rounded-2xl border border-slate-200/80 p-12 text-center shadow-sm">
+            <div className="w-16 h-16 rounded-2xl bg-blue-50 text-blue-500 flex items-center justify-center mx-auto mb-4">
+              <GraduationCap className="w-8 h-8" />
+            </div>
+            <h4 className="text-base font-bold text-slate-700 mb-1">
+              Bạn chưa tham gia lớp học nào
+            </h4>
+            <p className="text-xs text-slate-500 max-w-md mx-auto mb-5">
+              Hãy nhấn nút <strong>"Tham gia lớp bằng mã"</strong> và nhập mã lớp do Giáo viên cung cấp. Sau khi Giáo viên phê duyệt, lớp học cùng toàn bộ bài tập và đề thi sẽ xuất hiện tại đây.
             </p>
             <button
-              onClick={() => setShowJoinModal(true)}
-              className="mt-4 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs inline-flex items-center space-x-1.5"
+              onClick={() => {
+                setErrorMsg(null);
+                setIsJoinModalOpen(true);
+              }}
+              className="inline-flex items-center gap-2 px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-semibold text-xs transition cursor-pointer"
             >
-              <PlusCircle className="w-4 h-4" />
+              <KeyRound className="w-4 h-4" />
               <span>Nhập mã lớp ngay</span>
             </button>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
+            {myClasses.map(cls => {
+              const classSubjects = subjects.filter(sub => cls.subjectIds?.includes(sub.id));
+              const classHomeworkCount = assignments.filter(
+                a =>
+                  (a.status === 'published' || a.status === 'closed') &&
+                  (a.classIds?.includes(cls.id) || a.classId === cls.id)
+              ).length;
+              const classExamCount = examinations.filter(
+                e =>
+                  ['published', 'scheduled', 'active', 'completed'].includes(e.status) &&
+                  (e.classIds?.includes(cls.id) || e.classId === cls.id)
+              ).length;
+
+              return (
+                <div
+                  key={cls.id}
+                  onClick={() => {
+                    setSelectedClassId(cls.id);
+                    setWorkspaceTab('items');
+                  }}
+                  className="bg-white rounded-2xl border border-slate-200/90 hover:border-blue-400 transition-all p-5 shadow-sm hover:shadow-md flex flex-col justify-between cursor-pointer group"
+                >
+                  <div>
+                    <div className="flex items-center justify-between gap-2 mb-3">
+                      <span className="text-[11px] font-mono font-bold px-2.5 py-1 rounded-md bg-blue-50 text-blue-700 border border-blue-200/60">
+                        Mã lớp: {cls.code}
+                      </span>
+                      <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-md bg-emerald-50 text-emerald-700">
+                        {cls.grade}
+                      </span>
+                    </div>
+
+                    <h4 className="text-lg font-bold text-slate-800 group-hover:text-blue-600 transition mb-1">
+                      {cls.name}
+                    </h4>
+                    {cls.description && (
+                      <p className="text-xs text-slate-500 mb-4 line-clamp-2">{cls.description}</p>
+                    )}
+
+                    <div className="space-y-2 pt-2 border-t border-slate-100 text-xs">
+                      <div className="flex items-center justify-between">
+                        <span className="text-slate-500 flex items-center gap-1.5">
+                          <GraduationCap className="w-4 h-4 text-slate-400" />
+                          Giáo viên:
+                        </span>
+                        <span className="font-semibold text-slate-800">{cls.homeroomTeacher || 'Giáo viên bộ môn'}</span>
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <span className="text-slate-500 flex items-center gap-1.5">
+                          <Calendar className="w-4 h-4 text-slate-400" />
+                          Năm học:
+                        </span>
+                        <span className="font-medium text-slate-700">{cls.academicYear}</span>
+                      </div>
+                      {cls.room && (
+                        <div className="flex items-center justify-between">
+                          <span className="text-slate-500 flex items-center gap-1.5">
+                            <MapPin className="w-4 h-4 text-slate-400" />
+                            Phòng học:
+                          </span>
+                          <span className="font-medium text-slate-700">{cls.room}</span>
+                        </div>
+                      )}
+                    </div>
+
+                    {classSubjects.length > 0 && (
+                      <div className="pt-3 mt-3 border-t border-slate-100">
+                        <p className="text-[10px] font-bold text-slate-400 uppercase mb-1.5">
+                          Môn học trong lớp
+                        </p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {classSubjects.map(sub => (
+                            <span
+                              key={sub.id}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-xs font-medium bg-slate-100 text-slate-700"
+                            >
+                              <span
+                                className="w-2 h-2 rounded-full"
+                                style={{ backgroundColor: sub.color }}
+                              />
+                              {sub.name}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
+                    <div className="flex items-center gap-3 text-slate-600 font-medium">
+                      <span>{classHomeworkCount} Bài tập</span>
+                      <span>•</span>
+                      <span>{classExamCount} Bài thi</span>
+                    </div>
+                    <span className="text-blue-600 font-bold group-hover:translate-x-0.5 transition">
+                      Vào lớp học →
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         )}
       </div>
 
-      {/* Join Class Modal */}
-      {showJoinModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-100 animate-in fade-in zoom-in-95 duration-200">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-              <div className="flex items-center space-x-2">
-                <School className="w-5 h-5 text-blue-600" />
-                <h3 className="font-bold text-sm text-slate-900">Tham gia lớp học mới</h3>
+      {/* Modal: Join Class by Code */}
+      {isJoinModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-md overflow-hidden animate-fadeIn">
+            <div className="px-6 py-4 bg-slate-50 border-b border-slate-100 flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-blue-600 text-white flex items-center justify-center">
+                  <KeyRound className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-slate-800">Tham gia lớp học</h3>
+                  <p className="text-xs text-slate-500">Nhập mã lớp học do giáo viên cung cấp</p>
+                </div>
               </div>
               <button
-                onClick={() => { setShowJoinModal(false); setJoinMsg(null); }}
-                className="text-slate-400 hover:text-slate-600 p-1"
+                onClick={() => setIsJoinModalOpen(false)}
+                className="text-slate-400 hover:text-slate-600 text-sm font-bold px-2 py-1"
               >
                 ✕
               </button>
             </div>
 
-            {joinMsg && (
-              <div className={`mt-4 p-3 rounded-xl text-xs flex items-start space-x-2 ${
-                joinMsg.type === 'success'
-                  ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                  : 'bg-rose-50 text-rose-800 border border-rose-200'
-              }`}>
-                {joinMsg.type === 'success' ? (
-                  <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 mt-0.5" />
-                ) : (
-                  <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 mt-0.5" />
-                )}
-                <span>{joinMsg.text}</span>
-              </div>
-            )}
+            <form onSubmit={handleJoinClass} className="p-6 space-y-4">
+              {errorMsg && (
+                <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 flex items-start gap-2.5 text-xs text-rose-700 font-medium">
+                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <span>{errorMsg}</span>
+                </div>
+              )}
 
-            <form onSubmit={handleJoinClass} className="mt-4 space-y-4">
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  Mã lớp học (Class Code)
+                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                  Mã lớp học *
                 </label>
                 <input
                   type="text"
-                  required
-                  placeholder="Ví dụ: CLS-10A1 hoặc 10A1"
                   value={classCodeInput}
-                  onChange={e => setClassCodeInput(e.target.value)}
-                  className="w-full px-3.5 py-2.5 text-xs font-mono uppercase tracking-wider border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500 focus:outline-hidden"
+                  onChange={e => setClassCodeInput(e.target.value.toUpperCase())}
+                  placeholder="VD: CLS-10A1 hoặc 8A9F2B"
+                  className="w-full px-4 py-3 rounded-xl border border-slate-300 font-mono text-base font-bold uppercase tracking-widest text-center text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  autoFocus
                 />
-                <p className="text-[11px] text-slate-400 mt-1">
-                  Mã lớp học do giáo viên phụ trách môn/chủ nhiệm cung cấp.
+                <p className="text-[11px] text-slate-400 mt-1.5 text-center">
+                  Sau khi gửi yêu cầu, giáo viên chủ nhiệm lớp sẽ nhận được thông báo để xét duyệt bạn vào lớp.
                 </p>
               </div>
 
-              <div className="flex justify-end space-x-2 pt-2">
+              <div className="flex items-center justify-end gap-2.5 pt-2">
                 <button
                   type="button"
-                  onClick={() => { setShowJoinModal(false); setJoinMsg(null); }}
-                  className="px-3.5 py-2 rounded-xl text-xs font-semibold text-slate-600 hover:bg-slate-100"
+                  onClick={() => setIsJoinModalOpen(false)}
+                  className="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition"
                 >
-                  Hủy bỏ
+                  Hủy
                 </button>
                 <button
                   type="submit"
-                  disabled={joining || !classCodeInput.trim()}
-                  className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs flex items-center space-x-1.5 shadow-sm disabled:opacity-50"
+                  disabled={isSubmittingJoin}
+                  className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-bold shadow-md shadow-blue-600/20 transition cursor-pointer"
                 >
-                  <span>{joining ? 'Đang kiểm tra...' : 'Tham gia lớp'}</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
+                  {isSubmittingJoin && <Loader2 className="w-4 h-4 animate-spin" />}
+                  <span>Gửi yêu cầu tham gia</span>
                 </button>
               </div>
             </form>
@@ -287,3 +1145,6 @@ export const StudentClassesView: React.FC<StudentClassesViewProps> = ({
     </div>
   );
 };
+
+export { StudentClassesView };
+export default StudentClassesView;

@@ -66,6 +66,12 @@ import {
   duplicateExamination,
   generateExamFromBank,
   fetchAssignments,
+  createAssignment,
+  updateAssignment,
+  deleteAssignment,
+  fetchHomeworkSubmissions,
+  gradeHomework,
+  gradeExamAttempt,
   fetchExamAttempts,
   seedSampleExamsAndAssignments,
   fetchStudentTopicStats,
@@ -74,7 +80,17 @@ import {
   assignPracticeSet,
   seedPhase4AnalyticsData,
   updateStudentTopicStatsAndWeaknesses,
-  getDemoSampleData
+  fetchClassJoinRequests,
+  fetchStudentJoinRequests,
+  approveClassJoinRequest,
+  rejectClassJoinRequest,
+  reconcileClassMemberships,
+  removeStudentFromClassMembership,
+  startExtractionJob,
+  pollExtractionJob,
+  retryExtractionJob,
+  cancelExtractionJob,
+  fetchExtractionJobs
 } from './services/dbService';
 import {
   Student,
@@ -88,11 +104,15 @@ import {
   Examination,
   ExamAttempt,
   Assignment,
+  HomeworkSubmission,
   ExamGeneratorCriteria,
   StudentTopicStat,
   StudentWeakness,
   PersonalizedPracticeSet,
-  GeminiLearningAnalysis
+  GeminiLearningAnalysis,
+  ClassJoinRequest,
+  ExtractionJob,
+  ExtractionJobMode
 } from './types';
 
 import { AlertCircle, CheckCircle2, ShieldAlert } from 'lucide-react';
@@ -128,9 +148,11 @@ const MainApp: React.FC = () => {
   // Phase 3 States
   const [examinations, setExaminations] = useState<Examination[]>([]);
   const [assignments, setAssignments] = useState<Assignment[]>([]);
+  const [homeworkSubmissions, setHomeworkSubmissions] = useState<HomeworkSubmission[]>([]);
   const [examAttempts, setExamAttempts] = useState<ExamAttempt[]>([]);
   const [takingExam, setTakingExam] = useState<Examination | null>(null);
   const [isGeneratingExam, setIsGeneratingExam] = useState(false);
+  const [assignmentsInitialClassFilter, setAssignmentsInitialClassFilter] = useState<string>('all');
 
   // Phase 4 States
   const [topicStats, setTopicStats] = useState<StudentTopicStat[]>([]);
@@ -153,9 +175,10 @@ const MainApp: React.FC = () => {
   const [loadingData, setLoadingData] = useState(true);
   const [isSeeding, setIsSeeding] = useState(false);
   const [isExtracting, setIsExtracting] = useState(false);
-  const [toastMessage, setToastMessage] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
+  const [joinRequests, setJoinRequests] = useState<ClassJoinRequest[]>([]);
+  const [toastMessage, setToastMessage] = useState<{ text: string; type: 'success' | 'error' | 'info' } | null>(null);
 
-  const showToast = (text: string, type: 'success' | 'error' = 'success') => {
+  const showToast = (text: string, type: 'success' | 'error' | 'info' = 'success') => {
     setToastMessage({ text, type });
     setTimeout(() => setToastMessage(null), 4000);
   };
@@ -164,25 +187,23 @@ const MainApp: React.FC = () => {
 
   // Load all data from Firestore
   const loadData = useCallback(async () => {
-    // 1. Guard against unauthenticated clients: NEVER send queries to Firestore without Firebase Auth session
+    // 1. Guard against unauthenticated clients: clean empty state, no mock data injection
     if (!currentUser) {
-      if (profile) {
-        // Hydrate demo dataset in-memory without firing Firestore getDocs requests
-        const demoData = getDemoSampleData(profile.role);
-        setStudents(demoData.students);
-        setClasses(demoData.classes);
-        setSubjects(demoData.subjects);
-        setTopics(demoData.topics);
-        setSkills(demoData.skills);
-        setDocuments(demoData.documents);
-        setQuestions(demoData.questions);
-        setExaminations(demoData.examinations);
-        setAssignments(demoData.assignments);
-        setExamAttempts(demoData.examAttempts);
-        setTopicStats(demoData.topicStats);
-        setWeaknesses(demoData.weaknesses);
-        setPracticeSets(demoData.practiceSets);
-      }
+      setStudents([]);
+      setClasses([]);
+      setSubjects([]);
+      setTopics([]);
+      setSkills([]);
+      setDocuments([]);
+      setQuestions([]);
+      setExaminations([]);
+      setAssignments([]);
+      setHomeworkSubmissions([]);
+      setExamAttempts([]);
+      setTopicStats([]);
+      setWeaknesses([]);
+      setPracticeSets([]);
+      setJoinRequests([]);
       setLoadingData(false);
       return;
     }
@@ -201,13 +222,15 @@ const MainApp: React.FC = () => {
         qstRes,
         exmRes,
         asgRes,
+        hwSubRes,
         attRes,
         statRes,
         weakRes,
-        pracRes
+        pracRes,
+        reqRes
       ] = await Promise.all([
         fetchStudents(teacherId).catch(() => []),
-        fetchClasses(teacherId).catch(() => []),
+        fetchClasses(teacherId, isStudent).catch(() => []),
         fetchSubjects(teacherId).catch(() => []),
         fetchTopics(teacherId).catch(() => []),
         fetchSkills(teacherId).catch(() => []),
@@ -215,14 +238,26 @@ const MainApp: React.FC = () => {
         fetchQuestions(teacherId).catch(() => []),
         fetchExaminations(teacherId, isStudent).catch(() => []),
         fetchAssignments(teacherId, isStudent).catch(() => []),
+        (isStudent
+          ? fetchHomeworkSubmissions(undefined, currentUser.uid)
+          : fetchHomeworkSubmissions(undefined, undefined, teacherId)
+        ).catch(() => []),
         fetchExamAttempts().catch(() => []),
         fetchStudentTopicStats().catch(() => []),
         fetchStudentWeaknesses().catch(() => []),
-        fetchPracticeSets().catch(() => [])
+        fetchPracticeSets().catch(() => []),
+        (isStudent ? fetchStudentJoinRequests(currentUser.uid) : fetchClassJoinRequests(teacherId)).catch(() => [])
       ]);
 
-      setStudents(stuRes);
-      setClasses(clsRes);
+      // Reconcile class memberships between approved joinRequests, classes.studentIds, and students.classIds
+      const { reconciledClasses, reconciledStudents } = await reconcileClassMemberships(
+        clsRes,
+        stuRes,
+        reqRes
+      );
+
+      setStudents(reconciledStudents);
+      setClasses(reconciledClasses);
       setSubjects(subRes);
       setTopics(topRes);
       setSkills(sklRes);
@@ -230,16 +265,38 @@ const MainApp: React.FC = () => {
       setQuestions(qstRes);
       setExaminations(exmRes);
       setAssignments(asgRes);
+      setHomeworkSubmissions(hwSubRes);
       setExamAttempts(attRes);
       setTopicStats(statRes);
       setWeaknesses(weakRes);
       setPracticeSets(pracRes);
+      setJoinRequests(reqRes);
     } catch (err: any) {
       console.error('Error fetching data:', err);
     } finally {
       setLoadingData(false);
     }
   }, [currentUser, profile, teacherId, effectiveRole]);
+
+  const handleApproveJoinRequest = async (requestId: string) => {
+    try {
+      const res = await approveClassJoinRequest(requestId, teacherId);
+      showToast(res.message);
+      await loadData();
+    } catch (err: any) {
+      showToast(err.message || 'Lỗi khi phê duyệt.', 'error');
+    }
+  };
+
+  const handleRejectJoinRequest = async (requestId: string) => {
+    try {
+      const res = await rejectClassJoinRequest(requestId, teacherId);
+      showToast(res.message);
+      await loadData();
+    } catch (err: any) {
+      showToast(err.message || 'Lỗi khi từ chối.', 'error');
+    }
+  };
 
 
   useEffect(() => {
@@ -425,6 +482,175 @@ const MainApp: React.FC = () => {
   }, [effectiveRole, currentTab]);
 
   // --- DOCUMENT & AI EXTRACTION HANDLERS ---
+  const [extractionJobs, setExtractionJobs] = useState<Record<string, ExtractionJob>>({});
+
+  const openReviewFromJob = useCallback((docItem: UploadedDocument, job: ExtractionJob) => {
+    const sub = subjects.find(s => s.id === (docItem.subjectId || job.subjectId)) || subjects[0];
+    const drafts: ExtractedQuestionDraft[] = (job.questions || []).map((q: any, idx: number) => ({
+      tempId: `draft_${Date.now()}_${idx}`,
+      questionText: q.questionText,
+      subjectId: sub?.id || docItem.subjectId || 'sub_default',
+      subjectName: sub?.name || 'Môn học chung',
+      questionType: q.questionType || 'single_choice',
+      difficulty: q.difficulty || 'medium',
+      options: Array.isArray(q.options) ? q.options : [],
+      correctAnswer: q.correctAnswer || undefined,
+      points: typeof q.points === 'number' ? q.points : 1,
+      explanation: q.explanation || '',
+      tags: q.tags || [],
+      images: q.images || [],
+      sourcePage: q.sourcePage || 1,
+      status: 'draft',
+      approved: true,
+      isUncertain: Boolean(q.isUncertain),
+      uncertaintyReason: q.uncertaintyReason || '',
+      confidenceScore: q.confidenceScore || 0.95
+    }));
+
+    setActiveExtraction({
+      docTitle: docItem.fileName.replace(/\.[^/.]+$/, ''),
+      sourceDocId: docItem.id,
+      sourceFileName: docItem.fileName,
+      drafts
+    });
+    setCurrentTab('extraction_review');
+  }, [subjects]);
+
+  // Recover extraction jobs from backend when documents load
+  useEffect(() => {
+    if (!currentUser || effectiveRole === 'student' || documents.length === 0) return;
+    let cancelled = false;
+    fetchExtractionJobs()
+      .then((jobs) => {
+        if (cancelled || !Array.isArray(jobs)) return;
+        const jobMap: Record<string, ExtractionJob> = {};
+        for (const job of jobs) {
+          if (job.documentId) {
+            // Keep latest job per documentId
+            if (!jobMap[job.documentId] || job.updatedAt > jobMap[job.documentId].updatedAt) {
+              jobMap[job.documentId] = job;
+            }
+          }
+        }
+        setExtractionJobs(prev => ({ ...jobMap, ...prev }));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser, effectiveRole, documents.length]);
+
+  const monitorExtractionJob = useCallback(
+    async (docItem: UploadedDocument, initialJob: ExtractionJob, autoOpenReview = true) => {
+      let currentJob = initialJob;
+      setExtractionJobs(prev => ({ ...prev, [docItem.id]: currentJob }));
+      setIsExtracting(true);
+
+      try {
+        while (currentJob.status === 'queued' || currentJob.status === 'processing') {
+          await new Promise(r => setTimeout(r, 1400));
+          currentJob = await pollExtractionJob(currentJob.id);
+          setExtractionJobs(prev => ({ ...prev, [docItem.id]: currentJob }));
+          setDocuments(prev =>
+            prev.map(d =>
+              d.id === docItem.id
+                ? {
+                    ...d,
+                    status: 'processing',
+                    extractionJobId: currentJob.id,
+                    extractionProgress: currentJob.progressPercent,
+                    extractionProcessedChunks: currentJob.processedChunks,
+                    extractionTotalChunks: currentJob.totalChunks,
+                    extractedQuestionsCount: currentJob.extractedQuestionsCount
+                  }
+                : d
+            )
+          );
+        }
+
+        const extractedCount = currentJob.extractedQuestionsCount || (currentJob.questions ? currentJob.questions.length : 0);
+
+        if (currentJob.status === 'completed' || (currentJob.status === 'partial' && extractedCount > 0)) {
+          const finalDocStatus = currentJob.status === 'partial' ? 'partial' : 'extracted';
+          await updateUploadedDocument(docItem.id, {
+            status: finalDocStatus,
+            extractionJobId: currentJob.id,
+            extractionProgress: currentJob.progressPercent,
+            extractionProcessedChunks: currentJob.processedChunks,
+            extractionTotalChunks: currentJob.totalChunks,
+            extractedQuestionsCount: extractedCount,
+            errorMessage: currentJob.errorMessage || ''
+          });
+
+          setDocuments(prev =>
+            prev.map(d =>
+              d.id === docItem.id
+                ? {
+                    ...d,
+                    status: finalDocStatus,
+                    extractionJobId: currentJob.id,
+                    extractionProgress: currentJob.progressPercent,
+                    extractionProcessedChunks: currentJob.processedChunks,
+                    extractionTotalChunks: currentJob.totalChunks,
+                    extractedQuestionsCount: extractedCount,
+                    errorMessage: currentJob.errorMessage || ''
+                  }
+                : d
+            )
+          );
+
+          if (currentJob.status === 'partial') {
+            showToast(
+              `Đã trích xuất ${extractedCount} câu hỏi (${currentJob.processedChunks}/${currentJob.totalChunks} phần). Bạn có thể duyệt ngay hoặc bấm "Thử lại phần lỗi".`,
+              'info'
+            );
+          } else {
+            showToast(`AI đã trích xuất thành công ${extractedCount} câu hỏi! Vui lòng kiểm duyệt.`);
+          }
+
+          if (autoOpenReview && extractedCount > 0) {
+            openReviewFromJob(docItem, currentJob);
+          }
+        } else if (currentJob.status === 'cancelled') {
+          await updateUploadedDocument(docItem.id, {
+            status: extractedCount > 0 ? 'partial' : 'uploaded',
+            extractionJobId: currentJob.id,
+            extractedQuestionsCount: extractedCount
+          });
+          setDocuments(prev =>
+            prev.map(d =>
+              d.id === docItem.id
+                ? {
+                    ...d,
+                    status: extractedCount > 0 ? 'partial' : 'uploaded',
+                    extractionJobId: currentJob.id,
+                    extractedQuestionsCount: extractedCount
+                  }
+                : d
+            )
+          );
+          showToast('Đã hủy tiến trình trích xuất tài liệu.', 'info');
+        } else {
+          const errMsg = currentJob.errorMessage || 'Không thể trích xuất câu hỏi từ tài liệu.';
+          await updateUploadedDocument(docItem.id, {
+            status: 'error',
+            extractionJobId: currentJob.id,
+            errorMessage: errMsg
+          });
+          setDocuments(prev =>
+            prev.map(d => (d.id === docItem.id ? { ...d, status: 'error', extractionJobId: currentJob.id, errorMessage: errMsg } : d))
+          );
+          showToast(errMsg, 'error');
+        }
+      } catch (err: any) {
+        console.error(err);
+        showToast(err.message || 'Lỗi kết nối khi theo dõi tiến trình trích xuất.', 'error');
+      } finally {
+        setIsExtracting(false);
+      }
+    },
+    [openReviewFromJob]
+  );
 
   const handleUploadDocument = async (data: Omit<UploadedDocument, 'id' | 'teacherId' | 'createdAt' | 'updatedAt'>) => {
     try {
@@ -442,81 +668,116 @@ const MainApp: React.FC = () => {
     try {
       await deleteUploadedDocument(id);
       setDocuments(prev => prev.filter(d => d.id !== id));
-      showToast('Đã xóa tài liệu.');
+      setExtractionJobs(prev => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+      showToast('Đã xóa tài liệu và tệp đính kèm.');
     } catch (err: any) {
-      showToast('Lỗi khi xóa tài liệu.', 'error');
+      console.error('Delete document error:', err);
+      showToast(err.message || 'Lỗi khi xóa tài liệu.', 'error');
+      throw err;
     }
   };
 
-  const handleStartExtraction = async (docItem: UploadedDocument) => {
+  const handleStartExtraction = async (docItem: UploadedDocument, mode: ExtractionJobMode = 'quality') => {
     setIsExtracting(true);
     try {
-      showToast(`Đang phân tích cấu trúc đề thi "${docItem.fileName}" bằng Document AI...`);
-      const response = await fetch('/api/ai/extract-questions', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          documentId: docItem.id,
-          fileUrl: docItem.fileUrl,
-          fileType: docItem.fileType,
-          fileName: docItem.fileName,
-          subjectId: docItem.subjectId
-        })
-      });
-
-      if (!response.ok) {
-        const errorData = await response.json();
-        throw new Error(errorData.error || errorData.details || 'Trích xuất thất bại');
-      }
-
-      const result = await response.json();
-      const extractedCount = result.extractedCount || (result.questions ? result.questions.length : 0);
-
+      showToast(
+        `Đang khởi chạy bóc tách câu hỏi "${docItem.fileName}" (${mode === 'fast' ? 'Chế độ Nhanh' : 'Chế độ Chất lượng cao'})...`
+      );
       await updateUploadedDocument(docItem.id, {
-        status: 'extracted',
-        extractedQuestionsCount: extractedCount
+        status: 'processing',
+        extractionMode: mode,
+        extractionProgress: 5,
+        errorMessage: ''
       });
-
       setDocuments(prev =>
         prev.map(d =>
-          d.id === docItem.id ? { ...d, status: 'extracted', extractedQuestionsCount: extractedCount } : d
+          d.id === docItem.id ? { ...d, status: 'processing', extractionMode: mode, extractionProgress: 5, errorMessage: '' } : d
         )
       );
 
-      const drafts: ExtractedQuestionDraft[] = (result.questions || []).map((q: any, idx: number) => ({
-        tempId: `draft_${Date.now()}_${idx}`,
-        questionText: q.questionText,
-        questionType: q.questionType || 'single_choice',
-        difficulty: q.difficulty || 'medium',
-        options: Array.isArray(q.options) ? q.options : [],
-        correctAnswer: q.correctAnswer || undefined,
-        points: typeof q.points === 'number' ? q.points : 1,
-        explanation: q.explanation || '',
-        tags: q.tags || [],
-        sourcePage: q.sourcePage || 1,
-        approved: true,
-        isUncertain: Boolean(q.isUncertain),
-        uncertaintyReason: q.uncertaintyReason || '',
-        confidenceScore: q.confidenceScore || 0.95
-      }));
-
-      setActiveExtraction({
-        docTitle: docItem.fileName.replace(/\.[^/.]+$/, ''),
-        sourceDocId: docItem.id,
-        sourceFileName: docItem.fileName,
-        drafts
+      const job = await startExtractionJob({
+        documentId: docItem.id,
+        fileId: docItem.fileId,
+        storagePath: docItem.storagePath,
+        fileUrl: docItem.fileUrl,
+        fileType: docItem.fileType,
+        fileName: docItem.fileName,
+        subjectId: docItem.subjectId,
+        mode
       });
 
-      setCurrentTab('extraction_review');
-      showToast(`AI đã trích xuất thành công ${drafts.length} câu hỏi! Vui lòng kiểm duyệt.`);
+      await monitorExtractionJob(docItem, job, true);
     } catch (err: any) {
       console.error(err);
-      showToast(err.message || 'Không thể trích xuất câu hỏi từ tài liệu.', 'error');
-      await updateUploadedDocument(docItem.id, { status: 'error' });
-      setDocuments(prev => prev.map(d => d.id === docItem.id ? { ...d, status: 'error' } : d));
-    } finally {
+      const errMsg = err.message || 'Không thể trích xuất câu hỏi từ tài liệu.';
+      showToast(errMsg, 'error');
+      await updateUploadedDocument(docItem.id, { status: 'error', errorMessage: errMsg });
+      setDocuments(prev => prev.map(d => (d.id === docItem.id ? { ...d, status: 'error', errorMessage: errMsg } : d)));
       setIsExtracting(false);
     }
+  };
+
+  const handleRetryExtraction = async (docItem: UploadedDocument, mode?: ExtractionJobMode) => {
+    const existingJob = extractionJobs[docItem.id];
+    const jobId = existingJob?.id || docItem.extractionJobId;
+    if (!jobId) {
+      await handleStartExtraction(docItem, mode || docItem.extractionMode || 'quality');
+      return;
+    }
+    try {
+      showToast(`Đang thử lại các phần chưa hoàn tất của "${docItem.fileName}"...`);
+      const updatedJob = await retryExtractionJob(jobId, mode || docItem.extractionMode);
+      await monitorExtractionJob(docItem, updatedJob, true);
+    } catch (err: any) {
+      // Fallback to starting a fresh job if jobId is no longer in memory/registry
+      await handleStartExtraction(docItem, mode || docItem.extractionMode || 'quality');
+    }
+  };
+
+  const handleCancelExtraction = async (docItem: UploadedDocument) => {
+    const existingJob = extractionJobs[docItem.id];
+    const jobId = existingJob?.id || docItem.extractionJobId;
+    if (!jobId) return;
+    try {
+      const cancelledJob = await cancelExtractionJob(jobId);
+      setExtractionJobs(prev => ({ ...prev, [docItem.id]: cancelledJob }));
+      setDocuments(prev =>
+        prev.map(d =>
+          d.id === docItem.id
+            ? { ...d, status: cancelledJob.extractedQuestionsCount > 0 ? 'partial' : 'uploaded' }
+            : d
+        )
+      );
+      setIsExtracting(false);
+      showToast('Đã dừng quá trình trích xuất tài liệu.', 'info');
+    } catch (err: any) {
+      showToast(err.message || 'Không thể hủy tiến trình trích xuất.', 'error');
+    }
+  };
+
+  const handleOpenExtractionReview = async (docItem: UploadedDocument) => {
+    const existingJob = extractionJobs[docItem.id];
+    if (existingJob && existingJob.questions && existingJob.questions.length > 0) {
+      openReviewFromJob(docItem, existingJob);
+      return;
+    }
+    if (docItem.extractionJobId) {
+      try {
+        const fetchedJob = await pollExtractionJob(docItem.extractionJobId);
+        setExtractionJobs(prev => ({ ...prev, [docItem.id]: fetchedJob }));
+        if (fetchedJob.questions && fetchedJob.questions.length > 0) {
+          openReviewFromJob(docItem, fetchedJob);
+          return;
+        }
+      } catch (_e) {
+        // Ignore and fallback
+      }
+    }
+    await handleStartExtraction(docItem, docItem.extractionMode || 'quality');
   };
 
   const handleCreateExamFromExtractedQuestions = async (examData: any) => {
@@ -572,7 +833,9 @@ const MainApp: React.FC = () => {
       setQuestions(prev => prev.filter(q => q.id !== id));
       showToast('Đã xóa câu hỏi khỏi ngân hàng.');
     } catch (err: any) {
-      showToast('Lỗi khi xóa câu hỏi.', 'error');
+      console.error('Delete question error:', err);
+      showToast(err.message || 'Lỗi khi xóa câu hỏi.', 'error');
+      throw err;
     }
   };
 
@@ -599,9 +862,16 @@ const MainApp: React.FC = () => {
   };
 
   const handleDeleteExam = async (id: string) => {
-    await deleteExamination(id);
-    setExaminations(prev => prev.filter(e => e.id !== id));
-    showToast('Đã xóa kỳ thi.');
+    try {
+      await deleteExamination(id);
+      setExaminations(prev => prev.filter(e => e.id !== id));
+      setExamAttempts(prev => prev.filter(a => a.examId !== id));
+      showToast('Đã xóa kỳ thi và dữ liệu bài làm liên quan.');
+    } catch (err: any) {
+      console.error('Delete exam error:', err);
+      showToast(err.message || 'Lỗi khi xóa kỳ thi.', 'error');
+      throw err;
+    }
   };
 
   const handleDuplicateExam = async (original: Examination) => {
@@ -610,18 +880,92 @@ const MainApp: React.FC = () => {
     showToast(`Đã nhân bản kỳ thi "${dup.title}"`);
   };
 
-  const handleGenerateExam = async (criteria: ExamGeneratorCriteria) => {
+  const handleGenerateExam = async (criteria: ExamGeneratorCriteria): Promise<Examination> => {
     setIsGeneratingExam(true);
     try {
       const generated = await generateExamFromBank(teacherId, criteria, questions);
       setExaminations(prev => [generated, ...prev]);
       showToast(`Đã tạo thành công đề thi ma trận với ${generated.questions.length} câu hỏi chuẩn hóa!`);
+      return generated;
     } catch (err: any) {
       console.error(err);
       showToast(err.message || 'Lỗi khi sinh đề tự động.', 'error');
+      throw err;
     } finally {
       setIsGeneratingExam(false);
     }
+  };
+
+  // --- HOMEWORK ASSIGNMENT & GRADING HANDLERS ---
+
+  const handleCreateAssignment = async (
+    data: Omit<Assignment, 'id' | 'teacherId' | 'createdAt' | 'updatedAt' | 'submissionsCount'>
+  ) => {
+    const created = await createAssignment(teacherId, data);
+    setAssignments(prev => [created, ...prev]);
+    showToast(`Đã giao bài tập "${created.title}" thành công!`);
+  };
+
+  const handleUpdateAssignment = async (id: string, updates: Partial<Assignment>) => {
+    await updateAssignment(id, updates);
+    setAssignments(prev => prev.map(a => (a.id === id ? { ...a, ...updates } : a)));
+    showToast('Đã cập nhật bài tập.');
+  };
+
+  const handleDeleteAssignment = async (id: string) => {
+    try {
+      await deleteAssignment(id);
+      setAssignments(prev => prev.filter(a => a.id !== id));
+      setHomeworkSubmissions(prev => prev.filter(s => s.assignmentId !== id));
+      showToast('Đã xóa bài tập và các bài nộp liên quan.');
+    } catch (err: any) {
+      console.error('Delete assignment error:', err);
+      showToast(err.message || 'Lỗi khi xóa bài tập.', 'error');
+      throw err;
+    }
+  };
+
+  const handleGradeHomework = async (submissionId: string, grade: number, feedback: string) => {
+    await gradeHomework(submissionId, grade, feedback);
+    setHomeworkSubmissions(prev =>
+      prev.map(s =>
+        s.id === submissionId
+          ? { ...s, grade, feedback, status: 'graded', gradedAt: new Date().toISOString() }
+          : s
+      )
+    );
+    showToast('Đã lưu điểm và nhận xét bài tập!');
+  };
+
+  const handleGradeExamAttempt = async (attemptId: string, score: number, feedback: string) => {
+    await gradeExamAttempt(attemptId, score, feedback);
+    setExamAttempts(prev =>
+      prev.map(a =>
+        a.id === attemptId
+          ? {
+              ...a,
+              score,
+              feedback,
+              gradedAt: new Date().toISOString()
+            }
+          : a
+      )
+    );
+    showToast('Đã cập nhật điểm và nhận xét bài thi!');
+  };
+
+  const handleUploadProcessed = async (
+    docMeta: Omit<UploadedDocument, 'id' | 'teacherId' | 'createdAt' | 'updatedAt'>,
+    questionsToSave: Omit<Question, 'id' | 'teacherId' | 'createdAt' | 'updatedAt'>[]
+  ) => {
+    const newDoc = await createUploadedDocument(teacherId, docMeta);
+    setDocuments(prev => [newDoc, ...prev]);
+    if (questionsToSave.length > 0) {
+      await createBulkQuestions(teacherId, questionsToSave);
+      const updatedQs = await fetchQuestions(teacherId);
+      setQuestions(updatedQs);
+    }
+    showToast(`Đã lưu tài liệu "${newDoc.fileName}" và ${questionsToSave.length} câu hỏi!`);
   };
 
   // --- STUDENT & CLASS CRUD ---
@@ -629,25 +973,49 @@ const MainApp: React.FC = () => {
   const handleAddStudent = async (data: any) => {
     const newStu = await createStudent(teacherId, data);
     setStudents(prev => [newStu, ...prev]);
+    // Also add student to any selected classes
+    if (Array.isArray(data.classIds)) {
+      for (const cid of data.classIds) {
+        const cls = classes.find(c => c.id === cid);
+        if (cls && !cls.studentIds?.includes(newStu.id)) {
+          const updatedIds = [...(cls.studentIds || []), newStu.id];
+          await updateClass(cid, { studentIds: updatedIds });
+          setClasses(prev => prev.map(c => (c.id === cid ? { ...c, studentIds: updatedIds } : c)));
+        }
+      }
+    }
     showToast(`Đã thêm học sinh ${newStu.fullName}`);
   };
 
   const handleUpdateStudent = async (id: string, updates: any) => {
     await updateStudent(id, updates);
-    setStudents(prev => prev.map(s => s.id === id ? { ...s, ...updates } : s));
+    setStudents(prev => prev.map(s => (s.id === id ? { ...s, ...updates } : s)));
     showToast('Đã cập nhật thông tin học sinh.');
   };
 
   const handleDeleteStudent = async (id: string) => {
-    await deleteStudent(id);
-    setStudents(prev => prev.filter(s => s.id !== id));
-    showToast('Đã xóa học sinh.');
+    try {
+      await deleteStudent(id);
+      setStudents(prev => prev.filter(s => s.id !== id));
+      setClasses(prev =>
+        prev.map(c => ({
+          ...c,
+          studentIds: (c.studentIds || []).filter(sid => sid !== id)
+        }))
+      );
+      setJoinRequests(prev => prev.filter(r => r.studentId !== id && r.studentUid !== id));
+      showToast('Đã xóa hồ sơ học sinh và cập nhật danh sách lớp.');
+    } catch (err: any) {
+      console.error('Delete student error:', err);
+      showToast(err.message || 'Lỗi khi xóa học sinh.', 'error');
+      throw err;
+    }
   };
 
   const handleToggleStudentStatus = async (id: string, currentStatus: 'active' | 'inactive') => {
     const nextStatus = currentStatus === 'active' ? 'inactive' : 'active';
     await updateStudent(id, { status: nextStatus });
-    setStudents(prev => prev.map(s => s.id === id ? { ...s, status: nextStatus } : s));
+    setStudents(prev => prev.map(s => (s.id === id ? { ...s, status: nextStatus } : s)));
     showToast(`Đã đổi trạng thái sang "${nextStatus === 'active' ? 'Đang học' : 'Tạm dừng'}"`);
   };
 
@@ -659,39 +1027,97 @@ const MainApp: React.FC = () => {
 
   const handleUpdateClass = async (id: string, updates: any) => {
     await updateClass(id, updates);
-    setClasses(prev => prev.map(c => c.id === id ? { ...c, ...updates } : c));
+    setClasses(prev => prev.map(c => (c.id === id ? { ...c, ...updates } : c)));
     showToast('Đã cập nhật lớp học.');
   };
 
   const handleDeleteClass = async (id: string) => {
-    await deleteClass(id);
-    setClasses(prev => prev.filter(c => c.id !== id));
-    showToast('Đã xóa lớp học.');
+    try {
+      await deleteClass(id);
+      setClasses(prev => prev.filter(c => c.id !== id));
+      setStudents(prev =>
+        prev.map(s => ({
+          ...s,
+          classIds: (s.classIds || []).filter(cid => cid !== id),
+          classId: s.classId === id ? '' : s.classId
+        }))
+      );
+      setJoinRequests(prev => prev.filter(r => r.classId !== id));
+      setAssignments(prev => prev.filter(a => a.classId !== id));
+      setExaminations(prev => prev.filter(e => e.classId !== id));
+      showToast('Đã xóa lớp học và dọn dẹp dữ liệu liên kết.');
+    } catch (err: any) {
+      console.error('Delete class error:', err);
+      showToast(err.message || 'Lỗi khi xóa lớp học.', 'error');
+      throw err;
+    }
   };
 
-  const handleToggleArchiveClass = async (id: string, currentStatus: 'active' | 'archived') => {
-    const nextStatus = currentStatus === 'active' ? 'archived' : 'active';
+  const handleToggleArchiveClass = async (id: string) => {
+    const target = classes.find(c => c.id === id);
+    const nextStatus = target?.status === 'active' ? 'archived' : 'active';
     await updateClass(id, { status: nextStatus });
-    setClasses(prev => prev.map(c => c.id === id ? { ...c, status: nextStatus } : c));
+    setClasses(prev => prev.map(c => (c.id === id ? { ...c, status: nextStatus } : c)));
     showToast(`Đã chuyển lớp sang trạng thái "${nextStatus === 'active' ? 'Hoạt động' : 'Lưu trữ'}"`);
   };
 
   const handleAddStudentToClass = async (classId: string, studentId: string) => {
     const targetClass = classes.find(c => c.id === classId);
     if (!targetClass) return;
-    const newStudentIds = [...(targetClass.studentIds || []), studentId];
+    const newStudentIds = Array.from(new Set([...(targetClass.studentIds || []), studentId]));
     await updateClass(classId, { studentIds: newStudentIds });
-    setClasses(prev => prev.map(c => c.id === classId ? { ...c, studentIds: newStudentIds } : c));
+    setClasses(prev => prev.map(c => (c.id === classId ? { ...c, studentIds: newStudentIds } : c)));
+
+    const targetStu = students.find(s => s.id === studentId);
+    if (targetStu) {
+      const updatedClassIds = Array.from(new Set([...(targetStu.classIds || []), classId]));
+      await updateStudent(studentId, { classIds: updatedClassIds, classId });
+      setStudents(prev => prev.map(s => (s.id === studentId ? { ...s, classIds: updatedClassIds, classId } : s)));
+    }
     showToast('Đã thêm học sinh vào lớp.');
   };
 
   const handleRemoveStudentFromClass = async (classId: string, studentId: string) => {
-    const targetClass = classes.find(c => c.id === classId);
-    if (!targetClass) return;
-    const newStudentIds = (targetClass.studentIds || []).filter(id => id !== studentId);
-    await updateClass(classId, { studentIds: newStudentIds });
-    setClasses(prev => prev.map(c => c.id === classId ? { ...c, studentIds: newStudentIds } : c));
-    showToast('Đã xóa học sinh khỏi lớp.');
+    try {
+      const targetStu = students.find(s => s.id === studentId || s.userId === studentId);
+      const candidateIds = new Set<string>([studentId]);
+      if (targetStu?.id) candidateIds.add(targetStu.id);
+      if (targetStu?.userId) candidateIds.add(targetStu.userId);
+
+      await removeStudentFromClassMembership(classId, studentId);
+
+      setClasses(prev =>
+        prev.map(c =>
+          c.id === classId
+            ? { ...c, studentIds: (c.studentIds || []).filter(id => !candidateIds.has(id)) }
+            : c
+        )
+      );
+
+      setStudents(prev =>
+        prev.map(s =>
+          candidateIds.has(s.id) || (s.userId && candidateIds.has(s.userId))
+            ? {
+                ...s,
+                classIds: (s.classIds || []).filter(cid => cid !== classId),
+                classId: s.classId === classId ? '' : s.classId
+              }
+            : s
+        )
+      );
+
+      setJoinRequests(prev =>
+        prev.filter(
+          r => !(r.classId === classId && (candidateIds.has(r.studentId) || (r.studentUid && candidateIds.has(r.studentUid))))
+        )
+      );
+
+      showToast('Đã xóa học sinh khỏi lớp học.');
+    } catch (err: any) {
+      console.error('Remove student from class error:', err);
+      showToast(err.message || 'Lỗi khi xóa học sinh khỏi lớp.', 'error');
+      throw err;
+    }
   };
 
   // --- SUBJECT CRUD ---
@@ -704,14 +1130,22 @@ const MainApp: React.FC = () => {
 
   const handleUpdateSubject = async (id: string, updates: any) => {
     await updateSubject(id, updates);
-    setSubjects(prev => prev.map(s => s.id === id ? { ...s, ...updates } : s));
+    setSubjects(prev => prev.map(s => (s.id === id ? { ...s, ...updates } : s)));
     showToast('Đã cập nhật môn học.');
   };
 
   const handleDeleteSubject = async (id: string) => {
-    await deleteSubject(id);
-    setSubjects(prev => prev.filter(s => s.id !== id));
-    showToast('Đã xóa môn học.');
+    try {
+      await deleteSubject(id);
+      setSubjects(prev => prev.filter(s => s.id !== id));
+      setTopics(prev => prev.filter(t => t.subjectId !== id));
+      setSkills(prev => prev.filter(sk => sk.subjectId !== id));
+      showToast('Đã xóa môn học cùng các chủ đề và kỹ năng thuộc môn.');
+    } catch (err: any) {
+      console.error('Delete subject error:', err);
+      showToast(err.message || 'Lỗi khi xóa môn học.', 'error');
+      throw err;
+    }
   };
 
   const handleAddTopic = async (data: any) => {
@@ -721,9 +1155,16 @@ const MainApp: React.FC = () => {
   };
 
   const handleDeleteTopic = async (id: string) => {
-    await deleteTopic(id);
-    setTopics(prev => prev.filter(t => t.id !== id));
-    showToast('Đã xóa chủ đề.');
+    try {
+      await deleteTopic(id);
+      setTopics(prev => prev.filter(t => t.id !== id));
+      setSkills(prev => prev.filter(sk => sk.topicId !== id));
+      showToast('Đã xóa chủ đề và các kỹ năng thuộc chủ đề.');
+    } catch (err: any) {
+      console.error('Delete topic error:', err);
+      showToast(err.message || 'Lỗi khi xóa chủ đề.', 'error');
+      throw err;
+    }
   };
 
   const handleAddSkill = async (data: any) => {
@@ -733,30 +1174,67 @@ const MainApp: React.FC = () => {
   };
 
   const handleDeleteSkill = async (id: string) => {
-    await deleteSkill(id);
-    setSkills(prev => prev.filter(s => s.id !== id));
-    showToast('Đã xóa kỹ năng.');
+    try {
+      await deleteSkill(id);
+      setSkills(prev => prev.filter(s => s.id !== id));
+      showToast('Đã xóa kỹ năng.');
+    } catch (err: any) {
+      console.error('Delete skill error:', err);
+      showToast(err.message || 'Lỗi khi xóa kỹ năng.', 'error');
+      throw err;
+    }
   };
 
-  // Current student object resolution
-  const matchedStudent = students.find(s =>
-    s.userId === profile?.uid ||
-    (profile?.email && s.email && s.email.toLowerCase() === profile.email.toLowerCase())
+  // Current student object resolution with canonical approved classIds
+  const studentUid = profile?.uid || currentUser?.uid || '';
+  const matchedStudent = students.find(
+    s =>
+      s.id === studentUid ||
+      s.userId === studentUid ||
+      (profile?.email && s.email && s.email.toLowerCase() === profile.email.toLowerCase())
   );
 
-  const currentStudent: Student = matchedStudent || {
-    id: profile?.uid || (students[0]?.id || 'stu_1001'),
-    userId: profile?.uid,
-    fullName: profile?.displayName || 'Học sinh SmartExam',
-    studentCode: profile?.uid ? `HS-${profile.uid.substring(0, 6).toUpperCase()}` : 'HS2025-001',
-    email: profile?.email || 'an.nguyen@student.smartexam.edu.vn',
-    classIds: classes.length > 0 ? [classes[0].id] : ['cls_10A1'],
-    classId: classes[0]?.id || 'cls_10A1',
-    status: 'active' as const,
-    createdAt: '',
-    updatedAt: '',
-    teacherId
-  };
+  const approvedClassIds = Array.from(
+    new Set([
+      ...(matchedStudent?.classIds || []),
+      ...(matchedStudent?.classId ? [matchedStudent.classId] : []),
+      ...classes
+        .filter(c => c.studentIds?.includes(studentUid) || (matchedStudent && c.studentIds?.includes(matchedStudent.id)))
+        .map(c => c.id),
+      ...joinRequests
+        .filter(
+          r =>
+            r.status === 'approved' &&
+            (r.studentUid === studentUid || r.studentId === studentUid || (matchedStudent && r.studentId === matchedStudent.id))
+        )
+        .map(r => r.classId)
+    ])
+  );
+
+  const currentStudent: Student = matchedStudent
+    ? {
+        ...matchedStudent,
+        classIds: approvedClassIds
+      }
+    : {
+        id: studentUid || 'stu_guest',
+        userId: studentUid,
+        fullName: profile?.displayName || currentUser?.displayName || 'Học sinh',
+        studentCode: studentUid ? `HS-${studentUid.substring(0, 6).toUpperCase()}` : 'HS-000000',
+        email: profile?.email || currentUser?.email || '',
+        phone: '',
+        dateOfBirth: '2010-01-01',
+        gender: 'other',
+        classIds: approvedClassIds,
+        classId: approvedClassIds[0],
+        status: 'active' as const,
+        notes: '',
+        averageScore: 0,
+        examHistory: [],
+        createdAt: '',
+        updatedAt: '',
+        teacherId
+      };
 
   if (loading) {
     return (
@@ -885,6 +1363,7 @@ const MainApp: React.FC = () => {
                   students={students}
                   classes={classes}
                   subjects={subjects}
+                  examinations={examinations}
                   examinationsCount={examinations.length}
                   assignmentsCount={assignments.length}
                   onNavigateTab={setCurrentTab}
@@ -898,9 +1377,13 @@ const MainApp: React.FC = () => {
                 <DocumentUpload
                   documents={documents}
                   subjects={subjects}
+                  extractionJobs={extractionJobs}
                   onUploadDocument={handleUploadDocument}
                   onDeleteDocument={handleDeleteDocument}
                   onStartExtraction={handleStartExtraction}
+                  onRetryExtraction={handleRetryExtraction}
+                  onCancelExtraction={handleCancelExtraction}
+                  onOpenExtractionReview={handleOpenExtractionReview}
                   isExtracting={isExtracting}
                 />
               )}
@@ -939,30 +1422,35 @@ const MainApp: React.FC = () => {
                 />
               )}
 
-              {currentTab === 'students' && (
-                <StudentManagement
-                  students={students}
-                  classes={classes}
-                  onAddStudent={handleAddStudent}
-                  onUpdateStudent={handleUpdateStudent}
-                  onDeleteStudent={handleDeleteStudent}
-                  onToggleStatus={handleToggleStudentStatus}
-                  onSeedData={handleSeedData}
-                  isSeeding={isSeeding}
-                />
-              )}
-
-              {currentTab === 'classes' && (
+              {/* Consolidated Class & Student Management (Requirement 4) */}
+              {(currentTab === 'classes' || currentTab === 'students') && (
                 <ClassManagement
                   classes={classes}
                   students={students}
                   subjects={subjects}
+                  assignments={assignments}
+                  examinations={examinations}
+                  homeworkSubmissions={homeworkSubmissions}
+                  examAttempts={examAttempts}
+                  joinRequests={joinRequests}
+                  onApproveJoinRequest={handleApproveJoinRequest}
+                  onRejectJoinRequest={handleRejectJoinRequest}
                   onAddClass={handleAddClass}
                   onUpdateClass={handleUpdateClass}
                   onDeleteClass={handleDeleteClass}
                   onToggleArchive={handleToggleArchiveClass}
                   onAddStudentToClass={handleAddStudentToClass}
                   onRemoveStudentFromClass={handleRemoveStudentFromClass}
+                  onAddStudent={handleAddStudent}
+                  onUpdateStudent={handleUpdateStudent}
+                  onDeleteStudent={handleDeleteStudent}
+                  onGradeHomework={handleGradeHomework}
+                  onGradeExamAttempt={handleGradeExamAttempt}
+                  onNavigateToAssignments={(classId?: string) => {
+                    if (classId) setAssignmentsInitialClassFilter(classId);
+                    setCurrentTab('assignments_exams');
+                  }}
+                  showToast={showToast}
                 />
               )}
 
@@ -981,121 +1469,46 @@ const MainApp: React.FC = () => {
                 />
               )}
 
-              {/* Phase 3 & 5: Teacher Views */}
-              {(currentTab === 'assignments_exams' || currentTab === 'examinations') && (
+              {/* Unified Homework & Examinations Module (Requirement 5) */}
+              {(currentTab === 'assignments_exams' ||
+                currentTab === 'examinations' ||
+                currentTab === 'homework' ||
+                currentTab === 'exam_generator' ||
+                currentTab === 'exam_monitoring' ||
+                currentTab === 'results') && (
                 <AssignmentsExamsView
                   teacherId={teacherId}
                   examinations={examinations}
+                  assignments={assignments}
+                  questions={questions}
                   subjects={subjects}
                   topics={topics}
                   skills={skills}
                   classes={classes}
                   students={students}
-                  bankQuestions={questions}
+                  documents={documents}
+                  initialSubTab={
+                    currentTab === 'homework'
+                      ? 'homework'
+                      : currentTab === 'examinations'
+                      ? 'exams'
+                      : currentTab === 'exam_generator'
+                      ? 'generator'
+                      : currentTab === 'exam_monitoring'
+                      ? 'monitoring'
+                      : 'unified'
+                  }
+                  initialClassFilter={assignmentsInitialClassFilter}
                   onCreateExam={handleCreateExam}
                   onUpdateExam={handleUpdateExam}
                   onDeleteExam={handleDeleteExam}
                   onDuplicateExam={handleDuplicateExam}
                   onGenerateExam={handleGenerateExam}
-                  onSeedSampleData={handleSeedPhase3}
-                  onStartDocToExamReview={(data: any) => {
-                    setActiveExtraction(data);
-                    setCurrentTab('extraction_review');
-                  }}
-                  isGenerating={isGeneratingExam}
-                  isSeeding={isSeeding}
-                  showToast={showToast}
-                />
-              )}
-
-              {currentTab === 'homework' && (
-                <AssignmentsExamsView
-                  teacherId={teacherId}
-                  examinations={examinations}
-                  subjects={subjects}
-                  topics={topics}
-                  skills={skills}
-                  classes={classes}
-                  students={students}
-                  bankQuestions={questions}
-                  onCreateExam={handleCreateExam}
-                  onUpdateExam={handleUpdateExam}
-                  onDeleteExam={handleDeleteExam}
-                  onDuplicateExam={handleDuplicateExam}
-                  onGenerateExam={handleGenerateExam}
-                  onSeedSampleData={handleSeedPhase3}
-                  onStartDocToExamReview={(data: any) => {
-                    setActiveExtraction(data);
-                    setCurrentTab('extraction_review');
-                  }}
-                  isGenerating={isGeneratingExam}
-                  isSeeding={isSeeding}
-                  showToast={showToast}
-                />
-              )}
-
-              {currentTab === 'exam_generator' && (
-                <AssignmentsExamsView
-                  teacherId={teacherId}
-                  examinations={examinations}
-                  subjects={subjects}
-                  topics={topics}
-                  skills={skills}
-                  classes={classes}
-                  students={students}
-                  bankQuestions={questions}
-                  onCreateExam={handleCreateExam}
-                  onUpdateExam={handleUpdateExam}
-                  onDeleteExam={handleDeleteExam}
-                  onDuplicateExam={handleDuplicateExam}
-                  onGenerateExam={handleGenerateExam}
-                  onSeedSampleData={handleSeedPhase3}
-                  isGenerating={isGeneratingExam}
-                  isSeeding={isSeeding}
-                  showToast={showToast}
-                />
-              )}
-
-              {currentTab === 'exam_monitoring' && (
-                <AssignmentsExamsView
-                  teacherId={teacherId}
-                  examinations={examinations}
-                  subjects={subjects}
-                  topics={topics}
-                  skills={skills}
-                  classes={classes}
-                  students={students}
-                  bankQuestions={questions}
-                  onCreateExam={handleCreateExam}
-                  onUpdateExam={handleUpdateExam}
-                  onDeleteExam={handleDeleteExam}
-                  onDuplicateExam={handleDuplicateExam}
-                  onGenerateExam={handleGenerateExam}
-                  onSeedSampleData={handleSeedPhase3}
-                  isGenerating={isGeneratingExam}
-                  isSeeding={isSeeding}
-                  showToast={showToast}
-                />
-              )}
-
-              {currentTab === 'results' && (
-                <AssignmentsExamsView
-                  teacherId={teacherId}
-                  examinations={examinations}
-                  subjects={subjects}
-                  topics={topics}
-                  skills={skills}
-                  classes={classes}
-                  students={students}
-                  bankQuestions={questions}
-                  onCreateExam={handleCreateExam}
-                  onUpdateExam={handleUpdateExam}
-                  onDeleteExam={handleDeleteExam}
-                  onDuplicateExam={handleDuplicateExam}
-                  onGenerateExam={handleGenerateExam}
-                  onSeedSampleData={handleSeedPhase3}
-                  isGenerating={isGeneratingExam}
-                  isSeeding={isSeeding}
+                  onCreateAssignment={handleCreateAssignment}
+                  onUpdateAssignment={handleUpdateAssignment}
+                  onDeleteAssignment={handleDeleteAssignment}
+                  onUploadProcessed={handleUploadProcessed}
+                  onDeleteDocument={handleDeleteDocument}
                   showToast={showToast}
                 />
               )}
@@ -1147,9 +1560,12 @@ const MainApp: React.FC = () => {
                   classes={classes}
                   examinations={examinations}
                   assignments={assignments}
+                  examAttempts={examAttempts}
+                  joinRequests={joinRequests}
                   onNavigateTab={setCurrentTab}
                   onStartExam={exam => setTakingExam(exam)}
                   onViewHomework={() => setCurrentTab('my_assignments')}
+                  onOpenJoinClass={() => setCurrentTab('my_classes')}
                 />
               )}
 
@@ -1231,16 +1647,26 @@ const MainApp: React.FC = () => {
 
               {(currentTab === 'my_assignments' || currentTab === 'my_homework') && (
                 <StudentHomeworkView
+                  assignments={assignments}
+                  examinations={examinations}
+                  examAttempts={examAttempts}
+                  subjects={subjects}
+                  classes={classes}
                   student={currentStudent}
+                  approvedClassIds={approvedClassIds}
+                  onStartExam={exam => setTakingExam(exam)}
                   showToast={showToast}
                 />
               )}
 
               {(currentTab === 'my_exams' || currentTab === 'my_results') && (
                 <StudentExamsView
-                  students={students}
                   examinations={examinations}
-                  examAttempts={examAttempts}
+                  attempts={examAttempts}
+                  assignments={assignments}
+                  homeworkSubmissions={homeworkSubmissions}
+                  approvedClassIds={approvedClassIds}
+                  student={currentStudent}
                   onStartExam={exam => setTakingExam(exam)}
                 />
               )}
@@ -1248,12 +1674,22 @@ const MainApp: React.FC = () => {
               {(currentTab === 'my_profile' || currentTab === 'my_settings') && (
                 <StudentProfileView students={students} classes={classes} />
               )}
+
               {currentTab === 'my_classes' && (
                 <StudentClassesView
                   classes={classes}
                   students={students}
                   subjects={subjects}
+                  joinRequests={joinRequests}
+                  approvedClassIds={approvedClassIds}
+                  assignments={assignments}
+                  examinations={examinations}
+                  homeworkSubmissions={homeworkSubmissions}
+                  examAttempts={examAttempts}
+                  currentStudent={currentStudent}
+                  onStartExam={exam => setTakingExam(exam)}
                   onRefresh={loadData}
+                  showToast={showToast}
                 />
               )}
 

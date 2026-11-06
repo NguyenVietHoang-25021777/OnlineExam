@@ -60,6 +60,8 @@ export interface ClassRoom {
   code: string; // e.g. CLS-10A1
   grade: string; // e.g. Lớp 10, Lớp 11
   academicYear: string; // e.g. 2025-2026
+  homeroomTeacher?: string;
+  room?: string;
   subjectIds: string[];
   studentIds: string[];
   status: 'active' | 'archived';
@@ -158,10 +160,15 @@ export interface StorageConfigStatus {
 
 
 
+export type LearningItemType = 'homework' | 'examination';
+export type StudentLearningItemStatus = 'not_started' | 'in_progress' | 'submitted' | 'graded' | 'overdue';
+
 export interface Assignment {
   id: string;
+  type?: 'homework' | 'examination';
   teacherId: string;
   classIds: string[];
+  classId?: string;
   classNames?: string[];
   studentIds?: string[];
   subjectId: string;
@@ -169,8 +176,10 @@ export interface Assignment {
   title: string;
   description: string;
   deadline: string;
+  dueDate?: string;
   totalPoints: number;
   attachments: FileAttachment[];
+  questions?: Question[];
   submissionRequirements?: string;
   status: 'published' | 'draft' | 'closed' | 'archived';
   submissionsCount: number;
@@ -200,10 +209,12 @@ export interface HomeworkSubmission {
 
 export interface Examination {
   id: string;
+  type?: 'homework' | 'examination';
   teacherId: string;
   title: string;
   description?: string;
   classIds: string[];
+  classId?: string;
   classNames?: string[];
   studentIds?: string[];
   subjectId: string;
@@ -213,7 +224,8 @@ export interface Examination {
   totalPoints: number;
   startTime?: string;
   deadline?: string;
-  status: 'draft' | 'scheduled' | 'active' | 'completed' | 'archived';
+  attachments?: FileAttachment[];
+  status: 'draft' | 'scheduled' | 'active' | 'published' | 'completed' | 'archived';
   shuffleQuestions: boolean;
   shuffleOptions: boolean;
   allowNavigation: boolean;
@@ -239,6 +251,7 @@ export interface ExamAttempt {
   subjectName?: string;
   studentId: string;
   studentName: string;
+  studentEmail?: string;
   teacherId: string;
   startTime: string;
   submitTime?: string;
@@ -251,6 +264,8 @@ export interface ExamAttempt {
   maxScore?: number;
   percentage?: number;
   passed?: boolean;
+  feedback?: string;
+  gradedAt?: string;
   lastSavedAt?: string;
   focusLossCount?: number;
   createdAt: string;
@@ -358,9 +373,52 @@ export interface Question {
   updatedAt: string;
 }
 
+export type ExtractionJobMode = 'quality' | 'fast';
+
+export interface ExtractionChunkState {
+  chunkIndex: number;
+  status: 'pending' | 'processing' | 'completed' | 'failed';
+  charLength: number;
+  questionsCount: number;
+  questions: ExtractedQuestionDraft[];
+  error?: string;
+  attempts: number;
+  startedAt?: string;
+  completedAt?: string;
+}
+
+export interface ExtractionJob {
+  id: string;
+  documentId: string;
+  teacherId?: string;
+  fileId?: string;
+  fileName: string;
+  fileType: string;
+  fileUrl?: string;
+  storagePath?: string;
+  subjectId?: string;
+  mode: ExtractionJobMode;
+  modelUsed: string;
+  thinkingLevel: 'HIGH' | 'LOW';
+  status: 'pending' | 'queued' | 'processing' | 'completed' | 'partial' | 'failed' | 'cancelled';
+  totalChunks: number;
+  processedChunks: number;
+  failedChunks: number;
+  progressPercent: number;
+  extractedQuestionsCount: number;
+  questions: ExtractedQuestionDraft[];
+  chunks: ExtractionChunkState[];
+  error?: string;
+  errorMessage?: string;
+  createdAt: string;
+  updatedAt: string;
+  completedAt?: string;
+}
+
 export interface UploadedDocument {
   id: string;
   teacherId: string;
+  fileId?: string;
   fileName: string;
   title?: string; // alias
   fileType: 'pdf' | 'docx' | 'xlsx' | 'jpg' | 'jpeg' | 'png';
@@ -368,10 +426,16 @@ export interface UploadedDocument {
   fileUrl: string;
   storagePath: string;
   subjectId?: string;
-  status: 'uploaded' | 'processing' | 'extracted' | 'error' | 'failed';
+  status: 'uploaded' | 'processing' | 'extracted' | 'partial' | 'error' | 'failed';
   extractedQuestionsCount: number;
   extractedCount?: number; // alias
+  extractionJobId?: string;
+  extractionMode?: ExtractionJobMode;
+  extractionProgress?: number;
+  extractionProcessedChunks?: number;
+  extractionTotalChunks?: number;
   errorMsg?: string;
+  errorMessage?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -530,5 +594,39 @@ export interface PersonalizedPracticeSet {
   createdAt: string;
   updatedAt: string;
 }
+
+export interface ClassJoinRequest {
+  id: string;
+  classId: string;
+  className: string;
+  classCode: string;
+  studentId: string;
+  studentUid: string;
+  studentName: string;
+  studentEmail: string;
+  teacherId: string;
+  status: 'pending' | 'approved' | 'rejected';
+  requestedAt: string;
+  approvedAt?: string;
+  approvedBy?: string;
+  createdAt?: string;
+  updatedAt?: string;
+  reviewedAt?: string;
+  reviewedBy?: string;
+}
+
+export interface ClassEnrollment {
+  id: string;
+  classId: string;
+  studentId: string;
+  studentUid: string;
+  teacherId: string;
+  requestedAt?: string;
+  approvedAt?: string;
+  approvedBy?: string;
+  enrolledAt: string;
+  status: 'pending' | 'approved' | 'rejected' | 'active' | 'dropped';
+}
+
 
 

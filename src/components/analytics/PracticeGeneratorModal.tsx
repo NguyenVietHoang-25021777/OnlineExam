@@ -40,6 +40,7 @@ export const PracticeGeneratorModal: React.FC<PracticeGeneratorModalProps> = ({
   const [mediumCount, setMediumCount] = useState<number>(5);
   const [hardCount, setHardCount] = useState<number>(3);
   const [isGenerating, setIsGenerating] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   if (!isOpen) return null;
 
@@ -57,6 +58,7 @@ export const PracticeGeneratorModal: React.FC<PracticeGeneratorModalProps> = ({
   ).length;
 
   const handleGenerate = async () => {
+    setErrorMsg(null);
     setIsGenerating(true);
     try {
       const practice = await generatePersonalizedPracticeSet(
@@ -71,7 +73,7 @@ export const PracticeGeneratorModal: React.FC<PracticeGeneratorModalProps> = ({
       onClose();
     } catch (err: any) {
       console.error(err);
-      alert('Không thể tạo bộ đề luyện tập.');
+      setErrorMsg('Không thể tạo bộ đề luyện tập.');
     } finally {
       setIsGenerating(false);
     }
@@ -103,6 +105,12 @@ export const PracticeGeneratorModal: React.FC<PracticeGeneratorModalProps> = ({
 
         {/* Content */}
         <div className="p-6 space-y-5">
+          {errorMsg && (
+            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-center justify-between">
+              <span>{errorMsg}</span>
+              <button onClick={() => setErrorMsg(null)} className="text-rose-500 hover:text-rose-700 font-bold">✕</button>
+            </div>
+          )}
           {/* Target Student info */}
           <div className="p-4 rounded-2xl bg-indigo-50/60 border border-indigo-100 flex items-center justify-between text-xs">
             <div>

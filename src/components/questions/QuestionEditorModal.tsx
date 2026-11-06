@@ -107,9 +107,10 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
 
   const removeOption = (idx: number) => {
     if (options.length <= 2) {
-      alert('Câu hỏi trắc nghiệm cần tối thiểu 2 phương án lựa chọn.');
+      setError('Câu hỏi trắc nghiệm cần tối thiểu 2 phương án lựa chọn.');
       return;
     }
+    setError('');
     setOptions(options.filter((_, i) => i !== idx));
   };
 

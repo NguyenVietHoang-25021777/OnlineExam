@@ -23,11 +23,12 @@ interface StudentProfileViewProps {
 
 export const StudentProfileView: React.FC<StudentProfileViewProps> = ({ students, classes }) => {
   const { profile, applyForTeacherRole } = useAuth();
-  const currentStudent = students.find(s => s.userId === profile?.uid || s.email === profile?.email)
-    || students[0];
+  const currentStudent = students.find(s => s.userId === profile?.uid || (profile?.email && s.email === profile.email)) || null;
 
   const assignedClasses = classes.filter(c =>
-    currentStudent?.classIds?.includes(c.id) || c.studentIds?.includes(currentStudent?.id || '')
+    (currentStudent && currentStudent.classIds?.includes(c.id)) ||
+    (currentStudent && c.studentIds?.includes(currentStudent.id)) ||
+    (profile?.uid && c.studentIds?.includes(profile.uid))
   );
 
   const [isApplyModalOpen, setIsApplyModalOpen] = useState(false);
@@ -106,7 +107,9 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({ students
             {profile?.displayName?.charAt(0) || currentStudent?.fullName?.charAt(0) || 'H'}
           </div>
           <div>
-            <h2 className="text-2xl font-extrabold">{profile?.displayName || currentStudent?.fullName || 'Học sinh SmartExam'}</h2>
+            <h2 className="text-2xl font-extrabold">
+              {profile?.displayName || currentStudent?.fullName || (profile?.email ? profile.email.split('@')[0] : 'Học sinh')}
+            </h2>
             <p className="text-sm text-teal-100 mt-1 font-mono">
               Email: {profile?.email || currentStudent?.email}
             </p>

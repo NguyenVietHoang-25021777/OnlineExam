@@ -7,9 +7,10 @@ import {
   createUserWithEmailAndPassword,
   signOut,
   sendPasswordResetEmail,
-  onAuthStateChanged
+  onAuthStateChanged,
+  updateProfile
 } from 'firebase/auth';
-import { doc, getDoc, setDoc } from 'firebase/firestore';
+import { doc, getDoc, setDoc, updateDoc, onSnapshot } from 'firebase/firestore';
 import { auth, db } from '../firebase/config';
 import { UserProfile, UserRole } from '../types';
 
@@ -30,7 +31,7 @@ interface AuthContextType {
   registerStudentAccount: (email: string, pass: string, name: string) => Promise<void>;
   logout: () => Promise<void>;
   resetPassword: (email: string) => Promise<void>;
-  getIdToken: () => Promise<string | null>;
+  getIdToken: (forceRefresh?: boolean) => Promise<string | null>;
   applyForTeacherRole: (details: { schoolName?: string; subjectSpecialty?: string; phone?: string; bio?: string }) => Promise<void>;
   refreshProfile: () => Promise<void>;
 }
@@ -46,17 +47,41 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [isSimulatingStudent, setIsSimulatingStudent] = useState(false);
 
   // Load user profile from Firestore or initialize with safe defaults
-  const loadOrCreateProfile = async (user: FirebaseUser, requestedRole?: 'student' | 'teacher') => {
+  const loadOrCreateProfile = async (
+    user: FirebaseUser,
+    requestedRole?: 'student' | 'teacher',
+    forceTokenRefresh?: boolean,
+    explicitName?: string
+  ) => {
     try {
+      if (forceTokenRefresh) {
+        await user.getIdToken(true).catch(() => null);
+      }
+      const token = await user.getIdToken().catch(() => null);
       const isDesignatedMaster = user.email?.toLowerCase() === PRIMARY_TEACHER_EMAIL.toLowerCase();
+
+      // Consult backend authoritative state
+      let serverRoleInfo: { role?: UserRole; teacherApprovalStatus?: string; isAdmin?: boolean; isTeacher?: boolean } | null = null;
+      if (token) {
+        try {
+          const meRes = await fetch('/api/auth/me', {
+            headers: { Authorization: `Bearer ${token}` }
+          });
+          if (meRes.ok) {
+            serverRoleInfo = await meRes.json();
+          }
+        } catch (e) {
+          console.warn('Could not reach /api/auth/me:', e);
+        }
+      }
 
       // 1. Check if user is in /admins collection
       const adminSnap = await getDoc(doc(db, 'admins', user.uid)).catch(() => null);
-      const isRegisteredAdmin = (adminSnap && adminSnap.exists()) || isDesignatedMaster;
+      const isRegisteredAdmin = (adminSnap && adminSnap.exists()) || isDesignatedMaster || serverRoleInfo?.isAdmin;
 
       // 2. Check if user is in /teachers collection
       const teacherSnap = await getDoc(doc(db, 'teachers', user.uid)).catch(() => null);
-      const isApprovedTeacher = teacherSnap && teacherSnap.exists();
+      const isApprovedTeacher = (teacherSnap && teacherSnap.exists()) || serverRoleInfo?.isTeacher || serverRoleInfo?.teacherApprovalStatus === 'approved';
 
       const userRef = doc(db, 'users', user.uid);
       const snap = await getDoc(userRef).catch(() => null);
@@ -69,7 +94,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (isRegisteredAdmin) {
           finalRole = 'admin';
           approvalStatus = 'approved';
-          // Ensure /admins doc exists for master
           if (isDesignatedMaster && (!adminSnap || !adminSnap.exists())) {
             await setDoc(doc(db, 'admins', user.uid), {
               uid: user.uid,
@@ -79,29 +103,72 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               grantedBy: 'system_bootstrap'
             }).catch(() => null);
           }
-        } else if (isApprovedTeacher) {
+        } else if (isApprovedTeacher || data.teacherApprovalStatus === 'approved' || data.role === 'teacher') {
           finalRole = 'teacher';
           approvalStatus = 'approved';
+        }
+
+        // Canonical display name determination:
+        // Priority: explicitName -> user.displayName -> data.displayName (if not generic) -> email prefix
+        const isGenericName = (name?: string) =>
+          !name || name === 'Người dùng SmartExam' || name === 'Học sinh SmartExam' || name === 'SmartExam User';
+
+        let resolvedName = explicitName || user.displayName;
+        if (!resolvedName && !isGenericName(data.displayName)) {
+          resolvedName = data.displayName;
+        }
+        if (!resolvedName) {
+          resolvedName = isDesignatedMaster
+            ? 'Thầy Nguyễn Việt Hoàng (Quản trị viên)'
+            : (user.email ? user.email.split('@')[0] : 'Người dùng SmartExam');
         }
 
         const syncedProfile: UserProfile = {
           ...data,
           role: finalRole,
-          teacherApprovalStatus: approvalStatus,
-          displayName: user.displayName || data.displayName || 'Người dùng SmartExam',
+          teacherApprovalStatus: approvalStatus as any,
+          displayName: resolvedName,
           email: user.email || data.email || ''
         };
 
-        // Sync back if role was promoted
-        if (syncedProfile.role !== data.role || syncedProfile.teacherApprovalStatus !== data.teacherApprovalStatus) {
+        // Sync back if role or display name was improved/promoted
+        if (
+          syncedProfile.role !== data.role ||
+          syncedProfile.teacherApprovalStatus !== data.teacherApprovalStatus ||
+          syncedProfile.displayName !== data.displayName
+        ) {
           await setDoc(userRef, syncedProfile, { merge: true }).catch(() => null);
+        }
+
+        // Also ensure student document in /students has the canonical name
+        if (finalRole === 'student') {
+          const stuRef = doc(db, 'students', user.uid);
+          const stuSnap = await getDoc(stuRef).catch(() => null);
+          if (stuSnap && stuSnap.exists()) {
+            const stuData = stuSnap.data();
+            if (isGenericName(stuData.fullName) && resolvedName && !isGenericName(resolvedName)) {
+              await updateDoc(stuRef, { fullName: resolvedName, updatedAt: new Date().toISOString() }).catch(() => null);
+            }
+          } else {
+            await setDoc(stuRef, {
+              id: user.uid,
+              userId: user.uid,
+              teacherId: 'system',
+              fullName: resolvedName,
+              studentCode: `HS-${user.uid.substring(0, 6).toUpperCase()}`,
+              email: user.email || '',
+              classIds: [],
+              status: 'active',
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString()
+            }).catch(() => null);
+          }
         }
 
         setProfile(syncedProfile);
         return syncedProfile;
       } else {
         // Safe Default Role Assignment
-        // Newly registered users ALWAYS receive role: 'student' unless designated master
         let roleToAssign: UserRole = 'student';
         let approvalStatus: 'none' | 'pending' | 'approved' = 'none';
         let accountStatus: 'active' | 'pending' = 'active';
@@ -111,7 +178,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           approvalStatus = 'approved';
           accountStatus = 'active';
 
-          // Record in /admins collection
           await setDoc(doc(db, 'admins', user.uid), {
             uid: user.uid,
             email: user.email || PRIMARY_TEACHER_EMAIL,
@@ -119,18 +185,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             createdAt: new Date().toISOString(),
             grantedBy: 'system_bootstrap'
           }).catch(() => null);
+        } else if (isApprovedTeacher) {
+          roleToAssign = 'teacher';
+          approvalStatus = 'approved';
+          accountStatus = 'active';
         } else if (requestedRole === 'teacher') {
           roleToAssign = 'student';
           approvalStatus = 'pending';
           accountStatus = 'active';
         }
 
+        const canonicalName = explicitName || user.displayName || (user.email ? user.email.split('@')[0] : 'Thành viên mới');
+
         const newProfile: UserProfile = {
           uid: user.uid,
           email: user.email || '',
-          displayName: user.displayName || (roleToAssign === 'admin' ? 'Thầy Nguyễn Việt Hoàng (Quản trị viên)' : (requestedRole === 'teacher' ? 'Giáo viên (Chờ duyệt)' : 'Học sinh SmartExam')),
+          displayName: canonicalName,
           role: roleToAssign,
-          requestedRole: requestedRole || (isRegisteredAdmin ? 'admin' : 'student'),
+          requestedRole: requestedRole || (isRegisteredAdmin ? 'admin' : (roleToAssign === 'teacher' ? 'teacher' : 'student')),
           teacherApprovalStatus: approvalStatus,
           status: accountStatus,
           photoURL: user.photoURL || undefined,
@@ -139,16 +211,52 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         };
 
         await setDoc(userRef, newProfile).catch((e) => console.warn('Could not write user profile:', e));
+
+        // Create student document for real student roster
+        if (roleToAssign === 'student') {
+          const stuRef = doc(db, 'students', user.uid);
+          await setDoc(stuRef, {
+            id: user.uid,
+            userId: user.uid,
+            teacherId: 'system',
+            fullName: canonicalName,
+            studentCode: `HS-${user.uid.substring(0, 6).toUpperCase()}`,
+            email: user.email || '',
+            classIds: [],
+            status: 'active',
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString()
+          }).catch(() => null);
+        }
+
+        // Auto-create teacher application document if requested teacher role
+        if (requestedRole === 'teacher' && approvalStatus === 'pending') {
+          const appRef = doc(db, 'teacher_applications', user.uid);
+          await setDoc(appRef, {
+            id: user.uid,
+            userId: user.uid,
+            userEmail: user.email || '',
+            userName: canonicalName,
+            status: 'pending',
+            schoolName: '',
+            subjectSpecialty: '',
+            phone: '',
+            bio: 'Đăng ký vai trò Giáo viên trực tiếp từ màn hình đăng ký',
+            createdAt: new Date().toISOString()
+          }).catch((err) => console.warn('Could not auto-write teacher application document:', err));
+        }
+
         setProfile(newProfile);
         return newProfile;
       }
     } catch (err) {
       console.warn('Could not sync user profile in Firestore:', err);
       const isDesignatedMaster = user.email?.toLowerCase() === PRIMARY_TEACHER_EMAIL.toLowerCase();
+      const fallbackName = explicitName || user.displayName || (user.email ? user.email.split('@')[0] : 'Người dùng SmartExam');
       const fallback: UserProfile = {
         uid: user.uid,
         email: user.email || '',
-        displayName: user.displayName || (isDesignatedMaster ? 'Thầy Nguyễn Việt Hoàng (Quản trị viên)' : 'Người dùng SmartExam'),
+        displayName: isDesignatedMaster ? 'Thầy Nguyễn Việt Hoàng (Quản trị viên)' : fallbackName,
         role: isDesignatedMaster ? 'admin' : 'student',
         status: 'active',
         createdAt: new Date().toISOString(),
@@ -160,17 +268,69 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+    let unsubUserDoc: (() => void) | null = null;
+    let unsubTeacherDoc: (() => void) | null = null;
+
+    const unsubscribeAuth = onAuthStateChanged(auth, async (user) => {
       setCurrentUser(user);
+
+      if (unsubUserDoc) { unsubUserDoc(); unsubUserDoc = null; }
+      if (unsubTeacherDoc) { unsubTeacherDoc(); unsubTeacherDoc = null; }
+
       if (user) {
         await loadOrCreateProfile(user);
+
+        // Real-time listener for /users/{uid}
+        unsubUserDoc = onSnapshot(doc(db, 'users', user.uid), (snap) => {
+          if (snap.exists()) {
+            const data = snap.data() as UserProfile;
+            setProfile((prev) => {
+              if (!prev) return data;
+              const isTeacherRole = (data.role === 'teacher' || data.teacherApprovalStatus === 'approved');
+              const newRole = isTeacherRole
+                ? (prev.role === 'admin' ? 'admin' : 'teacher')
+                : (prev.role === 'admin' ? 'admin' : data.role);
+
+              return {
+                ...prev,
+                ...data,
+                role: newRole,
+                teacherApprovalStatus: data.teacherApprovalStatus || prev.teacherApprovalStatus
+              };
+            });
+          }
+        }, (err) => {
+          console.warn('User doc snapshot listener notice:', err);
+        });
+
+        // Real-time listener for /teachers/{uid}
+        unsubTeacherDoc = onSnapshot(doc(db, 'teachers', user.uid), (snap) => {
+          if (snap.exists()) {
+            setProfile((prev) => {
+              if (!prev) return null;
+              if (prev.role === 'admin') return prev;
+              return {
+                ...prev,
+                role: 'teacher',
+                teacherApprovalStatus: 'approved'
+              };
+            });
+          }
+        }, (err) => {
+          console.warn('Teacher doc snapshot listener notice:', err);
+        });
+
       } else {
         setProfile(null);
       }
       setLoading(false);
     });
 
-    return () => unsubscribe();
+    return () => {
+      unsubscribeAuth();
+      if (unsubUserDoc) unsubUserDoc();
+      if (unsubTeacherDoc) unsubTeacherDoc();
+    };
   }, []);
 
   const loginWithGoogle = async (requestedRole?: 'student' | 'teacher') => {
@@ -178,7 +338,27 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       const provider = new GoogleAuthProvider();
       const result = await signInWithPopup(auth, provider);
-      await loadOrCreateProfile(result.user, requestedRole);
+      const cleanName = result.user.displayName || result.user.email?.split('@')[0] || '';
+      await loadOrCreateProfile(result.user, requestedRole, true, cleanName);
+
+      if (requestedRole === 'teacher') {
+        const token = await result.user.getIdToken(true).catch(() => null);
+        if (token) {
+          await fetch('/api/teachers/apply', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`
+            },
+            body: JSON.stringify({
+              schoolName: '',
+              subjectSpecialty: '',
+              phone: '',
+              bio: `Đăng ký vai trò Giáo viên qua tài khoản Google: ${cleanName}`
+            })
+          }).catch((e) => console.warn('Could not submit teacher application via Google:', e));
+        }
+      }
     } finally {
       setLoading(false);
     }
@@ -203,8 +383,36 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   ) => {
     setLoading(true);
     try {
+      const cleanName = name.trim();
       const res = await createUserWithEmailAndPassword(auth, email, pass);
-      await loadOrCreateProfile(res.user, requestedRole);
+
+      // Crucial: Update Firebase Authentication profile displayName immediately
+      await updateProfile(res.user, { displayName: cleanName }).catch((err) =>
+        console.warn('Could not update Firebase Auth displayName:', err)
+      );
+
+      // Write authoritative user profile and student document
+      await loadOrCreateProfile(res.user, requestedRole, true, cleanName);
+
+      // If requested teacher, automatically submit teacher application in backend
+      if (requestedRole === 'teacher') {
+        const token = await res.user.getIdToken(true).catch(() => null);
+        if (token) {
+          await fetch('/api/teachers/apply', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`
+            },
+            body: JSON.stringify({
+              schoolName: '',
+              subjectSpecialty: '',
+              phone: '',
+              bio: `Đăng ký tài khoản Giáo viên mới: ${cleanName}`
+            })
+          }).catch((e) => console.warn('Could not auto-submit teacher application to backend:', e));
+        }
+      }
     } finally {
       setLoading(false);
     }
@@ -230,16 +438,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     await sendPasswordResetEmail(auth, email);
   };
 
-  const getIdToken = async (): Promise<string | null> => {
+  const getIdToken = async (forceRefresh?: boolean): Promise<string | null> => {
     if (currentUser) {
-      return await currentUser.getIdToken();
+      return await currentUser.getIdToken(forceRefresh);
     }
     return null;
   };
 
   const refreshProfile = async () => {
     if (currentUser) {
-      await loadOrCreateProfile(currentUser);
+      await loadOrCreateProfile(currentUser, undefined, true);
     }
   };
 

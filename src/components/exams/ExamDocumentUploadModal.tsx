@@ -1,20 +1,23 @@
 import React, { useState, useRef } from 'react';
 import {
   UploadCloud,
-  FileText,
-  FileSpreadsheet,
-  Image as ImageIcon,
   Sparkles,
   X,
   AlertCircle,
   CheckCircle2,
-  Clock,
-  ArrowRight,
-  Layers,
-  RefreshCw
+  RefreshCw,
+  ShieldCheck,
+  Zap,
+  StopCircle
 } from 'lucide-react';
-import { Subject, ExtractedQuestionDraft } from '../../types';
-import { uploadDocumentFile } from '../../services/dbService';
+import { Subject, ExtractedQuestionDraft, ExtractionJobMode, ExtractionJob } from '../../types';
+import {
+  uploadDocumentFile,
+  startExtractionJob,
+  pollExtractionJob,
+  retryExtractionJob,
+  cancelExtractionJob
+} from '../../services/dbService';
 
 interface ExamDocumentUploadModalProps {
   isOpen: boolean;
@@ -45,12 +48,15 @@ export const ExamDocumentUploadModal: React.FC<ExamDocumentUploadModalProps> = (
 }) => {
   const [selectedSubjectId, setSelectedSubjectId] = useState<string>(subjects[0]?.id || '');
   const [gradeHint, setGradeHint] = useState<string>('Khối 10');
+  const [extractionMode, setExtractionMode] = useState<ExtractionJobMode>('quality');
   const [isProcessing, setIsProcessing] = useState(false);
   const [processingStep, setProcessingStep] = useState<string>('');
   const [uploadProgress, setUploadProgress] = useState<number>(0);
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [dragActive, setDragActive] = useState<boolean>(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [activeJob, setActiveJob] = useState<ExtractionJob | null>(null);
+  const [uploadedMeta, setUploadedMeta] = useState<{ fileUrl: string; storagePath: string; fileId?: string } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -74,6 +80,8 @@ export const ExamDocumentUploadModal: React.FC<ExamDocumentUploadModalProps> = (
 
   const handleFileChosen = (file: File) => {
     setErrorMsg('');
+    setActiveJob(null);
+    setUploadedMeta(null);
     const ext = file.name.split('.').pop()?.toLowerCase() || '';
     if (!ALLOWED_EXTS.includes(ext)) {
       setErrorMsg(`Định dạng tệp .${ext} không được hỗ trợ. Vui lòng chọn PDF, DOCX, XLSX, PPTX hoặc ảnh JPG/PNG.`);
@@ -86,115 +94,151 @@ export const ExamDocumentUploadModal: React.FC<ExamDocumentUploadModalProps> = (
     setSelectedFile(file);
   };
 
+  const finishWithJobResult = (job: ExtractionJob, fileUrl?: string) => {
+    if (!selectedFile) return;
+    const subjectObj = subjects.find(s => s.id === selectedSubjectId);
+    const drafts: ExtractedQuestionDraft[] = (job.questions || []).map((q: any, idx: number) => ({
+      tempId: `draft_${Date.now()}_${idx}`,
+      questionText: q.questionText || `Câu ${idx + 1}`,
+      subjectId: selectedSubjectId,
+      subjectName: subjectObj?.name || 'Môn học chung',
+      questionType: q.questionType || 'single_choice',
+      difficulty: q.difficulty || 'medium',
+      options: Array.isArray(q.options)
+        ? q.options.map((opt: any, oIdx: number) => ({
+            id: opt.id || String.fromCharCode(65 + oIdx),
+            text: opt.text || ''
+          }))
+        : [],
+      correctAnswer: q.correctAnswer || undefined,
+      points: typeof q.points === 'number' ? q.points : 1,
+      explanation: q.explanation || '',
+      tags: q.tags || [],
+      images: q.images || [],
+      sourcePage: q.sourcePage || 1,
+      status: 'draft',
+      approved: true,
+      isUncertain: Boolean(q.isUncertain),
+      uncertaintyReason: q.uncertaintyReason || '',
+      confidenceScore: q.confidenceScore || 0.95
+    }));
+
+    showToast(`AI đã trích xuất thành công ${drafts.length} câu hỏi từ "${selectedFile.name}"!`);
+
+    onExtractionComplete({
+      docTitle: selectedFile.name.replace(/\.[^/.]+$/, ''),
+      sourceFileName: selectedFile.name,
+      fileUrl,
+      subjectId: selectedSubjectId,
+      subjectName: subjectObj?.name || 'Môn học chung',
+      drafts
+    });
+
+    onClose();
+  };
+
+  const pollJobUntilDone = async (initialJob: ExtractionJob, fileUrl?: string) => {
+    let job = initialJob;
+    setActiveJob(job);
+
+    while (job.status === 'queued' || job.status === 'processing') {
+      const chunkProgress = Math.round((job.progressPercent || 10) * 0.65);
+      setUploadProgress(Math.min(98, 35 + chunkProgress));
+      setProcessingStep(
+        `AI (${job.mode === 'fast' ? 'Tốc độ nhanh' : 'Chất lượng cao'}) đang xử lý phần ${job.processedChunks}/${job.totalChunks} • Đã thu được ${job.extractedQuestionsCount} câu hỏi...`
+      );
+      await new Promise(r => setTimeout(r, 1400));
+      job = await pollExtractionJob(job.id);
+      setActiveJob(job);
+    }
+
+    if (job.status === 'completed' || (job.status === 'partial' && job.questions.length > 0)) {
+      setUploadProgress(100);
+      finishWithJobResult(job, fileUrl);
+    } else if (job.status === 'cancelled') {
+      setErrorMsg('Tiến trình trích xuất đã được dừng theo yêu cầu.');
+    } else {
+      throw new Error(
+        job.errorMessage ||
+          'AI không phát hiện được câu hỏi nào trong tài liệu này. Vui lòng kiểm tra lại định dạng tài liệu hoặc thử lại.'
+      );
+    }
+  };
+
   const handleProcessAndExtract = async () => {
     if (!selectedFile) return;
 
     setIsProcessing(true);
     setErrorMsg('');
     setUploadProgress(10);
-    setProcessingStep('1/3: Đang tải tệp đề thi lên Supabase Storage...');
+    setProcessingStep('1/3: Đang tải tệp đề thi lên kho lưu trữ...');
 
     try {
-      // 1. Upload to Supabase Storage
-      const { fileUrl, storagePath } = await uploadDocumentFile(
-        teacherId || 'teacher_user',
-        selectedFile,
-        (percent) => {
-          setUploadProgress(Math.min(95, Math.round(percent * 0.4)));
-        }
-      );
+      let meta = uploadedMeta;
+      if (!meta) {
+        meta = await uploadDocumentFile(
+          teacherId || 'teacher_user',
+          selectedFile,
+          (percent) => {
+            setUploadProgress(Math.min(30, Math.round(percent * 0.3)));
+          }
+        );
+        setUploadedMeta(meta);
+      }
 
-      setUploadProgress(45);
-      setProcessingStep('2/3: Đang đọc nội dung & mã hóa dữ liệu đa phương tiện...');
-
-      // Convert to base64 for fast multimodal transmission
-      const reader = new FileReader();
-      const base64Promise = new Promise<string>((resolve, reject) => {
-        reader.onload = () => {
-          const res = reader.result as string;
-          const base64 = res.split(',')[1] || res;
-          resolve(base64);
-        };
-        reader.onerror = reject;
-      });
-      reader.readAsDataURL(selectedFile);
-      const fileData = await base64Promise;
-
-      setUploadProgress(60);
-      setProcessingStep('3/3: Document AI (Gemini 3.8 Flash) đang bóc tách câu hỏi & công thức toán LaTeX...');
+      setUploadProgress(35);
+      setProcessingStep('2/3: Đang phân đoạn tài liệu & khởi chạy tiến trình AI...');
 
       const ext = selectedFile.name.split('.').pop()?.toLowerCase() || '';
       const subjectObj = subjects.find(s => s.id === selectedSubjectId);
 
-      // Call extraction endpoint
-      const response = await fetch('/api/ai/extract-questions', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          fileData,
-          fileUrl,
-          fileName: selectedFile.name,
-          fileType: ext,
-          subjectName: subjectObj?.name || 'Môn học',
-          gradeHint
-        })
-      });
-
-      setUploadProgress(90);
-
-      if (!response.ok) {
-        const errJson = await response.json().catch(() => ({}));
-        throw new Error(errJson.error || errJson.details || 'Không thể trích xuất câu hỏi từ tài liệu');
-      }
-
-      const result = await response.json();
-      setUploadProgress(100);
-
-      if (!result.questions || result.questions.length === 0) {
-        throw new Error('AI không phát hiện được câu hỏi nào trong tài liệu này. Vui lòng kiểm tra lại định dạng tài liệu.');
-      }
-
-      // Map to draft items
-      const drafts: ExtractedQuestionDraft[] = result.questions.map((q: any, idx: number) => ({
-        tempId: `draft_${Date.now()}_${idx}`,
-        questionText: q.questionText || `Câu ${idx + 1}`,
-        questionType: q.questionType || 'single_choice',
-        difficulty: q.difficulty || 'medium',
-        options: Array.isArray(q.options)
-          ? q.options.map((opt: any, oIdx: number) => ({
-              id: opt.id || String.fromCharCode(65 + oIdx),
-              text: opt.text || ''
-            }))
-          : [],
-        correctAnswer: q.correctAnswer || undefined,
-        points: typeof q.points === 'number' ? q.points : 1,
-        explanation: q.explanation || '',
-        tags: q.tags || [],
-        sourcePage: q.sourcePage || 1,
-        approved: true, // Default approved for teacher review
-        isUncertain: Boolean(q.isUncertain),
-        uncertaintyReason: q.uncertaintyReason || '',
-        confidenceScore: q.confidenceScore || 0.95
-      }));
-
-      showToast(`AI đã trích xuất thành công ${drafts.length} câu hỏi từ "${selectedFile.name}"!`);
-
-      onExtractionComplete({
-        docTitle: selectedFile.name.replace(/\.[^/.]+$/, ''),
-        sourceFileName: selectedFile.name,
-        fileUrl,
+      const job = await startExtractionJob({
+        fileId: meta.fileId,
+        storagePath: meta.storagePath,
+        fileUrl: meta.fileUrl,
+        fileName: selectedFile.name,
+        fileType: ext,
         subjectId: selectedSubjectId,
-        subjectName: subjectObj?.name || 'Môn học chung',
-        drafts
+        subjectName: subjectObj?.name || 'Môn học',
+        gradeHint,
+        mode: extractionMode
       });
 
-      onClose();
+      await pollJobUntilDone(job, meta.fileUrl);
     } catch (err: any) {
       console.error('Document to Exam failed:', err);
       setErrorMsg(err.message || 'Xử lý tài liệu đề thi thất bại. Vui lòng thử lại.');
     } finally {
       setIsProcessing(false);
-      setUploadProgress(0);
+    }
+  };
+
+  const handleRetryFailedChunks = async () => {
+    if (!activeJob) {
+      await handleProcessAndExtract();
+      return;
+    }
+    setIsProcessing(true);
+    setErrorMsg('');
+    try {
+      setProcessingStep('Đang thử lại các phần chưa hoàn tất...');
+      const retriedJob = await retryExtractionJob(activeJob.id, extractionMode);
+      await pollJobUntilDone(retriedJob, uploadedMeta?.fileUrl);
+    } catch (err: any) {
+      setErrorMsg(err.message || 'Thử lại thất bại.');
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
+  const handleCancelJob = async () => {
+    if (!activeJob) return;
+    try {
+      const cancelled = await cancelExtractionJob(activeJob.id);
+      setActiveJob(cancelled);
+      setIsProcessing(false);
+    } catch (_e) {
+      // Ignore
     }
   };
 
@@ -209,17 +253,17 @@ export const ExamDocumentUploadModal: React.FC<ExamDocumentUploadModalProps> = (
             </div>
             <div>
               <h3 className="font-bold text-sm text-slate-900">
-                Tạo Đề Thi Trực Tuyến Từ Tệp Tài Liệu (AI)
+                Tạo Đề Thi Trực Tuyến Từ Tệp Tài Liệu (Gemini 3.8 Flash)
               </h3>
               <p className="text-[11px] text-slate-500">
-                Tự động bóc tách câu hỏi, trắc nghiệm, tự luận và công thức toán từ PDF/DOCX
+                Xử lý phân đoạn thông minh không giới hạn thời gian, tự động ghép Bảng đáp án cuối đề
               </p>
             </div>
           </div>
           <button
             onClick={onClose}
             disabled={isProcessing}
-            className="p-1 text-slate-400 hover:text-slate-600 rounded-lg"
+            className="p-1 text-slate-400 hover:text-slate-600 rounded-lg cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
@@ -263,6 +307,46 @@ export const ExamDocumentUploadModal: React.FC<ExamDocumentUploadModalProps> = (
           </div>
         </div>
 
+        {/* AI Extraction Mode Selector */}
+        <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-3">
+          <div>
+            <span className="font-bold text-slate-800 block">Chế độ AI trích xuất:</span>
+            <span className="text-[11px] text-slate-500">
+              {extractionMode === 'quality'
+                ? 'Phân tích sâu công thức Toán/KHTN, ký hiệu LaTeX và đồng bộ bảng đáp án'
+                : 'Tối ưu tốc độ phản hồi nhanh cho đề thi văn bản tiêu chuẩn'}
+            </span>
+          </div>
+          <div className="flex items-center bg-slate-200/70 p-1 rounded-xl shrink-0">
+            <button
+              type="button"
+              disabled={isProcessing}
+              onClick={() => setExtractionMode('quality')}
+              className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1 transition-all cursor-pointer ${
+                extractionMode === 'quality'
+                  ? 'bg-white text-indigo-700 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <ShieldCheck className="w-3.5 h-3.5 text-indigo-600" />
+              <span>Chất lượng cao</span>
+            </button>
+            <button
+              type="button"
+              disabled={isProcessing}
+              onClick={() => setExtractionMode('fast')}
+              className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1 transition-all cursor-pointer ${
+                extractionMode === 'fast'
+                  ? 'bg-white text-amber-700 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Zap className="w-3.5 h-3.5 text-amber-500" />
+              <span>Tốc độ nhanh</span>
+            </button>
+          </div>
+        </div>
+
         {/* Drag & Drop File Upload Box */}
         <div
           onDragEnter={handleDrag}
@@ -301,9 +385,11 @@ export const ExamDocumentUploadModal: React.FC<ExamDocumentUploadModalProps> = (
                 onClick={e => {
                   e.stopPropagation();
                   setSelectedFile(null);
+                  setActiveJob(null);
+                  setUploadedMeta(null);
                 }}
                 disabled={isProcessing}
-                className="text-xs text-rose-600 font-semibold hover:underline"
+                className="text-xs text-rose-600 font-semibold hover:underline cursor-pointer"
               >
                 Chọn tệp khác
               </button>
@@ -333,7 +419,7 @@ export const ExamDocumentUploadModal: React.FC<ExamDocumentUploadModalProps> = (
           <div className="p-4 bg-indigo-50/70 rounded-xl border border-indigo-200 space-y-2">
             <div className="flex items-center justify-between font-semibold text-indigo-900 text-xs">
               <span className="flex items-center gap-1.5">
-                <RefreshCw className="w-3.5 h-3.5 animate-spin text-indigo-600" />
+                <RefreshCw className="w-3.5 h-3.5 animate-spin text-indigo-600 shrink-0" />
                 <span>{processingStep}</span>
               </span>
               <span>{uploadProgress}%</span>
@@ -344,20 +430,44 @@ export const ExamDocumentUploadModal: React.FC<ExamDocumentUploadModalProps> = (
                 style={{ width: `${uploadProgress}%` }}
               />
             </div>
-            <p className="text-[10px] text-slate-500 italic">
-              AI đang phân tích từng câu hỏi, trích xuất phương án A/B/C/D và chuẩn hóa công thức toán học...
-            </p>
+            <div className="flex items-center justify-between pt-1">
+              <p className="text-[10px] text-slate-500 italic">
+                Hệ thống xử lý theo từng phần (chunk) không giới hạn 10 giây, đảm bảo bóc tách đầy đủ câu hỏi...
+              </p>
+              {activeJob && (
+                <button
+                  type="button"
+                  onClick={handleCancelJob}
+                  className="text-[11px] font-bold text-rose-600 hover:underline flex items-center gap-1 cursor-pointer shrink-0"
+                >
+                  <StopCircle className="w-3.5 h-3.5" />
+                  <span>Dừng</span>
+                </button>
+              )}
+            </div>
           </div>
         )}
 
-        {/* Error message */}
+        {/* Error message & Retry Failed Chunks */}
         {errorMsg && (
-          <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 rounded-xl flex items-start gap-2 text-xs">
-            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-            <div>
-              <p className="font-semibold">Xảy ra lỗi trong quá trình xử lý:</p>
-              <p className="mt-0.5">{errorMsg}</p>
+          <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 rounded-xl flex items-start justify-between gap-2 text-xs">
+            <div className="flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-semibold">Xảy ra lỗi trong quá trình xử lý:</p>
+                <p className="mt-0.5">{errorMsg}</p>
+              </div>
             </div>
+            {activeJob && (
+              <button
+                type="button"
+                onClick={handleRetryFailedChunks}
+                disabled={isProcessing}
+                className="px-3 py-1.5 rounded-lg bg-white border border-rose-200 text-rose-700 font-bold text-[11px] hover:bg-rose-100 shrink-0 cursor-pointer"
+              >
+                Thử lại phần lỗi
+              </button>
+            )}
           </div>
         )}
 
@@ -367,7 +477,7 @@ export const ExamDocumentUploadModal: React.FC<ExamDocumentUploadModalProps> = (
             type="button"
             onClick={onClose}
             disabled={isProcessing}
-            className="px-4 py-2 font-semibold text-slate-600 hover:bg-slate-100 rounded-xl"
+            className="px-4 py-2 font-semibold text-slate-600 hover:bg-slate-100 rounded-xl cursor-pointer"
           >
             Hủy bỏ
           </button>
@@ -376,7 +486,7 @@ export const ExamDocumentUploadModal: React.FC<ExamDocumentUploadModalProps> = (
             type="button"
             onClick={handleProcessAndExtract}
             disabled={!selectedFile || isProcessing}
-            className="px-5 py-2.5 rounded-xl font-bold text-white bg-indigo-600 hover:bg-indigo-700 shadow-xs flex items-center gap-1.5 disabled:opacity-50 transition-all"
+            className="px-5 py-2.5 rounded-xl font-bold text-white bg-indigo-600 hover:bg-indigo-700 shadow-xs flex items-center gap-1.5 disabled:opacity-50 transition-all cursor-pointer"
           >
             <Sparkles className="w-4 h-4 text-amber-300" />
             <span>{isProcessing ? 'Đang trích xuất đề thi...' : 'Bắt đầu trích xuất đề thi'}</span>

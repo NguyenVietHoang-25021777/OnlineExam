@@ -75,11 +75,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onClose, initialMode = 'lo
         // Register with selected role (Safe default: teacher request requires admin approval)
         await registerUserAccount(email, password, fullName, registerRole);
         if (registerRole === 'teacher') {
-          setSuccessMsg('Đăng ký tài khoản Giáo viên thành công! Tài khoản đang chờ Quản trị viên duyệt.');
+          setSuccessMsg('Đăng ký tài khoản thành công! Hồ sơ Giáo viên đã được gửi tới Quản trị viên để xét duyệt. Bạn có thể sử dụng các chức năng học tập cơ bản trong thời gian chờ duyệt.');
         } else {
-          setSuccessMsg('Đăng ký tài khoản học sinh thành công!');
+          setSuccessMsg(`Chào mừng ${fullName.trim()}! Đăng ký tài khoản Học sinh thành công.`);
         }
-        setTimeout(() => onClose(), 1500);
+        setTimeout(() => onClose(), 2000);
       } else if (mode === 'forgot_password') {
         if (!email) {
           setErrorMsg('Vui lòng nhập địa chỉ Email để khôi phục mật khẩu.');

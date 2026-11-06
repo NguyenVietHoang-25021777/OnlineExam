@@ -351,6 +351,47 @@
         "updatedAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["id", "assignmentId", "studentId", "teacherId", "status"]
+    },
+    "ClassJoinRequest": {
+      "title": "ClassJoinRequest",
+      "description": "Student request to join a class via class code awaiting teacher review",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "classId": { "type": "string", "maxLength": 128 },
+        "className": { "type": "string", "maxLength": 128 },
+        "classCode": { "type": "string", "maxLength": 32 },
+        "studentId": { "type": "string", "maxLength": 128 },
+        "studentUid": { "type": "string", "maxLength": 128 },
+        "studentName": { "type": "string", "maxLength": 128 },
+        "studentEmail": { "type": "string", "maxLength": 256 },
+        "teacherId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "requestedAt": { "type": "string", "maxLength": 64 },
+        "approvedAt": { "type": "string", "maxLength": 64 },
+        "approvedBy": { "type": "string", "maxLength": 128 },
+        "reviewedAt": { "type": "string", "maxLength": 64 },
+        "reviewedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "classId", "studentUid", "teacherId", "status"]
+    },
+    "ClassEnrollment": {
+      "title": "ClassEnrollment",
+      "description": "Official enrollment record of a student in a class approved by teacher",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "classId": { "type": "string", "maxLength": 128 },
+        "studentId": { "type": "string", "maxLength": 128 },
+        "studentUid": { "type": "string", "maxLength": 128 },
+        "teacherId": { "type": "string", "maxLength": 128 },
+        "requestedAt": { "type": "string", "maxLength": 64 },
+        "approvedAt": { "type": "string", "maxLength": 64 },
+        "approvedBy": { "type": "string", "maxLength": 128 },
+        "enrolledAt": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected", "active", "dropped"] }
+      },
+      "required": ["id", "classId", "studentUid", "teacherId", "status"]
     }
   },
   "firestore": {
@@ -435,6 +476,14 @@
     },
     "/uploaded_files/{fileId}": {
       "description": "File metadata records collection for backward compatibility"
+    },
+    "/class_join_requests/{requestId}": {
+      "schema": "ClassJoinRequest",
+      "description": "Student class join requests awaiting teacher approval"
+    },
+    "/class_enrollments/{enrollmentId}": {
+      "schema": "ClassEnrollment",
+      "description": "Official student class enrollments"
     }
   }
 }

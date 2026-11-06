@@ -46,7 +46,7 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
   );
   const [durationMinutes, setDurationMinutes] = useState(exam?.durationMinutes || 45);
   const [totalPoints, setTotalPoints] = useState(exam?.totalPoints || 10);
-  const [status, setStatus] = useState<'draft' | 'active' | 'scheduled'>(
+  const [status, setStatus] = useState<'draft' | 'active' | 'scheduled' | 'published'>(
     exam?.status === 'archived' || exam?.status === 'completed' ? 'active' : exam?.status || 'active'
   );
   const [deadline, setDeadline] = useState(exam?.deadline || '');
@@ -63,6 +63,7 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
   const [searchTerm, setSearchTerm] = useState('');
   const [filterDifficulty, setFilterDifficulty] = useState<string>('all');
   const [filterTopic, setFilterTopic] = useState<string>('all');
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   // Filter bank questions
   const availableQuestions = useMemo(() => {
@@ -109,9 +110,10 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setErrorMsg(null);
     if (!title.trim() || !subjectId || selectedClassIds.length === 0) return;
     if (selectedQuestionIds.length === 0) {
-      alert('Vui lòng chọn ít nhất 1 câu hỏi cho kỳ thi.');
+      setErrorMsg('Vui lòng chọn ít nhất 1 câu hỏi cho kỳ thi.');
       return;
     }
 
@@ -176,6 +178,12 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
 
         {/* Form Body */}
         <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-6 space-y-6">
+          {errorMsg && (
+            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-center justify-between">
+              <span>{errorMsg}</span>
+              <button type="button" onClick={() => setErrorMsg(null)} className="text-rose-500 hover:text-rose-700 font-bold">✕</button>
+            </div>
+          )}
           {/* Main Info */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="sm:col-span-2">
