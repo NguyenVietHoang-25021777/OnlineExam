@@ -22,7 +22,8 @@ import {
   Play,
   Award,
   MessageSquare,
-  Filter
+  Filter,
+  Trophy
 } from 'lucide-react';
 import {
   ClassRoom,
@@ -43,6 +44,10 @@ import {
   downloadFileWithAuth,
   validateUploadFile
 } from '../../services/dbService';
+import { ClassChatPanel } from '../classes/ClassChatPanel';
+import { openFloatingClassChat } from '../classes/FloatingClassChatWidget';
+import { ExamLeaderboardModal } from '../exams/ExamLeaderboardModal';
+import { getCanonicalClassStudents } from '../../utils/dashboardMetrics';
 
 interface StudentClassesViewProps {
   classes: ClassRoom[];
@@ -114,8 +119,9 @@ const StudentClassesView: React.FC<StudentClassesViewProps> = ({
 
   // Selected class for the Central Class Learning Workspace
   const [selectedClassId, setSelectedClassId] = useState<string | null>(null);
-  const [workspaceTab, setWorkspaceTab] = useState<'items' | 'classmates' | 'info'>('items');
+  const [workspaceTab, setWorkspaceTab] = useState<'items' | 'chat' | 'classmates' | 'info'>('items');
   const [itemTypeFilter, setItemTypeFilter] = useState<'all' | 'homework' | 'examination'>('all');
+  const [leaderboardExam, setLeaderboardExam] = useState<Examination | null>(null);
 
   // Homework submission modal state inside class view
   const [activeHomework, setActiveHomework] = useState<Assignment | null>(null);
@@ -372,18 +378,11 @@ const StudentClassesView: React.FC<StudentClassesViewProps> = ({
       })
     ].sort((a, b) => new Date(b.assignedDate).getTime() - new Date(a.assignedDate).getTime());
 
-    // Classmates in this class
-    const approvedReqUids = new Set(
+    // Classmates in this class (deduplicated & active only)
+    const classmates = getCanonicalClassStudents(
+      selectedClass,
+      students,
       joinRequests
-        .filter(r => r.classId === selectedClass.id && r.status === 'approved')
-        .map(r => r.studentUid || r.studentId)
-    );
-    const classmates = students.filter(
-      s =>
-        selectedClass.studentIds?.includes(s.id) ||
-        s.classIds?.includes(selectedClass.id) ||
-        s.classId === selectedClass.id ||
-        approvedReqUids.has(s.id)
     );
 
     const classSubjects = subjects.filter(s => selectedClass.subjectIds?.includes(s.id));
@@ -468,7 +467,7 @@ const StudentClassesView: React.FC<StudentClassesViewProps> = ({
             <div className="flex flex-wrap items-center gap-2">
               <button
                 onClick={() => setWorkspaceTab('items')}
-                className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition ${
+                className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
                   workspaceTab === 'items'
                     ? 'bg-blue-600 text-white shadow-sm'
                     : 'text-slate-600 hover:bg-slate-100'
@@ -478,8 +477,15 @@ const StudentClassesView: React.FC<StudentClassesViewProps> = ({
                 <span>Bài tập & Bài thi ({selectedClassWorkspace.unifiedItems.length})</span>
               </button>
               <button
+                onClick={() => openFloatingClassChat(selectedClass.id)}
+                className="flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200/70"
+              >
+                <MessageSquare className="w-4 h-4" />
+                <span>Mở Chat Nổi (Class Chat)</span>
+              </button>
+              <button
                 onClick={() => setWorkspaceTab('classmates')}
-                className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition ${
+                className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
                   workspaceTab === 'classmates'
                     ? 'bg-blue-600 text-white shadow-sm'
                     : 'text-slate-600 hover:bg-slate-100'
@@ -490,7 +496,7 @@ const StudentClassesView: React.FC<StudentClassesViewProps> = ({
               </button>
               <button
                 onClick={() => setWorkspaceTab('info')}
-                className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition ${
+                className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
                   workspaceTab === 'info'
                     ? 'bg-blue-600 text-white shadow-sm'
                     : 'text-slate-600 hover:bg-slate-100'
@@ -654,33 +660,46 @@ const StudentClassesView: React.FC<StudentClassesViewProps> = ({
                           </button>
                         )}
 
-                        {item.type === 'examination' && item.rawExam && onStartExam && (
-                          <button
-                            disabled={
-                              item.status === 'submitted' ||
-                              item.status === 'graded' ||
-                              item.status === 'overdue'
-                            }
-                            onClick={() => onStartExam(item.rawExam!)}
-                            className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold shadow-sm transition ${
-                              item.status === 'submitted' || item.status === 'graded'
-                                ? 'bg-emerald-100 text-emerald-800 cursor-default'
-                                : item.status === 'overdue'
-                                ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
-                                : 'bg-blue-600 hover:bg-blue-700 text-white'
-                            }`}
-                          >
-                            <Play className="w-4 h-4" />
-                            <span>
-                              {item.status === 'in_progress'
-                                ? 'Tiếp tục làm bài thi'
-                                : item.status === 'submitted' || item.status === 'graded'
-                                ? 'Đã hoàn thành bài thi'
-                                : item.status === 'overdue'
-                                ? 'Đã quá hạn thi'
-                                : 'Bắt đầu làm bài thi'}
-                            </span>
-                          </button>
+                        {item.type === 'examination' && item.rawExam && (
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setLeaderboardExam(item.rawExam!)}
+                              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-bold transition cursor-pointer"
+                            >
+                              <Trophy className="w-4 h-4 text-amber-600" />
+                              <span>Bảng xếp hạng</span>
+                            </button>
+
+                            {onStartExam && (
+                              <button
+                                disabled={
+                                  item.status === 'submitted' ||
+                                  item.status === 'graded' ||
+                                  item.status === 'overdue'
+                                }
+                                onClick={() => onStartExam(item.rawExam!)}
+                                className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold shadow-sm transition cursor-pointer ${
+                                  item.status === 'submitted' || item.status === 'graded'
+                                    ? 'bg-emerald-100 text-emerald-800 cursor-default'
+                                    : item.status === 'overdue'
+                                    ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
+                                    : 'bg-blue-600 hover:bg-blue-700 text-white'
+                                }`}
+                              >
+                                <Play className="w-4 h-4" />
+                                <span>
+                                  {item.status === 'in_progress'
+                                    ? 'Tiếp tục làm bài thi'
+                                    : item.status === 'submitted' || item.status === 'graded'
+                                    ? 'Đã hoàn thành bài thi'
+                                    : item.status === 'overdue'
+                                    ? 'Đã quá hạn thi'
+                                    : 'Bắt đầu làm bài thi'}
+                                </span>
+                              </button>
+                            )}
+                          </div>
                         )}
                       </div>
                     </div>
@@ -700,6 +719,18 @@ const StudentClassesView: React.FC<StudentClassesViewProps> = ({
               })
             )}
           </div>
+        )}
+
+        {/* WORKSPACE TAB: CLASS CHAT */}
+        {workspaceTab === 'chat' && (
+          <ClassChatPanel
+            classRoom={selectedClass}
+            students={students}
+            currentStudent={currentStudent}
+            enrolledClassIds={Array.from(effectiveApprovedClassIds)}
+            joinRequests={joinRequests}
+            showToast={showToast}
+          />
         )}
 
         {/* WORKSPACE TAB 2: CLASSMATES */}
@@ -853,6 +884,23 @@ const StudentClassesView: React.FC<StudentClassesViewProps> = ({
             </div>
           </div>
         )}
+
+        {/* EXAM LEADERBOARD MODAL */}
+        <ExamLeaderboardModal
+          isOpen={Boolean(leaderboardExam)}
+          onClose={() => setLeaderboardExam(null)}
+          exam={leaderboardExam}
+          initialAttempts={
+            leaderboardExam
+              ? examAttempts.filter(a => a.examId === leaderboardExam.id)
+              : []
+          }
+          students={students}
+          classes={classes}
+          currentStudent={currentStudent}
+          enrolledClassIds={Array.from(effectiveApprovedClassIds)}
+          showToast={showToast}
+        />
       </div>
     );
   }
@@ -1063,9 +1111,22 @@ const StudentClassesView: React.FC<StudentClassesViewProps> = ({
                       <span>•</span>
                       <span>{classExamCount} Bài thi</span>
                     </div>
-                    <span className="text-blue-600 font-bold group-hover:translate-x-0.5 transition">
-                      Vào lớp học →
-                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={e => {
+                          e.stopPropagation();
+                          openFloatingClassChat(cls.id);
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold transition cursor-pointer"
+                      >
+                        <MessageSquare className="w-3.5 h-3.5" />
+                        <span>Trò chuyện</span>
+                      </button>
+                      <span className="text-blue-600 font-bold group-hover:translate-x-0.5 transition">
+                        Vào lớp →
+                      </span>
+                    </div>
                   </div>
                 </div>
               );

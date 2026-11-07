@@ -12,10 +12,12 @@ import {
   Activity,
   ArrowLeft,
   WifiOff,
-  Maximize2
+  Maximize2,
+  Trophy
 } from 'lucide-react';
 import { Examination, ExamAttempt, ExamMonitoringEvent, Student } from '../../types';
 import { fetchExamAttempts, fetchMonitoringLogs } from '../../services/dbService';
+import { ExamLeaderboardModal } from './ExamLeaderboardModal';
 
 interface ExamMonitorDashboardProps {
   exam: Examination;
@@ -34,6 +36,7 @@ export const ExamMonitorDashboard: React.FC<ExamMonitorDashboardProps> = ({
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedAttempt, setSelectedAttempt] = useState<ExamAttempt | null>(null);
   const [autoRefresh, setAutoRefresh] = useState(true);
+  const [showLeaderboard, setShowLeaderboard] = useState(false);
 
   const loadMonitoringData = async () => {
     try {
@@ -150,7 +153,15 @@ export const ExamMonitorDashboard: React.FC<ExamMonitorDashboardProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => setShowLeaderboard(true)}
+            className="px-3.5 py-1.5 rounded-xl text-xs font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 flex items-center gap-1.5 shadow-sm transition-colors cursor-pointer"
+          >
+            <Trophy className="w-3.5 h-3.5" />
+            <span>Bảng xếp hạng</span>
+          </button>
           <button
             onClick={() => setAutoRefresh(!autoRefresh)}
             className={`px-3 py-1.5 rounded-xl text-xs font-semibold border flex items-center gap-1.5 transition-colors ${
@@ -435,6 +446,18 @@ export const ExamMonitorDashboard: React.FC<ExamMonitorDashboardProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {showLeaderboard && (
+        <ExamLeaderboardModal
+          isOpen={showLeaderboard}
+          onClose={() => setShowLeaderboard(false)}
+          exam={exam}
+          currentUserId={exam.teacherId || ''}
+          currentUserRole="teacher"
+          students={students}
+          initialAttempts={attempts}
+        />
       )}
     </div>
   );

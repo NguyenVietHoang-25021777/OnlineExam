@@ -8,7 +8,8 @@ import {
   query,
   where,
   getDoc,
-  writeBatch
+  writeBatch,
+  onSnapshot
 } from 'firebase/firestore';
 import { db, auth, handleFirestoreError, OperationType } from '../firebase/config';
 import {
@@ -40,7 +41,10 @@ import {
   ClassJoinRequest,
   ClassEnrollment,
   ExtractionJob,
-  ExtractionJobMode
+  ExtractionJobMode,
+  ClassMessage,
+  LeaderboardVisibilityMode,
+  UserRole
 } from '../types';
 import {
   buildProtectedAnswerKeyDocument,
@@ -51,6 +55,7 @@ import {
   stripAnswerKeysFromExamination,
   validateExaminationForPublish,
 } from '../utils/examStandard';
+import { calculateCompletionTimeSeconds } from '../utils/leaderboardUtils';
 
 // Collections constants
 export const USERS_COLLECTION = 'users';
@@ -58,6 +63,7 @@ export const STUDENTS_COLLECTION = 'students';
 export const CLASSES_COLLECTION = 'classes';
 export const CLASS_JOIN_REQUESTS_COLLECTION = 'class_join_requests';
 export const CLASS_ENROLLMENTS_COLLECTION = 'class_enrollments';
+export const CLASS_MESSAGES_COLLECTION = 'class_messages';
 export const SUBJECTS_COLLECTION = 'subjects';
 export const TOPICS_COLLECTION = 'topics';
 export const SKILLS_COLLECTION = 'skills';
@@ -322,8 +328,14 @@ export async function deleteClass(id: string): Promise<void> {
       for (const d of enrSnap.docs) {
         await deleteDoc(d.ref).catch(() => null);
       }
+      const msgSnap = await getDocs(
+        query(collection(db, CLASS_MESSAGES_COLLECTION), where('classId', '==', id))
+      );
+      for (const d of msgSnap.docs) {
+        await deleteDoc(d.ref).catch(() => null);
+      }
     } catch (e) {
-      console.warn('[DeleteClass JoinRequest Cleanup Warning]', e);
+      console.warn('[DeleteClass JoinRequest/Messages Cleanup Warning]', e);
     }
 
     // 3. Delete the class document
@@ -646,15 +658,78 @@ export async function reconcileClassMemberships(
   students: Student[],
   joinRequests: ClassJoinRequest[]
 ): Promise<{ reconciledClasses: ClassRoom[]; reconciledStudents: Student[] }> {
-  const classMap = new Map<string, ClassRoom>();
-  classes.forEach(c => classMap.set(c.id, { ...c, studentIds: Array.from(new Set(c.studentIds || [])) }));
+  const teacherUidSet = new Set<string>(
+    classes.map(c => c.teacherId).filter(Boolean)
+  );
 
-  const studentMap = new Map<string, Student>();
-  students.forEach(s => {
-    const cIds = new Set<string>(s.classIds || []);
-    if (s.classId) cIds.add(s.classId);
-    studentMap.set(s.id, { ...s, classIds: Array.from(cIds) });
+  const classMap = new Map<string, ClassRoom>();
+  classes.forEach(c => {
+    const cleanIds = Array.from(
+      new Set((c.studentIds || []).filter(id => Boolean(id) && id !== c.teacherId))
+    );
+    classMap.set(c.id, { ...c, studentIds: cleanIds });
   });
+
+  // Index students by canonical id, userId, and lowercase email to prevent duplicate synthesis
+  const studentMap = new Map<string, Student>();
+  const aliasToCanonicalId = new Map<string, string>();
+  const emailToCanonicalId = new Map<string, string>();
+
+  const registerStudentInMaps = (stu: Student) => {
+    const cIds = new Set<string>(stu.classIds || []);
+    if (stu.classId) cIds.add(stu.classId);
+    const normalized: Student = { ...stu, classIds: Array.from(cIds) };
+    studentMap.set(normalized.id, normalized);
+    aliasToCanonicalId.set(normalized.id, normalized.id);
+    if (normalized.userId) {
+      aliasToCanonicalId.set(normalized.userId, normalized.id);
+    }
+    const cleanEmail = (normalized.email || '').trim().toLowerCase();
+    if (cleanEmail) {
+      emailToCanonicalId.set(cleanEmail, normalized.id);
+    }
+  };
+
+  for (const s of students) {
+    if (!s || !s.id) continue;
+    if (teacherUidSet.has(s.id) || (s.userId && teacherUidSet.has(s.userId))) continue;
+    const rawRole = String((s as any).role || '').toLowerCase();
+    if (rawRole === 'teacher' || rawRole === 'admin') continue;
+
+    const cleanEmail = (s.email || '').trim().toLowerCase();
+    const existingCanonicalId =
+      aliasToCanonicalId.get(s.id) ||
+      (s.userId ? aliasToCanonicalId.get(s.userId) : undefined) ||
+      (cleanEmail ? emailToCanonicalId.get(cleanEmail) : undefined);
+
+    if (existingCanonicalId && studentMap.has(existingCanonicalId)) {
+      // Merge duplicate student record into the canonical record
+      const existing = studentMap.get(existingCanonicalId)!;
+      const mergedClassIds = Array.from(
+        new Set([
+          ...(existing.classIds || []),
+          ...(s.classIds || []),
+          ...(s.classId ? [s.classId] : []),
+        ].filter(Boolean))
+      );
+      const updated: Student = {
+        ...existing,
+        fullName:
+          existing.fullName && existing.fullName !== 'Học sinh'
+            ? existing.fullName
+            : s.fullName || existing.fullName,
+        email: existing.email || s.email || '',
+        userId: existing.userId || s.userId || (!s.id.startsWith('stu_') ? s.id : undefined),
+        classIds: mergedClassIds,
+      };
+      studentMap.set(existingCanonicalId, updated);
+      aliasToCanonicalId.set(s.id, existingCanonicalId);
+      if (s.userId) aliasToCanonicalId.set(s.userId, existingCanonicalId);
+      if (cleanEmail) emailToCanonicalId.set(cleanEmail, existingCanonicalId);
+    } else {
+      registerStudentInMaps(s);
+    }
+  }
 
   const classesToPatch = new Set<string>();
   const studentsToPatch = new Set<string>();
@@ -664,25 +739,33 @@ export async function reconcileClassMemberships(
   // 1. Reconcile from approved joinRequests
   for (const req of joinRequests) {
     if (req.status !== 'approved') continue;
-    const stuUid = req.studentUid || req.studentId;
+    const stuUid = (req.studentUid || req.studentId || '').trim();
+    const reqEmail = (req.studentEmail || '').trim().toLowerCase();
     if (!stuUid || !req.classId) continue;
+    if (teacherUidSet.has(stuUid)) continue;
+
+    const canonicalId =
+      aliasToCanonicalId.get(stuUid) ||
+      (reqEmail ? emailToCanonicalId.get(reqEmail) : undefined) ||
+      stuUid;
 
     const cls = classMap.get(req.classId);
-    if (cls && !cls.studentIds.includes(stuUid)) {
-      cls.studentIds = Array.from(new Set([...cls.studentIds, stuUid]));
+    if (cls && !cls.studentIds.includes(canonicalId)) {
+      cls.studentIds = Array.from(new Set([...cls.studentIds, canonicalId]));
       classesToPatch.add(cls.id);
     }
 
-    const existingStu = studentMap.get(stuUid);
+    const existingStu = studentMap.get(canonicalId);
     if (existingStu) {
       if (!existingStu.classIds.includes(req.classId)) {
         existingStu.classIds = Array.from(new Set([...existingStu.classIds, req.classId]));
-        studentsToPatch.add(stuUid);
+        studentsToPatch.add(canonicalId);
       }
     } else {
       const synthesized: Student = {
         id: stuUid,
-        teacherId: req.teacherId || 'system',
+        userId: stuUid,
+        teacherId: req.teacherId || cls?.teacherId || 'system',
         fullName: req.studentName || 'Học sinh',
         studentCode: `HS-${stuUid.slice(0, 6).toUpperCase()}`,
         email: req.studentEmail || '',
@@ -698,26 +781,58 @@ export async function reconcileClassMemberships(
         createdAt: req.requestedAt || now,
         updatedAt: now
       };
-      studentMap.set(stuUid, synthesized);
+      registerStudentInMaps(synthesized);
       studentsToCreate.add(stuUid);
     }
   }
 
-  // 2. Bidirectional sync between class.studentIds and student.classIds
+  // 2. Bidirectional sync between class.studentIds and student.classIds (with canonical ID normalization)
   for (const cls of classMap.values()) {
-    for (const stuId of cls.studentIds) {
-      const stu = studentMap.get(stuId);
-      if (stu && !stu.classIds.includes(cls.id)) {
-        stu.classIds = Array.from(new Set([...stu.classIds, cls.id]));
-        studentsToPatch.add(stu.id);
+    const isSampleCls =
+      cls.id.startsWith('cls_10A1_') ||
+      cls.id.startsWith('cls_10A2_') ||
+      cls.id.startsWith('cls_11B1_');
+    const canonicalMemberIds = new Set<string>();
+
+    for (const rawStuId of cls.studentIds) {
+      if (!rawStuId || teacherUidSet.has(rawStuId)) continue;
+      const canonicalId = aliasToCanonicalId.get(rawStuId) || rawStuId;
+      const stu = studentMap.get(canonicalId);
+      if (stu) {
+        const isSampleStu = stu.isSample === true || stu.id.startsWith('stu_sample_');
+        if (isSampleStu && !isSampleCls) continue;
+        canonicalMemberIds.add(stu.id);
+        if (!stu.classIds.includes(cls.id)) {
+          stu.classIds = Array.from(new Set([...stu.classIds, cls.id]));
+          studentsToPatch.add(stu.id);
+        }
+      } else {
+        canonicalMemberIds.add(canonicalId);
       }
+    }
+
+    const updatedIds = Array.from(canonicalMemberIds);
+    if (
+      updatedIds.length !== cls.studentIds.length ||
+      updatedIds.some((id, idx) => id !== cls.studentIds[idx])
+    ) {
+      cls.studentIds = updatedIds;
+      classesToPatch.add(cls.id);
     }
   }
 
   for (const stu of studentMap.values()) {
+    const isSampleStu = stu.isSample === true || stu.id.startsWith('stu_sample_');
     for (const cid of stu.classIds) {
       const cls = classMap.get(cid);
-      if (cls && !cls.studentIds.includes(stu.id)) {
+      if (!cls) continue;
+      const isSampleCls =
+        cls.id.startsWith('cls_10A1_') ||
+        cls.id.startsWith('cls_10A2_') ||
+        cls.id.startsWith('cls_11B1_');
+      if (isSampleStu && !isSampleCls) continue;
+
+      if (!cls.studentIds.includes(stu.id)) {
         cls.studentIds = Array.from(new Set([...cls.studentIds, stu.id]));
         classesToPatch.add(cls.id);
       }
@@ -2701,6 +2816,35 @@ export async function submitExamAttempt(
   const answers = ('questions' in arg2 ? arg3 : arg2) as Record<string, any>;
   const reason: 'submitted' | 'timeout' = typeof arg4 === 'boolean' ? (arg4 ? 'timeout' : 'submitted') : arg4;
 
+  // Read existing attempt from Firestore if available to preserve accurate startTime and prevent duplicate submissions
+  let existingAttempt: ExamAttempt | null = null;
+  try {
+    const existingSnap = await getDoc(doc(db, EXAM_ATTEMPTS_COLLECTION, attemptId));
+    if (existingSnap.exists()) {
+      existingAttempt = { id: existingSnap.id, ...existingSnap.data() } as ExamAttempt;
+      // Idempotency guard: if already submitted/graded with a valid score, return immediately
+      if (
+        (existingAttempt.status === 'submitted' ||
+          existingAttempt.status === 'graded' ||
+          existingAttempt.status === 'timeout') &&
+        typeof existingAttempt.score === 'number'
+      ) {
+        return existingAttempt;
+      }
+    }
+  } catch (e) {
+    console.warn('Could not read existing attempt before finalize:', e);
+  }
+
+  const effectiveStartTime = existingAttempt?.startTime || existingAttempt?.createdAt || now;
+  const completionTimeSeconds = calculateCompletionTimeSeconds(
+    {
+      startTime: effectiveStartTime,
+      submitTime: now,
+    },
+    exam.durationMinutes
+  );
+
   let token: string | null = null;
   try {
     if (auth.currentUser) {
@@ -2722,8 +2866,13 @@ export async function submitExamAttempt(
       body: JSON.stringify({
         attemptId,
         examId: exam.id,
-        studentId: auth.currentUser?.uid || 'student_user',
-        studentName: auth.currentUser?.displayName || 'Học sinh',
+        studentId: existingAttempt?.studentId || auth.currentUser?.uid || 'student_user',
+        studentUid: auth.currentUser?.uid || existingAttempt?.studentUid || existingAttempt?.studentId,
+        studentName: existingAttempt?.studentName || auth.currentUser?.displayName || 'Học sinh',
+        classId: existingAttempt?.classId || exam.classId || exam.classIds?.[0] || '',
+        className: existingAttempt?.className || exam.classNames?.[0] || '',
+        startTime: effectiveStartTime,
+        completionTimeSeconds,
         answers,
         examSnapshot: exam,
         reason,
@@ -2767,12 +2916,16 @@ export async function submitExamAttempt(
       subjectName: exam.subjectName,
       examTemplateType: exam.examTemplateType || 'custom',
       resultReleaseMode: exam.resultReleaseMode || 'score_only',
-      studentId: auth.currentUser?.uid || 'student_user',
-      studentName: auth.currentUser?.displayName || 'Học sinh',
+      studentId: existingAttempt?.studentId || auth.currentUser?.uid || 'student_user',
+      studentUid: auth.currentUser?.uid || existingAttempt?.studentUid || existingAttempt?.studentId,
+      studentName: existingAttempt?.studentName || auth.currentUser?.displayName || 'Học sinh',
+      classId: existingAttempt?.classId || exam.classId || exam.classIds?.[0] || '',
+      className: existingAttempt?.className || exam.classNames?.[0] || '',
       teacherId: exam.teacherId,
-      startTime: now,
-      deadline: now,
-      randomizedQuestionIds: [],
+      startTime: effectiveStartTime,
+      deadline: existingAttempt?.deadline || now,
+      completionTimeSeconds,
+      randomizedQuestionIds: existingAttempt?.randomizedQuestionIds || [],
       status: reason === 'timeout' ? 'timeout' : gradingOut.gradingPending ? 'submitted' : 'graded',
       answers: flatAnswers,
       submitTime: now,
@@ -2792,18 +2945,33 @@ export async function submitExamAttempt(
       gradingResults: gradingOut.gradingResults,
       gradingCompletedAt: now,
       gradingPending: gradingOut.gradingPending,
-      createdAt: now,
+      createdAt: existingAttempt?.createdAt || now,
       updatedAt: now
     };
+  } else {
+    // Ensure startTime and completionTimeSeconds are always populated on serverAttempt
+    serverAttempt.startTime = serverAttempt.startTime || effectiveStartTime;
+    serverAttempt.completionTimeSeconds =
+      serverAttempt.completionTimeSeconds || completionTimeSeconds;
+    serverAttempt.studentUid =
+      serverAttempt.studentUid || auth.currentUser?.uid || serverAttempt.studentId;
+    serverAttempt.classId =
+      serverAttempt.classId || existingAttempt?.classId || exam.classId || exam.classIds?.[0] || '';
+    serverAttempt.className =
+      serverAttempt.className || existingAttempt?.className || exam.classNames?.[0] || '';
   }
 
-  // Sync to Firestore
+  // Sync to Firestore so Exam Leaderboard updates immediately in real time
   try {
     const firestorePayload = stripUndefinedFields({
       ...serverAttempt,
-      userId: auth.currentUser?.uid || serverAttempt.studentId
+      userId: auth.currentUser?.uid || serverAttempt.studentUid || serverAttempt.studentId
     });
-    await updateDoc(doc(db, EXAM_ATTEMPTS_COLLECTION, attemptId), firestorePayload);
+    if (existingAttempt) {
+      await updateDoc(doc(db, EXAM_ATTEMPTS_COLLECTION, attemptId), firestorePayload);
+    } else {
+      await setDoc(doc(db, EXAM_ATTEMPTS_COLLECTION, attemptId), firestorePayload);
+    }
   } catch (error) {
     console.warn('Could not mirror attempt updates to Firestore (server has final copy):', error);
   }
@@ -2816,6 +2984,240 @@ export async function submitExamAttempt(
   }
 
   return serverAttempt;
+}
+
+/**
+ * Real-time subscription to an exam's attempts for the Exam Leaderboard & Live Monitoring
+ */
+export function subscribeToExamAttempts(
+  examId: string,
+  onUpdate: (attempts: ExamAttempt[]) => void,
+  onError?: (error: Error) => void
+): () => void {
+  if (!examId || !isClientAuthorized()) {
+    onUpdate([]);
+    return () => {};
+  }
+  const q = query(collection(db, EXAM_ATTEMPTS_COLLECTION), where('examId', '==', examId));
+  const unsubscribe = onSnapshot(
+    q,
+    snapshot => {
+      const list: ExamAttempt[] = [];
+      snapshot.forEach(docSnap => {
+        list.push({ id: docSnap.id, ...docSnap.data() } as ExamAttempt);
+      });
+      list.sort(
+        (a, b) =>
+          new Date(b.submitTime || b.updatedAt || b.createdAt).getTime() -
+          new Date(a.submitTime || a.updatedAt || a.createdAt).getTime()
+      );
+      onUpdate(list);
+    },
+    err => {
+      console.warn('[subscribeToExamAttempts Error]', err);
+      if (onError) onError(err as Error);
+    }
+  );
+  return unsubscribe;
+}
+
+/**
+ * Allows a teacher/admin to publish or unpublish an exam's leaderboard and configure visibility mode
+ */
+export async function updateExamLeaderboardSettings(
+  examId: string,
+  settings: {
+    leaderboardVisibility?: LeaderboardVisibilityMode;
+    resultsPublished?: boolean;
+  }
+): Promise<void> {
+  const docPath = `${EXAMS_COLLECTION}/${examId}`;
+  const now = new Date().toISOString();
+  try {
+    await updateDoc(
+      doc(db, EXAMS_COLLECTION, examId),
+      stripUndefinedFields({
+        ...settings,
+        resultsPublishedAt: settings.resultsPublished ? now : undefined,
+        updatedAt: now,
+      })
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, docPath);
+    throw error;
+  }
+}
+
+// ============================================================================
+// PART 1: CLASS CHAT REAL-TIME & PAGINATED SERVICES (FIRESTORE)
+// ============================================================================
+
+export const DEFAULT_CHAT_PAGE_SIZE = 25;
+
+/**
+ * Subscribes in real time to messages in a specific class.
+ * Enforces pagination by returning the latest `limitCount` messages and indicating if older messages exist.
+ */
+export function subscribeToClassMessages(
+  classId: string,
+  limitCount: number = DEFAULT_CHAT_PAGE_SIZE,
+  onUpdate: (messages: ClassMessage[], hasMoreOlder: boolean, totalCount: number) => void,
+  onError?: (error: Error) => void
+): () => void {
+  if (!classId || !isClientAuthorized()) {
+    onUpdate([], false, 0);
+    return () => {};
+  }
+
+  const q = query(
+    collection(db, CLASS_MESSAGES_COLLECTION),
+    where('classId', '==', classId)
+  );
+
+  const unsubscribe = onSnapshot(
+    q,
+    snapshot => {
+      const allMessages: ClassMessage[] = [];
+      snapshot.forEach(docSnap => {
+        const data = docSnap.data();
+        const createdAtStr = data.createdAt || new Date().toISOString();
+        const createdAtMs =
+          typeof data.createdAtMs === 'number'
+            ? data.createdAtMs
+            : new Date(createdAtStr).getTime() || 0;
+        allMessages.push({
+          id: docSnap.id,
+          classId: data.classId,
+          className: data.className,
+          senderId: data.senderId,
+          senderName: data.senderName || 'Thành viên lớp',
+          senderRole: data.senderRole || 'student',
+          senderAvatar: data.senderAvatar,
+          content: data.content || '',
+          createdAt: createdAtStr,
+          createdAtMs,
+          deliveryStatus: 'sent',
+        });
+      });
+
+      // Sort chronologically ascending (oldest -> newest so newest appears at bottom)
+      allMessages.sort((a, b) => {
+        if (a.createdAtMs !== b.createdAtMs) return a.createdAtMs - b.createdAtMs;
+        return a.id.localeCompare(b.id);
+      });
+
+      const totalCount = allMessages.length;
+      const safeLimit = Math.max(10, limitCount);
+      const hasMoreOlder = totalCount > safeLimit;
+      const sliced = hasMoreOlder
+        ? allMessages.slice(totalCount - safeLimit)
+        : allMessages;
+
+      onUpdate(sliced, hasMoreOlder, totalCount);
+    },
+    err => {
+      console.warn('[subscribeToClassMessages Error]', err);
+      if (onError) onError(err as Error);
+    }
+  );
+
+  return unsubscribe;
+}
+
+/**
+ * Sends a text message to a class chat after validating input and class membership.
+ */
+export async function sendClassMessage(params: {
+  classId: string;
+  className?: string;
+  content: string;
+  senderId: string;
+  senderName: string;
+  senderRole: UserRole;
+  senderAvatar?: string;
+  messageId?: string;
+}): Promise<ClassMessage> {
+  if (!isClientAuthorized()) {
+    throw new Error('Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại để gửi tin nhắn.');
+  }
+
+  const trimmedContent = (params.content || '').trim();
+  if (!trimmedContent) {
+    throw new Error('Nội dung tin nhắn không được để trống.');
+  }
+  if (trimmedContent.length > 2000) {
+    throw new Error('Tin nhắn vượt quá độ dài tối đa cho phép (2000 ký tự).');
+  }
+  if (!params.classId) {
+    throw new Error('Không xác định được lớp học nhận tin nhắn.');
+  }
+
+  const effectiveSenderId = auth.currentUser?.uid || params.senderId;
+  const now = new Date();
+  const createdAt = now.toISOString();
+  const createdAtMs = now.getTime();
+  const msgId =
+    params.messageId && /^msg_[a-zA-Z0-9_\-]+$/.test(params.messageId)
+      ? params.messageId
+      : `msg_${createdAtMs}_${Math.random().toString(36).substring(2, 8)}`;
+
+  const newMsg: ClassMessage = {
+    id: msgId,
+    classId: params.classId,
+    className: params.className || '',
+    senderId: effectiveSenderId,
+    senderName: (params.senderName || auth.currentUser?.displayName || 'Thành viên').trim(),
+    senderRole: params.senderRole || 'student',
+    ...(params.senderAvatar ? { senderAvatar: params.senderAvatar } : {}),
+    content: trimmedContent,
+    createdAt,
+    createdAtMs,
+  };
+
+  try {
+    await setDoc(
+      doc(db, CLASS_MESSAGES_COLLECTION, msgId),
+      stripUndefinedFields(newMsg)
+    );
+    return {
+      ...newMsg,
+      deliveryStatus: 'sent',
+    };
+  } catch (error: any) {
+    // Do not call handleFirestoreError if we want the caller UI to gracefully offer a Retry button,
+    // or throw a clean descriptive error message.
+    console.warn('[sendClassMessage Error]', error);
+    throw new Error(
+      error?.code === 'permission-denied'
+        ? 'Bạn không có quyền gửi tin nhắn vào lớp học này.'
+        : 'Không thể gửi tin nhắn do lỗi kết nối. Vui lòng nhấn "Thử lại".'
+    );
+  }
+}
+
+/**
+ * Deletes a message from a class chat (Authorized only for Teachers managing the class or Admins).
+ */
+export async function deleteClassMessage(
+  messageId: string,
+  classId: string
+): Promise<void> {
+  if (!isClientAuthorized()) {
+    throw new Error('Vui lòng đăng nhập để thực hiện thao tác này.');
+  }
+  if (!messageId || !classId) {
+    throw new Error('Thiếu mã tin nhắn hoặc mã lớp học.');
+  }
+  const docPath = `${CLASS_MESSAGES_COLLECTION}/${messageId}`;
+  try {
+    await deleteDoc(doc(db, CLASS_MESSAGES_COLLECTION, messageId));
+  } catch (error: any) {
+    if (error?.code === 'permission-denied') {
+      throw new Error('Từ chối truy cập: Chỉ Giáo viên phụ trách lớp hoặc Quản trị viên mới có quyền xóa tin nhắn.');
+    }
+    handleFirestoreError(error, OperationType.DELETE, docPath);
+    throw error;
+  }
 }
 
 // --- EXAM MONITORING TELEMETRY ---

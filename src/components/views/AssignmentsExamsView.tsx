@@ -16,7 +16,8 @@ import {
   Calendar,
   Users,
   Eye,
-  Trash2
+  Trash2,
+  Trophy
 } from 'lucide-react';
 import {
   Examination,
@@ -34,6 +35,7 @@ import {
 } from '../../types';
 import { ExamManagement } from '../exams/ExamManagement';
 import { HomeworkManagement } from '../homework/HomeworkManagement';
+import { ExamLeaderboardModal } from '../exams/ExamLeaderboardModal';
 import { getStorageUsage, getStorageProviderStatus } from '../../services/dbService';
 
 interface AssignmentsExamsViewProps {
@@ -109,6 +111,7 @@ const AssignmentsExamsView: React.FC<AssignmentsExamsViewProps> = ({
     type: 'homework' | 'examination';
   } | null>(null);
   const [isDeletingItem, setIsDeletingItem] = useState(false);
+  const [leaderboardExam, setLeaderboardExam] = useState<Examination | null>(null);
 
   const handleConfirmDeleteUnified = async () => {
     if (!confirmDeleteItem) return;
@@ -581,6 +584,19 @@ const AssignmentsExamsView: React.FC<AssignmentsExamsViewProps> = ({
                       </span>
 
                       <div className="flex items-center gap-2">
+                        {item.type === 'examination' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const foundExam = examinations.find(e => e.id === item.id);
+                              if (foundExam) setLeaderboardExam(foundExam);
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold transition cursor-pointer"
+                          >
+                            <Trophy className="w-3.5 h-3.5 text-amber-600" />
+                            <span>Bảng xếp hạng</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => setSubTab(item.type === 'homework' ? 'homework' : 'exams')}
@@ -683,6 +699,22 @@ const AssignmentsExamsView: React.FC<AssignmentsExamsViewProps> = ({
             await onGenerateExam(criteria);
           }}
           onSeedSampleData={async () => {}}
+          showToast={showToast}
+        />
+      )}
+
+      {leaderboardExam && (
+        <ExamLeaderboardModal
+          isOpen={Boolean(leaderboardExam)}
+          onClose={() => setLeaderboardExam(null)}
+          exam={examinations.find(e => e.id === leaderboardExam.id) || leaderboardExam}
+          currentUserId={teacherId}
+          currentUserRole="teacher"
+          students={students}
+          classes={classes}
+          onExamUpdated={updates => {
+            onUpdateExam(leaderboardExam.id, updates);
+          }}
           showToast={showToast}
         />
       )}

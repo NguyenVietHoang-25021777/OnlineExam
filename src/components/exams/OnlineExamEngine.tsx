@@ -15,7 +15,9 @@ import {
   Lock,
   Layers,
   Check,
-  X
+  X,
+  Trophy,
+  Users
 } from 'lucide-react';
 import {
   Examination,
@@ -30,7 +32,8 @@ import {
   getOrCreateExamAttempt,
   autosaveExamAnswers,
   submitExamAttempt,
-  logExamMonitoringEvent
+  logExamMonitoringEvent,
+  subscribeToExamAttempts
 } from '../../services/dbService';
 import { MathRenderer } from '../common/MathRenderer';
 import { DiagramRenderer } from '../common/DiagramRenderer';
@@ -41,6 +44,12 @@ import {
   validateShortAnswerInput,
   shouldRevealAnswersToStudent
 } from '../../utils/examStandard';
+import {
+  computeExamLeaderboard,
+  resolveLeaderboardVisibilityStatus,
+  formatCompletionTime
+} from '../../utils/leaderboardUtils';
+import { ExamLeaderboardModal } from './ExamLeaderboardModal';
 
 interface OnlineExamEngineProps {
   exam: Examination;
@@ -127,6 +136,8 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
   const [focusLossWarning, setFocusLossWarning] = useState<string | null>(null);
   const [submitErrorMsg, setSubmitErrorMsg] = useState<string | null>(null);
   const [shortAnswerWarning, setShortAnswerWarning] = useState<string | null>(null);
+  const [examAttemptsList, setExamAttemptsList] = useState<ExamAttempt[]>([]);
+  const [isLeaderboardModalOpen, setIsLeaderboardModalOpen] = useState(false);
 
   const isStandard10Pt =
     exam.examTemplateType === 'standard_10pt' || exam.templateType === 'standard_10pt';
@@ -178,6 +189,44 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
       isMounted = false;
     };
   }, [exam, student]);
+
+  // Subscribe to all attempts for this exam when completed so rank & leaderboard update in real time
+  useEffect(() => {
+    if (!isExamCompleted || !exam?.id) return;
+    const unsubscribe = subscribeToExamAttempts(exam.id, list => {
+      setExamAttemptsList(list);
+    });
+    return () => {
+      unsubscribe();
+    };
+  }, [isExamCompleted, exam?.id]);
+
+  const mergedAttemptsForLeaderboard = useMemo(() => {
+    if (!completedAttempt) return examAttemptsList;
+    const exists = examAttemptsList.some(a => a.id === completedAttempt.id);
+    return exists
+      ? examAttemptsList.map(a => (a.id === completedAttempt.id ? completedAttempt : a))
+      : [completedAttempt, ...examAttemptsList];
+  }, [examAttemptsList, completedAttempt]);
+
+  const leaderboardVisibilityStatus = useMemo(
+    () => resolveLeaderboardVisibilityStatus(exam),
+    [exam]
+  );
+
+  const leaderboardEntries = useMemo(
+    () => computeExamLeaderboard(exam, mergedAttemptsForLeaderboard, [student]),
+    [exam, mergedAttemptsForLeaderboard, student]
+  );
+
+  const myLeaderboardEntry = useMemo(() => {
+    const targetIds = new Set(
+      [student.id, (student as any).uid, completedAttempt?.studentId, completedAttempt?.studentUid].filter(Boolean)
+    );
+    return leaderboardEntries.find(
+      e => targetIds.has(e.studentId) || (e.studentUid && targetIds.has(e.studentUid))
+    );
+  }, [leaderboardEntries, student, completedAttempt]);
 
   // Questions in randomized or standard section order for this attempt
   const orderedQuestions: Question[] = useMemo(() => {
@@ -539,28 +588,97 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
             </p>
           </div>
 
-          {/* Primary Score Card */}
-          <div className="mt-6 p-6 rounded-2xl bg-gradient-to-br from-indigo-50 via-white to-blue-50 border border-indigo-200 max-w-lg mx-auto text-center shadow-xs">
-            <span className="text-xs font-extrabold uppercase tracking-wider text-indigo-700">
-              Tổng điểm bài thi (Thang điểm {completedAttempt.maxScore || exam.totalPoints || 10})
-            </span>
-            <div className="text-5xl font-black text-indigo-600 my-2">
-              {completedAttempt.score !== undefined ? completedAttempt.score : '--'}
-              <span className="text-2xl text-slate-400 font-bold">
-                {' '}
-                / {completedAttempt.maxScore || exam.totalPoints || 10}
-              </span>
+          {/* Primary Score & Rank Card */}
+          <div className="mt-6 grid grid-cols-1 md:grid-cols-2 gap-4 max-w-3xl mx-auto">
+            <div className="p-6 rounded-2xl bg-gradient-to-br from-indigo-50 via-white to-blue-50 border border-indigo-200 text-center shadow-xs flex flex-col justify-between">
+              <div>
+                <span className="text-xs font-extrabold uppercase tracking-wider text-indigo-700">
+                  Tổng điểm bài thi (Thang điểm {completedAttempt.maxScore || exam.totalPoints || 10})
+                </span>
+                <div className="text-5xl font-black text-indigo-600 my-2">
+                  {completedAttempt.score !== undefined ? completedAttempt.score : '--'}
+                  <span className="text-2xl text-slate-400 font-bold">
+                    {' '}
+                    / {completedAttempt.maxScore || exam.totalPoints || 10}
+                  </span>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-3 text-xs font-medium text-slate-600 mt-3 pt-3 border-t border-indigo-100">
+                <span>Tỷ lệ đạt: {completedAttempt.percentage ?? 0}%</span>
+                <span>•</span>
+                {completedAttempt.completionTimeSeconds !== undefined && (
+                  <>
+                    <span>Thời gian: {formatCompletionTime(completedAttempt.completionTimeSeconds)}</span>
+                    <span>•</span>
+                  </>
+                )}
+                <span
+                  className={
+                    completedAttempt.passed ? 'text-emerald-600 font-bold' : 'text-rose-600 font-bold'
+                  }
+                >
+                  {completedAttempt.passed ? 'ĐẠT YÊU CẦU' : 'CHƯA ĐẠT'}
+                </span>
+              </div>
             </div>
-            <div className="flex items-center justify-center gap-4 text-xs font-medium text-slate-600 mt-3 pt-3 border-t border-indigo-100">
-              <span>Tỷ lệ đạt: {completedAttempt.percentage ?? 0}%</span>
-              <span>•</span>
-              <span
-                className={
-                  completedAttempt.passed ? 'text-emerald-600 font-bold' : 'text-rose-600 font-bold'
-                }
-              >
-                {completedAttempt.passed ? 'ĐẠT YÊU CẦU' : 'CHƯA ĐẠT'}
-              </span>
+
+            {/* Live Rank & Leaderboard Card */}
+            <div className="p-6 rounded-2xl bg-gradient-to-br from-amber-50 via-white to-orange-50 border border-amber-200 text-center shadow-xs flex flex-col justify-between">
+              {leaderboardVisibilityStatus.isVisibleToStudents ? (
+                <>
+                  <div>
+                    <span className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-amber-800">
+                      <Trophy className="w-4 h-4 text-amber-600" />
+                      Thứ hạng hiện tại của bạn
+                    </span>
+                    <div className="text-4xl font-black text-amber-600 my-2">
+                      {myLeaderboardEntry ? `#${myLeaderboardEntry.rank}` : '#1'}
+                      <span className="text-lg text-slate-500 font-bold">
+                        {' '}
+                        / {Math.max(1, leaderboardEntries.length)} thí sinh
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-600">
+                      Tổng số thí sinh có kết quả hợp lệ:{' '}
+                      <strong className="text-slate-900">
+                        {Math.max(1, leaderboardEntries.length)} học sinh
+                      </strong>
+                    </p>
+                  </div>
+                  <div className="mt-4 pt-3 border-t border-amber-200/60">
+                    <button
+                      type="button"
+                      onClick={() => setIsLeaderboardModalOpen(true)}
+                      className="w-full py-2.5 px-4 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer"
+                    >
+                      <Trophy className="w-4 h-4" />
+                      <span>Xem Bảng xếp hạng (View Leaderboard)</span>
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div>
+                    <span className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-amber-800">
+                      <Lock className="w-4 h-4 text-amber-600" />
+                      {leaderboardVisibilityStatus.statusLabel}
+                    </span>
+                    <p className="text-xs text-slate-600 mt-3 leading-relaxed">
+                      {leaderboardVisibilityStatus.reasonMessage}
+                    </p>
+                  </div>
+                  <div className="mt-4 pt-3 border-t border-amber-200/60">
+                    <button
+                      type="button"
+                      onClick={() => setIsLeaderboardModalOpen(true)}
+                      className="w-full py-2 px-4 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-900 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      <Trophy className="w-3.5 h-3.5 text-amber-700" />
+                      <span>Kiểm tra trạng thái Bảng xếp hạng</span>
+                    </button>
+                  </div>
+                </>
+              )}
             </div>
           </div>
 
@@ -742,8 +860,17 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
             </div>
           )}
 
-          <div className="mt-8 flex justify-center gap-3">
+          <div className="mt-8 flex flex-wrap justify-center gap-3">
             <button
+              type="button"
+              onClick={() => setIsLeaderboardModalOpen(true)}
+              className="px-6 py-2.5 rounded-xl text-sm font-bold bg-amber-500 hover:bg-amber-600 text-white shadow-md flex items-center gap-2 transition-colors cursor-pointer"
+            >
+              <Trophy className="w-4 h-4" />
+              <span>Xem Bảng xếp hạng kỳ thi</span>
+            </button>
+            <button
+              type="button"
               onClick={onExit}
               className="px-6 py-2.5 rounded-xl text-sm font-bold bg-slate-900 hover:bg-slate-800 text-white shadow-md transition-colors cursor-pointer"
             >
@@ -751,6 +878,19 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
             </button>
           </div>
         </div>
+
+        {isLeaderboardModalOpen && (
+          <ExamLeaderboardModal
+            isOpen={isLeaderboardModalOpen}
+            onClose={() => setIsLeaderboardModalOpen(false)}
+            exam={exam}
+            currentUserId={student.id}
+            currentUserRole="student"
+            currentStudent={student}
+            students={[student]}
+            initialAttempts={mergedAttemptsForLeaderboard}
+          />
+        )}
       </div>
     );
   }

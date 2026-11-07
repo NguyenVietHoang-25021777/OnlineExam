@@ -24,6 +24,7 @@ import {
   Question,
   StandardExamSectionId,
   TrueFalseStatementKey,
+  LeaderboardVisibilityMode,
 } from '../../types';
 import {
   createBlankStandard10PtQuestions,
@@ -78,6 +79,16 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
   );
   const [resultReleaseMode, setResultReleaseMode] = useState<ExamResultReleaseMode>(
     exam?.resultReleaseMode || 'score_only'
+  );
+  const [leaderboardVisibility, setLeaderboardVisibility] = useState<LeaderboardVisibilityMode>(
+    exam?.leaderboardVisibility || 'immediate'
+  );
+  const [resultsPublished, setResultsPublished] = useState<boolean>(
+    exam?.resultsPublished !== undefined
+      ? exam.resultsPublished
+      : exam?.leaderboardVisibility === 'manual_publish'
+      ? false
+      : true
   );
   const [subjectId, setSubjectId] = useState(exam?.subjectId || subjects[0]?.id || '');
   const [selectedClassIds, setSelectedClassIds] = useState<string[]>(
@@ -487,6 +498,8 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
         templateType: examTemplateType,
         sections: examTemplateType === 'standard_10pt' ? STANDARD_10PT_SECTIONS : undefined,
         resultReleaseMode,
+        leaderboardVisibility,
+        resultsPublished: leaderboardVisibility === 'manual_publish' ? resultsPublished : true,
         subjectId,
         subjectName: selectedSubject?.name || 'Môn học',
         classIds: selectedClassIds,
@@ -817,6 +830,33 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                     </option>
                     <option value="after_exam_ends">
                       ⏳ Công bố điểm ngay, mở Đáp án chi tiết sau khi hết hạn thi
+                    </option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Chế độ hiển thị Bảng xếp hạng (Exam Leaderboard) *
+                  </label>
+                  <select
+                    value={leaderboardVisibility}
+                    onChange={(e) => {
+                      const nextMode = e.target.value as LeaderboardVisibilityMode;
+                      setLeaderboardVisibility(nextMode);
+                      if (nextMode !== 'manual_publish') {
+                        setResultsPublished(true);
+                      }
+                    }}
+                    className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 focus:ring-2 focus:ring-indigo-500 font-medium"
+                  >
+                    <option value="immediate">
+                      🏆 Hiển thị Bảng xếp hạng ngay sau khi nộp bài
+                    </option>
+                    <option value="after_exam_ends">
+                      ⏰ Hiển thị Bảng xếp hạng sau khi kết thúc kỳ thi
+                    </option>
+                    <option value="manual_publish">
+                      🔐 Chỉ hiển thị khi Giáo viên bấm Công bố kết quả
                     </option>
                   </select>
                 </div>

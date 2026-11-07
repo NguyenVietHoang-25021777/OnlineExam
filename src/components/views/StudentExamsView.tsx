@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ClipboardList,
   Clock,
@@ -8,9 +8,17 @@ import {
   Calendar,
   BookOpen,
   FileText,
-  MessageSquare
+  MessageSquare,
+  Trophy,
+  Lock
 } from 'lucide-react';
 import { Examination, ExamAttempt, Assignment, HomeworkSubmission, Student } from '../../types';
+import { ExamLeaderboardModal } from '../exams/ExamLeaderboardModal';
+import {
+  computeExamLeaderboard,
+  resolveLeaderboardVisibilityStatus,
+  formatCompletionTime
+} from '../../utils/leaderboardUtils';
 
 interface StudentExamsViewProps {
   examinations: Examination[];
@@ -31,6 +39,8 @@ const StudentExamsView: React.FC<StudentExamsViewProps> = ({
   student,
   onStartExam
 }) => {
+  const [selectedLeaderboardExam, setSelectedLeaderboardExam] = useState<Examination | null>(null);
+
   const effectiveClassIds = useMemo(() => {
     const set = new Set<string>(approvedClassIds);
     (student.classIds || []).forEach(cid => set.add(cid));
@@ -213,8 +223,18 @@ const StudentExamsView: React.FC<StudentExamsViewProps> = ({
             {myExams.map(exam => {
               const attempt = myAttempts.find(a => a.examId === exam.id);
               const isCompleted =
-                attempt && (attempt.status === 'submitted' || attempt.status === 'timeout');
+                attempt && (attempt.status === 'submitted' || attempt.status === 'timeout' || attempt.status === 'graded');
               const isInProgress = attempt && attempt.status === 'in_progress';
+              const examAttempts = attempts.filter(a => a.examId === exam.id);
+              const visibilityStatus = resolveLeaderboardVisibilityStatus(exam);
+              const leaderboard = computeExamLeaderboard(exam, examAttempts, [student]);
+              const myEntry = leaderboard.find(
+                e =>
+                  e.studentId === student.id ||
+                  (student as any).uid === e.studentId ||
+                  e.studentUid === student.id ||
+                  ((student as any).uid && e.studentUid === (student as any).uid)
+              );
 
               return (
                 <div
@@ -222,25 +242,33 @@ const StudentExamsView: React.FC<StudentExamsViewProps> = ({
                   className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm hover:shadow-md transition flex flex-col justify-between gap-4"
                 >
                   <div>
-                    <div className="flex items-center justify-between gap-2 mb-2">
+                    <div className="flex items-center justify-between gap-2 mb-2 flex-wrap">
                       <span className="text-xs font-bold px-2.5 py-1 rounded-lg bg-blue-50 text-blue-700">
                         {exam.subjectName}
                       </span>
-                      {isCompleted ? (
-                        <span className="inline-flex items-center gap-1 text-xs font-bold px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-700">
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          Đã hoàn thành
-                        </span>
-                      ) : isInProgress ? (
-                        <span className="inline-flex items-center gap-1 text-xs font-bold px-2.5 py-1 rounded-full bg-amber-100 text-amber-700">
-                          <Clock className="w-3.5 h-3.5" />
-                          Đang làm dở
-                        </span>
-                      ) : (
-                        <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-slate-100 text-slate-700">
-                          Chưa làm
-                        </span>
-                      )}
+                      <div className="flex items-center gap-1.5">
+                        {isCompleted && visibilityStatus.isVisibleToStudents && myEntry && (
+                          <span className="inline-flex items-center gap-1 text-xs font-extrabold px-2.5 py-1 rounded-full bg-amber-100 text-amber-800 border border-amber-200">
+                            <Trophy className="w-3.5 h-3.5 text-amber-600" />
+                            Hạng #{myEntry.rank}/{leaderboard.length}
+                          </span>
+                        )}
+                        {isCompleted ? (
+                          <span className="inline-flex items-center gap-1 text-xs font-bold px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-700">
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            Đã hoàn thành
+                          </span>
+                        ) : isInProgress ? (
+                          <span className="inline-flex items-center gap-1 text-xs font-bold px-2.5 py-1 rounded-full bg-amber-100 text-amber-700">
+                            <Clock className="w-3.5 h-3.5" />
+                            Đang làm dở
+                          </span>
+                        ) : (
+                          <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-slate-100 text-slate-700">
+                            Chưa làm
+                          </span>
+                        )}
+                      </div>
                     </div>
 
                     <h3 className="text-base font-bold text-slate-800 mb-1">{exam.title}</h3>
@@ -271,6 +299,13 @@ const StudentExamsView: React.FC<StudentExamsViewProps> = ({
                       )}
                     </div>
 
+                    {isCompleted && !visibilityStatus.isVisibleToStudents && (
+                      <div className="mt-3 p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-800 flex items-center gap-2">
+                        <Lock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                        <span>{visibilityStatus.statusLabel}: {visibilityStatus.reasonMessage}</span>
+                      </div>
+                    )}
+
                     {attempt?.feedback && (
                       <div className="mt-3 p-3 rounded-xl bg-emerald-50/70 border border-emerald-200 text-xs text-emerald-900 flex items-start gap-2">
                         <MessageSquare className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
@@ -282,33 +317,69 @@ const StudentExamsView: React.FC<StudentExamsViewProps> = ({
                     )}
                   </div>
 
-                  <div className="pt-3 border-t border-slate-100 flex items-center justify-between">
+                  <div className="pt-3 border-t border-slate-100 space-y-2.5">
                     {isCompleted ? (
-                      <div className="flex items-center justify-between w-full">
-                        <div>
-                          <span className="text-xs text-slate-400 block">Điểm đạt được</span>
-                          <span className="text-lg font-black text-emerald-600">
-                            {attempt.score} / {attempt.maxScore} điểm ({attempt.percentage}%)
+                      <>
+                        <div className="flex items-center justify-between w-full">
+                          <div>
+                            <span className="text-xs text-slate-400 block">
+                              Điểm đạt được
+                              {attempt.completionTimeSeconds !== undefined
+                                ? ` • Hoàn thành: ${formatCompletionTime(attempt.completionTimeSeconds)}`
+                                : ''}
+                            </span>
+                            <span className="text-lg font-black text-emerald-600">
+                              {attempt.score} / {attempt.maxScore} điểm ({attempt.percentage}%)
+                            </span>
+                          </div>
+                          <span
+                            className={`px-3 py-1 rounded-xl text-xs font-bold ${
+                              attempt.passed
+                                ? 'bg-emerald-50 text-emerald-700'
+                                : 'bg-rose-50 text-rose-700'
+                            }`}
+                          >
+                            {attempt.passed ? 'ĐẠT YÊU CẦU' : 'CẦN CỐ GẮNG'}
                           </span>
                         </div>
-                        <span
-                          className={`px-3 py-1 rounded-xl text-xs font-bold ${
-                            attempt.passed
-                              ? 'bg-emerald-50 text-emerald-700'
-                              : 'bg-rose-50 text-rose-700'
-                          }`}
-                        >
-                          {attempt.passed ? 'ĐẠT YÊU CẦU' : 'CẦN CỐ GẮNG'}
-                        </span>
-                      </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedLeaderboardExam(exam)}
+                            className="flex-1 py-2 px-3 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer"
+                          >
+                            <Trophy className="w-3.5 h-3.5 text-amber-600" />
+                            <span>Xem Bảng xếp hạng</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onStartExam(exam)}
+                            className="py-2 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition cursor-pointer"
+                          >
+                            Xem chi tiết bài làm
+                          </button>
+                        </div>
+                      </>
                     ) : (
-                      <button
-                        onClick={() => onStartExam(exam)}
-                        className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-md shadow-blue-600/20 transition cursor-pointer"
-                      >
-                        <Play className="w-4 h-4 fill-current" />
-                        <span>{isInProgress ? 'Tiếp tục làm bài' : 'Bắt đầu làm bài ngay'}</span>
-                      </button>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => onStartExam(exam)}
+                          className="flex-1 flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-md shadow-blue-600/20 transition cursor-pointer"
+                        >
+                          <Play className="w-4 h-4 fill-current" />
+                          <span>{isInProgress ? 'Tiếp tục làm bài' : 'Bắt đầu làm bài ngay'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedLeaderboardExam(exam)}
+                          className="py-2.5 px-3 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer"
+                          title="Xem Bảng xếp hạng kỳ thi"
+                        >
+                          <Trophy className="w-4 h-4 text-amber-600" />
+                          <span className="hidden sm:inline">Bảng xếp hạng</span>
+                        </button>
+                      </div>
                     )}
                   </div>
                 </div>
@@ -317,6 +388,21 @@ const StudentExamsView: React.FC<StudentExamsViewProps> = ({
           </div>
         )}
       </div>
+
+      {/* Exam Leaderboard Modal */}
+      {selectedLeaderboardExam && (
+        <ExamLeaderboardModal
+          isOpen={Boolean(selectedLeaderboardExam)}
+          onClose={() => setSelectedLeaderboardExam(null)}
+          exam={selectedLeaderboardExam}
+          currentUserId={student.id}
+          currentUserRole="student"
+          currentStudent={student}
+          approvedClassIds={Array.from(effectiveClassIds)}
+          students={[student]}
+          initialAttempts={attempts.filter(a => a.examId === selectedLeaderboardExam.id)}
+        />
+      )}
     </div>
   );
 };

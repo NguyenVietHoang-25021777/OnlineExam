@@ -28,6 +28,8 @@ import { GeminiAnalysisModal } from './components/analytics/GeminiAnalysisModal'
 import { StudentPracticeSessionModal } from './components/analytics/StudentPracticeSessionModal';
 import { StudentAnalyticsDashboard } from './components/analytics/StudentAnalyticsDashboard';
 import { ClassAnalyticsDashboard } from './components/analytics/ClassAnalyticsDashboard';
+import { FloatingClassChatWidget } from './components/classes/FloatingClassChatWidget';
+import { computeTeacherDashboardMetrics } from './utils/dashboardMetrics';
 import {
   fetchStudents,
   createStudent,
@@ -173,6 +175,7 @@ const MainApp: React.FC = () => {
   } | null>(null);
 
   const [loadingData, setLoadingData] = useState(true);
+  const [dataError, setDataError] = useState<string | null>(null);
   const [isSeeding, setIsSeeding] = useState(false);
   const [isExtracting, setIsExtracting] = useState(false);
   const [joinRequests, setJoinRequests] = useState<ClassJoinRequest[]>([]);
@@ -204,12 +207,21 @@ const MainApp: React.FC = () => {
       setWeaknesses([]);
       setPracticeSets([]);
       setJoinRequests([]);
+      setDataError(null);
       setLoadingData(false);
       return;
     }
 
     // 2. Authenticated Firebase User: Fetch live data from Firestore with auth credentials
     setLoadingData(true);
+    setDataError(null);
+    let failedCollectionsCount = 0;
+    const trackError = (err: any) => {
+      failedCollectionsCount += 1;
+      console.warn('[Firestore Sync Warning]', err);
+      return [];
+    };
+
     try {
       const isStudent = effectiveRole === 'student';
       const [
@@ -229,15 +241,15 @@ const MainApp: React.FC = () => {
         pracRes,
         reqRes
       ] = await Promise.all([
-        fetchStudents(teacherId).catch(() => []),
-        fetchClasses(teacherId, isStudent).catch(() => []),
-        fetchSubjects(teacherId).catch(() => []),
+        fetchStudents(teacherId).catch(trackError),
+        fetchClasses(teacherId, isStudent).catch(trackError),
+        fetchSubjects(teacherId).catch(trackError),
         fetchTopics(teacherId).catch(() => []),
         fetchSkills(teacherId).catch(() => []),
         isStudent ? Promise.resolve([]) : fetchDocuments(teacherId).catch(() => []),
         fetchQuestions(teacherId).catch(() => []),
-        fetchExaminations(teacherId, isStudent).catch(() => []),
-        fetchAssignments(teacherId, isStudent).catch(() => []),
+        fetchExaminations(teacherId, isStudent).catch(trackError),
+        fetchAssignments(teacherId, isStudent).catch(trackError),
         (isStudent
           ? fetchHomeworkSubmissions(undefined, currentUser.uid)
           : fetchHomeworkSubmissions(undefined, undefined, teacherId)
@@ -248,6 +260,12 @@ const MainApp: React.FC = () => {
         fetchPracticeSets().catch(() => []),
         (isStudent ? fetchStudentJoinRequests(currentUser.uid) : fetchClassJoinRequests(teacherId)).catch(() => [])
       ]);
+
+      if (failedCollectionsCount >= 3) {
+        setDataError(
+          'Một số truy vấn dữ liệu gặp sự cố kết nối. Vui lòng nhấn "Thử tải lại dữ liệu" để đồng bộ lại.'
+        );
+      }
 
       // Reconcile class memberships between approved joinRequests, classes.studentIds, and students.classIds
       const { reconciledClasses, reconciledStudents } = await reconcileClassMemberships(
@@ -273,6 +291,9 @@ const MainApp: React.FC = () => {
       setJoinRequests(reqRes);
     } catch (err: any) {
       console.error('Error fetching data:', err);
+      setDataError(
+        err?.message || 'Không thể tải dữ liệu từ cơ sở dữ liệu. Vui lòng kiểm tra kết nối mạng.'
+      );
     } finally {
       setLoadingData(false);
     }
@@ -1236,6 +1257,35 @@ const MainApp: React.FC = () => {
         teacherId
       };
 
+  const teacherDashboardMetrics = React.useMemo(
+    () =>
+      computeTeacherDashboardMetrics({
+        classes,
+        students,
+        subjects,
+        examinations,
+        assignments,
+        homeworkSubmissions,
+        examAttempts,
+        joinRequests,
+        teacherId,
+        teacherEmail: profile?.email || currentUser?.email || '',
+      }),
+    [
+      classes,
+      students,
+      subjects,
+      examinations,
+      assignments,
+      homeworkSubmissions,
+      examAttempts,
+      joinRequests,
+      teacherId,
+      profile?.email,
+      currentUser?.email,
+    ]
+  );
+
   if (loading) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-50">
@@ -1284,10 +1334,10 @@ const MainApp: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-800 flex flex-col font-sans antialiased">
-      {/* Toast Notification */}
+      {/* Toast Notification (Top-Right so it never covers the Floating Chat button) */}
       {toastMessage && (
         <div
-          className={`fixed bottom-5 right-5 z-50 flex items-center space-x-2 px-4 py-3 rounded-2xl shadow-xl text-sm font-medium animate-in fade-in slide-in-from-bottom-5 duration-200 ${
+          className={`fixed top-5 right-5 z-50 flex items-center space-x-2 px-4 py-3 rounded-2xl shadow-xl text-sm font-medium animate-in fade-in slide-in-from-top-5 duration-200 ${
             toastMessage.type === 'error'
               ? 'bg-rose-600 text-white'
               : 'bg-emerald-600 text-white'
@@ -1312,8 +1362,8 @@ const MainApp: React.FC = () => {
           <Sidebar
             currentTab={currentTab}
             onSelectTab={setCurrentTab}
-            studentsCount={students.length}
-            classesCount={classes.length}
+            studentsCount={teacherDashboardMetrics.totalStudents}
+            classesCount={teacherDashboardMetrics.totalClasses}
             subjectsCount={subjects.length}
             documentsCount={documents.length}
             questionsCount={questions.length}
@@ -1364,8 +1414,15 @@ const MainApp: React.FC = () => {
                   classes={classes}
                   subjects={subjects}
                   examinations={examinations}
-                  examinationsCount={examinations.length}
-                  assignmentsCount={assignments.length}
+                  assignments={assignments}
+                  homeworkSubmissions={homeworkSubmissions}
+                  examAttempts={examAttempts}
+                  joinRequests={joinRequests}
+                  teacherId={teacherId}
+                  teacherEmail={profile?.email || currentUser?.email || ''}
+                  loadingData={loadingData}
+                  dataError={dataError}
+                  onRefreshData={loadData}
                   onNavigateTab={setCurrentTab}
                   onSeedData={handleSeedData}
                   isSeeding={isSeeding}
@@ -1561,7 +1618,11 @@ const MainApp: React.FC = () => {
                   examinations={examinations}
                   assignments={assignments}
                   examAttempts={examAttempts}
+                  homeworkSubmissions={homeworkSubmissions}
                   joinRequests={joinRequests}
+                  loadingData={loadingData}
+                  dataError={dataError}
+                  onRefreshData={loadData}
                   onNavigateTab={setCurrentTab}
                   onStartExam={exam => setTakingExam(exam)}
                   onViewHomework={() => setCurrentTab('my_assignments')}
@@ -1742,6 +1803,20 @@ const MainApp: React.FC = () => {
           )}
         </main>
       </div>
+
+      {/* Persistent Floating Class Chat Widget (accessible across all pages, auto-locked during active exams) */}
+      <FloatingClassChatWidget
+        classes={classes}
+        students={students}
+        currentStudent={effectiveRole === 'student' ? currentStudent : null}
+        enrolledClassIds={approvedClassIds}
+        joinRequests={joinRequests}
+        isTakingExam={Boolean(takingExam)}
+        onNavigateToClasses={() =>
+          setCurrentTab(effectiveRole === 'student' ? 'my_classes' : 'classes')
+        }
+        showToast={showToast}
+      />
     </div>
   );
 };

@@ -18,7 +18,8 @@ import {
   RotateCcw,
   Sliders,
   ShieldAlert,
-  UploadCloud
+  UploadCloud,
+  Trophy
 } from 'lucide-react';
 import {
   Examination,
@@ -34,6 +35,7 @@ import { ExamGeneratorModal } from './ExamGeneratorModal';
 import { ExamEditorModal } from './ExamEditorModal';
 import { ExamMonitorDashboard } from './ExamMonitorDashboard';
 import { ExamDocumentUploadModal } from './ExamDocumentUploadModal';
+import { ExamLeaderboardModal } from './ExamLeaderboardModal';
 
 interface ExamManagementProps {
   teacherId: string;
@@ -53,7 +55,7 @@ interface ExamManagementProps {
   onStartDocToExamReview?: (data: any) => void;
   isGenerating?: boolean;
   isSeeding?: boolean;
-  showToast: (msg: string, type?: 'success' | 'error') => void;
+  showToast: (msg: string, type?: 'success' | 'error' | 'info') => void;
 }
 
 export const ExamManagement: React.FC<ExamManagementProps> = ({
@@ -86,6 +88,7 @@ export const ExamManagement: React.FC<ExamManagementProps> = ({
   const [isUploadExamModalOpen, setIsUploadExamModalOpen] = useState(false);
   const [editingExam, setEditingExam] = useState<Examination | null>(null);
   const [monitoringExam, setMonitoringExam] = useState<Examination | null>(null);
+  const [leaderboardExam, setLeaderboardExam] = useState<Examination | null>(null);
   const [confirmDeleteExam, setConfirmDeleteExam] = useState<Examination | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
@@ -378,14 +381,27 @@ export const ExamManagement: React.FC<ExamManagementProps> = ({
 
                 {/* Card Actions */}
                 <div className="pt-4 mt-4 border-t border-slate-100 space-y-2">
-                  {/* Live Proctoring Button */}
-                  <button
-                    onClick={() => setMonitoringExam(exam)}
-                    className="w-full py-2 rounded-xl text-xs font-bold bg-slate-900 hover:bg-slate-800 text-white flex items-center justify-center gap-1.5 shadow-xs transition-colors"
-                  >
-                    <Eye className="w-3.5 h-3.5 text-emerald-400" />
-                    <span>Giám sát trực tiếp (Live Proctor)</span>
-                  </button>
+                  <div className="grid grid-cols-2 gap-2">
+                    {/* Exam Leaderboard Button */}
+                    <button
+                      type="button"
+                      onClick={() => setLeaderboardExam(exam)}
+                      className="py-2 px-2.5 rounded-xl text-xs font-bold bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+                    >
+                      <Trophy className="w-3.5 h-3.5 text-amber-600" />
+                      <span>Bảng xếp hạng</span>
+                    </button>
+
+                    {/* Live Proctoring Button */}
+                    <button
+                      type="button"
+                      onClick={() => setMonitoringExam(exam)}
+                      className="py-2 px-2.5 rounded-xl text-xs font-bold bg-slate-900 hover:bg-slate-800 text-white flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+                    >
+                      <Eye className="w-3.5 h-3.5 text-emerald-400" />
+                      <span>Giám sát thi</span>
+                    </button>
+                  </div>
 
                   <div className="flex items-center justify-between text-slate-400 pt-1">
                     <div className="flex items-center gap-1">
@@ -510,6 +526,23 @@ export const ExamManagement: React.FC<ExamManagementProps> = ({
             if (onStartDocToExamReview) {
               onStartDocToExamReview(data);
             }
+          }}
+          showToast={showToast}
+        />
+      )}
+
+      {/* Exam Leaderboard Modal */}
+      {leaderboardExam && (
+        <ExamLeaderboardModal
+          isOpen={Boolean(leaderboardExam)}
+          onClose={() => setLeaderboardExam(null)}
+          exam={examinations.find(e => e.id === leaderboardExam.id) || leaderboardExam}
+          currentUserId={teacherId}
+          currentUserRole="teacher"
+          students={students}
+          classes={classes}
+          onExamUpdated={updates => {
+            onUpdateExam(leaderboardExam.id, updates);
           }}
           showToast={showToast}
         />

@@ -32,6 +32,7 @@ import {
   Cell
 } from 'recharts';
 import { StudentTopicStat, StudentWeakness, Student, ClassRoom, Subject, Topic, Examination, Question, PersonalizedPracticeSet } from '../../types';
+import { deduplicateStudents, getCanonicalClassStudents, isSampleClassRecord } from '../../utils/dashboardMetrics';
 
 interface ClassAnalyticsDashboardProps {
   students: Student[];
@@ -74,15 +75,44 @@ export const ClassAnalyticsDashboard: React.FC<ClassAnalyticsDashboardProps> = (
   const [dateRange, setDateRange] = useState<string>('all');
   const [activeTab, setActiveTab] = useState<'overview' | 'score_distribution' | 'difficult_topics' | 'support_needed' | 'practices'>('overview');
 
-  // Filter students based on selected class
+  // Filter students based on selected class (using canonical deduplicated active rosters)
   const filteredStudents = useMemo(() => {
-    return students.filter(s => {
-      const matchClass = selectedClassId === 'all' || s.classIds?.includes(selectedClassId);
-      return matchClass;
-    });
-  }, [students, selectedClassId]);
+    const hasRealClasses = classes.some(c => !isSampleClassRecord(c));
+    if (selectedClassId !== 'all') {
+      const targetCls = classes.find(c => c.id === selectedClassId);
+      if (targetCls) {
+        return getCanonicalClassStudents(targetCls, students);
+      }
+      return deduplicateStudents(
+        students.filter(s => s.classIds?.includes(selectedClassId) || s.classId === selectedClassId),
+        { onlyActive: true, excludeSample: hasRealClasses }
+      );
+    }
 
-  const filteredStudentIds = useMemo(() => new Set(filteredStudents.map(s => s.id)), [filteredStudents]);
+    const activeClasses = classes.filter(c => c.status !== 'archived');
+    if (activeClasses.length > 0) {
+      const allEnrolled = activeClasses.flatMap(cls =>
+        getCanonicalClassStudents(cls, students)
+      );
+      return deduplicateStudents(allEnrolled, {
+        onlyActive: true,
+        excludeSample: hasRealClasses,
+      });
+    }
+
+    return deduplicateStudents(students, {
+      onlyActive: true,
+      excludeSample: hasRealClasses,
+    });
+  }, [students, classes, selectedClassId]);
+
+  const filteredStudentIds = useMemo(
+    () =>
+      new Set(
+        filteredStudents.flatMap(s => [s.id, ...(s.userId ? [s.userId] : [])])
+      ),
+    [filteredStudents]
+  );
 
   // Filter topic stats based on Class (through students), Subject, Topic
   const filteredTopicStats = useMemo(() => {
@@ -94,13 +124,15 @@ export const ClassAnalyticsDashboard: React.FC<ClassAnalyticsDashboardProps> = (
     });
   }, [topicStats, filteredStudentIds, selectedSubjectId, selectedTopicId]);
 
-  // 1. Class Average Score Calculation
-  const scoredStudents = filteredStudents.filter(s => s.averageScore !== undefined);
+  // 1. Class Average Score Calculation (strictly from real scored students or topicStats, never hardcoded 7.6)
+  const scoredStudents = filteredStudents.filter(
+    s => typeof s.averageScore === 'number' && s.averageScore > 0
+  );
   const classAvgScore = scoredStudents.length > 0
     ? Number((scoredStudents.reduce((sum, s) => sum + (s.averageScore || 0), 0) / scoredStudents.length).toFixed(1))
     : (filteredTopicStats.length > 0
       ? Number((filteredTopicStats.reduce((sum, s) => sum + (s.averageScore || 0), 0) / filteredTopicStats.length).toFixed(1))
-      : 7.6);
+      : 0);
 
   // 2. Student Score Distribution (Giỏi >= 8.5, Khá 7.0-8.4, Trung bình 5.0-6.9, Cần cố gắng < 5.0)
   const scoreDistribution = useMemo(() => {
@@ -111,22 +143,16 @@ export const ClassAnalyticsDashboard: React.FC<ClassAnalyticsDashboardProps> = (
       { grade: 'Cần cố gắng (< 5.0)', count: 0, fill: '#ef4444' }
     ];
 
-    if (filteredStudents.length > 0) {
-      filteredStudents.forEach(s => {
-        const score = s.averageScore !== undefined ? s.averageScore : 7.2;
-        if (score >= 8.5) buckets[0].count++;
-        else if (score >= 7.0) buckets[1].count++;
-        else if (score >= 5.0) buckets[2].count++;
-        else buckets[3].count++;
-      });
-    } else {
-      buckets[0].count = 12;
-      buckets[1].count = 24;
-      buckets[2].count = 10;
-      buckets[3].count = 4;
-    }
+    scoredStudents.forEach(s => {
+      const score = s.averageScore || 0;
+      if (score >= 8.5) buckets[0].count++;
+      else if (score >= 7.0) buckets[1].count++;
+      else if (score >= 5.0) buckets[2].count++;
+      else buckets[3].count++;
+    });
+
     return buckets;
-  }, [filteredStudents]);
+  }, [scoredStudents]);
 
   // 3. Topic Aggregate Accuracy & Most Difficult Topics
   const topicAgg = useMemo(() => {

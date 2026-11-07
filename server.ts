@@ -2306,7 +2306,12 @@ app.post('/api/exams/finalize-attempt', async (req, res) => {
       attemptId,
       examId,
       studentId,
+      studentUid,
       studentName,
+      classId,
+      className,
+      startTime,
+      completionTimeSeconds,
       answers = {},
       examSnapshot,
       reason = 'submitted',
@@ -2405,6 +2410,17 @@ app.post('/api/exams/finalize-attempt', async (req, res) => {
       needsTeacherReview: false,
     }));
 
+    const resolvedStartTime = startTime || existing?.startTime || existing?.createdAt || now;
+    const durationMinutes = Number(examSnapshot?.durationMinutes) || 90;
+    const maxDurationSec = Math.max(60, durationMinutes * 60);
+    const rawDiffSec = Math.round((new Date(now).getTime() - new Date(resolvedStartTime).getTime()) / 1000);
+    const resolvedCompletionSec =
+      typeof completionTimeSeconds === 'number' && completionTimeSeconds > 0
+        ? Math.min(maxDurationSec, Math.max(1, Math.round(completionTimeSeconds)))
+        : Number.isFinite(rawDiffSec) && rawDiffSec > 0
+        ? Math.min(maxDurationSec, rawDiffSec)
+        : 60;
+
     const finalizedAttempt = {
       id: attemptId,
       examId: resolvedExamId,
@@ -2413,12 +2429,17 @@ app.post('/api/exams/finalize-attempt', async (req, res) => {
       examTemplateType: examWithKeys.examTemplateType,
       resultReleaseMode: examWithKeys.resultReleaseMode,
       studentId: studentId || caller?.uid || 'student_test',
+      studentUid: caller?.uid || studentUid || studentId || 'student_test',
       studentName: studentName || caller?.displayName || 'Học sinh',
+      classId: classId || examSnapshot?.classId || examSnapshot?.classIds?.[0] || '',
+      className: className || examSnapshot?.classNames?.[0] || '',
       teacherId: examSnapshot?.teacherId || 'teacher_assigned',
       answers: flatAnswers,
       status: finalStatus,
+      startTime: resolvedStartTime,
       submitTime: now,
       submittedAt: now,
+      completionTimeSeconds: resolvedCompletionSec,
       score: finalScore,
       totalScore: finalScore,
       maxScore: maxPossibleScore,
@@ -2437,8 +2458,8 @@ app.post('/api/exams/finalize-attempt', async (req, res) => {
       hasPendingEssayGrading: hasEssayQuestions,
       questionGradingResults,
       updatedAt: now,
-      createdAt: existing?.createdAt || now,
-      userId: caller?.uid || studentId
+      createdAt: existing?.createdAt || resolvedStartTime,
+      userId: caller?.uid || studentUid || studentId
     };
 
     // Save to server registry

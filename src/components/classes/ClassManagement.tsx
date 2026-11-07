@@ -29,7 +29,9 @@ import {
   Hash,
   ChevronRight,
   Download,
-  Send
+  Send,
+  MessageSquare,
+  Trophy
 } from 'lucide-react';
 import {
   ClassRoom,
@@ -44,6 +46,10 @@ import {
 import { ClassModal } from './ClassModal';
 import { StudentModal } from '../students/StudentModal';
 import { downloadFileWithAuth } from '../../services/dbService';
+import { ClassChatPanel } from './ClassChatPanel';
+import { openFloatingClassChat } from './FloatingClassChatWidget';
+import { ExamLeaderboardModal } from '../exams/ExamLeaderboardModal';
+import { getCanonicalClassStudents } from '../../utils/dashboardMetrics';
 
 interface ClassManagementProps {
   classes: ClassRoom[];
@@ -125,9 +131,10 @@ const ClassManagement: React.FC<ClassManagementProps> = ({
 
   // Selected class for full Class Details page
   const [selectedClassId, setSelectedClassId] = useState<string | null>(null);
-  const [detailTab, setDetailTab] = useState<'roster' | 'assignments' | 'requests' | 'overview'>('roster');
+  const [detailTab, setDetailTab] = useState<'roster' | 'assignments' | 'chat' | 'requests' | 'overview'>('roster');
   const [rosterSearch, setRosterSearch] = useState('');
   const [selectedAddExistingStudentId, setSelectedAddExistingStudentId] = useState('');
+  const [leaderboardExam, setLeaderboardExam] = useState<Examination | null>(null);
 
   // Selected student inside Class Details for Student Performance & Submissions Drawer/Modal
   const [inspectingStudentId, setInspectingStudentId] = useState<string | null>(null);
@@ -186,50 +193,12 @@ const ClassManagement: React.FC<ClassManagementProps> = ({
   const selectedClassData = useMemo(() => {
     if (!selectedClass) return null;
 
-    // 1. Approved students in this class (union of class.studentIds, student.classIds, and approved joinRequests)
-    const approvedUidsFromReqs = new Set(
+    // 1. Approved students in this class (canonical, deduplicated, active students only)
+    const enrolledStudents = getCanonicalClassStudents(
+      selectedClass,
+      students,
       joinRequests
-        .filter(r => r.classId === selectedClass.id && r.status === 'approved')
-        .map(r => r.studentUid || r.studentId)
-        .filter(Boolean)
     );
-    const classStudentIdSet = new Set([
-      ...(selectedClass.studentIds || []),
-      ...Array.from(approvedUidsFromReqs)
-    ]);
-
-    const enrolledStudents = students.filter(
-      s =>
-        classStudentIdSet.has(s.id) ||
-        (s.classIds && s.classIds.includes(selectedClass.id)) ||
-        s.classId === selectedClass.id
-    );
-
-    // Also synthesize any student in approved joinRequests not yet in `students` array
-    for (const req of joinRequests) {
-      if (req.classId === selectedClass.id && req.status === 'approved') {
-        const uid = req.studentUid || req.studentId;
-        if (uid && !enrolledStudents.some(s => s.id === uid)) {
-          enrolledStudents.push({
-            id: uid,
-            teacherId: selectedClass.teacherId,
-            fullName: req.studentName || 'Học sinh',
-            studentCode: `HS-${uid.slice(0, 6).toUpperCase()}`,
-            email: req.studentEmail || '',
-            phone: '',
-            dateOfBirth: '2010-01-01',
-            gender: 'other',
-            classIds: [selectedClass.id],
-            status: 'active',
-            notes: '',
-            averageScore: 0,
-            examHistory: [],
-            createdAt: req.requestedAt,
-            updatedAt: req.approvedAt || req.requestedAt
-          });
-        }
-      }
-    }
 
     // 2. Homework and Examinations assigned to this class
     const classAssignments = assignments.filter(
@@ -246,14 +215,7 @@ const ClassManagement: React.FC<ClassManagementProps> = ({
     const publishedExams = classExams.filter(e => e.status !== 'draft');
     const totalAssignedCount = publishedAssignments.length + publishedExams.length;
 
-    // 3. Per-student accurate metrics & average grade calculation (Requirement 4)
-    // Rules:
-    // - Calculate average grade using ONLY valid, graded submissions.
-    // - Exclude unsubmitted work.
-    // - Exclude ungraded submissions.
-    // - Do NOT treat missing grades as zero.
-    // - Avoid counting the same submission multiple times (deduplicate by assignmentId/examId).
-    // - Clearly indicate when a student has no graded submissions yet (averageGrade = null).
+    // 3. Per-student accurate metrics & average grade calculation
     const studentMetrics: ComputedStudentClassMetrics[] = enrolledStudents.map(stu => {
       const gradedScores10Scale: number[] = [];
       let completedCount = 0;
@@ -261,11 +223,15 @@ const ClassManagement: React.FC<ClassManagementProps> = ({
       let latestStatusLabel = totalAssignedCount > 0 ? 'Chưa nộp bài' : 'Chưa có bài giao';
       let latestStatusColor = 'bg-slate-100 text-slate-600';
 
+      const matchesStudentId = (targetId?: string) =>
+        Boolean(targetId) &&
+        (targetId === stu.id || (stu.userId && targetId === stu.userId));
+
       // Homework items for this student in this class
       const homeworkItems = publishedAssignments.map(asg => {
-        // Deduplicate: pick the most recent submission for (asg.id, stu.id)
+        // Deduplicate: pick the most recent submission for (asg.id, stu)
         const matchingSubs = homeworkSubmissions
-          .filter(sub => sub.assignmentId === asg.id && sub.studentId === stu.id)
+          .filter(sub => sub.assignmentId === asg.id && matchesStudentId(sub.studentId))
           .sort((a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime());
         const sub = matchingSubs[0];
 
@@ -296,7 +262,11 @@ const ClassManagement: React.FC<ClassManagementProps> = ({
       // Exam items for this student in this class
       const examItems = publishedExams.map(exm => {
         const matchingAttempts = examAttempts
-          .filter(att => att.examId === exm.id && att.studentId === stu.id)
+          .filter(
+            att =>
+              att.examId === exm.id &&
+              (matchesStudentId(att.studentId) || matchesStudentId(att.studentUid))
+          )
           .sort((a, b) => new Date(b.updatedAt || b.createdAt).getTime() - new Date(a.updatedAt || a.createdAt).getTime());
         const att = matchingAttempts[0];
 
@@ -621,7 +591,7 @@ const ClassManagement: React.FC<ClassManagementProps> = ({
 
           <button
             onClick={() => setDetailTab('assignments')}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition ${
+            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition cursor-pointer ${
               detailTab === 'assignments'
                 ? 'bg-blue-600 text-white shadow-sm'
                 : 'text-slate-600 hover:bg-slate-100'
@@ -634,8 +604,16 @@ const ClassManagement: React.FC<ClassManagementProps> = ({
           </button>
 
           <button
+            onClick={() => openFloatingClassChat(selectedClass.id)}
+            className="flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition cursor-pointer bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200/70"
+          >
+            <MessageSquare className="w-4 h-4" />
+            <span>Mở Chat Nổi (Class Chat)</span>
+          </button>
+
+          <button
             onClick={() => setDetailTab('requests')}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition ${
+            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition cursor-pointer ${
               detailTab === 'requests'
                 ? 'bg-blue-600 text-white shadow-sm'
                 : 'text-slate-600 hover:bg-slate-100'
@@ -652,7 +630,7 @@ const ClassManagement: React.FC<ClassManagementProps> = ({
 
           <button
             onClick={() => setDetailTab('overview')}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition ${
+            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition cursor-pointer ${
               detailTab === 'overview'
                 ? 'bg-blue-600 text-white shadow-sm'
                 : 'text-slate-600 hover:bg-slate-100'
@@ -981,14 +959,24 @@ const ClassManagement: React.FC<ClassManagementProps> = ({
                           {exm.description || `${exm.totalQuestions} câu hỏi • Thang điểm ${exm.totalPoints}`}
                         </p>
                       </div>
-                      <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-600">
+                      <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
                         <span>
                           Hạn đóng:{' '}
                           {exm.deadline ? new Date(exm.deadline).toLocaleDateString('vi-VN') : 'Không giới hạn'}
                         </span>
-                        <span className="font-bold text-blue-600">
-                          Đã hoàn thành: {attCount}/{selectedClassData.enrolledStudents.length} HS
-                        </span>
+                        <div className="flex items-center gap-2">
+                          <span className="font-bold text-blue-600">
+                            Đã hoàn thành: {attCount}/{selectedClassData.enrolledStudents.length} HS
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setLeaderboardExam(exm)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold transition cursor-pointer"
+                          >
+                            <Trophy className="w-3.5 h-3.5 text-amber-600" />
+                            <span>Bảng xếp hạng</span>
+                          </button>
+                        </div>
                       </div>
                     </div>
                   );
@@ -996,6 +984,16 @@ const ClassManagement: React.FC<ClassManagementProps> = ({
               </div>
             )}
           </div>
+        )}
+
+        {/* TAB: CLASS CHAT */}
+        {detailTab === 'chat' && (
+          <ClassChatPanel
+            classRoom={selectedClass}
+            students={selectedClassData.enrolledStudents}
+            joinRequests={selectedClassData.classJoinRequests}
+            showToast={showToast}
+          />
         )}
 
         {/* TAB 3: JOIN REQUESTS FOR THIS CLASS */}
@@ -1544,6 +1542,21 @@ const ClassManagement: React.FC<ClassManagementProps> = ({
             </div>
           </div>
         )}
+
+        {/* EXAM LEADERBOARD MODAL */}
+        <ExamLeaderboardModal
+          isOpen={Boolean(leaderboardExam)}
+          onClose={() => setLeaderboardExam(null)}
+          exam={leaderboardExam}
+          initialAttempts={
+            leaderboardExam
+              ? examAttempts.filter(a => a.examId === leaderboardExam.id)
+              : []
+          }
+          students={students}
+          classes={classes}
+          showToast={showToast}
+        />
       </div>
     );
   }
@@ -1817,22 +1830,12 @@ const ClassManagement: React.FC<ClassManagementProps> = ({
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
           {filteredClasses.map(cls => {
-            const approvedReqUids = new Set(
+            const classStudents = getCanonicalClassStudents(
+              cls,
+              students,
               joinRequests
-                .filter(r => r.classId === cls.id && r.status === 'approved')
-                .map(r => r.studentUid || r.studentId)
             );
-            const classStudents = students.filter(
-              s =>
-                cls.studentIds?.includes(s.id) ||
-                s.classIds?.includes(cls.id) ||
-                s.classId === cls.id ||
-                approvedReqUids.has(s.id)
-            );
-            const studentCount = Math.max(
-              new Set([...(cls.studentIds || []), ...classStudents.map(s => s.id), ...Array.from(approvedReqUids)]).size,
-              classStudents.length
-            );
+            const studentCount = classStudents.length;
             const classSubjects = subjects.filter(sub => cls.subjectIds?.includes(sub.id));
             const classPendingReqs = pendingRequests.filter(r => r.classId === cls.id).length;
             const classItemCount =
@@ -1967,7 +1970,7 @@ const ClassManagement: React.FC<ClassManagementProps> = ({
 
                 {/* Card Footer */}
                 <div className="px-5 py-3.5 bg-slate-50/80 border-t border-slate-100 flex items-center justify-between">
-                  <div className="flex items-center gap-4">
+                  <div className="flex items-center gap-3">
                     <div className="flex items-center gap-1.5">
                       <Users className="w-4 h-4 text-blue-600" />
                       <span className="text-xs font-bold text-slate-800">{studentCount} học sinh</span>
@@ -1980,10 +1983,23 @@ const ClassManagement: React.FC<ClassManagementProps> = ({
                     </div>
                   </div>
 
-                  <span className="inline-flex items-center gap-1 text-xs font-bold text-blue-600">
-                    <span>Quản lý lớp</span>
-                    <ChevronRight className="w-4 h-4" />
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={e => {
+                        e.stopPropagation();
+                        openFloatingClassChat(cls.id);
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold transition cursor-pointer"
+                    >
+                      <MessageSquare className="w-3.5 h-3.5" />
+                      <span>Trò chuyện</span>
+                    </button>
+                    <span className="inline-flex items-center gap-0.5 text-xs font-bold text-blue-600">
+                      <span>Quản lý</span>
+                      <ChevronRight className="w-4 h-4" />
+                    </span>
+                  </div>
                 </div>
               </div>
             );

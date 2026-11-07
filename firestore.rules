@@ -322,5 +322,56 @@ service cloud.firestore {
         (isSignedIn() && resource.data.uploadedBy == request.auth.uid)
       );
     }
+
+    // Helper: check if the signed-in user is a member of the specified classId
+    function isClassMember(classId) {
+      return isSignedIn() && classId is string && classId.size() > 0 && (
+        isAdmin() ||
+        isTeacher() ||
+        (
+          exists(/databases/$(database)/documents/classes/$(classId)) &&
+          'studentIds' in get(/databases/$(database)/documents/classes/$(classId)).data &&
+          request.auth.uid in get(/databases/$(database)/documents/classes/$(classId)).data.studentIds
+        ) ||
+        (
+          exists(/databases/$(database)/documents/students/$(request.auth.uid)) &&
+          'classIds' in get(/databases/$(database)/documents/students/$(request.auth.uid)).data &&
+          classId in get(/databases/$(database)/documents/students/$(request.auth.uid)).data.classIds
+        ) ||
+        (
+          exists(/databases/$(database)/documents/class_enrollments/$('enr_' + classId + '_' + request.auth.uid)) &&
+          get(/databases/$(database)/documents/class_enrollments/$('enr_' + classId + '_' + request.auth.uid)).data.status in ['approved', 'active']
+        ) ||
+        (
+          exists(/databases/$(database)/documents/class_join_requests/$('req_' + classId + '_' + request.auth.uid)) &&
+          get(/databases/$(database)/documents/class_join_requests/$('req_' + classId + '_' + request.auth.uid)).data.status == 'approved'
+        )
+      );
+    }
+
+    // Class Chat Messages: Scoped strictly to class members and teachers; only teachers/admins can delete messages
+    match /class_messages/{messageId} {
+      allow get, list: if isSignedIn() && (
+        isAdmin() ||
+        isTeacher() ||
+        isClassMember(resource.data.classId)
+      );
+      allow create: if isSignedIn() &&
+        isValidId(messageId) &&
+        request.resource.data.senderId == request.auth.uid &&
+        request.resource.data.classId is string &&
+        request.resource.data.content is string &&
+        request.resource.data.content.size() > 0 &&
+        request.resource.data.content.size() <= 2000 &&
+        isClassMember(request.resource.data.classId);
+      allow update: if false;
+      allow delete: if isAdmin() || (
+        isTeacher() && (
+          !exists(/databases/$(database)/documents/classes/$(resource.data.classId)) ||
+          get(/databases/$(database)/documents/classes/$(resource.data.classId)).data.teacherId == request.auth.uid ||
+          get(/databases/$(database)/documents/classes/$(resource.data.classId)).data.teacherId == 'teacher_demo_nguyenviethoang'
+        )
+      );
+    }
   }
 }

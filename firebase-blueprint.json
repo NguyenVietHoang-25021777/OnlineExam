@@ -392,6 +392,24 @@
         "status": { "type": "string", "enum": ["pending", "approved", "rejected", "active", "dropped"] }
       },
       "required": ["id", "classId", "studentUid", "teacherId", "status"]
+    },
+    "ClassMessage": {
+      "title": "ClassMessage",
+      "description": "Real-time chat message sent inside a classroom",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "classId": { "type": "string", "maxLength": 128 },
+        "className": { "type": "string", "maxLength": 200 },
+        "senderId": { "type": "string", "maxLength": 128 },
+        "senderName": { "type": "string", "maxLength": 200 },
+        "senderRole": { "type": "string", "enum": ["admin", "teacher", "student"] },
+        "senderAvatar": { "type": "string", "maxLength": 1000 },
+        "content": { "type": "string", "maxLength": 2000 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "createdAtMs": { "type": "number" }
+      },
+      "required": ["id", "classId", "senderId", "senderName", "senderRole", "content", "createdAt", "createdAtMs"]
     }
   },
   "firestore": {
@@ -484,6 +502,10 @@
     "/class_enrollments/{enrollmentId}": {
       "schema": "ClassEnrollment",
       "description": "Official student class enrollments"
+    },
+    "/class_messages/{messageId}": {
+      "schema": "ClassMessage",
+      "description": "Real-time class chat messages scoped to class members and teachers"
     }
   }
 }

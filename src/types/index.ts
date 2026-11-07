@@ -214,7 +214,13 @@ export type TrueFalseStatementKey = 'a' | 'b' | 'c' | 'd';
 export type ExamResultReleaseMode =
   | 'score_only'
   | 'immediate_with_answers'
-  | 'after_exam_ends';
+  | 'after_exam_ends'
+  | 'manual_publish';
+
+export type LeaderboardVisibilityMode =
+  | 'immediate'
+  | 'after_exam_ends'
+  | 'manual_publish';
 
 export type StandardExamSectionId = 'part_1_mcq' | 'part_2_tf' | 'part_3_short';
 
@@ -255,6 +261,9 @@ export interface Examination {
   scoringVersion?: string;
   sections?: ExamSectionConfig[];
   resultReleaseMode?: ExamResultReleaseMode;
+  leaderboardVisibility?: LeaderboardVisibilityMode;
+  resultsPublished?: boolean;
+  resultsPublishedAt?: string;
   classIds: string[];
   classId?: string;
   classNames?: string[];
@@ -298,12 +307,19 @@ export interface ExamAttempt {
   resultReleaseMode?: ExamResultReleaseMode;
   answersReleased?: boolean;
   studentId: string;
+  studentUid?: string;
+  studentCode?: string;
   studentName: string;
   studentEmail?: string;
+  avatarUrl?: string;
+  classId?: string;
+  className?: string;
   teacherId: string;
   startTime: string;
   submitTime?: string;
   submittedAt?: string;
+  completionTimeSeconds?: number;
+  attemptNumber?: number;
   deadline: string;
   status: 'in_progress' | 'submitted' | 'graded' | 'timeout' | 'abandoned';
   answers: Record<string, any>; // map questionId -> StudentAnswerItem or raw answer
@@ -332,6 +348,47 @@ export interface ExamAttempt {
   focusLossCount?: number;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface ExamLeaderboardEntry {
+  rank: number;
+  attemptId: string;
+  examId: string;
+  studentId: string;
+  studentUid: string;
+  studentName: string;
+  studentCode: string;
+  studentEmail?: string;
+  avatarUrl?: string;
+  classId: string;
+  className: string;
+  score: number;
+  maxScore: number;
+  percentage: number;
+  passed: boolean;
+  completionTimeSeconds: number;
+  formattedCompletionTime: string;
+  startTime: string;
+  submitTime: string;
+  status: 'submitted' | 'graded' | 'timeout';
+  attemptCount: number;
+  isTied: boolean;
+}
+
+export interface ClassMessage {
+  id: string;
+  classId: string;
+  className?: string;
+  senderId: string;
+  senderName: string;
+  senderRole: UserRole;
+  senderAvatar?: string;
+  content: string;
+  createdAt: string;
+  createdAtMs: number;
+  deliveryStatus?: 'sending' | 'sent' | 'failed';
+  clientTempId?: string;
+  errorMessage?: string;
 }
 
 export type MonitoringEventType =
