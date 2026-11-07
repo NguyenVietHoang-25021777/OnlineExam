@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { Question } from '../../types';
 import { MathRenderer } from '../common/MathRenderer';
+import { DiagramRenderer } from '../common/DiagramRenderer';
 
 interface QuestionPreviewModalProps {
   isOpen: boolean;
@@ -119,8 +120,9 @@ export const QuestionPreviewModal: React.FC<QuestionPreviewModalProps> = ({
           </div>
 
           {/* Question Text */}
-          <div className="text-sm font-semibold text-slate-900 leading-relaxed bg-slate-50/60 p-4 rounded-xl border border-slate-200/60">
-            <MathRenderer content={question.questionText} />
+          <div className="text-sm font-semibold text-slate-900 leading-relaxed bg-slate-50/60 p-4 rounded-xl border border-slate-200/60 space-y-3">
+            <MathRenderer content={question.questionText || question.content || ''} />
+            <DiagramRenderer diagrams={question.diagrams} images={question.images} />
           </div>
 
           {/* Options List */}

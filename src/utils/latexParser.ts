@@ -1,10 +1,17 @@
 import {
   ExtractedQuestionDraft,
+  QuestionDiagram,
   QuestionOption,
   StandardExamSectionId,
   TrueFalseStatementKey,
 } from '../types';
 import { TRUE_FALSE_STATEMENT_KEYS, validateShortAnswerInput } from './examStandard';
+import { extractAndRenderLatexDiagrams, svgToDataUrl } from './tikzRenderer';
+
+export type LatexAssetMap = Record<
+  string,
+  { url: string; fileId?: string; storagePath?: string; name?: string }
+>;
 
 export interface LatexWarning {
   line?: number;
@@ -143,6 +150,47 @@ function parseGlobalAnswerTable(source: string): Record<number, string> {
   return map;
 }
 
+function attachDiagramsToDraft(
+  draft: ExtractedQuestionDraft,
+  diagrams: QuestionDiagram[],
+  diagramWarnings: string[],
+  globalWarnings: LatexWarning[]
+): ExtractedQuestionDraft {
+  if (diagrams.length === 0 && diagramWarnings.length === 0) {
+    return draft;
+  }
+
+  const imageUrls: string[] = [];
+  let hasIssue = false;
+
+  for (const d of diagrams) {
+    if (d.status !== 'rendered') {
+      hasIssue = true;
+    }
+    if (d.imageUrl) {
+      imageUrls.push(d.imageUrl);
+    } else if (d.svgContent) {
+      imageUrls.push(svgToDataUrl(d.svgContent));
+    }
+  }
+
+  for (const w of diagramWarnings) {
+    globalWarnings.push({
+      message: `Câu ${draft.number}: ${w}`,
+    });
+  }
+
+  const combinedWarnings = [...(draft.warnings || []), ...diagramWarnings];
+
+  return {
+    ...draft,
+    diagrams,
+    images: imageUrls.length > 0 ? imageUrls : draft.images,
+    warnings: combinedWarnings,
+    needsReview: Boolean(draft.needsReview || hasIssue || diagramWarnings.length > 0),
+  };
+}
+
 /**
  * Parses a single question block (either from `\begin{ex}...\end{ex}` or `Câu X...`)
  * into an `ExtractedQuestionDraft`.
@@ -152,7 +200,8 @@ function parseSingleQuestionBlock(
   index: number,
   currentSection: StandardExamSectionId | undefined,
   globalAnswerMap: Record<number, string>,
-  warnings: LatexWarning[]
+  warnings: LatexWarning[],
+  assetUrlMap?: LatexAssetMap
 ): ExtractedQuestionDraft | null {
   let working = cleanLatexTextPreservingMath(rawBlock);
   if (!working) return null;
@@ -178,6 +227,24 @@ function parseSingleQuestionBlock(
       explanation = plainExplMatch[1].trim();
       working = working.slice(0, plainExplMatch.index).trim();
     }
+  }
+
+  // 1b. Extract and render all TikZ, PGFPlots, variation tables, and \includegraphics from stem & explanation
+  const stemExtraction = extractAndRenderLatexDiagrams(working, index, assetUrlMap);
+  working = stemExtraction.cleanedText;
+  const allDiagrams: QuestionDiagram[] = [...stemExtraction.diagrams];
+  const allDiagramWarnings: string[] = [...stemExtraction.warnings];
+
+  if (explanation) {
+    const explExtraction = extractAndRenderLatexDiagrams(explanation, index * 100, assetUrlMap);
+    explanation = explExtraction.cleanedText;
+    for (const d of explExtraction.diagrams) {
+      allDiagrams.push({
+        ...d,
+        caption: d.caption ? `${d.caption} (Lời giải)` : 'Hình minh họa (Lời giải)',
+      });
+    }
+    allDiagramWarnings.push(...explExtraction.warnings);
   }
 
   // 2. Check for ex_test \choiceTF (True/False 4 statements)
@@ -226,29 +293,34 @@ function parseSingleQuestionBlock(
       }
 
       const snippetWarnings = validateLatexSnippet(stem || working.slice(0, endIndex));
-      return {
-        tempId: `latex_q_${Date.now()}_${index}`,
-        number: index,
-        questionType: 'true_false',
-        type: 'true_false',
-        sectionId: 'part_2_tf',
-        questionText: stem,
-        content: stem,
-        latexSource: originalLatex,
-        options,
-        statementAnswers,
-        explanation,
-        points: 1.0,
-        difficulty: 'medium',
-        topic: 'Phần II - Đúng / Sai',
-        confidence: needsReview ? 0.72 : 0.96,
-        needsReview: needsReview || snippetWarnings.length > 0,
-        warnings: [
-          ...snippetWarnings,
-          ...(needsReview ? ['Chưa xác định rõ đáp án Đúng/Sai cho 4 mệnh đề a, b, c, d.'] : []),
-        ],
-        selected: true,
-      };
+      return attachDiagramsToDraft(
+        {
+          tempId: `latex_q_${Date.now()}_${index}`,
+          number: index,
+          questionType: 'true_false',
+          type: 'true_false',
+          sectionId: 'part_2_tf',
+          questionText: stem,
+          content: stem,
+          latexSource: originalLatex,
+          options,
+          statementAnswers,
+          explanation,
+          points: 1.0,
+          difficulty: 'medium',
+          topic: 'Phần II - Đúng / Sai',
+          confidence: needsReview ? 0.72 : 0.96,
+          needsReview: needsReview || snippetWarnings.length > 0,
+          warnings: [
+            ...snippetWarnings,
+            ...(needsReview ? ['Chưa xác định rõ đáp án Đúng/Sai cho 4 mệnh đề a, b, c, d.'] : []),
+          ],
+          selected: true,
+        },
+        allDiagrams,
+        allDiagramWarnings,
+        warnings
+      );
     }
   }
 
@@ -293,29 +365,34 @@ function parseSingleQuestionBlock(
       const needsReview = !correctLabel || groups.length < 4;
       const snippetWarnings = validateLatexSnippet(stem);
 
-      return {
-        tempId: `latex_q_${Date.now()}_${index}`,
-        number: index,
-        questionType: 'single_choice',
-        type: 'multiple_choice',
-        sectionId: 'part_1_mcq',
-        questionText: stem,
-        content: stem,
-        latexSource: originalLatex,
-        options,
-        correctAnswer: correctLabel || undefined,
-        explanation,
-        points: 0.25,
-        difficulty: 'medium',
-        topic: 'Phần I - Trắc nghiệm',
-        confidence: needsReview ? 0.75 : 0.98,
-        needsReview: needsReview || snippetWarnings.length > 0,
-        warnings: [
-          ...snippetWarnings,
-          ...(!correctLabel ? ['Chưa có đáp án đúng (thiếu \\True hoặc bảng đáp án).'] : []),
-        ],
-        selected: true,
-      };
+      return attachDiagramsToDraft(
+        {
+          tempId: `latex_q_${Date.now()}_${index}`,
+          number: index,
+          questionType: 'single_choice',
+          type: 'multiple_choice',
+          sectionId: 'part_1_mcq',
+          questionText: stem,
+          content: stem,
+          latexSource: originalLatex,
+          options,
+          correctAnswer: correctLabel || undefined,
+          explanation,
+          points: 0.25,
+          difficulty: 'medium',
+          topic: 'Phần I - Trắc nghiệm',
+          confidence: needsReview ? 0.75 : 0.98,
+          needsReview: needsReview || snippetWarnings.length > 0,
+          warnings: [
+            ...snippetWarnings,
+            ...(!correctLabel ? ['Chưa có đáp án đúng (thiếu \\True hoặc bảng đáp án).'] : []),
+          ],
+          selected: true,
+        },
+        allDiagrams,
+        allDiagramWarnings,
+        warnings
+      );
     }
   }
 
@@ -335,30 +412,35 @@ function parseSingleQuestionBlock(
       const valRes = validateShortAnswerInput(rawAns, true);
       const snippetWarnings = validateLatexSnippet(stem);
 
-      return {
-        tempId: `latex_q_${Date.now()}_${index}`,
-        number: index,
-        questionType: 'short_answer',
-        type: 'short_answer',
-        sectionId: 'part_3_short',
-        questionText: stem,
-        content: stem,
-        latexSource: originalLatex,
-        options: [],
-        correctAnswer: rawAns,
-        acceptedAnswers: [],
-        explanation,
-        points: 0.25,
-        difficulty: 'medium',
-        topic: 'Phần III - Trả lời ngắn',
-        confidence: valRes.valid ? 0.97 : 0.7,
-        needsReview: !valRes.valid || snippetWarnings.length > 0,
-        warnings: [
-          ...snippetWarnings,
-          ...(!valRes.valid && valRes.error ? [valRes.error] : []),
-        ],
-        selected: true,
-      };
+      return attachDiagramsToDraft(
+        {
+          tempId: `latex_q_${Date.now()}_${index}`,
+          number: index,
+          questionType: 'short_answer',
+          type: 'short_answer',
+          sectionId: 'part_3_short',
+          questionText: stem,
+          content: stem,
+          latexSource: originalLatex,
+          options: [],
+          correctAnswer: rawAns,
+          acceptedAnswers: [],
+          explanation,
+          points: 0.25,
+          difficulty: 'medium',
+          topic: 'Phần III - Trả lời ngắn',
+          confidence: valRes.valid ? 0.97 : 0.7,
+          needsReview: !valRes.valid || snippetWarnings.length > 0,
+          warnings: [
+            ...snippetWarnings,
+            ...(!valRes.valid && valRes.error ? [valRes.error] : []),
+          ],
+          selected: true,
+        },
+        allDiagrams,
+        allDiagramWarnings,
+        warnings
+      );
     }
   }
 
@@ -419,29 +501,34 @@ function parseSingleQuestionBlock(
     const needsReview = configuredCount < 4;
     const snippetWarnings = validateLatexSnippet(stem);
 
-    return {
-      tempId: `latex_q_${Date.now()}_${index}`,
-      number: index,
-      questionType: 'true_false',
-      type: 'true_false',
-      sectionId: 'part_2_tf',
-      questionText: stem,
-      content: stem,
-      latexSource: originalLatex,
-      options,
-      statementAnswers,
-      explanation,
-      points: 1.0,
-      difficulty: 'medium',
-      topic: 'Phần II - Đúng / Sai',
-      confidence: needsReview ? 0.75 : 0.94,
-      needsReview: needsReview || snippetWarnings.length > 0,
-      warnings: [
-        ...snippetWarnings,
-        ...(needsReview ? ['Cần kiểm tra và xác nhận đáp án Đúng/Sai cho đủ 4 mệnh đề a, b, c, d.'] : []),
-      ],
-      selected: true,
-    };
+    return attachDiagramsToDraft(
+      {
+        tempId: `latex_q_${Date.now()}_${index}`,
+        number: index,
+        questionType: 'true_false',
+        type: 'true_false',
+        sectionId: 'part_2_tf',
+        questionText: stem,
+        content: stem,
+        latexSource: originalLatex,
+        options,
+        statementAnswers,
+        explanation,
+        points: 1.0,
+        difficulty: 'medium',
+        topic: 'Phần II - Đúng / Sai',
+        confidence: needsReview ? 0.75 : 0.94,
+        needsReview: needsReview || snippetWarnings.length > 0,
+        warnings: [
+          ...snippetWarnings,
+          ...(needsReview ? ['Cần kiểm tra và xác nhận đáp án Đúng/Sai cho đủ 4 mệnh đề a, b, c, d.'] : []),
+        ],
+        selected: true,
+      },
+      allDiagrams,
+      allDiagramWarnings,
+      warnings
+    );
   }
 
   // 7. Check for standard A. B. C. D. options
@@ -492,29 +579,34 @@ function parseSingleQuestionBlock(
     const needsReview = !correctLabel || options.length < 4;
     const snippetWarnings = validateLatexSnippet(stem);
 
-    return {
-      tempId: `latex_q_${Date.now()}_${index}`,
-      number: index,
-      questionType: 'single_choice',
-      type: 'multiple_choice',
-      sectionId: 'part_1_mcq',
-      questionText: stem,
-      content: stem,
-      latexSource: originalLatex,
-      options,
-      correctAnswer: correctLabel || undefined,
-      explanation,
-      points: 0.25,
-      difficulty: 'medium',
-      topic: 'Phần I - Trắc nghiệm',
-      confidence: needsReview ? 0.74 : 0.94,
-      needsReview: needsReview || snippetWarnings.length > 0,
-      warnings: [
-        ...snippetWarnings,
-        ...(!correctLabel ? ['Chưa xác định được đáp án đúng (A, B, C hoặc D).'] : []),
-      ],
-      selected: true,
-    };
+    return attachDiagramsToDraft(
+      {
+        tempId: `latex_q_${Date.now()}_${index}`,
+        number: index,
+        questionType: 'single_choice',
+        type: 'multiple_choice',
+        sectionId: 'part_1_mcq',
+        questionText: stem,
+        content: stem,
+        latexSource: originalLatex,
+        options,
+        correctAnswer: correctLabel || undefined,
+        explanation,
+        points: 0.25,
+        difficulty: 'medium',
+        topic: 'Phần I - Trắc nghiệm',
+        confidence: needsReview ? 0.74 : 0.94,
+        needsReview: needsReview || snippetWarnings.length > 0,
+        warnings: [
+          ...snippetWarnings,
+          ...(!correctLabel ? ['Chưa xác định được đáp án đúng (A, B, C hoặc D).'] : []),
+        ],
+        selected: true,
+      },
+      allDiagrams,
+      allDiagramWarnings,
+      warnings
+    );
   }
 
   // 8. Otherwise treat as Short Answer (Part III)
@@ -525,30 +617,35 @@ function parseSingleQuestionBlock(
   const valRes = validateShortAnswerInput(resolvedShortAnswer, true);
   const snippetWarnings = validateLatexSnippet(cleanStem);
 
-  return {
-    tempId: `latex_q_${Date.now()}_${index}`,
-    number: index,
-    questionType: 'short_answer',
-    type: 'short_answer',
-    sectionId: currentSection || 'part_3_short',
-    questionText: cleanStem,
-    content: cleanStem,
-    latexSource: originalLatex,
-    options: [],
-    correctAnswer: resolvedShortAnswer,
-    acceptedAnswers: [],
-    explanation,
-    points: 0.25,
-    difficulty: 'medium',
-    topic: 'Phần III - Trả lời ngắn',
-    confidence: valRes.valid ? 0.9 : 0.65,
-    needsReview: !valRes.valid || snippetWarnings.length > 0,
-    warnings: [
-      ...snippetWarnings,
-      ...(!valRes.valid && valRes.error ? [valRes.error] : []),
-    ],
-    selected: true,
-  };
+  return attachDiagramsToDraft(
+    {
+      tempId: `latex_q_${Date.now()}_${index}`,
+      number: index,
+      questionType: 'short_answer',
+      type: 'short_answer',
+      sectionId: currentSection || 'part_3_short',
+      questionText: cleanStem,
+      content: cleanStem,
+      latexSource: originalLatex,
+      options: [],
+      correctAnswer: resolvedShortAnswer,
+      acceptedAnswers: [],
+      explanation,
+      points: 0.25,
+      difficulty: 'medium',
+      topic: 'Phần III - Trả lời ngắn',
+      confidence: valRes.valid ? 0.9 : 0.65,
+      needsReview: !valRes.valid || snippetWarnings.length > 0,
+      warnings: [
+        ...snippetWarnings,
+        ...(!valRes.valid && valRes.error ? [valRes.error] : []),
+      ],
+      selected: true,
+    },
+    allDiagrams,
+    allDiagramWarnings,
+    warnings
+  );
 }
 
 /**
@@ -557,8 +654,12 @@ function parseSingleQuestionBlock(
  * - Standard `\begin{question}...\end{question}` or `\item` blocks
  * - Numbered `Câu 1.`, `Câu 2:`, `Question 1.` blocks with `PHẦN I`, `PHẦN II`, `PHẦN III` section headers
  * - Preserves all math expressions (`$...$`, `$$...$$`, `\(...\)`, `\[...\]`, `\frac`, `\sqrt`, `\int`, `\sum`, `\lim`, matrices, cases)
+ * - Extracts and renders TikZ (`\begin{tikzpicture}`), PGFPlots (`\begin{axis}`), variation tables (`\tkzTabInit`), and external images (`\includegraphics{...}`)
  */
-export function parseLatexDeterministic(latexSource: string): LatexConversionResult {
+export function parseLatexDeterministic(
+  latexSource: string,
+  assetUrlMap?: LatexAssetMap
+): LatexConversionResult {
   const warnings: LatexWarning[] = [];
   const questions: ExtractedQuestionDraft[] = [];
   const detectedSections = new Set<StandardExamSectionId>();
@@ -591,7 +692,8 @@ export function parseLatexDeterministic(latexSource: string): LatexConversionRes
         idx + 1,
         undefined,
         globalAnswerMap,
-        warnings
+        warnings,
+        assetUrlMap
       );
       if (draft) {
         if (draft.sectionId) detectedSections.add(draft.sectionId);
@@ -656,7 +758,8 @@ export function parseLatexDeterministic(latexSource: string): LatexConversionRes
         idx + 1,
         blk.section,
         globalAnswerMap,
-        warnings
+        warnings,
+        assetUrlMap
       );
       if (draft) {
         if (draft.sectionId) detectedSections.add(draft.sectionId);
@@ -675,27 +778,50 @@ export function parseLatexDeterministic(latexSource: string): LatexConversionRes
   };
 }
 
-export const SAMPLE_STANDARD_LATEX_SOURCE = `% Mẫu đề thi LaTeX chuẩn 10 điểm (Hỗ trợ gói ex_test & định dạng Câu hỏi chuẩn)
+export const SAMPLE_STANDARD_LATEX_SOURCE = `% Mẫu đề thi LaTeX chuẩn 10 điểm (Hỗ trợ gói ex_test, TikZ & PGFPlots)
 \\section*{PHẦN I. Trắc nghiệm nhiều phương án lựa chọn (4,5 điểm)}
 
 \\begin{ex}
-Cho hàm số $y = f(x) = x^3 - 3x^2 + 2$. Giá trị cực đại của hàm số đã cho bằng
+Cho hàm số $y = f(x) = x^3 - 3x^2 + 2$ có đồ thị như hình vẽ bên dưới. Giá trị cực đại của hàm số đã cho bằng
+\\begin{tikzpicture}
+\\begin{axis}[
+  xmin=-1.5, xmax=3.5,
+  ymin=-2.5, ymax=3.5,
+  xlabel=$x$, ylabel=$y$
+]
+\\addplot[domain=-1:3, samples=100, smooth, blue]{x^3 - 3*x^2 + 2};
+\\fill (0,2) circle (2pt) node[above right]{$A(0;2)$};
+\\fill (2,-2) circle (2pt) node[below right]{$B(2;-2)$};
+\\end{axis}
+\\end{tikzpicture}
 \\choice
 {\\True $2$}
 {$-2$}
 {$0$}
 {$1$}
-\\loigiai{Ta có $f'(x) = 3x^2 - 6x = 0 \\Leftrightarrow x = 0$ hoặc $x = 2$. Giá trị cực đại là $y_{CĐ} = f(0) = 2$.}
+\\loigiai{Ta có $f'(x) = 3x^2 - 6x = 0 \\Leftrightarrow x = 0$ hoặc $x = 2$. Quan sát đồ thị, giá trị cực đại là $y_{CĐ} = f(0) = 2$.}
 \\end{ex}
 
 \\begin{ex}
-Tính tích phân $I = \\int_{0}^{1} (2x + 1)\\,dx$.
+Cho tam giác vuông $ABC$ vuông tại $A$ có $AB = 4$, $AC = 3$ như hình vẽ. Độ dài cạnh huyền $BC$ bằng
+\\begin{tikzpicture}
+\\coordinate (A) at (0,0);
+\\coordinate (B) at (4,0);
+\\coordinate (C) at (0,3);
+\\draw[thick] (A) -- (B) -- (C) -- cycle;
+\\draw (0.35,0) -- (0.35,0.35) -- (0,0.35);
+\\fill (A) circle (2pt) node[below left]{$A$};
+\\fill (B) circle (2pt) node[below right]{$B$};
+\\fill (C) circle (2pt) node[above left]{$C$};
+\\node[below] at (2,0) {$4$};
+\\node[left] at (0,1.5) {$3$};
+\\end{tikzpicture}
 \\choice
-{$I = 1$}
-{\\True $I = 2$}
-{$I = 3$}
-{$I = \\frac{3}{2}$}
-\\loigiai{$I = \\left.(x^2 + x)\\right|_{0}^{1} = 1 + 1 = 2$.}
+{$BC = 6$}
+{\\True $BC = 5$}
+{$BC = 7$}
+{$BC = \\sqrt{7}$}
+\\loigiai{Áp dụng định lý Pythagore trong tam giác vuông $ABC$: $BC = \\sqrt{AB^2 + AC^2} = \\sqrt{4^2 + 3^2} = 5$.}
 \\end{ex}
 
 \\section*{PHẦN II. Trắc nghiệm Đúng / Sai (4,0 điểm)}

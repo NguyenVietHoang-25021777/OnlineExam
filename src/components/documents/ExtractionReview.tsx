@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { ExtractedQuestionDraft, Question, Subject, Topic, Skill, ClassRoom, Examination } from '../../types';
 import { MathRenderer } from '../common/MathRenderer';
+import { DiagramRenderer } from '../common/DiagramRenderer';
 
 interface ExtractionReviewProps {
   documentTitle: string;
@@ -209,6 +210,7 @@ export const ExtractionReview: React.FC<ExtractionReviewProps> = ({
         points: q.points || 1,
         explanation: q.explanation || '',
         tags: q.tags || [],
+        diagrams: q.diagrams,
         images: q.images || [],
         sourceDocumentId: sourceDocId,
         sourceFileName: sourceFileName || documentTitle,
@@ -278,6 +280,7 @@ export const ExtractionReview: React.FC<ExtractionReviewProps> = ({
         points: q.points || 1,
         explanation: q.explanation || '',
         tags: q.tags || [],
+        diagrams: q.diagrams,
         images: q.images || [],
         usageCount: 1,
         status: 'approved',
@@ -671,9 +674,10 @@ export const ExtractionReview: React.FC<ExtractionReviewProps> = ({
                     </div>
                   </div>
 
-                  {/* Render Question Text with LaTeX */}
-                  <div className="text-sm text-slate-800 font-medium leading-relaxed">
+                  {/* Render Question Text & Diagrams with LaTeX */}
+                  <div className="text-sm text-slate-800 font-medium leading-relaxed space-y-2.5">
                     <MathRenderer content={q.questionText} />
+                    <DiagramRenderer diagrams={q.diagrams} images={q.images} compact />
                   </div>
 
                   {/* Render Options */}

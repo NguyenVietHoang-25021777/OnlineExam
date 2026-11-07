@@ -397,12 +397,48 @@ export type QuestionType =
 
 export type DifficultyLevel = 'easy' | 'medium' | 'hard';
 
+export type DiagramSourceType =
+  | 'tikz'
+  | 'pgfplots'
+  | 'includegraphics'
+  | 'uploaded_image'
+  | 'pdf_crop'
+  | 'svg';
+
+export interface QuestionDiagram {
+  id: string;
+  sourceType: DiagramSourceType;
+  /** Sanitized SVG markup for rendered TikZ / PGFPlots or SVG diagrams */
+  svgContent?: string;
+  /** Private storage URL (/api/storage/download/:fileId) or data URL */
+  imageUrl?: string;
+  /** File ID in private storage registry */
+  fileId?: string;
+  /** Storage path in private storage */
+  storagePath?: string;
+  /** Original LaTeX snippet (\begin{tikzpicture}...\end{tikzpicture} or \includegraphics{...}) */
+  rawSource?: string;
+  /** Original referenced image path in LaTeX (e.g. "figures/triangle.png") */
+  referencedPath?: string;
+  /** Optional caption or figure label */
+  caption?: string;
+  /** Render status */
+  status: 'rendered' | 'missing_asset' | 'unsupported_tikz' | 'needs_review';
+  /** Warning message if missing asset or unsupported TikZ macro */
+  warning?: string;
+  /** Normalized bounding box [ymin, xmin, ymax, xmax] (0-1000) if cropped from PDF/image */
+  boundingBox?: [number, number, number, number];
+  /** Page index (0-based) if cropped from PDF */
+  pageIndex?: number;
+}
+
 export interface QuestionOption {
   id: string; // 'A', 'B', 'C', 'D' or 'a', 'b', 'c', 'd'
   label?: string;
   text: string;
   content?: string;
   isCorrect?: boolean;
+  diagrams?: QuestionDiagram[];
 }
 
 export interface Question {
@@ -436,6 +472,7 @@ export interface Question {
   explanation?: string;
   tags?: string[];
   images?: string[];
+  diagrams?: QuestionDiagram[];
   source?: string;
   sourceDocumentId?: string;
   sourceFileName?: string;
@@ -499,7 +536,7 @@ export interface UploadedDocument {
   fileId?: string;
   fileName: string;
   title?: string; // alias
-  fileType: 'pdf' | 'docx' | 'xlsx' | 'jpg' | 'jpeg' | 'png' | 'tex';
+  fileType: 'pdf' | 'docx' | 'xlsx' | 'jpg' | 'jpeg' | 'png' | 'tex' | 'zip';
   fileSize: number;
   fileUrl: string;
   storagePath: string;
@@ -547,6 +584,7 @@ export interface ExtractedQuestionDraft {
   explanation?: string;
   tags?: string[];
   images?: string[];
+  diagrams?: QuestionDiagram[];
   sourceDocumentId?: string;
   sourceFileName?: string;
   sourcePage?: number;

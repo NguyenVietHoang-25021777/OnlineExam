@@ -40,6 +40,7 @@ import {
   validateShortAnswerInput,
 } from '../../utils/examStandard';
 import { MathRenderer } from '../common/MathRenderer';
+import { DiagramRenderer } from '../common/DiagramRenderer';
 import { LatexImportModal } from '../questions/LatexImportModal';
 
 interface ExamEditorModalProps {
@@ -400,6 +401,8 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
         correctAnswer: item.correctAnswer,
         acceptedAnswers: item.acceptedAnswers,
         explanation: item.explanation || '',
+        diagrams: item.diagrams,
+        images: item.images,
         points: secId === 'part_2_tf' ? 1.0 : 0.25,
         createdAt: now,
         updatedAt: now,
@@ -1152,6 +1155,23 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                               <MathRenderer content={stem} showWarnings />
                             </div>
                           )}
+
+                          {/* Question Diagrams / Images */}
+                          <div className="pt-1">
+                            <DiagramRenderer
+                              diagrams={q.diagrams}
+                              images={q.images}
+                              editable
+                              compact
+                              onChange={(nextDiagrams, nextImageUrls) =>
+                                updateExamQuestion(q.id, (prev) => ({
+                                  ...prev,
+                                  diagrams: nextDiagrams,
+                                  images: nextImageUrls,
+                                }))
+                              }
+                            />
+                          </div>
 
                           {/* Options / Statements Editor */}
                           {secId === 'part_1_mcq' && (

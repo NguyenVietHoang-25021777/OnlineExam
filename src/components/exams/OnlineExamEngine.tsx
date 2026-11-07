@@ -33,6 +33,7 @@ import {
   logExamMonitoringEvent
 } from '../../services/dbService';
 import { MathRenderer } from '../common/MathRenderer';
+import { DiagramRenderer } from '../common/DiagramRenderer';
 import {
   STANDARD_10PT_SECTIONS,
   inferStandardSectionId,
@@ -710,8 +711,9 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
                         </span>
                       </div>
 
-                      <div className="text-slate-800 font-medium mb-2">
+                      <div className="text-slate-800 font-medium mb-2 space-y-2.5">
                         <MathRenderer content={q.questionText || q.content || ''} />
+                        <DiagramRenderer diagrams={q.diagrams} images={q.images} compact />
                       </div>
 
                       {revealAnswers && res?.feedback && (
@@ -972,7 +974,7 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
                 </button>
               </div>
 
-              {/* Question prompt text with KaTeX MathRenderer */}
+              {/* Question prompt text & diagrams with KaTeX MathRenderer and DiagramRenderer */}
               <div className="space-y-3">
                 <div className="text-base sm:text-lg font-medium text-slate-900 leading-relaxed font-sans">
                   <MathRenderer
@@ -980,15 +982,10 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
                   />
                 </div>
 
-                {currentQuestion.images && currentQuestion.images.length > 0 && (
-                  <div className="my-3 max-w-md rounded-xl overflow-hidden border border-slate-200">
-                    <img
-                      src={currentQuestion.images[0]}
-                      alt="Hình minh họa câu hỏi"
-                      className="w-full object-contain max-h-64"
-                    />
-                  </div>
-                )}
+                <DiagramRenderer
+                  diagrams={currentQuestion.diagrams}
+                  images={currentQuestion.images}
+                />
               </div>
 
               {/* Answer options based on Question Type */}

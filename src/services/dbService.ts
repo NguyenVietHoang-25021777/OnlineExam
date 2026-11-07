@@ -1556,18 +1556,36 @@ export async function fetchExtractionJobs(params?: {
 
 export const UPLOADED_FILES_PRIMARY = 'uploadedFiles';
 
-// Validate file format and size (Max 25MB, supported: PDF, DOCX, XLSX, PPTX, JPG, PNG)
+// Validate file format and size (Max 25MB, supported: PDF, DOCX, XLSX, PPTX, JPG, PNG, SVG, WEBP, GIF, TEX, ZIP)
 export function validateUploadFile(file: File): void {
   if (!file) {
     throw new Error('Vui lòng chọn tệp từ máy tính của bạn.');
   }
 
   const ext = (file.name.split('.').pop() || '').toLowerCase();
-  const ALLOWED_EXTS = ['pdf', 'docx', 'doc', 'xlsx', 'xls', 'pptx', 'ppt', 'jpg', 'jpeg', 'png', 'tex', 'latex', 'txt'];
+  const ALLOWED_EXTS = [
+    'pdf',
+    'docx',
+    'doc',
+    'xlsx',
+    'xls',
+    'pptx',
+    'ppt',
+    'jpg',
+    'jpeg',
+    'png',
+    'svg',
+    'webp',
+    'gif',
+    'tex',
+    'latex',
+    'txt',
+    'zip',
+  ];
 
   if (!ALLOWED_EXTS.includes(ext)) {
     throw new Error(
-      `Định dạng tệp .${ext} không được hỗ trợ. Vui lòng chọn tệp PDF, DOCX, XLSX, PPTX, TEX hoặc JPG/PNG.`
+      `Định dạng tệp .${ext} không được hỗ trợ. Vui lòng chọn tệp PDF, DOCX, XLSX, PPTX, TEX, ZIP hoặc JPG/PNG/SVG.`
     );
   }
 
@@ -2015,7 +2033,7 @@ export async function createQuestion(
   };
 
   try {
-    await setDoc(doc(db, colPath, newId), newQuestion);
+    await setDoc(doc(db, colPath, newId), stripUndefinedFields(newQuestion));
     return newQuestion;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `${colPath}/${newId}`);
@@ -2042,10 +2060,10 @@ export async function updateQuestion(
   const docPath = `${QUESTIONS_COLLECTION}/${id}`;
   try {
     const docRef = doc(db, QUESTIONS_COLLECTION, id);
-    await updateDoc(docRef, {
+    await updateDoc(docRef, stripUndefinedFields({
       ...updates,
       updatedAt: new Date().toISOString()
-    });
+    }));
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, docPath);
   }

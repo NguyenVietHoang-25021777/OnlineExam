@@ -15,6 +15,7 @@ import {
   shouldRevealAnswersToStudent,
 } from './src/utils/examStandard';
 import { parseLatexDeterministic } from './src/utils/latexParser';
+import { extractAndRenderLatexDiagrams, svgToDataUrl } from './src/utils/tikzRenderer';
 
 dotenv.config();
 
@@ -1590,11 +1591,31 @@ app.post('/api/storage/signed-upload-url', async (req, res) => {
     }
 
     const ext = (fileName.split('.').pop() || '').toLowerCase();
-    const ALLOWED_EXTS = ['pdf', 'docx', 'doc', 'xlsx', 'xls', 'pptx', 'ppt', 'jpg', 'jpeg', 'png', 'mp3', 'wav', 'tex', 'latex', 'txt'];
+    const ALLOWED_EXTS = [
+      'pdf',
+      'docx',
+      'doc',
+      'xlsx',
+      'xls',
+      'pptx',
+      'ppt',
+      'jpg',
+      'jpeg',
+      'png',
+      'svg',
+      'webp',
+      'gif',
+      'mp3',
+      'wav',
+      'tex',
+      'latex',
+      'txt',
+      'zip',
+    ];
 
     if (!ALLOWED_EXTS.includes(ext)) {
       return res.status(400).json({
-        error: `Định dạng tệp .${ext} không được hỗ trợ. Vui lòng chọn tệp PDF, DOCX, XLSX, PPTX, TEX hoặc ảnh JPG/PNG.`
+        error: `Định dạng tệp .${ext} không được hỗ trợ. Vui lòng chọn tệp PDF, DOCX, XLSX, PPTX, TEX, ZIP hoặc ảnh JPG/PNG/SVG.`
       });
     }
 
@@ -2001,7 +2022,7 @@ app.post('/api/storage/upload', async (req, res) => {
     }
 
     const ext = (fileName.split('.').pop() || '').toLowerCase();
-    const ALLOWED_EXTS = ['pdf', 'docx', 'doc', 'xlsx', 'xls', 'pptx', 'ppt', 'jpg', 'jpeg', 'png'];
+    const ALLOWED_EXTS = ['pdf', 'docx', 'doc', 'xlsx', 'xls', 'pptx', 'ppt', 'jpg', 'jpeg', 'png', 'svg', 'webp', 'gif', 'tex', 'latex', 'txt', 'zip'];
 
     if (!ALLOWED_EXTS.includes(ext)) {
       return res.status(400).json({ error: `Định dạng tệp .${ext} không được hỗ trợ.` });
@@ -3946,12 +3967,17 @@ function gradeSingleQuestion(
 // Server endpoint for LaTeX-to-Exercise conversion (Deterministic + AI-assisted fallback)
 app.post('/api/ai/parse-latex', async (req, res) => {
   try {
-    const { latexSource, subjectId = 'math', grade = '12', deterministicDrafts } = req.body || {};
+    const {
+      latexSource,
+      subjectId = 'math',
+      grade = '12',
+      assetUrlMap,
+    } = req.body || {};
     if (!latexSource || typeof latexSource !== 'string' || !latexSource.trim()) {
       return res.status(400).json({ error: 'Nội dung LaTeX không được để trống.' });
     }
 
-    const det = parseLatexDeterministic(latexSource);
+    const det = parseLatexDeterministic(latexSource, assetUrlMap);
     const warnings = det.warnings.map((w) => w.message);
 
     if (!process.env.GEMINI_API_KEY) {
@@ -3966,12 +3992,13 @@ app.post('/api/ai/parse-latex', async (req, res) => {
 Hãy phân tích mã nguồn LaTeX dưới đây và trích xuất toàn bộ các câu hỏi.
 
 NGUYÊN TẮC BẮT BUỘC:
-1. BẢO TOÀN NGUYÊN VẸN mọi công thức toán học LaTeX ($...$, $$...$$, \\frac, \\sqrt, \\int, \\sum, \\lim, \\begin{cases}, \\begin{matrix}, ký hiệu Hy Lạp, chỉ số trên/dưới). KHÔNG làm mất dấu backslash \\ trong công thức.
-2. Phân loại chính xác từng câu hỏi vào 1 trong 3 dạng:
+1. BẢO TOÀN NỮA VẸN mọi công thức toán học LaTeX ($...$, $$...$$, \\frac, \\sqrt, \\int, \\sum, \\lim, \\begin{cases}, \\begin{matrix}, ký hiệu Hy Lạp, chỉ số trên/dưới). KHÔNG làm mất dấu backslash \\ trong công thức.
+2. Nếu câu hỏi có khối hình vẽ \\begin{tikzpicture}...\\end{tikzpicture}, \\begin{axis}...\\end{axis}, hoặc \\includegraphics[...]{...}, hãy giữ nguyên mã lệnh hình vẽ đó trong trường "rawDiagrams" hoặc trong "content" để hệ thống biên dịch hình vẽ chính xác. TUYỆT ĐỐI KHÔNG tự bịa hay thay đổi tọa độ hình vẽ.
+3. Phân loại chính xác từng câu hỏi vào 1 trong 3 dạng:
    - "multiple_choice" (Phần I - Trắc nghiệm 4 lựa chọn A, B, C, D; 0.25 điểm/câu)
    - "true_false" (Phần II - Trắc nghiệm Đúng/Sai gồm đúng 4 mệnh đề a, b, c, d; 1.0 điểm/câu)
    - "short_answer" (Phần III - Trả lời ngắn có đáp số từ 1 đến 4 ký tự; 0.25 điểm/câu)
-3. TUYỆT ĐỐI KHÔNG tự bịa thêm câu hỏi, phương án hoặc đáp án nếu mã nguồn LaTeX không có. Nếu câu hỏi chưa có đáp án trong nguồn LaTeX, đặt "needsReview": true.
+4. TUYỆT ĐỐI KHÔNG tự bịa thêm câu hỏi, phương án hoặc đáp án nếu mã nguồn LaTeX không có. Nếu câu hỏi chưa có đáp án trong nguồn LaTeX, đặt "needsReview": true.
 
 MÃ NGUỒN LATEX:
 ${latexSource.slice(0, 28000)}`;
@@ -4042,6 +4069,25 @@ ${latexSource.slice(0, 28000)}`;
           ? 'part_3_short'
           : 'part_1_mcq';
 
+      // Extract any TikZ / PGFPlots / includegraphics from the AI-returned content or match with deterministic question
+      const detMatch = det.questions[idx];
+      const diagExtract = extractAndRenderLatexDiagrams(
+        String(q.content || ''),
+        idx + 1,
+        assetUrlMap
+      );
+      const diagrams =
+        diagExtract.diagrams.length > 0
+          ? diagExtract.diagrams
+          : detMatch?.diagrams || [];
+      const diagWarnings = diagExtract.warnings;
+
+      const imageUrls: string[] = [];
+      for (const d of diagrams) {
+        if (d.imageUrl) imageUrls.push(d.imageUrl);
+        else if (d.svgContent) imageUrls.push(svgToDataUrl(d.svgContent));
+      }
+
       const rawOpts = Array.isArray(q.options) ? q.options : [];
       const options = rawOpts.map((o: any, oIdx: number) => ({
         id: `ai_opt_${idx}_${oIdx}`,
@@ -4051,6 +4097,7 @@ ${latexSource.slice(0, 28000)}`;
             ? ['a', 'b', 'c', 'd'][oIdx] || String(oIdx + 1)
             : ['A', 'B', 'C', 'D'][oIdx] || String(oIdx + 1)),
         content: String(o.content || '').trim(),
+        text: String(o.content || '').trim(),
         isCorrect: Boolean(o.isCorrect),
       }));
 
@@ -4064,23 +4111,32 @@ ${latexSource.slice(0, 28000)}`;
             }
           : undefined;
 
+      const hasUnresolvedDiagram = diagrams.some((d) => d.status !== 'rendered');
+
       return {
         tempId: `latex_ai_${Date.now()}_${idx}`,
         number: q.number || idx + 1,
         type: qType,
+        questionType: qType === 'multiple_choice' ? 'single_choice' : qType,
         sectionId,
         subjectId,
         grade,
-        content: String(q.content || '').trim(),
+        content: diagExtract.cleanedText || String(q.content || '').trim(),
+        questionText: diagExtract.cleanedText || String(q.content || '').trim(),
         options: qType === 'short_answer' ? undefined : options,
         statementAnswers,
         correctAnswer: q.correctAnswer ? String(q.correctAnswer).trim() : undefined,
         explanation: q.explanation ? String(q.explanation).trim() : '',
+        diagrams: diagrams.length > 0 ? diagrams : undefined,
+        images: imageUrls.length > 0 ? imageUrls : undefined,
         points: qType === 'true_false' ? 1.0 : 0.25,
         difficulty: 'medium',
-        confidence: q.needsReview ? 0.75 : 0.95,
-        needsReview: Boolean(q.needsReview),
-        warnings: q.needsReview ? ['Cần giáo viên kiểm tra và xác nhận đáp án.'] : [],
+        confidence: q.needsReview || hasUnresolvedDiagram ? 0.75 : 0.95,
+        needsReview: Boolean(q.needsReview || hasUnresolvedDiagram || diagWarnings.length > 0),
+        warnings: [
+          ...(q.needsReview ? ['Cần giáo viên kiểm tra và xác nhận đáp án.'] : []),
+          ...diagWarnings,
+        ],
         selected: true,
       };
     });
@@ -4092,7 +4148,10 @@ ${latexSource.slice(0, 28000)}`;
     });
   } catch (error: any) {
     console.error('[LaTeX AI Parse Error]', error);
-    const fallbackDet = parseLatexDeterministic(req.body?.latexSource || '');
+    const fallbackDet = parseLatexDeterministic(
+      req.body?.latexSource || '',
+      req.body?.assetUrlMap
+    );
     return res.json({
       success: true,
       questions: fallbackDet.questions,
@@ -4100,6 +4159,128 @@ ${latexSource.slice(0, 28000)}`;
         ...fallbackDet.warnings.map((w) => w.message),
         'Đã sử dụng bộ phân tích LaTeX chuẩn do dịch vụ AI bận.',
       ],
+    });
+  }
+});
+
+// Multimodal visual extraction endpoint for PDF pages and images containing mathematical diagrams
+app.post('/api/ai/extract-visual-questions', async (req, res) => {
+  try {
+    const {
+      pageImageBase64,
+      mimeType = 'image/png',
+      pageIndex = 0,
+      subjectId = 'math',
+      grade = '12',
+    } = req.body || {};
+
+    if (!pageImageBase64 || typeof pageImageBase64 !== 'string') {
+      return res.status(400).json({ error: 'Thiếu dữ liệu hình ảnh trang tài liệu (pageImageBase64).' });
+    }
+
+    if (!process.env.GEMINI_API_KEY) {
+      return res.status(503).json({
+        error: 'Chưa cấu hình GEMINI_API_KEY trên máy chủ để nhận diện tài liệu hình ảnh/PDF.',
+      });
+    }
+
+    const cleanBase64 = pageImageBase64.includes(',')
+      ? pageImageBase64.split(',')[1]
+      : pageImageBase64;
+
+    const prompt = `Bạn là hệ thống OCR Toán học & Khoa học Tự nhiên chính xác cao cho nền tảng SmartExam.
+Hãy phân tích hình ảnh trang đề thi (Trang ${Number(pageIndex) + 1}) và trích xuất tất cả các câu hỏi có trên trang này.
+
+YÊU CẦU QUAN TRỌNG VỀ CÔNG THỨC VÀ HÌNH VẼ:
+1. Chuyển toàn bộ công thức toán học sang cú pháp LaTeX chuẩn nằm trong cặp dấu $...$ (ví dụ: $\\frac{2x-1}{x+1}$, $\\int_{0}^{1} f(x)\\,dx$, $\\sqrt{a^2+b^2}$).
+2. KHÔNG đưa phần hình vẽ vào câu chữ giả lập. Nếu một câu hỏi có kèm HÌNH VẼ (hình học phẳng, hình không gian, đồ thị hàm số, bảng biến thiên, mạch điện, sơ đồ...), hãy xác định TỌA ĐỘ BOUNDING BOX chính xác của vùng hình vẽ đó trên trang ảnh theo hệ quy chiếu chuẩn [ymin, xmin, ymax, xmax] từ 0 đến 1000 trong mảng "diagramBoxes".
+   - Hãy mở rộng khung bao (padding) thêm một chút để bao trọn tất cả nhãn điểm ($A, B, C, S, O, x, y, f(x)$), số đo góc, độ dài cạnh nằm sát hình vẽ.
+   - Nếu một câu hỏi có nhiều hình vẽ, trả về đầy đủ các phần tử trong "diagramBoxes".
+   - TUYỆT ĐỐI KHÔNG tự vẽ lại hay thay đổi nhãn điểm của hình gốc. Hệ thống sẽ dùng tọa độ "box_2d" này để cắt nguyên vẹn hình gốc từ trang đề thi.
+3. Phân loại từng câu hỏi vào 1 trong 3 dạng:
+   - "multiple_choice": Trắc nghiệm 4 lựa chọn A, B, C, D (Phần I)
+   - "true_false": Trắc nghiệm Đúng/Sai gồm 4 mệnh đề a, b, c, d (Phần II)
+   - "short_answer": Trả lời ngắn (Phần III)
+4. Nếu đề thi có gạch chân, tô đậm hoặc đánh dấu đáp án đúng thì ghi nhận vào "isCorrect" / "correctAnswer". Nếu không có đáp án trên trang, đặt "needsReview": true.`;
+
+    const response = await ai.models.generateContent({
+      model: 'gemini-3.8-flash',
+      contents: [
+        {
+          inlineData: {
+            mimeType,
+            data: cleanBase64,
+          },
+        },
+        prompt,
+      ],
+      config: {
+        temperature: 0.1,
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            questions: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  number: { type: Type.INTEGER },
+                  type: { type: Type.STRING },
+                  content: { type: Type.STRING },
+                  options: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        label: { type: Type.STRING },
+                        content: { type: Type.STRING },
+                        isCorrect: { type: Type.BOOLEAN },
+                      },
+                    },
+                  },
+                  correctAnswer: { type: Type.STRING },
+                  explanation: { type: Type.STRING },
+                  needsReview: { type: Type.BOOLEAN },
+                  diagramUncertain: { type: Type.BOOLEAN },
+                  diagramBoxes: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        box_2d: {
+                          type: Type.ARRAY,
+                          items: { type: Type.NUMBER },
+                        },
+                        caption: { type: Type.STRING },
+                      },
+                      required: ['box_2d'],
+                    },
+                  },
+                },
+                required: ['content', 'type'],
+              },
+            },
+          },
+          required: ['questions'],
+        },
+      },
+    });
+
+    const parsed = JSON.parse(response.text || '{"questions":[]}');
+    const rawQuestions = Array.isArray(parsed.questions) ? parsed.questions : [];
+
+    return res.json({
+      success: true,
+      pageIndex,
+      subjectId,
+      grade,
+      questions: rawQuestions,
+    });
+  } catch (error: any) {
+    console.error('[Visual Question Extraction Error]', error);
+    return res.status(500).json({
+      error: error?.message || 'Không thể phân tích trang tài liệu bằng AI.',
     });
   }
 });

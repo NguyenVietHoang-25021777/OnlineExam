@@ -30,6 +30,7 @@ import {
   Skill
 } from '../../types';
 import { MathRenderer } from '../common/MathRenderer';
+import { DiagramRenderer } from '../common/DiagramRenderer';
 import { QuestionEditorModal } from './QuestionEditorModal';
 import { QuestionPreviewModal } from './QuestionPreviewModal';
 import { LatexImportModal } from './LatexImportModal';
@@ -465,9 +466,10 @@ export const QuestionBank: React.FC<QuestionBankProps> = ({
                   </div>
                 </div>
 
-                {/* Question Text */}
-                <div className="text-xs font-semibold text-slate-900 leading-relaxed">
-                  <MathRenderer content={q.questionText} />
+                {/* Question Text & Diagrams */}
+                <div className="text-xs font-semibold text-slate-900 leading-relaxed space-y-2.5">
+                  <MathRenderer content={q.questionText || q.content || ''} />
+                  <DiagramRenderer diagrams={q.diagrams} images={q.images} compact />
                 </div>
 
                 {/* Options List */}

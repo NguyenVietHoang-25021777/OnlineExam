@@ -15,9 +15,11 @@ import {
   Topic,
   Skill,
   QuestionOption,
+  QuestionDiagram,
   TrueFalseStatementKey,
 } from '../../types';
 import { MathRenderer } from '../common/MathRenderer';
+import { DiagramRenderer } from '../common/DiagramRenderer';
 import {
   TRUE_FALSE_STATEMENT_KEYS,
   validateShortAnswerInput,
@@ -65,6 +67,8 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
   const [points, setPoints] = useState(0.25);
   const [explanation, setExplanation] = useState('');
   const [tagsInput, setTagsInput] = useState('');
+  const [diagrams, setDiagrams] = useState<QuestionDiagram[]>([]);
+  const [images, setImages] = useState<string[]>([]);
   const [status, setStatus] = useState<'approved' | 'draft' | 'archived'>('approved');
   const [showMathPreview, setShowMathPreview] = useState(true);
   const [loading, setLoading] = useState(false);
@@ -129,6 +133,8 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
       setPoints(question.points || (qType === 'true_false' ? 1.0 : 0.25));
       setExplanation(question.explanation || '');
       setTagsInput(question.tags?.join(', ') || '');
+      setDiagrams(Array.isArray(question.diagrams) ? question.diagrams : []);
+      setImages(Array.isArray(question.images) ? question.images : []);
       setStatus(question.status || 'approved');
     } else {
       setQuestionText('');
@@ -149,6 +155,8 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
       setPoints(0.25);
       setExplanation('');
       setTagsInput('');
+      setDiagrams([]);
+      setImages([]);
       setStatus('approved');
     }
     setError('');
@@ -315,7 +323,8 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
         points: Number(points) || (questionType === 'true_false' ? 1.0 : 0.25),
         explanation: explanation.trim(),
         tags,
-        images: question?.images || [],
+        diagrams: diagrams.length > 0 ? diagrams : undefined,
+        images,
         status
       };
 
@@ -491,6 +500,22 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
                 <MathRenderer content={questionText} showWarnings />
               </div>
             )}
+
+            {/* Mathematical Diagrams & Attached Images */}
+            <div className="mt-3 p-3.5 rounded-xl bg-slate-50/80 border border-slate-200/80">
+              <label className="block text-xs font-bold text-slate-700 mb-2">
+                Hình vẽ Toán học (TikZ / PGFPlots) & Ảnh minh họa:
+              </label>
+              <DiagramRenderer
+                diagrams={diagrams}
+                images={images}
+                editable
+                onChange={(nextDiagrams, nextImageUrls) => {
+                  setDiagrams(nextDiagrams);
+                  setImages(nextImageUrls);
+                }}
+              />
+            </div>
           </div>
 
           {/* Part I: Multiple Choice Options */}
