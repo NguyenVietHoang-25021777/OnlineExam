@@ -44,8 +44,14 @@ import {
   ExtractionJobMode,
   ClassMessage,
   LeaderboardVisibilityMode,
-  UserRole
+  UserRole,
+  UserProfile
 } from '../types';
+import {
+  extractTeacherNameFromProfile,
+  isGenericOrInvalidTeacherName,
+  sanitizeTeacherDisplayName
+} from '../utils/teacherResolver';
 import {
   buildProtectedAnswerKeyDocument,
   gradeExaminationSubmission,
@@ -196,6 +202,44 @@ export async function deleteStudent(id: string): Promise<void> {
 
 // --- CLASS SERVICES ---
 
+export async function fetchTeacherProfilesMap(
+  teacherIds?: string[]
+): Promise<Record<string, UserProfile>> {
+  if (!isClientAuthorized()) return {};
+  const map: Record<string, UserProfile> = {};
+  const uniqueIds = Array.from(
+    new Set((teacherIds || []).map(id => (id || '').trim()).filter(Boolean))
+  );
+
+  try {
+    if (uniqueIds.length > 0 && uniqueIds.length <= 15) {
+      await Promise.all(
+        uniqueIds.map(async uid => {
+          try {
+            const snap = await getDoc(doc(db, USERS_COLLECTION, uid));
+            if (snap.exists()) {
+              map[uid] = { uid: snap.id, ...(snap.data() as any) } as UserProfile;
+            }
+          } catch {
+            // Ignore single user fetch failure
+          }
+        })
+      );
+      return map;
+    }
+
+    const snap = await getDocs(collection(db, USERS_COLLECTION));
+    snap.forEach(docSnap => {
+      const data = docSnap.data() as UserProfile;
+      const uid = data.uid || docSnap.id;
+      map[uid] = { ...data, uid };
+    });
+    return map;
+  } catch {
+    return map;
+  }
+}
+
 export async function fetchClasses(teacherId: string, isStudent = false): Promise<ClassRoom[]> {
   if (!isClientAuthorized()) return [];
   const colPath = CLASSES_COLLECTION;
@@ -208,6 +252,55 @@ export async function fetchClasses(teacherId: string, isStudent = false): Promis
     snapshot.forEach(docSnap => {
       classes.push({ id: docSnap.id, ...docSnap.data() } as ClassRoom);
     });
+
+    // Safe, non-destructive reconciliation of creator teacher names from users/{teacherId}
+    if (classes.length > 0) {
+      const creatorIds = Array.from(
+        new Set(
+          classes
+            .map(c => c.createdBy || c.teacherId)
+            .filter((id): id is string => Boolean(id && id.trim()))
+        )
+      );
+      const profilesById = await fetchTeacherProfilesMap(creatorIds);
+
+      for (let i = 0; i < classes.length; i++) {
+        const cls = classes[i];
+        const creatorUid = (cls.createdBy || cls.teacherId || '').trim();
+        const profile = creatorUid ? profilesById[creatorUid] : undefined;
+        const verifiedProfileName = extractTeacherNameFromProfile(profile);
+        const existingTeacherName = sanitizeTeacherDisplayName(cls.teacherName);
+        const existingHomeroomName = sanitizeTeacherDisplayName(cls.homeroomTeacher);
+
+        const resolvedCreatorName =
+          verifiedProfileName || existingTeacherName || existingHomeroomName || undefined;
+
+        const needsRecordUpdate =
+          Boolean(resolvedCreatorName) &&
+          (!existingTeacherName || isGenericOrInvalidTeacherName(cls.homeroomTeacher));
+
+        if (resolvedCreatorName) {
+          classes[i] = {
+            ...cls,
+            createdBy: cls.createdBy || cls.teacherId,
+            teacherName: resolvedCreatorName,
+            homeroomTeacher: existingHomeroomName || resolvedCreatorName
+          };
+
+          // Persist reconciled creator display name back to Firestore for legacy classes (non-destructive)
+          if (!isStudent && needsRecordUpdate && creatorUid === (auth.currentUser?.uid || teacherId)) {
+            updateDoc(doc(db, colPath, cls.id), {
+              createdBy: cls.createdBy || cls.teacherId,
+              teacherName: resolvedCreatorName,
+              ...(isGenericOrInvalidTeacherName(cls.homeroomTeacher)
+                ? { homeroomTeacher: resolvedCreatorName }
+                : {})
+            }).catch(() => null);
+          }
+        }
+      }
+    }
+
     return classes;
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, colPath);
@@ -247,7 +340,29 @@ export async function createClass(
   const colPath = CLASSES_COLLECTION;
   const newId = `cls_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
   const now = new Date().toISOString();
+  // Always use the authenticated user's UID when available; never allow frontend payload to spoof teacherId
   const effectiveTeacherId = auth.currentUser?.uid || teacherId;
+
+  // Resolve the creator teacher's actual display name from users/{effectiveTeacherId} or auth.currentUser
+  let creatorDisplayName: string | null = null;
+  if (effectiveTeacherId && isClientAuthorized()) {
+    try {
+      const userSnap = await getDoc(doc(db, USERS_COLLECTION, effectiveTeacherId));
+      if (userSnap.exists()) {
+        creatorDisplayName = extractTeacherNameFromProfile(userSnap.data() as UserProfile);
+      }
+    } catch {
+      // Fallback to auth.currentUser below
+    }
+  }
+  if (!creatorDisplayName && auth.currentUser && auth.currentUser.uid === effectiveTeacherId) {
+    creatorDisplayName = sanitizeTeacherDisplayName(auth.currentUser.displayName);
+  }
+  if (!creatorDisplayName) {
+    creatorDisplayName =
+      sanitizeTeacherDisplayName(data.teacherName) ||
+      sanitizeTeacherDisplayName(data.homeroomTeacher);
+  }
 
   // Ensure unique, clean uppercase code
   let classCode = (data.code || '').trim().toUpperCase();
@@ -255,15 +370,33 @@ export async function createClass(
     classCode = await generateUniqueClassCode();
   }
 
-  const newClass: ClassRoom = {
+  // Strip any spoofed teacherId/createdBy from frontend data
+  const {
+    teacherId: _ignoredTeacherId,
+    createdBy: _ignoredCreatedBy,
+    ...safeData
+  } = data as any;
+
+  const resolvedHomeroom =
+    sanitizeTeacherDisplayName(safeData.homeroomTeacher) || creatorDisplayName || undefined;
+
+  const rawNewClass: ClassRoom = {
     id: newId,
     teacherId: effectiveTeacherId,
-    ...data,
+    createdBy: effectiveTeacherId,
+    ...safeData,
+    ...(creatorDisplayName ? { teacherName: creatorDisplayName } : {}),
+    ...(resolvedHomeroom ? { homeroomTeacher: resolvedHomeroom } : {}),
     code: classCode,
-    studentIds: data.studentIds || [],
+    studentIds: safeData.studentIds || [],
     createdAt: now,
     updatedAt: now
   };
+
+  // Strip undefined fields for Firestore compatibility
+  const newClass = Object.fromEntries(
+    Object.entries(rawNewClass).filter(([, v]) => v !== undefined)
+  ) as ClassRoom;
 
   try {
     await setDoc(doc(db, colPath, newId), newClass);
@@ -280,11 +413,32 @@ export async function updateClass(
 ): Promise<void> {
   const docPath = `${CLASSES_COLLECTION}/${id}`;
   try {
+    // Prevent overwriting creator ownership fields (id, teacherId, createdBy, createdAt)
+    const {
+      id: _id,
+      teacherId: _teacherId,
+      createdBy: _createdBy,
+      createdAt: _createdAt,
+      ...safeUpdates
+    } = updates as any;
+
+    // If homeroomTeacher is updated to a generic placeholder, strip it so the real creator name remains displayed
+    if (
+      'homeroomTeacher' in safeUpdates &&
+      isGenericOrInvalidTeacherName(safeUpdates.homeroomTeacher)
+    ) {
+      delete safeUpdates.homeroomTeacher;
+    }
+
+    const cleanedUpdates = Object.fromEntries(
+      Object.entries({
+        ...safeUpdates,
+        updatedAt: new Date().toISOString()
+      }).filter(([, v]) => v !== undefined)
+    );
+
     const docRef = doc(db, CLASSES_COLLECTION, id);
-    await updateDoc(docRef, {
-      ...updates,
-      updatedAt: new Date().toISOString()
-    });
+    await updateDoc(docRef, cleanedUpdates);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, docPath);
   }
@@ -3463,38 +3617,159 @@ export async function fetchHomeworkSubmissions(
   teacherId?: string
 ): Promise<HomeworkSubmission[]> {
   const colPath = HOMEWORK_SUBMISSIONS_COLLECTION;
-  try {
-    let q;
-    if (assignmentId && studentId) {
-      q = query(collection(db, colPath), where('assignmentId', '==', assignmentId), where('studentId', '==', studentId));
-    } else if (assignmentId) {
-      q = query(collection(db, colPath), where('assignmentId', '==', assignmentId));
-    } else if (studentId) {
-      q = query(collection(db, colPath), where('studentId', '==', studentId));
-    } else if (teacherId) {
-      q = query(collection(db, colPath), where('teacherId', '==', teacherId));
-    } else {
-      q = collection(db, colPath);
+  const mergedById = new Map<string, HomeworkSubmission>();
+
+  const matchesFilter = (sub: HomeworkSubmission): boolean => {
+    if (!sub || !sub.assignmentId) return false;
+    if (assignmentId && sub.assignmentId !== assignmentId) return false;
+    if (studentId) {
+      const target = studentId.trim();
+      const matchesStu =
+        sub.studentId === target ||
+        sub.userId === target ||
+        sub.studentUid === target;
+      if (!matchesStu) return false;
     }
+    return true;
+  };
+
+  const upsertSubmission = (sub: HomeworkSubmission) => {
+    if (!matchesFilter(sub)) return;
+    const key = sub.id || `subm_${sub.assignmentId}_${sub.studentId}`;
+    const existing = mergedById.get(key);
+    if (!existing) {
+      mergedById.set(key, { ...sub, id: key });
+    } else {
+      const existingTime =
+        new Date(existing.updatedAt || existing.gradedAt || existing.submittedAt || 0).getTime() || 0;
+      const incomingTime =
+        new Date(sub.updatedAt || sub.gradedAt || sub.submittedAt || 0).getTime() || 0;
+      if (incomingTime >= existingTime || (sub.status === 'graded' && existing.status !== 'graded')) {
+        mergedById.set(key, { ...existing, ...sub, id: key });
+      }
+    }
+  };
+
+  try {
+    const q = assignmentId
+      ? query(collection(db, colPath), where('assignmentId', '==', assignmentId))
+      : collection(db, colPath);
 
     const snapshot = await getDocs(q);
-    const submissions: HomeworkSubmission[] = [];
     snapshot.forEach(docSnap => {
-      submissions.push({ id: docSnap.id, ...docSnap.data() } as HomeworkSubmission);
+      upsertSubmission({ id: docSnap.id, ...docSnap.data() } as HomeworkSubmission);
     });
-    return submissions.sort((a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime());
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, colPath);
-    return [];
+  }
+
+  // Also merge authoritative server registry records so no persisted submission is ever missed
+  try {
+    const params = new URLSearchParams();
+    if (assignmentId) params.set('assignmentId', assignmentId);
+    if (studentId) params.set('studentId', studentId);
+    if (teacherId) params.set('teacherId', teacherId);
+    const qs = params.toString();
+    const res = await fetch(`/api/homework/submissions${qs ? `?${qs}` : ''}`);
+    if (res.ok) {
+      const data = await res.json();
+      if (Array.isArray(data.submissions)) {
+        for (const s of data.submissions) {
+          upsertSubmission(s as HomeworkSubmission);
+        }
+      }
+    }
+  } catch (_serverErr) {
+    // Non-fatal if offline or in pure unit test environment
+  }
+
+  return Array.from(mergedById.values()).sort(
+    (a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime()
+  );
+}
+
+export function subscribeToHomeworkSubmissions(
+  onUpdate: (submissions: HomeworkSubmission[]) => void
+): () => void {
+  const colPath = HOMEWORK_SUBMISSIONS_COLLECTION;
+  try {
+    return onSnapshot(
+      collection(db, colPath),
+      snapshot => {
+        const list: HomeworkSubmission[] = [];
+        snapshot.forEach(docSnap => {
+          list.push({ id: docSnap.id, ...docSnap.data() } as HomeworkSubmission);
+        });
+        list.sort(
+          (a, b) => new Date(b.submittedAt || 0).getTime() - new Date(a.submittedAt || 0).getTime()
+        );
+        onUpdate(list);
+      },
+      err => {
+        console.warn('[HomeworkSubmissions Live Sync Warning]', err?.message || err);
+      }
+    );
+  } catch (e) {
+    console.warn('[HomeworkSubmissions Subscribe Warning]', e);
+    return () => {};
   }
 }
 
 export async function submitHomework(
   data: Omit<HomeworkSubmission, 'id' | 'createdAt' | 'updatedAt' | 'status'>
 ): Promise<HomeworkSubmission> {
+  if (!data.assignmentId || !data.studentId) {
+    throw new Error('Thiếu mã bài tập hoặc mã học sinh khi nộp bài.');
+  }
+  const hasContent = Boolean(data.content && data.content.trim().length > 0);
+  const hasAttachments = Array.isArray(data.attachments) && data.attachments.length > 0;
+  if (!hasContent && !hasAttachments) {
+    throw new Error('Vui lòng nhập nội dung bài làm hoặc đính kèm ít nhất 1 tệp bài làm.');
+  }
+
   const colPath = HOMEWORK_SUBMISSIONS_COLLECTION;
   const newId = `subm_${data.assignmentId}_${data.studentId}`;
   const now = new Date().toISOString();
+  const submittedAt = data.submittedAt || now;
+
+  // Check assignment metadata for deadline (late detection) and teacherId
+  let resolvedTeacherId = data.teacherId || '';
+  let resolvedClassId = data.classId || '';
+  let isLate = Boolean(data.isLate);
+
+  try {
+    const asgSnap = await getDoc(doc(db, ASSIGNMENTS_COLLECTION, data.assignmentId));
+    if (asgSnap.exists()) {
+      const asgData = asgSnap.data() as Assignment;
+      if (!resolvedTeacherId && asgData.teacherId) {
+        resolvedTeacherId = asgData.teacherId;
+      }
+      if (!resolvedClassId) {
+        resolvedClassId = asgData.classId || asgData.classIds?.[0] || '';
+      }
+      const deadlineStr = asgData.deadline || asgData.dueDate;
+      if (deadlineStr) {
+        const dueMs = new Date(deadlineStr).getTime();
+        const subMs = new Date(submittedAt).getTime();
+        if (!Number.isNaN(dueMs) && !Number.isNaN(subMs) && subMs > dueMs) {
+          isLate = true;
+        }
+      }
+    }
+  } catch (_e) {
+    // Non-fatal
+  }
+
+  const enrichedPayload = {
+    ...data,
+    teacherId: resolvedTeacherId || data.teacherId || 'teacher_assigned',
+    classId: resolvedClassId,
+    studentUid: auth.currentUser?.uid || data.studentUid || data.studentId,
+    userId: auth.currentUser?.uid || data.userId || data.studentId,
+    studentEmail: auth.currentUser?.email || data.studentEmail || '',
+    isLate,
+    submittedAt
+  };
 
   let token: string | null = null;
   try {
@@ -3507,6 +3782,7 @@ export async function submitHomework(
 
   // Authoritative submission via backend endpoint
   let serverSubmission: HomeworkSubmission | null = null;
+  let serverSaved = false;
   try {
     const res = await fetch('/api/homework/submit', {
       method: 'POST',
@@ -3514,12 +3790,13 @@ export async function submitHomework(
         'Content-Type': 'application/json',
         ...(token ? { 'Authorization': `Bearer ${token}` } : {})
       },
-      body: JSON.stringify(data)
+      body: JSON.stringify(enrichedPayload)
     });
 
     if (res.ok) {
       const result = await res.json();
       serverSubmission = result.submission;
+      serverSaved = true;
     } else {
       const errData = await res.json().catch(() => ({}));
       throw new Error(errData.error || `Lỗi máy chủ khi nộp bài (${res.status})`);
@@ -3531,24 +3808,36 @@ export async function submitHomework(
     }
   }
 
-  const finalSub: HomeworkSubmission = serverSubmission || {
-    id: newId,
-    ...data,
-    status: 'submitted',
-    submittedAt: now,
-    createdAt: now,
-    updatedAt: now
-  };
+  const finalSub: HomeworkSubmission = serverSubmission
+    ? {
+        ...serverSubmission,
+        isLate: serverSubmission.isLate ?? isLate,
+        studentUid: enrichedPayload.studentUid,
+        userId: enrichedPayload.userId,
+        studentEmail: enrichedPayload.studentEmail,
+        classId: enrichedPayload.classId
+      }
+    : {
+        id: newId,
+        ...enrichedPayload,
+        status: 'submitted',
+        isLate,
+        submittedAt,
+        createdAt: now,
+        updatedAt: now
+      };
 
   // Sync to Firestore for real-time listener updates
+  let firestoreSaved = false;
   try {
-    const firestorePayload = {
-      ...finalSub,
-      userId: auth.currentUser?.uid || data.studentId
-    };
-    await setDoc(doc(db, colPath, newId), firestorePayload);
+    await setDoc(doc(db, colPath, newId), finalSub, { merge: true });
+    firestoreSaved = true;
   } catch (fErr) {
-    console.warn('Could not mirror homework submission into Firestore (server copy is saved):', fErr);
+    console.warn('Could not mirror homework submission into Firestore:', fErr);
+  }
+
+  if (!serverSaved && !firestoreSaved) {
+    throw new Error('Không thể lưu bài nộp vào cơ sở dữ liệu. Vui lòng thử lại.');
   }
 
   return finalSub;
@@ -3571,6 +3860,16 @@ export async function gradeHomework(
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, docPath);
+  }
+
+  try {
+    await fetch('/api/homework/grade', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ submissionId, grade, feedback, gradedAt: now })
+    });
+  } catch (_e) {
+    // Non-fatal server registry mirror
   }
 }
 

@@ -70,6 +70,7 @@ interface AssignmentsExamsViewProps {
     questionsToSave: Omit<Question, 'id' | 'teacherId' | 'createdAt' | 'updatedAt'>[]
   ) => Promise<void>;
   onDeleteDocument: (id: string) => Promise<void>;
+  onRefreshData?: () => void | Promise<void>;
   showToast: (msg: string, type?: 'success' | 'error' | 'info') => void;
 }
 
@@ -96,6 +97,7 @@ const AssignmentsExamsView: React.FC<AssignmentsExamsViewProps> = ({
   onDeleteAssignment,
   onUploadProcessed,
   onDeleteDocument,
+  onRefreshData,
   showToast
 }) => {
   const [subTab, setSubTab] = useState<'unified' | 'homework' | 'exams' | 'generator' | 'monitoring' | 'documents'>(
@@ -678,6 +680,7 @@ const AssignmentsExamsView: React.FC<AssignmentsExamsViewProps> = ({
           subjects={subjects}
           students={students}
           showToast={showToast}
+          onDataChanged={onRefreshData}
         />
       )}
 

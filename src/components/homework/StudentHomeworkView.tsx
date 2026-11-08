@@ -39,11 +39,13 @@ interface StudentHomeworkViewProps {
   assignments: Assignment[];
   examinations?: Examination[];
   examAttempts?: ExamAttempt[];
+  homeworkSubmissions?: HomeworkSubmission[];
   subjects: Subject[];
   classes: ClassRoom[];
   student: Student;
   approvedClassIds?: string[];
   onStartExam?: (exam: Examination) => void;
+  onRefresh?: () => void | Promise<void>;
   showToast: (msg: string, type?: 'success' | 'error' | 'info') => void;
 }
 
@@ -82,11 +84,13 @@ const StudentHomeworkView: React.FC<StudentHomeworkViewProps> = ({
   assignments,
   examinations = [],
   examAttempts = [],
+  homeworkSubmissions = [],
   subjects,
   classes,
   student,
   approvedClassIds = [],
   onStartExam,
+  onRefresh,
   showToast
 }) => {
   const [submissionsMap, setSubmissionsMap] = useState<Record<string, HomeworkSubmission>>({});
@@ -120,13 +124,18 @@ const StudentHomeworkView: React.FC<StudentHomeworkViewProps> = ({
 
   // Only show homework and examinations assigned to the student's approved classes (Requirement 1 & 3)
   const myAssignments = useMemo(() => {
+    const stuIds = new Set<string>([student.id, ...(student.userId ? [student.userId] : [])].filter(Boolean));
     return assignments.filter(a => {
       if (a.status !== 'published' && a.status !== 'closed') return false;
       const itemClassIds = a.classIds || (a.classId ? [a.classId] : []);
       if (itemClassIds.length === 0) return false;
-      return itemClassIds.some(cid => effectiveClassIds.has(cid));
+      if (!itemClassIds.some(cid => effectiveClassIds.has(cid))) return false;
+      if (Array.isArray(a.studentIds) && a.studentIds.length > 0) {
+        return a.studentIds.some(tid => stuIds.has(tid));
+      }
+      return true;
     });
-  }, [assignments, effectiveClassIds]);
+  }, [assignments, effectiveClassIds, student.id, student.userId]);
 
   const myExaminations = useMemo(() => {
     return examinations.filter(e => {
@@ -140,20 +149,35 @@ const StudentHomeworkView: React.FC<StudentHomeworkViewProps> = ({
   useEffect(() => {
     const loadSubs = async () => {
       const map: Record<string, HomeworkSubmission> = {};
+      const stuIds = new Set<string>([student.id, ...(student.userId ? [student.userId] : [])].filter(Boolean));
+      const putSub = (sub: HomeworkSubmission) => {
+        if (!sub || !sub.assignmentId) return;
+        const matchesMe =
+          stuIds.has(sub.studentId) ||
+          (sub.userId && stuIds.has(sub.userId)) ||
+          (sub.studentUid && stuIds.has(sub.studentUid));
+        if (!matchesMe) return;
+        if (
+          !map[sub.assignmentId] ||
+          new Date(sub.submittedAt).getTime() >= new Date(map[sub.assignmentId].submittedAt).getTime()
+        ) {
+          map[sub.assignmentId] = sub;
+        }
+      };
+
+      homeworkSubmissions.forEach(putSub);
+
       try {
         const allMySubs = await fetchHomeworkSubmissions(undefined, student.id);
-        allMySubs.forEach(sub => {
-          if (
-            !map[sub.assignmentId] ||
-            new Date(sub.submittedAt).getTime() > new Date(map[sub.assignmentId].submittedAt).getTime()
-          ) {
-            map[sub.assignmentId] = sub;
-          }
-        });
+        allMySubs.forEach(putSub);
+        if (student.userId && student.userId !== student.id) {
+          const uidSubs = await fetchHomeworkSubmissions(undefined, student.userId);
+          uidSubs.forEach(putSub);
+        }
       } catch {
         for (const asg of myAssignments) {
           const subs = await fetchHomeworkSubmissions(asg.id, student.id);
-          if (subs.length > 0) map[asg.id] = subs[0];
+          if (subs.length > 0) putSub(subs[0]);
         }
       }
       setSubmissionsMap(map);
@@ -161,7 +185,7 @@ const StudentHomeworkView: React.FC<StudentHomeworkViewProps> = ({
     if (student.id) {
       loadSubs();
     }
-  }, [myAssignments.length, student.id]);
+  }, [myAssignments.length, student.id, student.userId, homeworkSubmissions]);
 
   // Unified learning items list
   const unifiedLearningItems = useMemo(() => {
@@ -353,7 +377,10 @@ const StudentHomeworkView: React.FC<StudentHomeworkViewProps> = ({
         assignmentId: selectedAssignment.id,
         assignmentTitle: selectedAssignment.title,
         studentId: student.id,
+        studentUid: student.userId || student.id,
+        studentEmail: student.email || '',
         studentName: student.fullName,
+        classId: selectedAssignment.classId || selectedAssignment.classIds?.[0] || '',
         teacherId: selectedAssignment.teacherId,
         content:
           answerContent.trim() ||
@@ -365,6 +392,7 @@ const StudentHomeworkView: React.FC<StudentHomeworkViewProps> = ({
       setSubmissionsMap(prev => ({ ...prev, [selectedAssignment.id]: sub }));
       showToast('Đã nộp bài tập thành công!', 'success');
       setSelectedAssignment(null);
+      await onRefresh?.();
     } catch (err: any) {
       showToast(err?.message || 'Lỗi khi nộp bài tập.', 'error');
     } finally {

@@ -2102,10 +2102,15 @@ app.post('/api/homework/submit', async (req, res) => {
       assignmentId,
       assignmentTitle,
       studentId,
+      studentUid,
+      userId,
+      studentEmail,
       studentName,
+      classId,
       teacherId,
       content,
       attachments = [],
+      isLate = false,
       submittedAt
     } = req.body;
 
@@ -2157,15 +2162,19 @@ app.post('/api/homework/submit', async (req, res) => {
       assignmentId,
       assignmentTitle: assignmentTitle || 'Bài tập về nhà',
       studentId,
+      studentUid: studentUid || caller?.uid || studentId,
+      userId: userId || caller?.uid || studentId,
+      studentEmail: studentEmail || caller?.email || '',
       studentName: studentName || caller?.displayName || 'Học sinh',
+      classId: classId || '',
       teacherId: teacherId || 'teacher_assigned',
       content: (content || '').trim(),
       attachments: verifiedAttachments,
       status: 'submitted' as const,
+      isLate: Boolean(isLate),
       submittedAt: submissionTime,
       createdAt: now,
-      updatedAt: now,
-      userId: caller?.uid || studentId
+      updatedAt: now
     };
 
     // Idempotent persistence in server submissions registry
@@ -2191,13 +2200,46 @@ app.post('/api/homework/submit', async (req, res) => {
   }
 });
 
+app.post('/api/homework/grade', (req, res) => {
+  try {
+    const { submissionId, grade, feedback, gradedAt } = req.body;
+    if (!submissionId) {
+      return res.status(400).json({ error: 'Thiếu submissionId.' });
+    }
+    const now = new Date().toISOString();
+    const registry = loadSubmissionsRegistry();
+    const idx = registry.findIndex(s => s.id === submissionId);
+    if (idx >= 0) {
+      registry[idx] = {
+        ...registry[idx],
+        grade: Number(grade),
+        feedback: feedback || '',
+        status: 'graded',
+        gradedAt: gradedAt || now,
+        updatedAt: now
+      };
+      saveSubmissionsRegistry(registry);
+    }
+    return res.json({ success: true });
+  } catch (error: any) {
+    return res.status(500).json({ error: 'Lỗi khi lưu điểm bài tập.', details: error.message });
+  }
+});
+
 app.get('/api/homework/submissions', (req, res) => {
   try {
-    const { assignmentId, studentId, teacherId } = req.query;
+    const { assignmentId, studentId } = req.query;
     let list = loadSubmissionsRegistry();
     if (assignmentId) list = list.filter(s => s.assignmentId === assignmentId);
-    if (studentId) list = list.filter(s => s.studentId === studentId);
-    if (teacherId) list = list.filter(s => s.teacherId === teacherId);
+    if (studentId) {
+      const target = String(studentId).trim();
+      list = list.filter(
+        (s: any) =>
+          s.studentId === target ||
+          s.userId === target ||
+          s.studentUid === target
+      );
+    }
 
     return res.json({
       success: true,
@@ -4521,62 +4563,97 @@ ${studentAnswer}`;
   }
 });
 
-// Endpoint: Gemini Learning Analysis based STRICTLY on actual student data
+// Endpoint: Gemini Learning Analysis based STRICTLY on actual graded student data
 app.post('/api/ai/learning-analysis', async (req, res) => {
   try {
     const {
       studentName,
       studentId,
-      topicStats,
-      weaknesses,
-      recentAttempts
+      scopeMetadata,
+      hasTopicTags,
+      averageScore,
+      trend,
+      trendDelta,
+      supportReasons,
+      topicStats = [],
+      weaknesses = [],
+      recentAttempts = [],
+      questionMistakes = []
     } = req.body;
 
-    if (!studentId || !Array.isArray(topicStats)) {
-      return res.status(400).json({ error: 'Dữ liệu thống kê học sinh không đầy đủ.' });
+    if (!studentId) {
+      return res.status(400).json({ error: 'Thiếu mã học sinh cần phân tích.' });
     }
 
-    // Build evidence table for Gemini to analyze
+    const validAttempts = Array.isArray(recentAttempts) ? recentAttempts : [];
+    const validTopics = Array.isArray(topicStats) ? topicStats : [];
+
+    // Do NOT generate a diagnosis if there are no graded results for this student in scope
+    if (validAttempts.length === 0 && validTopics.length === 0) {
+      return res.status(400).json({
+        error:
+          'Chưa có kết quả đã chấm điểm cho lớp và môn học này (No graded results are available for this class and subject yet).'
+      });
+    }
+
     const evidenceData = {
       studentName: studentName || 'Học sinh',
-      topicStats: topicStats.map((t: any) => ({
+      scope: {
+        className: scopeMetadata?.selectedClassName || 'Lớp học',
+        subjectName: scopeMetadata?.selectedSubjectName || 'Môn học',
+        gradedExamsCount: scopeMetadata?.includedGradedExamsCount ?? validAttempts.length,
+        gradedHomeworkCount: scopeMetadata?.includedGradedHomeworkCount ?? 0,
+        averageScore10: averageScore,
+        trend,
+        trendDelta,
+        hasTopicTags: Boolean(hasTopicTags)
+      },
+      supportReasons: Array.isArray(supportReasons) ? supportReasons : [],
+      topicStats: validTopics.map((t: any) => ({
         topicName: t.topicName,
         subjectName: t.subjectName,
         totalQuestions: t.totalQuestions,
         correctAnswers: t.correctAnswers,
         accuracyRate: `${t.accuracyRate}%`,
         status: t.status,
-        trend: t.trend,
-        easyAccuracy: `${t.easyQuestions?.accuracy || 0}%`,
-        mediumAccuracy: `${t.mediumQuestions?.accuracy || 0}%`,
-        hardAccuracy: `${t.hardQuestions?.accuracy || 0}%`
+        trend: t.trend
       })),
-      weaknesses: (weaknesses || []).map((w: any) => ({
+      weaknesses: (Array.isArray(weaknesses) ? weaknesses : []).map((w: any) => ({
         topicName: w.topicName,
         status: w.status,
         trend: w.trend,
         struggledDifficulty: w.struggledDifficulty,
-        evidenceCount: w.evidenceCount
+        evidenceCount: w.evidenceCount,
+        errorPatternDescription: w.errorPatternDescription
       })),
-      recentAttempts: (recentAttempts || []).map((a: any) => ({
+      recentAttempts: validAttempts.map((a: any) => ({
         examTitle: a.examTitle,
         score: a.score,
-        maxScore: a.maxScore,
+        maxScore: a.maxScore || 10,
         percentage: `${a.percentage}%`,
-        date: a.submitTime || a.createdAt
+        subjectName: a.subjectName,
+        date: a.submitTime || a.date || a.createdAt
+      })),
+      questionMistakes: (Array.isArray(questionMistakes) ? questionMistakes : []).map((q: any) => ({
+        questionText: q.questionText,
+        examTitle: q.examTitle,
+        topicName: q.topicName || 'Chưa gắn nhãn chuyên đề',
+        incorrectCount: q.incorrectCount,
+        totalResponses: q.totalResponses,
+        errorRate: `${q.errorRate}%`
       }))
     };
 
-    const prompt = `Bạn là cố vấn giáo dục AI cao cấp của hệ thống SmartExam.
-Dưới đây là BẰNG CHỨNG HỌC TẬP THỰC TẾ TRÍCH XUẤT TỪ CƠ SỞ DỮ LIỆU của học sinh ${evidenceData.studentName}.
+    const prompt = `Bạn là cố vấn giáo dục AI của hệ thống SmartExam.
+Dưới đây là BẰNG CHỨNG KẾT QUẢ ĐÃ CHẤM ĐIỂM THỰC TẾ TRÍCH XUẤT TỪ CƠ SỞ DỮ LIỆU của học sinh ${evidenceData.studentName} trong phạm vi lớp "${evidenceData.scope.className}", môn "${evidenceData.scope.subjectName}".
 
 NGUYÊN TẮC BẮT BUỘC:
-1. KHÔNG ĐƯỢC TỰ BỊA ĐẶT ĐIỂM SỐ, câu hỏi, chủ đề hoặc thông số thống kê không có trong dữ liệu cung cấp.
-2. MỌI NHẬN XÉT, KHUYẾN NGHỊ PHẢI DỰA TRÊN DỮ LIỆU ĐÃ CUNG CẤP.
-3. Nếu một chủ đề có "status": "Insufficient data" (chưa đủ dữ liệu), KHÔNG ĐƯỢC coi là học sinh yếu kém, mà hãy hướng dẫn học sinh làm thêm bài tập để có đủ cơ sở đánh giá.
-4. Trả về định dạng JSON thuần túy theo schema sau:
+1. TUYỆT ĐỐI KHÔNG BỊA ĐẶT điểm số, tên chuyên đề, câu hỏi hoặc chỉ số không có trong dữ liệu thực tế bên dưới.
+2. MỌI NHẬN XÉT VÀ KHUYẾN NGHỊ PHẢI TRÍCH DẪN CON SỐ CỤ THỂ từ dữ liệu (ví dụ: điểm trung bình cụ thể, tên bài kiểm tra, số câu đúng/tổng số câu, tỉ lệ % chính xác).
+3. Nếu "hasTopicTags": false (các câu hỏi trong đề thi chưa được gắn nhãn chuyên đề), bạn PHẢI ghi rõ rằng chẩn đoán theo chuyên đề chưa khả dụng do câu hỏi chưa gắn nhãn chuyên đề, và chỉ phân tích dựa trên điểm số bài kiểm tra và các câu hỏi sai cụ thể trong "questionMistakes".
+4. Trả về JSON thuần túy theo schema:
 {
-  "overallSummary": string, // Nhận xét súc tích, mang tính động viên và khoa học
+  "overallSummary": string,
   "knowledgeGaps": [
     { "topicName": string, "reason": string, "evidence": string }
   ],
@@ -4589,10 +4666,10 @@ NGUYÊN TẮC BẮT BUỘC:
   "revisionRecommendations": [
     { "topicName": string, "suggestedStrategy": string, "priority": "high" | "medium" | "low" }
   ],
-  "teacherSummary": string // Tóm tắt ngắn gọn dành riêng cho giáo viên để hỗ trợ học sinh
+  "teacherSummary": string
 }
 
-DỮ LIỆU THỰC TẾ:
+DỮ LIỆU THỰC TẾ TỪ CƠ SỞ DỮ LIỆU:
 ${JSON.stringify(evidenceData, null, 2)}`;
 
     const response = await ai.models.generateContent({

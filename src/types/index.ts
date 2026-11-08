@@ -56,6 +56,10 @@ export interface Student {
 export interface ClassRoom {
   id: string;
   teacherId: string;
+  createdBy?: string;
+  teacherName?: string;
+  teacherIds?: string[];
+  teacherNames?: string[];
   name: string; // e.g. 10A1, 10A2
   code: string; // e.g. CLS-10A1
   grade: string; // e.g. Lớp 10, Lớp 11
@@ -193,11 +197,16 @@ export interface HomeworkSubmission {
   assignmentId: string;
   assignmentTitle?: string;
   studentId: string;
+  studentUid?: string;
+  userId?: string;
+  studentEmail?: string;
   studentName: string;
+  classId?: string;
   teacherId: string;
   content: string;
   attachments: FileAttachment[];
-  status: 'submitted' | 'graded' | 'late';
+  status: 'submitted' | 'graded' | 'late' | 'in_progress' | 'draft' | 'failed';
+  isLate?: boolean;
   grade?: number;
   maxScore?: number;
   feedback?: string;

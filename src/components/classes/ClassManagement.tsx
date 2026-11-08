@@ -41,7 +41,8 @@ import {
   Examination,
   HomeworkSubmission,
   ExamAttempt,
-  ClassJoinRequest
+  ClassJoinRequest,
+  UserProfile
 } from '../../types';
 import { ClassModal } from './ClassModal';
 import { StudentModal } from '../students/StudentModal';
@@ -50,6 +51,13 @@ import { ClassChatPanel } from './ClassChatPanel';
 import { openFloatingClassChat } from './FloatingClassChatWidget';
 import { ExamLeaderboardModal } from '../exams/ExamLeaderboardModal';
 import { getCanonicalClassStudents } from '../../utils/dashboardMetrics';
+import { resolveClassTeacherDisplayName } from '../../utils/teacherResolver';
+import {
+  computeStudentHomeworkCompletion,
+  countClassHomeworkCompletionsForAssignment,
+  buildStudentIdentityAliases,
+  StudentHomeworkCompletionSummary
+} from '../../utils/homeworkCompletionUtils';
 
 interface ClassManagementProps {
   classes: ClassRoom[];
@@ -75,10 +83,13 @@ interface ClassManagementProps {
   onGradeExamAttempt?: (attemptId: string, score: number, feedback: string) => Promise<void>;
   onNavigateToAssignments?: (classId?: string) => void;
   showToast?: (msg: string, type?: 'success' | 'error' | 'info') => void;
+  teacherProfiles?: Record<string, UserProfile>;
+  creatorTeacherName?: string | null;
 }
 
 interface ComputedStudentClassMetrics {
   student: Student;
+  homeworkCompletion: StudentHomeworkCompletionSummary;
   assignedCount: number;
   completedCount: number;
   pendingCount: number;
@@ -90,6 +101,11 @@ interface ComputedStudentClassMetrics {
   homeworkItems: {
     assignment: Assignment;
     submission?: HomeworkSubmission;
+    isCompleted: boolean;
+    isLate: boolean;
+    isGraded: boolean;
+    submissionStateLabel: string;
+    completionBadgeLabel: string;
     normalizedScore: number | null;
   }[];
   examItems: {
@@ -121,7 +137,9 @@ const ClassManagement: React.FC<ClassManagementProps> = ({
   onGradeHomework,
   onGradeExamAttempt,
   onNavigateToAssignments,
-  showToast
+  showToast,
+  teacherProfiles,
+  creatorTeacherName
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [gradeFilter, setGradeFilter] = useState<string>('all');
@@ -172,11 +190,12 @@ const ClassManagement: React.FC<ClassManagementProps> = ({
   const filteredClasses = useMemo(() => {
     return classes.filter(cls => {
       const q = searchQuery.toLowerCase().trim();
+      const resolvedTeacher = resolveClassTeacherDisplayName(cls, teacherProfiles);
       const matchesSearch =
         !q ||
         cls.name.toLowerCase().includes(q) ||
         cls.code.toLowerCase().includes(q) ||
-        (cls.homeroomTeacher || '').toLowerCase().includes(q) ||
+        resolvedTeacher.toLowerCase().includes(q) ||
         cls.room?.toLowerCase().includes(q);
 
       const matchesGrade = gradeFilter === 'all' || cls.grade === gradeFilter;
@@ -184,7 +203,7 @@ const ClassManagement: React.FC<ClassManagementProps> = ({
 
       return matchesSearch && matchesGrade && matchesStatus;
     });
-  }, [classes, searchQuery, gradeFilter, statusFilter]);
+  }, [classes, searchQuery, gradeFilter, statusFilter, teacherProfiles]);
 
   const activeCount = classes.filter(c => c.status === 'active').length;
   const archivedCount = classes.filter(c => c.status === 'archived').length;
@@ -213,51 +232,54 @@ const ClassManagement: React.FC<ClassManagementProps> = ({
 
     const publishedAssignments = classAssignments.filter(a => a.status === 'published' || a.status === 'closed');
     const publishedExams = classExams.filter(e => e.status !== 'draft');
-    const totalAssignedCount = publishedAssignments.length + publishedExams.length;
 
-    // 3. Per-student accurate metrics & average grade calculation
+    // 3. Per-student accurate homework completion & grade calculation
     const studentMetrics: ComputedStudentClassMetrics[] = enrolledStudents.map(stu => {
       const gradedScores10Scale: number[] = [];
-      let completedCount = 0;
-      let latestTimestamp: string | null = null;
-      let latestStatusLabel = totalAssignedCount > 0 ? 'Chưa nộp bài' : 'Chưa có bài giao';
-      let latestStatusColor = 'bg-slate-100 text-slate-600';
 
+      // Compute dedicated, real-data-driven Homework Completion Status for this student
+      const hwSummary = computeStudentHomeworkCompletion({
+        student: stu,
+        classId: selectedClass.id,
+        assignments: publishedAssignments,
+        homeworkSubmissions,
+        joinRequests
+      });
+
+      const { idSet: stuIdSet } = buildStudentIdentityAliases(stu, joinRequests, selectedClass.id);
       const matchesStudentId = (targetId?: string) =>
-        Boolean(targetId) &&
-        (targetId === stu.id || (stu.userId && targetId === stu.userId));
+        Boolean(targetId && stuIdSet.has(targetId.trim()));
 
       // Homework items for this student in this class
-      const homeworkItems = publishedAssignments.map(asg => {
-        // Deduplicate: pick the most recent submission for (asg.id, stu)
-        const matchingSubs = homeworkSubmissions
-          .filter(sub => sub.assignmentId === asg.id && matchesStudentId(sub.studentId))
-          .sort((a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime());
-        const sub = matchingSubs[0];
-
+      const homeworkItems = hwSummary.items.map(item => {
         let normalizedScore: number | null = null;
-        if (sub) {
-          completedCount++;
-          const subTime = sub.gradedAt || sub.submittedAt;
+        if (item.isGraded && typeof item.grade === 'number' && !Number.isNaN(item.grade)) {
+          normalizedScore = Number(((item.grade / item.maxPoints) * 10).toFixed(2));
+          gradedScores10Scale.push(normalizedScore);
+        }
+        return {
+          assignment: item.assignment,
+          submission: item.submission,
+          isCompleted: item.isCompleted,
+          isLate: item.isLate,
+          isGraded: item.isGraded,
+          submissionStateLabel: item.submissionStateLabel,
+          completionBadgeLabel: item.completionBadgeLabel,
+          normalizedScore
+        };
+      });
+
+      let completedExamsCount = 0;
+      let latestTimestamp: string | null = null;
+
+      for (const item of homeworkItems) {
+        if (item.submission) {
+          const subTime = item.submission.gradedAt || item.submission.submittedAt;
           if (!latestTimestamp || new Date(subTime).getTime() > new Date(latestTimestamp).getTime()) {
             latestTimestamp = subTime;
-            if (sub.status === 'graded' && typeof sub.grade === 'number' && !Number.isNaN(sub.grade)) {
-              latestStatusLabel = `Đã chấm: ${sub.grade}/${asg.totalPoints || 10}`;
-              latestStatusColor = 'bg-emerald-50 text-emerald-700 border border-emerald-200';
-            } else {
-              latestStatusLabel = 'Đã nộp (Chờ chấm)';
-              latestStatusColor = 'bg-blue-50 text-blue-700 border border-blue-200';
-            }
-          }
-
-          if (sub.status === 'graded' && typeof sub.grade === 'number' && !Number.isNaN(sub.grade)) {
-            const maxPts = asg.totalPoints && asg.totalPoints > 0 ? asg.totalPoints : 10;
-            normalizedScore = Number(((sub.grade / maxPts) * 10).toFixed(2));
-            gradedScores10Scale.push(normalizedScore);
           }
         }
-        return { assignment: asg, submission: sub, normalizedScore };
-      });
+      }
 
       // Exam items for this student in this class
       const examItems = publishedExams.map(exm => {
@@ -271,18 +293,11 @@ const ClassManagement: React.FC<ClassManagementProps> = ({
         const att = matchingAttempts[0];
 
         let normalizedScore: number | null = null;
-        if (att && (att.status === 'submitted' || att.status === 'timeout')) {
-          completedCount++;
+        if (att && (att.status === 'submitted' || att.status === 'graded' || att.status === 'timeout')) {
+          completedExamsCount++;
           const attTime = att.submitTime || att.updatedAt || att.createdAt;
           if (!latestTimestamp || new Date(attTime).getTime() > new Date(latestTimestamp).getTime()) {
             latestTimestamp = attTime;
-            if (typeof att.score === 'number' && !Number.isNaN(att.score)) {
-              latestStatusLabel = `Điểm thi: ${att.score}/${att.maxScore || exm.totalPoints || 10}`;
-              latestStatusColor = 'bg-emerald-50 text-emerald-700 border border-emerald-200';
-            } else {
-              latestStatusLabel = 'Đã nộp bài thi';
-              latestStatusColor = 'bg-blue-50 text-blue-700 border border-blue-200';
-            }
           }
 
           if (typeof att.score === 'number' && !Number.isNaN(att.score)) {
@@ -290,18 +305,13 @@ const ClassManagement: React.FC<ClassManagementProps> = ({
             normalizedScore = Number(((att.score / maxPts) * 10).toFixed(2));
             gradedScores10Scale.push(normalizedScore);
           }
-        } else if (att && att.status === 'in_progress') {
-          const attTime = att.updatedAt || att.createdAt;
-          if (!latestTimestamp || new Date(attTime).getTime() > new Date(latestTimestamp).getTime()) {
-            latestTimestamp = attTime;
-            latestStatusLabel = 'Đang làm bài thi';
-            latestStatusColor = 'bg-amber-50 text-amber-700 border border-amber-200';
-          }
         }
         return { exam: exm, attempt: att, normalizedScore };
       });
 
-      const pendingCount = Math.max(0, totalAssignedCount - completedCount);
+      const totalStudentAssigned = hwSummary.assignedHomeworkCount + publishedExams.length;
+      const totalStudentCompleted = hwSummary.completedHomeworkCount + completedExamsCount;
+      const pendingCount = Math.max(0, totalStudentAssigned - totalStudentCompleted);
       const gradedCount = gradedScores10Scale.length;
       const averageGrade =
         gradedCount > 0
@@ -310,13 +320,21 @@ const ClassManagement: React.FC<ClassManagementProps> = ({
 
       return {
         student: stu,
-        assignedCount: totalAssignedCount,
-        completedCount,
-        pendingCount,
+        homeworkCompletion: hwSummary,
+        assignedCount: hwSummary.assignedHomeworkCount,
+        completedCount: hwSummary.completedHomeworkCount,
+        pendingCount: hwSummary.pendingHomeworkCount,
         gradedCount,
         averageGrade,
-        latestStatusLabel,
-        latestStatusColor,
+        latestStatusLabel: hwSummary.statusLabel,
+        latestStatusColor:
+          hwSummary.status === 'completed'
+            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+            : hwSummary.status === 'incomplete' || hwSummary.status === 'in_progress'
+            ? 'bg-amber-50 text-amber-700 border border-amber-200'
+            : hwSummary.status === 'not_started'
+            ? 'bg-rose-50 text-rose-700 border border-rose-200'
+            : 'bg-slate-100 text-slate-600 border border-slate-200',
         latestTimestamp,
         homeworkItems,
         examItems
@@ -335,7 +353,8 @@ const ClassManagement: React.FC<ClassManagementProps> = ({
           )
         : null;
 
-    const totalPossibleSubmissions = enrolledStudents.length * totalAssignedCount;
+    const totalAssignedCount = publishedAssignments.length + publishedExams.length;
+    const totalPossibleSubmissions = studentMetrics.reduce((sum, m) => sum + m.assignedCount, 0);
     const totalCompletedSubmissions = studentMetrics.reduce((sum, m) => sum + m.completedCount, 0);
     const completionRate =
       totalPossibleSubmissions > 0
@@ -477,7 +496,10 @@ const ClassManagement: React.FC<ClassManagementProps> = ({
                   </span>
                 </div>
                 <p className="text-sm text-slate-500 mt-1">
-                  {selectedClass.grade} • Năm học {selectedClass.academicYear} • GV: {selectedClass.homeroomTeacher || 'Giáo viên phụ trách'}
+                  {selectedClass.grade} • Năm học {selectedClass.academicYear} • GV:{' '}
+                  <strong className="text-slate-700">
+                    {resolveClassTeacherDisplayName(selectedClass, teacherProfiles)}
+                  </strong>
                   {selectedClass.room ? ` • Phòng: ${selectedClass.room}` : ''}
                 </p>
               </div>
@@ -702,17 +724,16 @@ const ClassManagement: React.FC<ClassManagementProps> = ({
                     <tr className="bg-slate-50/80 border-b border-slate-200 text-[11px] font-bold text-slate-500 uppercase tracking-wider">
                       <th className="py-3.5 px-4">Học sinh</th>
                       <th className="py-3.5 px-4">Email / Mã định danh</th>
-                      <th className="py-3.5 px-4 text-center">Điểm TB (Đã chấm)</th>
-                      <th className="py-3.5 px-4 text-center">Đã giao</th>
-                      <th className="py-3.5 px-4 text-center">Đã hoàn thành</th>
-                      <th className="py-3.5 px-4 text-center">Chờ làm</th>
-                      <th className="py-3.5 px-4">Trạng thái nộp bài mới nhất</th>
+                      <th className="py-3.5 px-4 text-center">BTVN Đã hoàn thành / Được giao</th>
+                      <th className="py-3.5 px-4 text-center">Tỷ lệ hoàn thành BTVN</th>
+                      <th className="py-3.5 px-4">Trạng thái hoàn thành BTVN</th>
+                      <th className="py-3.5 px-4 text-center">Trạng thái chấm & Điểm TB</th>
                       <th className="py-3.5 px-4 text-right">Thao tác</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 text-sm">
                     {filteredRoster.map(metric => {
-                      const { student } = metric;
+                      const { student, homeworkCompletion: hw } = metric;
                       return (
                         <tr
                           key={student.id}
@@ -746,56 +767,139 @@ const ClassManagement: React.FC<ClassManagementProps> = ({
                             </div>
                           </td>
 
+                          {/* Completed / Assigned Homework Count */}
                           <td className="py-3.5 px-4 text-center">
-                            {metric.averageGrade !== null ? (
-                              <span
-                                className={`inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-bold ${
-                                  metric.averageGrade >= 8
-                                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                    : metric.averageGrade >= 6.5
-                                    ? 'bg-blue-50 text-blue-700 border border-blue-200'
-                                    : metric.averageGrade >= 5
-                                    ? 'bg-amber-50 text-amber-700 border border-amber-200'
-                                    : 'bg-rose-50 text-rose-700 border border-rose-200'
-                                }`}
-                              >
-                                {metric.averageGrade.toFixed(1)} / 10
+                            {hw.assignedHomeworkCount === 0 ? (
+                              <span className="text-xs font-medium text-slate-400 italic">
+                                Chưa giao bài tập
                               </span>
                             ) : (
-                              <span className="inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-medium bg-slate-100 text-slate-500">
-                                Chưa có điểm
-                              </span>
+                              <div className="inline-flex flex-col items-center">
+                                <span className="text-xs font-bold text-slate-800">
+                                  <span className="text-emerald-700">{hw.completedHomeworkCount}</span>
+                                  {' / '}
+                                  <span>{hw.assignedHomeworkCount}</span>
+                                  {' bài'}
+                                </span>
+                                {hw.pendingHomeworkCount > 0 && (
+                                  <span className="text-[10px] text-amber-600 font-medium">
+                                    Còn {hw.pendingHomeworkCount} bài chưa nộp
+                                  </span>
+                                )}
+                              </div>
                             )}
                           </td>
 
-                          <td className="py-3.5 px-4 text-center font-semibold text-slate-700">
-                            {metric.assignedCount}
-                          </td>
-
+                          {/* Homework Completion Percentage */}
                           <td className="py-3.5 px-4 text-center">
-                            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700">
-                              {metric.completedCount}
-                            </span>
+                            {hw.assignedHomeworkCount === 0 || hw.completionPercentage === null ? (
+                              <span className="inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-medium bg-slate-100 text-slate-500">
+                                Chưa giao bài tập
+                              </span>
+                            ) : (
+                              <div className="inline-flex flex-col items-center min-w-[96px]">
+                                <span
+                                  className={`text-xs font-extrabold ${
+                                    hw.completionPercentage === 100
+                                      ? 'text-emerald-700'
+                                      : hw.completionPercentage > 0
+                                      ? 'text-amber-700'
+                                      : 'text-rose-600'
+                                  }`}
+                                >
+                                  {hw.completionPercentage}%
+                                </span>
+                                <div className="w-20 h-1.5 bg-slate-100 rounded-full overflow-hidden mt-1 border border-slate-200/60">
+                                  <div
+                                    className={`h-full transition-all duration-300 ${
+                                      hw.completionPercentage === 100
+                                        ? 'bg-emerald-500'
+                                        : hw.completionPercentage > 0
+                                        ? 'bg-amber-500'
+                                        : 'bg-rose-400'
+                                    }`}
+                                    style={{ width: `${Math.max(0, Math.min(100, hw.completionPercentage))}%` }}
+                                  />
+                                </div>
+                              </div>
+                            )}
                           </td>
 
-                          <td className="py-3.5 px-4 text-center">
-                            <span
-                              className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold ${
-                                metric.pendingCount > 0
-                                  ? 'bg-amber-50 text-amber-700'
-                                  : 'bg-slate-100 text-slate-500'
-                              }`}
-                            >
-                              {metric.pendingCount}
-                            </span>
-                          </td>
-
+                          {/* Homework Completion Status (Completed even when awaiting grading, plus Late indicator) */}
                           <td className="py-3.5 px-4">
-                            <span
-                              className={`inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-semibold ${metric.latestStatusColor}`}
-                            >
-                              {metric.latestStatusLabel}
-                            </span>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {hw.status === 'no_homework_assigned' ? (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-100 text-slate-600 border border-slate-200">
+                                  <span>Chưa giao bài tập</span>
+                                </span>
+                              ) : hw.status === 'completed' ? (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                                  <span>Hoàn thành ({hw.statusEnLabel})</span>
+                                </span>
+                              ) : hw.status === 'incomplete' ? (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold bg-amber-50 text-amber-700 border border-amber-200">
+                                  <Clock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                                  <span>Chưa hoàn thành ({hw.statusEnLabel})</span>
+                                </span>
+                              ) : hw.status === 'in_progress' ? (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold bg-blue-50 text-blue-700 border border-blue-200">
+                                  <Clock className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                                  <span>Đang làm ({hw.statusEnLabel})</span>
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold bg-rose-50 text-rose-700 border border-rose-200">
+                                  <AlertCircle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+                                  <span>Chưa làm ({hw.statusEnLabel})</span>
+                                </span>
+                              )}
+
+                              {hw.hasLateSubmissions && hw.lateIndicatorLabel && (
+                                <span
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-amber-100 text-amber-800 border border-amber-300"
+                                  title="Học sinh đã hoàn thành nộp bài nhưng nộp sau thời hạn (Late submission)"
+                                >
+                                  <Clock className="w-3 h-3 text-amber-700 shrink-0" />
+                                  <span>{hw.lateIndicatorLabel}</span>
+                                </span>
+                              )}
+                            </div>
+                          </td>
+
+                          {/* Separate Grading Status & Average Grade */}
+                          <td className="py-3.5 px-4 text-center">
+                            <div className="flex flex-col items-center gap-1">
+                              {metric.averageGrade !== null ? (
+                                <span
+                                  className={`inline-flex items-center px-2.5 py-0.5 rounded-lg text-xs font-bold ${
+                                    metric.averageGrade >= 8
+                                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                      : metric.averageGrade >= 6.5
+                                      ? 'bg-blue-50 text-blue-700 border border-blue-200'
+                                      : metric.averageGrade >= 5
+                                      ? 'bg-amber-50 text-amber-700 border border-amber-200'
+                                      : 'bg-rose-50 text-rose-700 border border-rose-200'
+                                  }`}
+                                >
+                                  Điểm TB: {metric.averageGrade.toFixed(1)} / 10
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium bg-slate-100 text-slate-500">
+                                  Chưa có điểm TB
+                                </span>
+                              )}
+                              <span
+                                className={`text-[11px] font-semibold ${
+                                  hw.awaitingGradingCount > 0
+                                    ? 'text-blue-600'
+                                    : hw.gradedHomeworkCount > 0
+                                    ? 'text-emerald-600'
+                                    : 'text-slate-400'
+                                }`}
+                              >
+                                {hw.gradingSummaryLabel}
+                              </span>
+                            </div>
                           </td>
 
                           <td
@@ -885,11 +989,13 @@ const ClassManagement: React.FC<ClassManagementProps> = ({
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {selectedClassData.classAssignments.map(asg => {
-                  const subCount = homeworkSubmissions.filter(
-                    s =>
-                      s.assignmentId === asg.id &&
-                      selectedClassData.enrolledStudents.some(stu => stu.id === s.studentId)
-                  ).length;
+                  const hwCounts = countClassHomeworkCompletionsForAssignment({
+                    assignment: asg,
+                    classId: selectedClass.id,
+                    enrolledStudents: selectedClassData.enrolledStudents,
+                    homeworkSubmissions,
+                    joinRequests
+                  });
                   return (
                     <div
                       key={asg.id}
@@ -916,11 +1022,23 @@ const ClassManagement: React.FC<ClassManagementProps> = ({
                           {asg.description || 'Không có mô tả chi tiết.'}
                         </p>
                       </div>
-                      <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-600">
+                      <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
                         <span>Hạn nộp: {new Date(asg.deadline || asg.dueDate || asg.createdAt).toLocaleDateString('vi-VN')}</span>
-                        <span className="font-bold text-blue-600">
-                          Đã nộp: {subCount}/{selectedClassData.enrolledStudents.length} HS
-                        </span>
+                        <div className="flex items-center gap-2">
+                          <span className="font-bold text-emerald-700">
+                            Hoàn thành: {hwCounts.completedStudentCount}/{hwCounts.assignedStudentCount} HS
+                          </span>
+                          {hwCounts.awaitingGradingCount > 0 && (
+                            <span className="px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-200 font-semibold text-[11px]">
+                              {hwCounts.awaitingGradingCount} chờ chấm
+                            </span>
+                          )}
+                          {hwCounts.lateCount > 0 && (
+                            <span className="px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 font-semibold text-[11px]">
+                              {hwCounts.lateCount} nộp muộn
+                            </span>
+                          )}
+                        </div>
                       </div>
                     </div>
                   );
@@ -930,8 +1048,12 @@ const ClassManagement: React.FC<ClassManagementProps> = ({
                   const attCount = examAttempts.filter(
                     a =>
                       a.examId === exm.id &&
-                      (a.status === 'submitted' || a.status === 'timeout') &&
-                      selectedClassData.enrolledStudents.some(stu => stu.id === a.studentId)
+                      (a.status === 'submitted' || a.status === 'graded' || a.status === 'timeout') &&
+                      selectedClassData.enrolledStudents.some(
+                        stu =>
+                          stu.id === a.studentId ||
+                          (stu.userId && (stu.userId === a.studentId || stu.userId === a.studentUid))
+                      )
                   ).length;
                   return (
                     <div
@@ -1100,6 +1222,28 @@ const ClassManagement: React.FC<ClassManagementProps> = ({
         {/* TAB 4: CLASS OVERVIEW & SUBJECTS */}
         {detailTab === 'overview' && (
           <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-6">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
+                <p className="text-[11px] font-bold uppercase text-slate-400">Giáo viên tạo lớp / Phụ trách</p>
+                <p className="text-sm font-bold text-slate-900 mt-1 flex items-center gap-1.5">
+                  <GraduationCap className="w-4 h-4 text-blue-600 shrink-0" />
+                  <span>{resolveClassTeacherDisplayName(selectedClass, teacherProfiles)}</span>
+                </p>
+              </div>
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
+                <p className="text-[11px] font-bold uppercase text-slate-400">Mã lớp & Khối học</p>
+                <p className="text-sm font-bold text-slate-900 mt-1">
+                  {selectedClass.code} • {selectedClass.grade}
+                </p>
+              </div>
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
+                <p className="text-[11px] font-bold uppercase text-slate-400">Niên khóa & Phòng học</p>
+                <p className="text-sm font-bold text-slate-900 mt-1">
+                  {selectedClass.academicYear} {selectedClass.room ? `• ${selectedClass.room}` : ''}
+                </p>
+              </div>
+            </div>
+
             <div>
               <h3 className="text-base font-bold text-slate-800 mb-2">Mô tả & Ghi chú lớp học</h3>
               <p className="text-sm text-slate-600 bg-slate-50 p-4 rounded-xl border border-slate-100">
@@ -1170,29 +1314,36 @@ const ClassManagement: React.FC<ClassManagementProps> = ({
                 {/* Summary metrics for this student in this class */}
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                   <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+                    <p className="text-[11px] text-slate-500 font-medium">Trạng thái BTVN</p>
+                    <p className="text-sm font-bold text-slate-900 mt-1">
+                      {inspectingStudentMetric.homeworkCompletion.statusLabel}
+                    </p>
+                    {inspectingStudentMetric.homeworkCompletion.lateIndicatorLabel && (
+                      <p className="text-[11px] text-amber-700 font-semibold mt-0.5">
+                        {inspectingStudentMetric.homeworkCompletion.lateIndicatorLabel}
+                      </p>
+                    )}
+                  </div>
+                  <div className="p-3.5 rounded-xl bg-emerald-50/60 border border-emerald-200">
+                    <p className="text-[11px] text-emerald-700 font-medium">BTVN Đã hoàn thành / Được giao</p>
+                    <p className="text-lg font-bold text-emerald-800 mt-0.5">
+                      {inspectingStudentMetric.homeworkCompletion.assignedHomeworkCount === 0
+                        ? 'Chưa giao bài tập'
+                        : `${inspectingStudentMetric.homeworkCompletion.completedHomeworkCount} / ${inspectingStudentMetric.homeworkCompletion.assignedHomeworkCount} (${inspectingStudentMetric.homeworkCompletion.completionPercentage}%)`}
+                    </p>
+                  </div>
+                  <div className="p-3.5 rounded-xl bg-blue-50/60 border border-blue-200">
+                    <p className="text-[11px] text-blue-700 font-medium">Trạng thái chấm BTVN</p>
+                    <p className="text-xs font-bold text-blue-900 mt-1">
+                      {inspectingStudentMetric.homeworkCompletion.gradingSummaryLabel}
+                    </p>
+                  </div>
+                  <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
                     <p className="text-[11px] text-slate-500 font-medium">Điểm TB (chỉ tính bài đã chấm)</p>
                     <p className="text-lg font-bold text-slate-900 mt-0.5">
                       {inspectingStudentMetric.averageGrade !== null
                         ? `${inspectingStudentMetric.averageGrade.toFixed(1)} / 10`
                         : 'Chưa có điểm'}
-                    </p>
-                  </div>
-                  <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
-                    <p className="text-[11px] text-slate-500 font-medium">Tổng mục đã giao</p>
-                    <p className="text-lg font-bold text-slate-900 mt-0.5">
-                      {inspectingStudentMetric.assignedCount}
-                    </p>
-                  </div>
-                  <div className="p-3.5 rounded-xl bg-emerald-50/60 border border-emerald-200">
-                    <p className="text-[11px] text-emerald-700 font-medium">Đã hoàn thành</p>
-                    <p className="text-lg font-bold text-emerald-800 mt-0.5">
-                      {inspectingStudentMetric.completedCount} ({inspectingStudentMetric.gradedCount} đã chấm)
-                    </p>
-                  </div>
-                  <div className="p-3.5 rounded-xl bg-amber-50/60 border border-amber-200">
-                    <p className="text-[11px] text-amber-700 font-medium">Chưa hoàn thành</p>
-                    <p className="text-lg font-bold text-amber-800 mt-0.5">
-                      {inspectingStudentMetric.pendingCount}
                     </p>
                   </div>
                 </div>
@@ -1201,58 +1352,80 @@ const ClassManagement: React.FC<ClassManagementProps> = ({
                 <div>
                   <h4 className="text-sm font-bold text-slate-800 mb-3 flex items-center gap-2">
                     <FileText className="w-4 h-4 text-indigo-600" />
-                    <span>Bài tập về nhà trong lớp ({inspectingStudentMetric.homeworkItems.length})</span>
+                    <span>Bài tập về nhà được giao ({inspectingStudentMetric.homeworkItems.length})</span>
                   </h4>
                   {inspectingStudentMetric.homeworkItems.length === 0 ? (
                     <p className="text-xs text-slate-500 bg-slate-50 p-4 rounded-xl">
-                      Chưa có bài tập nào được giao cho lớp này.
+                      Chưa giao bài tập (No homework assigned).
                     </p>
                   ) : (
                     <div className="space-y-3">
-                      {inspectingStudentMetric.homeworkItems.map(({ assignment, submission }) => (
-                        <div
-                          key={assignment.id}
-                          className="p-4 rounded-xl border border-slate-200 bg-white space-y-3"
-                        >
-                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                            <div>
-                              <p className="text-sm font-bold text-slate-800">{assignment.title}</p>
-                              <p className="text-xs text-slate-500">
-                                Hạn nộp: {new Date(assignment.deadline || assignment.dueDate || assignment.createdAt).toLocaleString('vi-VN')} • Thang điểm:{' '}
-                                {assignment.totalPoints || 10}
-                              </p>
-                            </div>
-                            <div className="flex items-center gap-2">
-                              {!submission ? (
-                                <span className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-100 text-slate-600">
-                                  Chưa nộp bài
-                                </span>
-                              ) : submission.status === 'graded' && typeof submission.grade === 'number' ? (
-                                <span className="px-2.5 py-1 rounded-lg text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                                  Điểm: {submission.grade}/{assignment.totalPoints || 10}
-                                </span>
-                              ) : (
-                                <span className="px-2.5 py-1 rounded-lg text-xs font-bold bg-blue-50 text-blue-700 border border-blue-200">
-                                  Đã nộp (Chờ chấm)
-                                </span>
-                              )}
+                      {inspectingStudentMetric.homeworkItems.map(
+                        ({ assignment, submission, isCompleted, isLate, submissionStateLabel }) => (
+                          <div
+                            key={assignment.id}
+                            className="p-4 rounded-xl border border-slate-200 bg-white space-y-3"
+                          >
+                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                              <div>
+                                <p className="text-sm font-bold text-slate-800">{assignment.title}</p>
+                                <p className="text-xs text-slate-500">
+                                  Hạn nộp: {new Date(assignment.deadline || assignment.dueDate || assignment.createdAt).toLocaleString('vi-VN')} • Thang điểm:{' '}
+                                  {assignment.totalPoints || 10}
+                                  {submission?.submittedAt
+                                    ? ` • Nộp lúc: ${new Date(submission.submittedAt).toLocaleString('vi-VN')}`
+                                    : ''}
+                                </p>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-2">
+                                {/* Completion Status Badge (Separate from Grading) */}
+                                {isCompleted ? (
+                                  <span className="px-2.5 py-1 rounded-lg text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                    ✓ Hoàn thành
+                                  </span>
+                                ) : (
+                                  <span className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-rose-50 text-rose-700 border border-rose-200">
+                                    Chưa hoàn thành
+                                  </span>
+                                )}
 
-                              {submission && onGradeHomework && (
-                                <button
-                                  onClick={() => {
-                                    setGradingItemId(submission.id);
-                                    setGradeValue(
-                                      typeof submission.grade === 'number' ? String(submission.grade) : ''
-                                    );
-                                    setFeedbackValue(submission.feedback || '');
-                                  }}
-                                  className="px-2.5 py-1 rounded-lg text-xs font-bold bg-blue-600 text-white hover:bg-blue-700 transition"
-                                >
-                                  Chấm điểm
-                                </button>
-                              )}
+                                {isLate && (
+                                  <span className="px-2.5 py-1 rounded-lg text-xs font-bold bg-amber-100 text-amber-800 border border-amber-300">
+                                    Nộp muộn (Late)
+                                  </span>
+                                )}
+
+                                {/* Grading Status Badge */}
+                                {!submission ? (
+                                  <span className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-100 text-slate-600">
+                                    Chưa nộp
+                                  </span>
+                                ) : submission.status === 'graded' && typeof submission.grade === 'number' ? (
+                                  <span className="px-2.5 py-1 rounded-lg text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                    Đã chấm: {submission.grade}/{assignment.totalPoints || 10}
+                                  </span>
+                                ) : (
+                                  <span className="px-2.5 py-1 rounded-lg text-xs font-bold bg-blue-50 text-blue-700 border border-blue-200">
+                                    {submissionStateLabel}
+                                  </span>
+                                )}
+
+                                {submission && onGradeHomework && (
+                                  <button
+                                    onClick={() => {
+                                      setGradingItemId(submission.id);
+                                      setGradeValue(
+                                        typeof submission.grade === 'number' ? String(submission.grade) : ''
+                                      );
+                                      setFeedbackValue(submission.feedback || '');
+                                    }}
+                                    className="px-2.5 py-1 rounded-lg text-xs font-bold bg-blue-600 text-white hover:bg-blue-700 transition"
+                                  >
+                                    {submission.status === 'graded' ? 'Sửa điểm' : 'Chấm điểm'}
+                                  </button>
+                                )}
+                              </div>
                             </div>
-                          </div>
 
                           {submission && (
                             <div className="text-xs bg-slate-50 p-3 rounded-lg border border-slate-100 space-y-2">
@@ -1468,6 +1641,8 @@ const ClassManagement: React.FC<ClassManagementProps> = ({
           onSave={handleSaveClassForm}
           classRoom={editingClass}
           subjects={subjects}
+          creatorTeacherName={creatorTeacherName}
+          teacherProfiles={teacherProfiles}
         />
 
         {/* Student Add/Edit Modal inside Class Details */}
@@ -1928,7 +2103,9 @@ const ClassManagement: React.FC<ClassManagementProps> = ({
                         <GraduationCap className="w-4 h-4 text-slate-400" />
                         GV Phụ trách:
                       </span>
-                      <span className="font-semibold text-slate-800">{cls.homeroomTeacher || 'Giáo viên bộ môn'}</span>
+                      <span className="font-semibold text-slate-800">
+                        {resolveClassTeacherDisplayName(cls, teacherProfiles)}
+                      </span>
                     </div>
 
                     <div className="flex items-center justify-between text-xs">
@@ -2017,6 +2194,8 @@ const ClassManagement: React.FC<ClassManagementProps> = ({
         onSave={handleSaveClassForm}
         classRoom={editingClass}
         subjects={subjects}
+        creatorTeacherName={creatorTeacherName}
+        teacherProfiles={teacherProfiles}
       />
 
       {deletingClass && (

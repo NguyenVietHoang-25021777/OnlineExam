@@ -34,7 +34,8 @@ import {
   HomeworkSubmission,
   ExamAttempt,
   Student,
-  StudentLearningItemStatus
+  StudentLearningItemStatus,
+  UserProfile
 } from '../../types';
 import { useAuth } from '../../context/AuthContext';
 import {
@@ -48,6 +49,7 @@ import { ClassChatPanel } from '../classes/ClassChatPanel';
 import { openFloatingClassChat } from '../classes/FloatingClassChatWidget';
 import { ExamLeaderboardModal } from '../exams/ExamLeaderboardModal';
 import { getCanonicalClassStudents } from '../../utils/dashboardMetrics';
+import { resolveClassTeacherDisplayName } from '../../utils/teacherResolver';
 
 interface StudentClassesViewProps {
   classes: ClassRoom[];
@@ -63,6 +65,7 @@ interface StudentClassesViewProps {
   onStartExam?: (exam: Examination) => void;
   onRefresh: () => Promise<void>;
   showToast?: (message: string, type?: 'success' | 'error' | 'info') => void;
+  teacherProfiles?: Record<string, UserProfile>;
 }
 
 const STATUS_META: Record<
@@ -109,7 +112,8 @@ const StudentClassesView: React.FC<StudentClassesViewProps> = ({
   currentStudent,
   onStartExam,
   onRefresh,
-  showToast
+  showToast,
+  teacherProfiles
 }) => {
   const { currentUser: user } = useAuth();
   const [isJoinModalOpen, setIsJoinModalOpen] = useState(false);
@@ -245,8 +249,11 @@ const StudentClassesView: React.FC<StudentClassesViewProps> = ({
       await submitHomework({
         assignmentId: activeHomework.id,
         assignmentTitle: activeHomework.title,
-        studentId: studentUid,
+        studentId: currentStudent?.id || studentUid,
+        studentUid,
+        studentEmail: currentStudent?.email || user?.email || '',
         studentName,
+        classId: selectedClass?.id || activeHomework.classId || activeHomework.classIds?.[0] || '',
         teacherId: activeHomework.teacherId,
         content: submissionText.trim() || (selectedFile ? `Nộp tệp đính kèm: ${selectedFile.name}` : ''),
         attachments: uploadedAttachments,
@@ -270,13 +277,20 @@ const StudentClassesView: React.FC<StudentClassesViewProps> = ({
     if (!selectedClass) return null;
 
     const nowMs = Date.now();
-
-    // Only items assigned to this approved class
-    const classHomework = assignments.filter(
-      a =>
-        (a.status === 'published' || a.status === 'closed') &&
-        (a.classIds?.includes(selectedClass.id) || a.classId === selectedClass.id)
+    const myIdSet = new Set<string>(
+      [studentUid, currentStudent?.id || '', currentStudent?.userId || ''].filter(Boolean)
     );
+
+    // Only items assigned to this approved class (and to this student if studentIds is specified)
+    const classHomework = assignments.filter(a => {
+      if (a.status !== 'published' && a.status !== 'closed') return false;
+      const inClass = a.classIds?.includes(selectedClass.id) || a.classId === selectedClass.id;
+      if (!inClass) return false;
+      if (Array.isArray(a.studentIds) && a.studentIds.length > 0) {
+        return a.studentIds.some(tid => myIdSet.has(tid));
+      }
+      return true;
+    });
 
     const classExaminations = examinations.filter(
       e =>
@@ -287,7 +301,13 @@ const StudentClassesView: React.FC<StudentClassesViewProps> = ({
     const unifiedItems = [
       ...classHomework.map(asg => {
         const matchingSubs = homeworkSubmissions
-          .filter(s => s.assignmentId === asg.id && s.studentId === studentUid)
+          .filter(
+            s =>
+              s.assignmentId === asg.id &&
+              (myIdSet.has(s.studentId) ||
+                (s.userId && myIdSet.has(s.userId)) ||
+                (s.studentUid && myIdSet.has(s.studentUid)))
+          )
           .sort((a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime());
         const submission = matchingSubs[0];
         const dueStr = asg.deadline || asg.dueDate;
@@ -436,8 +456,11 @@ const StudentClassesView: React.FC<StudentClassesViewProps> = ({
                   </span>
                 </div>
                 <p className="text-sm text-slate-600 mt-1">
-                  Giáo viên phụ trách: <strong className="text-slate-800">{selectedClass.homeroomTeacher || 'Giáo viên bộ môn'}</strong> •{' '}
-                  {selectedClass.grade} • Năm học {selectedClass.academicYear}
+                  Giáo viên phụ trách:{' '}
+                  <strong className="text-slate-800">
+                    {resolveClassTeacherDisplayName(selectedClass, teacherProfiles)}
+                  </strong>{' '}
+                  • {selectedClass.grade} • Năm học {selectedClass.academicYear}
                   {selectedClass.room ? ` • Phòng ${selectedClass.room}` : ''}
                 </p>
               </div>
@@ -1062,7 +1085,9 @@ const StudentClassesView: React.FC<StudentClassesViewProps> = ({
                           <GraduationCap className="w-4 h-4 text-slate-400" />
                           Giáo viên:
                         </span>
-                        <span className="font-semibold text-slate-800">{cls.homeroomTeacher || 'Giáo viên bộ môn'}</span>
+                        <span className="font-semibold text-slate-800">
+                          {resolveClassTeacherDisplayName(cls, teacherProfiles)}
+                        </span>
                       </div>
                       <div className="flex items-center justify-between">
                         <span className="text-slate-500 flex items-center gap-1.5">

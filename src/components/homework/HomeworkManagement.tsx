@@ -62,7 +62,7 @@ interface HomeworkManagementProps {
   subjects: Subject[];
   students: Student[];
   showToast: (msg: string, type?: 'success' | 'error') => void;
-
+  onDataChanged?: () => void | Promise<void>;
 }
 
 function formatBytes(bytes?: number, decimals = 1): string {
@@ -99,7 +99,8 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
   classes,
   subjects,
   students,
-  showToast
+  showToast,
+  onDataChanged
 }) => {
   const [assignments, setAssignments] = useState<Assignment[]>([]);
   const [loading, setLoading] = useState(true);
@@ -415,6 +416,7 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
         )
       );
       setGradingSubmission(null);
+      await onDataChanged?.();
       showToast('Đã lưu điểm và nhận xét thành công!');
     } catch (err) {
       showToast('Lỗi khi lưu điểm.', 'error');
@@ -500,6 +502,7 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
         );
       }
 
+      await onDataChanged?.();
       setIsCreateModalOpen(false);
     } catch (err: any) {
       console.error(err);
@@ -528,6 +531,7 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
         setAssignments(prev => prev.filter(a => a.id !== assignmentToDelete.id));
         showToast(`Đã xóa vĩnh viễn bài tập "${assignmentToDelete.title}" (dọn dẹp ${res.deletedSubmissionsCount} bài nộp, ${res.deletedFilesCount} tệp Supabase Storage).`);
       }
+      await onDataChanged?.();
       setAssignmentToDelete(null);
     } catch (err: any) {
       console.error('[Delete Assignment Error]', err);

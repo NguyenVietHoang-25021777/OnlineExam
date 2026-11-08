@@ -1,6 +1,10 @@
 import React, { useState, useEffect } from 'react';
-import { X, School, BookOpen, AlertCircle, Check } from 'lucide-react';
-import { ClassRoom, Subject } from '../../types';
+import { X, School, AlertCircle, Check, GraduationCap, MapPin } from 'lucide-react';
+import { ClassRoom, Subject, UserProfile } from '../../types';
+import {
+  resolveClassTeacherDisplayName,
+  sanitizeTeacherDisplayName
+} from '../../utils/teacherResolver';
 
 interface ClassModalProps {
   isOpen: boolean;
@@ -8,6 +12,8 @@ interface ClassModalProps {
   onSave: (classData: any) => Promise<void>;
   classRoom?: ClassRoom | null;
   subjects: Subject[];
+  creatorTeacherName?: string | null;
+  teacherProfiles?: Record<string, UserProfile>;
 }
 
 export const ClassModal: React.FC<ClassModalProps> = ({
@@ -15,12 +21,16 @@ export const ClassModal: React.FC<ClassModalProps> = ({
   onClose,
   onSave,
   classRoom,
-  subjects
+  subjects,
+  creatorTeacherName,
+  teacherProfiles
 }) => {
   const [name, setName] = useState('');
   const [code, setCode] = useState('');
   const [grade, setGrade] = useState('Lớp 10');
   const [academicYear, setAcademicYear] = useState('2025 - 2026');
+  const [homeroomTeacher, setHomeroomTeacher] = useState('');
+  const [room, setRoom] = useState('');
   const [selectedSubjectIds, setSelectedSubjectIds] = useState<string[]>([]);
   const [status, setStatus] = useState<'active' | 'archived'>('active');
   const [description, setDescription] = useState('');
@@ -33,6 +43,15 @@ export const ClassModal: React.FC<ClassModalProps> = ({
       setCode(classRoom.code);
       setGrade(classRoom.grade || 'Lớp 10');
       setAcademicYear(classRoom.academicYear || '2025 - 2026');
+      const existingResolved = resolveClassTeacherDisplayName(classRoom, teacherProfiles);
+      const cleanExisting = sanitizeTeacherDisplayName(existingResolved);
+      setHomeroomTeacher(
+        sanitizeTeacherDisplayName(classRoom.homeroomTeacher) ||
+          sanitizeTeacherDisplayName(classRoom.teacherName) ||
+          cleanExisting ||
+          ''
+      );
+      setRoom(classRoom.room || '');
       setSelectedSubjectIds(classRoom.subjectIds || []);
       setStatus(classRoom.status || 'active');
       setDescription(classRoom.description || '');
@@ -41,12 +60,14 @@ export const ClassModal: React.FC<ClassModalProps> = ({
       setCode(`CLS-${Math.floor(10 + Math.random() * 89)}A1`);
       setGrade('Lớp 10');
       setAcademicYear('2025 - 2026');
+      setHomeroomTeacher(sanitizeTeacherDisplayName(creatorTeacherName) || '');
+      setRoom('');
       setSelectedSubjectIds(subjects.map(s => s.id));
       setStatus('active');
       setDescription('');
     }
     setError('');
-  }, [classRoom, isOpen, subjects]);
+  }, [classRoom, isOpen, subjects, creatorTeacherName, teacherProfiles]);
 
   if (!isOpen) return null;
 
@@ -68,11 +89,17 @@ export const ClassModal: React.FC<ClassModalProps> = ({
     setLoading(true);
     setError('');
     try {
-      const payload = {
+      const cleanTeacher = sanitizeTeacherDisplayName(homeroomTeacher);
+      const payload: Record<string, any> = {
         name: name.trim(),
         code: code.trim().toUpperCase(),
         grade,
         academicYear,
+        ...(cleanTeacher ? { homeroomTeacher: cleanTeacher } : {}),
+        ...( !classRoom && (cleanTeacher || sanitizeTeacherDisplayName(creatorTeacherName))
+          ? { teacherName: cleanTeacher || sanitizeTeacherDisplayName(creatorTeacherName) }
+          : {}),
+        ...(room.trim() ? { room: room.trim() } : {}),
         subjectIds: selectedSubjectIds,
         studentIds: classRoom?.studentIds || [],
         status,
@@ -88,6 +115,10 @@ export const ClassModal: React.FC<ClassModalProps> = ({
     }
   };
 
+  const displayedCreatorName = classRoom
+    ? resolveClassTeacherDisplayName(classRoom, teacherProfiles, { bilingualFallback: true })
+    : sanitizeTeacherDisplayName(creatorTeacherName) || 'Giáo viên đang đăng nhập';
+
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
       <div className="relative w-full max-w-lg bg-white rounded-2xl shadow-2xl border border-slate-100 overflow-hidden my-8">
@@ -98,7 +129,7 @@ export const ClassModal: React.FC<ClassModalProps> = ({
               {classRoom ? 'Chỉnh Sửa Lớp Học' : 'Thêm Lớp Học Mới'}
             </h2>
             <p className="text-xs text-indigo-100 mt-0.5">
-              Cấu hình thông tin lớp, khối học và môn học áp dụng
+              Cấu hình thông tin lớp, giáo viên phụ trách, khối học và môn học áp dụng
             </p>
           </div>
           <button
@@ -148,6 +179,43 @@ export const ClassModal: React.FC<ClassModalProps> = ({
                 placeholder="CLS-10A1"
                 className="w-full px-3 py-2 text-xs border border-slate-300 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:outline-hidden uppercase"
               />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Giáo viên tạo lớp / Phụ trách
+              </label>
+              <div className="relative">
+                <GraduationCap className="w-4 h-4 absolute left-3 top-2.5 text-slate-400" />
+                <input
+                  type="text"
+                  value={homeroomTeacher}
+                  onChange={(e) => setHomeroomTeacher(e.target.value)}
+                  placeholder={displayedCreatorName}
+                  className="w-full pl-9 pr-3 py-2 text-xs border border-slate-300 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:outline-hidden"
+                />
+              </div>
+              <p className="text-[10px] text-slate-400 mt-1">
+                Người tạo lớp: <strong className="text-slate-600">{displayedCreatorName}</strong>
+              </p>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Phòng học (Tùy chọn)
+              </label>
+              <div className="relative">
+                <MapPin className="w-4 h-4 absolute left-3 top-2.5 text-slate-400" />
+                <input
+                  type="text"
+                  value={room}
+                  onChange={(e) => setRoom(e.target.value)}
+                  placeholder="Phòng A201"
+                  className="w-full pl-9 pr-3 py-2 text-xs border border-slate-300 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:outline-hidden"
+                />
+              </div>
             </div>
           </div>
 

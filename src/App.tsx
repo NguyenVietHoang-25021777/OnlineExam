@@ -30,12 +30,14 @@ import { StudentAnalyticsDashboard } from './components/analytics/StudentAnalyti
 import { ClassAnalyticsDashboard } from './components/analytics/ClassAnalyticsDashboard';
 import { FloatingClassChatWidget } from './components/classes/FloatingClassChatWidget';
 import { computeTeacherDashboardMetrics } from './utils/dashboardMetrics';
+import { computeRealAnalytics, EMPTY_GRADED_RESULTS_MESSAGE } from './utils/analyticsEngine';
 import {
   fetchStudents,
   createStudent,
   updateStudent,
   deleteStudent,
   fetchClasses,
+  fetchTeacherProfilesMap,
   createClass,
   updateClass,
   deleteClass,
@@ -72,6 +74,7 @@ import {
   updateAssignment,
   deleteAssignment,
   fetchHomeworkSubmissions,
+  subscribeToHomeworkSubmissions,
   gradeHomework,
   gradeExamAttempt,
   fetchExamAttempts,
@@ -114,7 +117,8 @@ import {
   GeminiLearningAnalysis,
   ClassJoinRequest,
   ExtractionJob,
-  ExtractionJobMode
+  ExtractionJobMode,
+  UserProfile
 } from './types';
 
 import { AlertCircle, CheckCircle2, ShieldAlert } from 'lucide-react';
@@ -141,6 +145,7 @@ const MainApp: React.FC = () => {
   // Application Data States
   const [students, setStudents] = useState<Student[]>([]);
   const [classes, setClasses] = useState<ClassRoom[]>([]);
+  const [teacherProfiles, setTeacherProfiles] = useState<Record<string, UserProfile>>({});
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [topics, setTopics] = useState<Topic[]>([]);
   const [skills, setSkills] = useState<Skill[]>([]);
@@ -250,10 +255,7 @@ const MainApp: React.FC = () => {
         fetchQuestions(teacherId).catch(() => []),
         fetchExaminations(teacherId, isStudent).catch(trackError),
         fetchAssignments(teacherId, isStudent).catch(trackError),
-        (isStudent
-          ? fetchHomeworkSubmissions(undefined, currentUser.uid)
-          : fetchHomeworkSubmissions(undefined, undefined, teacherId)
-        ).catch(() => []),
+        fetchHomeworkSubmissions(undefined, undefined, teacherId).catch(() => []),
         fetchExamAttempts().catch(() => []),
         fetchStudentTopicStats().catch(() => []),
         fetchStudentWeaknesses().catch(() => []),
@@ -274,6 +276,22 @@ const MainApp: React.FC = () => {
         reqRes
       );
 
+      // Load creator teacher profiles for all classes so actual teacher display names are always accurate
+      const creatorIds = Array.from(
+        new Set(
+          reconciledClasses
+            .map(c => c.createdBy || c.teacherId)
+            .filter((id): id is string => Boolean(id && id.trim()))
+        )
+      );
+      const fetchedProfiles: Record<string, UserProfile> = await fetchTeacherProfilesMap(creatorIds).catch(
+        () => ({} as Record<string, UserProfile>)
+      );
+      if (profile && profile.uid) {
+        fetchedProfiles[profile.uid] = profile;
+      }
+
+      setTeacherProfiles(fetchedProfiles);
       setStudents(reconciledStudents);
       setClasses(reconciledClasses);
       setSubjects(subRes);
@@ -323,6 +341,25 @@ const MainApp: React.FC = () => {
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  useEffect(() => {
+    if (!currentUser) return;
+    const unsubscribe = subscribeToHomeworkSubmissions(liveSubs => {
+      setHomeworkSubmissions(prev => {
+        const merged = new Map<string, HomeworkSubmission>();
+        for (const s of prev) {
+          merged.set(s.id, s);
+        }
+        for (const s of liveSubs) {
+          merged.set(s.id, s);
+        }
+        return Array.from(merged.values()).sort(
+          (a, b) => new Date(b.submittedAt || 0).getTime() - new Date(a.submittedAt || 0).getTime()
+        );
+      });
+    });
+    return () => unsubscribe();
+  }, [currentUser]);
 
   // Handle Seeding ~50 students and classes
   const handleSeedData = async () => {
@@ -404,15 +441,41 @@ const MainApp: React.FC = () => {
     }
   };
 
-  // Handle Gemini Learning Analysis Request
-  const handleRequestGeminiAnalysis = async (studentTarget?: Student) => {
+  // Handle Gemini Learning Analysis Request (strictly from real graded student data)
+  const handleRequestGeminiAnalysis = async (
+    studentTarget?: Student,
+    scopedContext?: { classId?: string; subjectId?: string }
+  ) => {
     const student = studentTarget || currentStudent;
+    if (!student) return;
+
+    const stuAnalytics = computeRealAnalytics({
+      classes,
+      students: [student],
+      subjects,
+      topics,
+      questions,
+      examinations,
+      assignments,
+      examAttempts,
+      homeworkSubmissions,
+      joinRequests,
+      selectedClassId: scopedContext?.classId || 'all',
+      selectedSubjectId: scopedContext?.subjectId || 'all',
+      viewerRole: effectiveRole,
+      viewerUserId: currentUser?.uid,
+      viewerStudentId: student.id
+    });
+
+    if (!stuAnalytics.hasGradedResults) {
+      showToast(EMPTY_GRADED_RESULTS_MESSAGE, 'info');
+      return;
+    }
+
     setLoadingGeminiModal(true);
     setActiveGeminiAnalysis(null);
     try {
-      const studentTopicList = topicStats.filter(t => t.studentId === student.id);
-      const studentWeaknessList = weaknesses.filter(w => w.studentId === student.id);
-      const studentAttemptList = examAttempts.filter(a => a.studentId === student.id);
+      const stuSummary = stuAnalytics.studentPerformanceList[0];
 
       const res = await fetch('/api/ai/learning-analysis', {
         method: 'POST',
@@ -420,9 +483,24 @@ const MainApp: React.FC = () => {
         body: JSON.stringify({
           studentName: student.fullName,
           studentId: student.id,
-          topicStats: studentTopicList.length > 0 ? studentTopicList : topicStats,
-          weaknesses: studentWeaknessList.length > 0 ? studentWeaknessList : weaknesses,
-          recentAttempts: studentAttemptList
+          scopeMetadata: stuAnalytics.scopeMetadata,
+          hasTopicTags: stuAnalytics.hasTopicTags,
+          averageScore: stuSummary?.averageScore ?? null,
+          trend: stuSummary?.trend ?? 'insufficient_data',
+          trendDelta: stuSummary?.trendDelta ?? null,
+          supportReasons: stuSummary?.supportReasons ?? [],
+          topicStats: stuAnalytics.computedTopicStats,
+          weaknesses: stuAnalytics.computedWeaknesses,
+          recentAttempts: (stuSummary?.recentScores || []).map(rs => ({
+            examTitle: rs.title,
+            score: rs.score10,
+            maxScore: 10,
+            percentage: Math.round(rs.score10 * 10),
+            date: rs.date,
+            subjectName: rs.subjectName,
+            type: rs.type
+          })),
+          questionMistakes: stuAnalytics.commonMistakesList.slice(0, 8)
         })
       });
 
@@ -1508,6 +1586,8 @@ const MainApp: React.FC = () => {
                     setCurrentTab('assignments_exams');
                   }}
                   showToast={showToast}
+                  teacherProfiles={teacherProfiles}
+                  creatorTeacherName={profile?.displayName || currentUser?.displayName || null}
                 />
               )}
 
@@ -1566,6 +1646,7 @@ const MainApp: React.FC = () => {
                   onDeleteAssignment={handleDeleteAssignment}
                   onUploadProcessed={handleUploadProcessed}
                   onDeleteDocument={handleDeleteDocument}
+                  onRefreshData={loadData}
                   showToast={showToast}
                 />
               )}
@@ -1582,13 +1663,20 @@ const MainApp: React.FC = () => {
                   subjects={subjects}
                   topics={topics}
                   examinations={examinations}
+                  assignments={assignments}
+                  examAttempts={examAttempts}
+                  homeworkSubmissions={homeworkSubmissions}
+                  joinRequests={joinRequests}
                   topicStats={topicStats}
                   weaknesses={weaknesses}
                   practiceSets={practiceSets}
                   questionBank={questions}
+                  viewerRole={effectiveRole}
+                  viewerUserId={currentUser?.uid}
+                  onRefreshData={loadData}
                   onGeneratePractice={(w) => setActivePracticeModal(w)}
                   onAssignPractice={handleAssignPractice}
-                  onRequestGeminiAnalysis={(stu) => handleRequestGeminiAnalysis(stu)}
+                  onRequestGeminiAnalysis={(stu, ctx) => handleRequestGeminiAnalysis(stu, ctx)}
                   onSeedAnalytics={handleSeedPhase4}
                   isSeeding={isSeeding}
                 />
@@ -1598,13 +1686,23 @@ const MainApp: React.FC = () => {
                 <TeacherAnalyticsView
                   students={students}
                   classes={classes}
+                  subjects={subjects}
+                  topics={topics}
+                  examinations={examinations}
+                  assignments={assignments}
+                  examAttempts={examAttempts}
+                  homeworkSubmissions={homeworkSubmissions}
+                  joinRequests={joinRequests}
                   topicStats={topicStats}
                   weaknesses={weaknesses}
                   practiceSets={practiceSets}
                   questionBank={questions}
+                  viewerRole={effectiveRole}
+                  viewerUserId={currentUser?.uid}
+                  onRefreshData={loadData}
                   onGeneratePractice={(w) => setActivePracticeModal(w)}
                   onAssignPractice={handleAssignPractice}
-                  onRequestGeminiAnalysis={(stu) => handleRequestGeminiAnalysis(stu)}
+                  onRequestGeminiAnalysis={(stu, ctx) => handleRequestGeminiAnalysis(stu, ctx)}
                   onSeedAnalytics={handleSeedPhase4}
                   isSeeding={isSeeding}
                 />
@@ -1633,17 +1731,40 @@ const MainApp: React.FC = () => {
               {/* Phase 5: Student Learning Analytics, Progress & Knowledge Map */}
               {(currentTab === 'my_analytics' || currentTab === 'my_learning_progress' || currentTab === 'my_knowledge_map') && (
                 <StudentAnalyticsDashboard
+                  student={currentStudent}
                   studentName={currentStudent.fullName}
-                  topicStats={topicStats.filter(t => t.studentId === currentStudent.id).length > 0
-                    ? topicStats.filter(t => t.studentId === currentStudent.id)
-                    : topicStats}
-                  weaknesses={weaknesses.filter(w => w.studentId === currentStudent.id).length > 0
-                    ? weaknesses.filter(w => w.studentId === currentStudent.id)
-                    : weaknesses}
-                  examAttempts={examAttempts.filter(a => a.studentId === currentStudent.id)}
-                  practiceSets={practiceSets.filter(p => p.studentId === currentStudent.id)}
+                  classes={classes}
+                  subjects={subjects}
+                  topics={topics}
+                  questions={questions}
+                  examinations={examinations}
+                  assignments={assignments}
+                  homeworkSubmissions={homeworkSubmissions}
+                  joinRequests={joinRequests}
+                  topicStats={topicStats.filter(
+                    t =>
+                      (t.studentId === currentStudent.id ||
+                        (currentStudent.userId && t.studentId === currentStudent.userId)) &&
+                      !t.id.startsWith('stat_demo_')
+                  )}
+                  weaknesses={weaknesses.filter(
+                    w =>
+                      (w.studentId === currentStudent.id ||
+                        (currentStudent.userId && w.studentId === currentStudent.userId)) &&
+                      !w.id.startsWith('wk_demo_')
+                  )}
+                  examAttempts={examAttempts.filter(
+                    a =>
+                      a.studentId === currentStudent.id ||
+                      (currentStudent.userId && a.studentId === currentStudent.userId)
+                  )}
+                  practiceSets={practiceSets.filter(
+                    p =>
+                      p.studentId === currentStudent.id ||
+                      (currentStudent.userId && p.studentId === currentStudent.userId)
+                  )}
                   onGeneratePractice={(w) => setActivePracticeModal(w)}
-                  onRequestAiExplanation={() => handleRequestGeminiAnalysis(currentStudent)}
+                  onRequestAiExplanation={(ctx) => handleRequestGeminiAnalysis(currentStudent, ctx)}
                   onStartPractice={(prac) => setActivePracticeSession(prac)}
                   isAiLoading={loadingGeminiModal}
                 />
@@ -1711,11 +1832,13 @@ const MainApp: React.FC = () => {
                   assignments={assignments}
                   examinations={examinations}
                   examAttempts={examAttempts}
+                  homeworkSubmissions={homeworkSubmissions}
                   subjects={subjects}
                   classes={classes}
                   student={currentStudent}
                   approvedClassIds={approvedClassIds}
                   onStartExam={exam => setTakingExam(exam)}
+                  onRefresh={loadData}
                   showToast={showToast}
                 />
               )}
@@ -1751,6 +1874,7 @@ const MainApp: React.FC = () => {
                   onStartExam={exam => setTakingExam(exam)}
                   onRefresh={loadData}
                   showToast={showToast}
+                  teacherProfiles={teacherProfiles}
                 />
               )}
 
