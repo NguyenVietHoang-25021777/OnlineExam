@@ -29,6 +29,7 @@ import { StudentPracticeSessionModal } from './components/analytics/StudentPract
 import { StudentAnalyticsDashboard } from './components/analytics/StudentAnalyticsDashboard';
 import { ClassAnalyticsDashboard } from './components/analytics/ClassAnalyticsDashboard';
 import { FloatingClassChatWidget } from './components/classes/FloatingClassChatWidget';
+import { VirtualPhysicsLabView } from './components/physicsLab/VirtualPhysicsLabView';
 import { computeTeacherDashboardMetrics } from './utils/dashboardMetrics';
 import { computeRealAnalytics, EMPTY_GRADED_RESULTS_MESSAGE } from './utils/analyticsEngine';
 import {
@@ -1653,6 +1654,11 @@ const MainApp: React.FC = () => {
 
               {(currentTab === 'settings' || currentTab === 'permissions') && (
                 <SecurityPermissionsView />
+              )}
+
+              {/* Phase 1: Virtual Physics Laboratory Module (Accessible to Students, Teachers, Admins) */}
+              {currentTab === 'physics_lab' && (
+                <VirtualPhysicsLabView />
               )}
 
               {/* Phase 5: Class Analytics & Learning Diagnostics */}

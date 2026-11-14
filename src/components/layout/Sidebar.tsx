@@ -11,7 +11,8 @@ import {
   Sparkles,
   Database,
   Brain,
-  ShieldAlert
+  ShieldAlert,
+  Atom
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 
@@ -33,6 +34,7 @@ export type NavTab =
   | 'analytics'
   | 'weakness_analysis'
   | 'personalized_practice'
+  | 'physics_lab'
   | 'permissions'
   | 'settings'
   | 'student_dashboard'
@@ -82,6 +84,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { id: 'classes', label: 'Lớp học của tôi', icon: <School className="w-5 h-5" />, badge: classesCount },
     { id: 'assignments_exams', label: 'Bài tập & Bài thi', icon: <ClipboardList className="w-5 h-5" /> },
     { id: 'questions', label: 'Ngân hàng câu hỏi', icon: <Database className="w-5 h-5" />, badge: questionsCount },
+    { id: 'physics_lab', label: 'Phòng thí nghiệm Vật lý', icon: <Atom className="w-5 h-5" /> },
     { id: 'analytics', label: 'Phân tích & Chẩn đoán', icon: <BarChart3 className="w-5 h-5" /> },
     { id: 'subjects', label: 'Môn học & Chương trình', icon: <BookOpen className="w-5 h-5" />, badge: subjectsCount },
     { id: 'settings', label: 'Cấu hình & Bảo mật', icon: <Settings className="w-5 h-5" /> }
@@ -93,6 +96,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { id: 'classes', label: 'Lớp học & Học sinh', icon: <School className="w-5 h-5" />, badge: classesCount },
     { id: 'assignments_exams', label: 'Bài tập & Bài thi', icon: <ClipboardList className="w-5 h-5" /> },
     { id: 'questions', label: 'Ngân hàng câu hỏi', icon: <Database className="w-5 h-5" />, badge: questionsCount },
+    { id: 'physics_lab', label: 'Phòng thí nghiệm Vật lý', icon: <Atom className="w-5 h-5" /> },
     { id: 'subjects', label: 'Môn học & Chương trình', icon: <BookOpen className="w-5 h-5" />, badge: subjectsCount },
     { id: 'settings', label: 'Cấu hình Hệ thống', icon: <Settings className="w-5 h-5" /> }
   ];
@@ -102,6 +106,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { id: 'student_dashboard', label: 'Tổng quan học tập', icon: <LayoutDashboard className="w-5 h-5" /> },
     { id: 'my_classes', label: 'Lớp học của tôi', icon: <School className="w-5 h-5" /> },
     { id: 'my_assignments', label: 'Bài tập & Bài thi', icon: <ClipboardList className="w-5 h-5" /> },
+    { id: 'physics_lab', label: 'Phòng thí nghiệm Vật lý', icon: <Atom className="w-5 h-5" /> },
     { id: 'my_results', label: 'Kết quả học tập', icon: <Award className="w-5 h-5" /> },
     { id: 'my_learning_progress', label: 'Bản đồ năng lực & AI', icon: <Brain className="w-5 h-5" /> },
     { id: 'my_recommended_practice', label: 'Luyện tập cá nhân hóa', icon: <Sparkles className="w-5 h-5" /> },
