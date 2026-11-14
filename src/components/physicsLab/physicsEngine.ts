@@ -1543,3 +1543,4651 @@ export function calculateLoopOrSolenoidField(
     northPoleSide,
   };
 }
+
+// ============================================================================
+// PHASE 1 — GRADE 10 EXPANSION: 6 CORE CURRICULUM EXPERIMENTS (GDPT 2018)
+// ============================================================================
+
+/**
+ * Experiment A (exp_planned_g10_measurement_uncertainty):
+ * Measurement, Resolution, Mean Value, Absolute & Relative Uncertainty
+ * A = Ā ± ΔA, where ΔA = ΔĀ + ΔA_dc and δA = (ΔA / |Ā|) * 100%
+ */
+export interface MeasurementUncertaintyInput {
+  trials?: number[];
+  readings?: number[];
+  instrumentResolution: number; // Smallest division Δ_dc (> 0)
+  instrumentErrorFactor?: number; // ΔA_dc = factor * Δ_dc (default 0.5)
+  unit?: string;
+  indirectFreeFallHeightMeters?: number; // Optional h (m) for indirect free-fall g = 2h / t^2
+  indirectHeightUncertaintyMeters?: number; // Optional Δh (m)
+  indirectHeightM?: number;
+  indirectDeltaHeightM?: number;
+}
+
+export interface MeasurementUncertaintyOutput {
+  trials: number[];
+  trialCount: number;
+  count: number;
+  sanitizedReadings: number[];
+  meanValue: number; // Ā
+  mean: number; // Ā
+  absoluteDeviations: number[]; // |Ā - A_i|
+  meanAbsoluteError: number; // ΔĀ = (1/n) * sum(|Ā - A_i|)
+  instrumentError: number; // ΔA_dc = factor * Δ_dc (half-width resolution bound a)
+  rectangularStandardUncertainty: number; // u_B = ΔA_dc / √3 (Type B rectangular distribution standard uncertainty)
+  totalUncertainty: number; // ΔA = ΔĀ + ΔA_dc (Linear textbook bound)
+  totalAbsoluteUncertainty: number; // ΔA = ΔĀ + ΔA_dc
+  relativeUncertaintyPercent: number; // δA = (ΔA / |Ā|) * 100%
+  sampleStdDev: number; // s = sqrt(sum(A_i - Ā)^2 / (n - 1))
+  standardErrorOfMean: number; // u_A = s_Ā = s / sqrt(n)
+  quadratureCombinedUncertainty: number; // u_c = sqrt(u_A^2 + u_B^2) = sqrt(s_Ā^2 + (ΔA_dc/√3)^2)
+  quadratureRelativePercent: number; // (u_c / |Ā|) * 100%
+  minReading: number;
+  maxReading: number;
+  formattedResult: string;
+  indirectGravity?: {
+    gMean: number;
+    gAbsoluteError: number; // Linear textbook bound Δg = ḡ * (δh + 2*δt)
+    gRelativePercent: number; // δg = (Δh/h + 2*Δt/t) * 100%
+    gQuadratureError: number; // Independent quadrature Δg_quad = ḡ * sqrt((Δh/h)^2 + (2*Δt/t)^2)
+    gQuadratureRelativePercent: number;
+    formattedG: string;
+  };
+  IndirectGravityG?: {
+    gMean: number; // ḡ = 2h̄ / t̄^2
+    deltaG: number; // Δg = ḡ * (Δh/h + 2*Δt/t)
+    relativeErrorGPercent: number; // δg (%)
+  };
+}
+
+export function calculateMeasurementUncertainty(
+  input: MeasurementUncertaintyInput
+): MeasurementUncertaintyOutput {
+  const rawList = input.trials ?? input.readings ?? [];
+  const validReadings = rawList
+    .filter(v => Number.isFinite(v))
+    .map(v => clampValue(v, -1e6, 1e6));
+
+  const sanitizedReadings = validReadings.length > 0 ? validReadings : [0];
+  const n = sanitizedReadings.length;
+  const resolution = clampValue(Math.abs(input.instrumentResolution), 1e-6, 1e4);
+  const factor =
+    input.instrumentErrorFactor !== undefined && input.instrumentErrorFactor > 0
+      ? clampValue(input.instrumentErrorFactor, 0.1, 2)
+      : 0.5;
+  // Half-width bound ΔA_dc = factor * Δ_dc
+  const instrumentError = resolution * factor;
+  // Type B standard uncertainty assuming rectangular (uniform) probability distribution on [-ΔA_dc, +ΔA_dc]: u_B = ΔA_dc / √3
+  const rectangularStandardUncertainty = instrumentError / Math.sqrt(3);
+  const unit = input.unit ?? 'mm';
+
+  const sum = sanitizedReadings.reduce((acc, v) => acc + v, 0);
+  const mean = sum / n;
+
+  const absoluteDeviations = sanitizedReadings.map(v => Math.abs(mean - v));
+  const arithmeticMeanDeviation =
+    n > 1 ? absoluteDeviations.reduce((acc, d) => acc + d, 0) / n : 0;
+
+  // Method 1 (Vietnamese GDPT 2018 Textbook): Linear addition of uncertainty bounds ΔA = ΔĀ + ΔA_dc
+  const totalAbsoluteUncertainty = arithmeticMeanDeviation + instrumentError;
+  const relativeUncertaintyPercent =
+    Math.abs(mean) > 1e-9
+      ? (totalAbsoluteUncertainty / Math.abs(mean)) * 100
+      : 0;
+
+  // Method 2 (ISO GUM Statistical Metrology): Root-sum-square of Type A (u_A = s / √n) and Type B (u_B = ΔA_dc / √3)
+  const varianceSum = sanitizedReadings.reduce(
+    (acc, v) => acc + (v - mean) * (v - mean),
+    0
+  );
+  const sampleStdDev = n > 1 ? Math.sqrt(varianceSum / (n - 1)) : 0;
+  const standardErrorOfMean = n > 1 ? sampleStdDev / Math.sqrt(n) : 0;
+  const quadratureCombinedUncertainty = Math.hypot(
+    standardErrorOfMean,
+    rectangularStandardUncertainty
+  );
+  const quadratureRelativePercent =
+    Math.abs(mean) > 1e-9
+      ? (quadratureCombinedUncertainty / Math.abs(mean)) * 100
+      : 0;
+
+  const decimals = resolution < 0.01 ? 4 : resolution < 0.1 ? 3 : 2;
+  const formattedResult = `A = ${mean.toFixed(decimals)} ± ${totalAbsoluteUncertainty.toFixed(decimals)} ${unit}`;
+
+  const hInput = input.indirectFreeFallHeightMeters ?? input.indirectHeightM;
+  const dhInput = input.indirectHeightUncertaintyMeters ?? input.indirectDeltaHeightM;
+
+  let indirectGravity: MeasurementUncertaintyOutput['indirectGravity'] = undefined;
+  let IndirectGravityG: MeasurementUncertaintyOutput['IndirectGravityG'] = undefined;
+
+  if (hInput !== undefined && hInput > 0 && mean > 1e-4) {
+    const h = clampValue(hInput, 0.01, 100);
+    const dh = clampValue(dhInput ?? 0.001, 0, 1);
+    const gMean = (2 * h) / (mean * mean);
+    const relH = dh / h;
+    const relT = totalAbsoluteUncertainty / mean;
+    const relG = relH + 2 * relT;
+    const deltaG = gMean * relG;
+    const relGQuad = Math.hypot(relH, 2 * relT);
+    const gQuadratureError = gMean * relGQuad;
+    indirectGravity = {
+      gMean,
+      gAbsoluteError: deltaG,
+      gRelativePercent: relG * 100,
+      gQuadratureError,
+      gQuadratureRelativePercent: relGQuad * 100,
+      formattedG: `g = ${gMean.toFixed(2)} ± ${deltaG.toFixed(2)} m/s²`,
+    };
+    IndirectGravityG = {
+      gMean,
+      deltaG,
+      relativeErrorGPercent: relG * 100,
+    };
+  }
+
+  return {
+    trials: sanitizedReadings,
+    trialCount: n,
+    count: n,
+    sanitizedReadings,
+    meanValue: mean,
+    mean,
+    absoluteDeviations,
+    meanAbsoluteError: arithmeticMeanDeviation,
+    instrumentError,
+    rectangularStandardUncertainty,
+    totalUncertainty: totalAbsoluteUncertainty,
+    totalAbsoluteUncertainty,
+    relativeUncertaintyPercent,
+    sampleStdDev,
+    standardErrorOfMean,
+    quadratureCombinedUncertainty,
+    quadratureRelativePercent,
+    minReading: Math.min(...sanitizedReadings),
+    maxReading: Math.max(...sanitizedReadings),
+    formattedResult,
+    indirectGravity,
+    IndirectGravityG,
+  };
+}
+
+/**
+ * Experiment B (exp_planned_g10_forces_equilibrium):
+ * Force Composition, Translational Equilibrium (∑F⃗ = 0⃗) and Rotational Torque Equilibrium (∑M = 0)
+ */
+export interface ForcesEquilibriumInput {
+  // Part 1: Concurrent forces F1, F2 and optional balancing force F3 (if omitted, auto-balances F1+F2)
+  f1Magnitude: number; // N (>= 0)
+  f1AngleDeg: number; // deg (-180..180)
+  f2Magnitude: number; // N (>= 0)
+  f2AngleDeg: number; // deg (-180..180)
+  f3Magnitude?: number; // N (>= 0)
+  f3AngleDeg?: number; // deg (-180..180)
+  // Part 2: Rigid lever beam with pivot at pivotPositionMeters (m from center of beam)
+  pivotPositionMeters?: number;
+  pivotX?: number; // m (-0.8..0.8, default 0)
+  beamMassKg?: number; // kg (>= 0, default 0)
+  leftForceMagnitude?: number;
+  leftForceN?: number; // Downward/angled force at left side (N, >= 0)
+  leftDistanceFromPivot?: number;
+  leftDistanceFromPivotM?: number; // Distance from pivot to left application point (m, >= 0)
+  leftForceAngleDeg?: number; // Angle between force and lever arm (deg, default 90)
+  rightForceMagnitude?: number;
+  rightForceN?: number; // Downward/angled force at right side (N, >= 0)
+  rightDistanceFromPivot?: number;
+  rightDistanceFromPivotM?: number; // Distance from pivot to right application point (m, >= 0)
+  rightForceAngleDeg?: number; // Angle between force and lever arm (deg, default 90)
+  g?: number; // m/s^2
+}
+
+export interface ForcesEquilibriumOutput {
+  // Concurrent force composition
+  f1x: number;
+  f1y: number;
+  f2x: number;
+  f2y: number;
+  angleBetween12Deg: number;
+  angleBetweenF1F2Deg: number;
+  resultant12x: number;
+  resultant12y: number;
+  resultant12X: number;
+  resultant12Y: number;
+  resultant12Magnitude: number; // sqrt(F1^2 + F2^2 + 2*F1*F2*cos(Δα))
+  resultant12AngleDeg: number;
+  idealEquilibrantMagnitude: number;
+  idealEquilibrantAngleDeg: number;
+  netForceX: number; // Including F3
+  netForceY: number;
+  netForceMagnitude: number;
+  isTranslationalEquilibrium: boolean;
+
+  // Rotational torque / moment balance
+  leftLeverArm: number;
+  rightLeverArm: number;
+  leftLeverArmM: number; // d1 = r1 * sin(θ1)
+  rightLeverArmM: number; // d2 = r2 * sin(θ2)
+  counterClockwiseTorqueNm: number; // M_ccw = F_left * d1
+  clockwiseTorqueNm: number; // M_cw = F_right * d2
+  beamWeightTorqueNm: number; // M_beam due to offset pivot
+  netTorqueNm: number; // ∑M = M_ccw - M_cw + M_beam
+  supportReactionForceN: number; // Vertical support reaction R_Oy
+  pivotNormalForceN: number; // Vertical support reaction R_Oy
+  reactionForceX: number; // Horizontal pin reaction R_Ox
+  reactionForceY: number; // Vertical pin reaction R_Oy
+  totalPinReactionForceN: number; // R_O = sqrt(R_Ox^2 + R_Oy^2)
+  isRotationalEquilibrium: boolean;
+  isFullEquilibrium: boolean;
+  rotationDirection: 'balanced' | 'ccw' | 'cw';
+  requiredRightDistanceForBalanceM: number | null;
+  leverState: 'balanced' | 'tilting_counterclockwise' | 'tilting_clockwise';
+}
+
+export function calculateForcesAndMomentsEquilibrium(
+  input: ForcesEquilibriumInput
+): ForcesEquilibriumOutput {
+  const F1 = clampValue(input.f1Magnitude, 0, 1e4);
+  const a1 = degToRad(clampValue(input.f1AngleDeg, -360, 360));
+  const F2 = clampValue(input.f2Magnitude, 0, 1e4);
+  const a2 = degToRad(clampValue(input.f2AngleDeg, -360, 360));
+  const g =
+    input.g !== undefined && input.g > 0
+      ? clampValue(input.g, 0.1, 100)
+      : PHYSICS_CONSTANTS.G_DEFAULT;
+
+  const f1x = F1 * Math.cos(a1);
+  const f1y = F1 * Math.sin(a1);
+  const f2x = F2 * Math.cos(a2);
+  const f2y = F2 * Math.sin(a2);
+
+  const resultant12X = f1x + f2x;
+  const resultant12Y = f1y + f2y;
+  const resultant12Magnitude = Math.hypot(resultant12X, resultant12Y);
+  const resultant12AngleDeg =
+    resultant12Magnitude > 1e-9 ? radToDeg(Math.atan2(resultant12Y, resultant12X)) : 0;
+
+  let diffDeg = Math.abs(input.f1AngleDeg - input.f2AngleDeg) % 360;
+  if (diffDeg > 180) diffDeg = 360 - diffDeg;
+
+  const idealEquilibrantMagnitude = resultant12Magnitude;
+  let idealEquilibrantAngleDeg = resultant12AngleDeg + 180;
+  if (idealEquilibrantAngleDeg > 180) idealEquilibrantAngleDeg -= 360;
+
+  // If f3Magnitude is omitted (undefined), auto-apply the ideal equilibrant F3 = -F12
+  const F3 =
+    input.f3Magnitude !== undefined
+      ? clampValue(input.f3Magnitude, 0, 1e4)
+      : idealEquilibrantMagnitude;
+  const a3 =
+    input.f3AngleDeg !== undefined
+      ? degToRad(clampValue(input.f3AngleDeg, -360, 360))
+      : degToRad(idealEquilibrantAngleDeg);
+
+  const f3x = F3 * Math.cos(a3);
+  const f3y = F3 * Math.sin(a3);
+
+  const netForceX = resultant12X + f3x;
+  const netForceY = resultant12Y + f3y;
+  const netForceMagnitude = Math.hypot(netForceX, netForceY);
+  const isTranslationalEquilibrium = netForceMagnitude <= 0.05;
+
+  // Rotational torque on lever
+  const pivotX = clampValue(input.pivotPositionMeters ?? input.pivotX ?? 0, -2, 2);
+  const beamMass = clampValue(input.beamMassKg ?? 0, 0, 1000);
+  const FLeft = clampValue(input.leftForceMagnitude ?? input.leftForceN ?? 0, 0, 1e5);
+  const rLeft = clampValue(
+    input.leftDistanceFromPivot ?? input.leftDistanceFromPivotM ?? 0,
+    0,
+    10
+  );
+  const thetaLeft = degToRad(clampValue(input.leftForceAngleDeg ?? 90, 0, 180));
+
+  const FRight = clampValue(input.rightForceMagnitude ?? input.rightForceN ?? 0, 0, 1e5);
+  const rRight = clampValue(
+    input.rightDistanceFromPivot ?? input.rightDistanceFromPivotM ?? 0,
+    0,
+    10
+  );
+  const thetaRight = degToRad(clampValue(input.rightForceAngleDeg ?? 90, 0, 180));
+
+  const leftLeverArmM = rLeft * Math.sin(thetaLeft);
+  const rightLeverArmM = rRight * Math.sin(thetaRight);
+
+  const counterClockwiseTorqueNm = FLeft * leftLeverArmM;
+  const clockwiseTorqueNm = FRight * rightLeverArmM;
+  const beamWeightTorqueNm = beamMass * g * pivotX;
+
+  const netTorqueNm = counterClockwiseTorqueNm - clockwiseTorqueNm + beamWeightTorqueNm;
+  const isRotationalEquilibrium = Math.abs(netTorqueNm) <= 0.02;
+
+  const reactionForceY =
+    FLeft * Math.sin(thetaLeft) + FRight * Math.sin(thetaRight) + beamMass * g;
+  const reactionForceX =
+    -(FLeft * Math.cos(thetaLeft) + FRight * Math.cos(thetaRight));
+  const totalPinReactionForceN = Math.hypot(reactionForceX, reactionForceY);
+
+  const denomRight = FRight * Math.sin(thetaRight);
+  const requiredRightDistanceForBalanceM =
+    denomRight > 1e-6 && counterClockwiseTorqueNm + beamWeightTorqueNm >= 0
+      ? (counterClockwiseTorqueNm + beamWeightTorqueNm) / denomRight
+      : null;
+
+  let leverState: ForcesEquilibriumOutput['leverState'] = 'balanced';
+  let rotationDirection: ForcesEquilibriumOutput['rotationDirection'] = 'balanced';
+  if (!isRotationalEquilibrium) {
+    leverState = netTorqueNm > 0 ? 'tilting_counterclockwise' : 'tilting_clockwise';
+    rotationDirection = netTorqueNm > 0 ? 'ccw' : 'cw';
+  }
+
+  return {
+    f1x,
+    f1y,
+    f2x,
+    f2y,
+    angleBetween12Deg: diffDeg,
+    angleBetweenF1F2Deg: diffDeg,
+    resultant12x: resultant12X,
+    resultant12y: resultant12Y,
+    resultant12X,
+    resultant12Y,
+    resultant12Magnitude,
+    resultant12AngleDeg,
+    idealEquilibrantMagnitude,
+    idealEquilibrantAngleDeg,
+    netForceX,
+    netForceY,
+    netForceMagnitude,
+    isTranslationalEquilibrium,
+    leftLeverArm: leftLeverArmM,
+    rightLeverArm: rightLeverArmM,
+    leftLeverArmM,
+    rightLeverArmM,
+    counterClockwiseTorqueNm,
+    clockwiseTorqueNm,
+    beamWeightTorqueNm,
+    netTorqueNm,
+    supportReactionForceN: reactionForceY,
+    pivotNormalForceN: reactionForceY,
+    reactionForceX,
+    reactionForceY,
+    totalPinReactionForceN,
+    isRotationalEquilibrium,
+    isFullEquilibrium: isTranslationalEquilibrium && isRotationalEquilibrium,
+    rotationDirection,
+    requiredRightDistanceForBalanceM,
+    leverState,
+  };
+}
+
+/**
+ * Experiment C (exp_planned_g10_work_energy_conservation):
+ * Mechanical Work, Power, Work-Energy Theorem & Conservation of Mechanical Energy
+ * A = F * s * cos(α), ΔW_đ = A_net, W = W_đ + W_t, ΔW = A_ms = -Q_thermal
+ */
+export interface WorkEnergyInput {
+  massKg: number; // m (> 0, kg)
+  initialHeightMeters?: number;
+  initialHeightM?: number; // h0 (>= 0, m)
+  initialSpeedMps?: number;
+  initialSpeedMs?: number; // v0 (>= 0, m/s)
+  appliedForceN: number; // F (>= 0, N)
+  forceAngleDeg?: number;
+  appliedForceAngleDeg?: number; // α relative to displacement s (deg, -180..180)
+  inclineAngleDeg: number; // θ of ramp (deg, 0..60)
+  motionDirection?: 'down_incline' | 'up_incline' | 'horizontal';
+  displacementMeters?: number;
+  displacementM?: number; // s (>= 0, m)
+  muK?: number;
+  muKinetic?: number; // μ_k (>= 0)
+  gravityMps2?: number;
+  g?: number; // m/s^2
+  durationSeconds?: number;
+}
+
+export interface WorkEnergyOutput {
+  requestedDisplacementM: number;
+  displacementM: number; // Effective physical displacement s_eff = min(s, s_stop)
+  displacementMeters: number;
+  stoppingDistanceM: number | null; // s_stop if net driving force < friction force
+  hasStoppedDueToFriction: boolean;
+  initialHeightM: number;
+  initialHeightMeters: number;
+  finalHeightM: number;
+  finalHeightMeters: number;
+  initialKineticEnergyJ: number; // W_đ0 = 0.5 * m * v0^2
+  initialPotentialEnergyJ: number; // W_t0 = m * g * h0
+  initialMechanicalEnergyJ: number; // W_0 = W_đ0 + W_t0
+  workAppliedForceJ: number; // A_F = F * s_eff * cos(α)
+  workByAppliedForceJ: number;
+  workGravityJ: number; // A_P = m * g * (h0 - h)
+  workByGravityJ: number;
+  normalForceN: number; // N = max(0, m*g*cosθ - F*sinα)
+  frictionForceN: number; // F_ms = μ_k * N
+  workFrictionJ: number; // A_ms = -F_ms * s_eff (<= 0)
+  workByFrictionJ: number;
+  netWorkJ: number; // A_net = A_F + A_P + A_ms
+  finalKineticEnergyJ: number; // W_đ = W_đ0 + A_net (>= 0)
+  finalPotentialEnergyJ: number; // W_t = m * g * h
+  finalMechanicalEnergyJ: number; // W = W_đ + W_t
+  mechanicalEnergyChangeJ: number; // ΔW = W - W_0 = A_F + A_ms
+  finalSpeedMs: number; // v = sqrt(2 * W_đ / m)
+  finalSpeedMps: number;
+  idealFrictionlessSpeedMs: number; // speed if μ_k = 0
+  frictionlessComparisonSpeedMps: number;
+  thermalEnergyGeneratedJ: number; // Q = |A_ms|
+  thermalEnergyDissipatedJ: number;
+  isMechanicalEnergyConserved: boolean;
+  averagePowerWatts: number;
+  durationSeconds: number;
+}
+
+export function calculateWorkAndMechanicalEnergy(
+  input: WorkEnergyInput
+): WorkEnergyOutput {
+  const m = clampValue(input.massKg, 0.05, 1e4);
+  const h0 = clampValue(input.initialHeightMeters ?? input.initialHeightM ?? 0, 0, 1e4);
+  const v0 = clampValue(input.initialSpeedMps ?? input.initialSpeedMs ?? 0, 0, 1e3);
+  const F = clampValue(input.appliedForceN, 0, 1e5);
+  const alphaRad = degToRad(
+    clampValue(input.forceAngleDeg ?? input.appliedForceAngleDeg ?? 0, -180, 180)
+  );
+  const mode = input.motionDirection ?? (input.inclineAngleDeg > 0 ? 'down_incline' : 'horizontal');
+  const thetaDeg = mode === 'horizontal' ? 0 : clampValue(input.inclineAngleDeg, 0, 75);
+  const thetaRad = degToRad(thetaDeg);
+  const muK = clampValue(input.muK ?? input.muKinetic ?? 0, 0, 2);
+  const rawG = input.gravityMps2 ?? input.g;
+  const g =
+    rawG !== undefined && rawG > 0
+      ? clampValue(rawG, 0.1, 100)
+      : PHYSICS_CONSTANTS.G_DEFAULT;
+
+  const rawDisp = input.displacementMeters ?? input.displacementM ?? 0;
+  const maxDownhillS =
+    mode === 'down_incline' && Math.sin(thetaRad) > 1e-6 && h0 > 0
+      ? h0 / Math.sin(thetaRad)
+      : clampValue(rawDisp, 0, 1e4);
+
+  const requestedS =
+    mode === 'down_incline' && Math.sin(thetaRad) > 1e-6 && h0 > 0
+      ? clampValue(rawDisp, 0, maxDownhillS)
+      : clampValue(rawDisp, 0, 1e4);
+
+  const initialKineticEnergyJ = 0.5 * m * v0 * v0;
+  const initialPotentialEnergyJ = m * g * h0;
+  const initialMechanicalEnergyJ = initialKineticEnergyJ + initialPotentialEnergyJ;
+
+  const normalForceN = Math.max(0, m * g * Math.cos(thetaRad) - F * Math.sin(alphaRad));
+  const frictionForceN = muK * normalForceN;
+
+  // Net force along displacement direction per meter (F_along = F*cosα ± m*g*sinθ - F_ms)
+  const gravityAlongN =
+    mode === 'down_incline'
+      ? m * g * Math.sin(thetaRad)
+      : mode === 'up_incline'
+      ? -m * g * Math.sin(thetaRad)
+      : 0;
+  const netForceAlongN = F * Math.cos(alphaRad) + gravityAlongN - frictionForceN;
+
+  let stoppingDistanceM: number | null = null;
+  if (netForceAlongN < -1e-9) {
+    // If v0 == 0 and netForceAlongN < 0, block cannot move forward against friction/gravity (s_stop = 0)
+    stoppingDistanceM = initialKineticEnergyJ > 0 ? initialKineticEnergyJ / Math.abs(netForceAlongN) : 0;
+  }
+
+  const hasStoppedDueToFriction =
+    stoppingDistanceM !== null && requestedS > stoppingDistanceM + 1e-7;
+  const s =
+    stoppingDistanceM !== null ? Math.min(requestedS, stoppingDistanceM) : requestedS;
+
+  let finalHeightM = h0;
+  if (mode === 'down_incline') {
+    finalHeightM = Math.max(0, h0 - s * Math.sin(thetaRad));
+  } else if (mode === 'up_incline') {
+    finalHeightM = h0 + s * Math.sin(thetaRad);
+  }
+
+  const workAppliedForceJ = F * s * Math.cos(alphaRad);
+  const workGravityJ = m * g * (h0 - finalHeightM);
+  const workFrictionJ = -frictionForceN * s;
+
+  const netWorkJ = workAppliedForceJ + workGravityJ + workFrictionJ;
+  const finalKineticEnergyJ = Math.max(0, initialKineticEnergyJ + netWorkJ);
+  const finalPotentialEnergyJ = m * g * finalHeightM;
+  const finalMechanicalEnergyJ = finalKineticEnergyJ + finalPotentialEnergyJ;
+  const mechanicalEnergyChangeJ = finalMechanicalEnergyJ - initialMechanicalEnergyJ;
+  const finalSpeedMs = Math.sqrt((2 * finalKineticEnergyJ) / m);
+
+  // Ideal frictionless comparison at the requested displacement
+  const idealHeightAtReq =
+    mode === 'down_incline'
+      ? Math.max(0, h0 - requestedS * Math.sin(thetaRad))
+      : mode === 'up_incline'
+      ? h0 + requestedS * Math.sin(thetaRad)
+      : h0;
+  const idealWorkApplied = F * requestedS * Math.cos(alphaRad);
+  const idealWorkGrav = m * g * (h0 - idealHeightAtReq);
+  const idealFinalKE = Math.max(0, initialKineticEnergyJ + idealWorkApplied + idealWorkGrav);
+  const idealFrictionlessSpeedMs = Math.sqrt((2 * idealFinalKE) / m);
+
+  const thermalEnergyGeneratedJ = Math.abs(workFrictionJ);
+  const isMechanicalEnergyConserved =
+    Math.abs(workAppliedForceJ) < 1e-5 && thermalEnergyGeneratedJ < 1e-5;
+
+  const avgSpeed = 0.5 * (v0 + finalSpeedMs);
+  const durationSeconds =
+    input.durationSeconds !== undefined && input.durationSeconds > 0
+      ? clampValue(input.durationSeconds, 1e-3, 1e5)
+      : avgSpeed > 1e-4
+      ? s / avgSpeed
+      : 0;
+  const totalDrivingWork =
+    Math.abs(workAppliedForceJ) > 1e-6 ? Math.abs(workAppliedForceJ) : Math.abs(workGravityJ);
+  const averagePowerWatts =
+    durationSeconds > 1e-6 ? totalDrivingWork / durationSeconds : 0;
+
+  return {
+    requestedDisplacementM: requestedS,
+    displacementM: s,
+    displacementMeters: s,
+    stoppingDistanceM,
+    hasStoppedDueToFriction,
+    initialHeightM: h0,
+    initialHeightMeters: h0,
+    finalHeightM,
+    finalHeightMeters: finalHeightM,
+    initialKineticEnergyJ,
+    initialPotentialEnergyJ,
+    initialMechanicalEnergyJ,
+    workAppliedForceJ,
+    workByAppliedForceJ: workAppliedForceJ,
+    workGravityJ,
+    workByGravityJ: workGravityJ,
+    normalForceN,
+    frictionForceN,
+    workFrictionJ,
+    workByFrictionJ: workFrictionJ,
+    netWorkJ,
+    finalKineticEnergyJ,
+    finalPotentialEnergyJ,
+    finalMechanicalEnergyJ,
+    mechanicalEnergyChangeJ,
+    finalSpeedMs,
+    finalSpeedMps: finalSpeedMs,
+    idealFrictionlessSpeedMs,
+    frictionlessComparisonSpeedMps: idealFrictionlessSpeedMs,
+    thermalEnergyGeneratedJ,
+    thermalEnergyDissipatedJ: thermalEnergyGeneratedJ,
+    isMechanicalEnergyConserved,
+    averagePowerWatts,
+    durationSeconds,
+  };
+}
+
+/**
+ * Experiment D (exp_planned_g10_momentum_collisions):
+ * Momentum, Impulse, Conservation of Momentum & 1D Collisions (Elastic / Inelastic / Plastic)
+ * p⃗ = m*v⃗, J⃗ = Δp⃗ = F_avg * Δt, m1*v1 + m2*v2 = m1*v1' + m2*v2', e = (v2' - v1') / (v1 - v2)
+ */
+export interface Collision1DInput {
+  m1Kg: number; // > 0 (kg), Object 1 starts at left (x1 < x2)
+  v1InitialMps?: number;
+  v1InitialMs?: number; // m/s
+  m2Kg: number; // > 0 (kg), Object 2 starts at right (x2 > x1)
+  v2InitialMps?: number;
+  v2InitialMs?: number; // m/s
+  restitution?: number;
+  restitutionE?: number; // 0 <= e <= 1 (1 = elastic, 0 = perfectly inelastic)
+  contactTimeSeconds?: number;
+  contactDurationS?: number; // Δt > 0 (s, default 0.05)
+}
+
+export interface Collision1DOutput {
+  willCollide: boolean;
+  restitutionE: number;
+  restitution: number;
+  p1Initial: number; // kg·m/s
+  p2Initial: number; // kg·m/s
+  totalMomentumInitial: number; // kg·m/s
+  totalMomentumBefore: number;
+  v1FinalMs: number; // m/s
+  v1FinalMps: number;
+  v2FinalMs: number; // m/s
+  v2FinalMps: number;
+  p1Final: number; // kg·m/s
+  p2Final: number; // kg·m/s
+  totalMomentumFinal: number; // kg·m/s
+  totalMomentumAfter: number;
+  impulseOn1Ns: number; // Δp1 = m1*(v1' - v1) (N·s)
+  impulseOn2Ns: number; // Δp2 = m2*(v2' - v2) = -Δp1 (N·s)
+  averageImpactForceN: number; // |Δp1| / Δt (N)
+  keInitialJ: number; // J
+  kineticEnergyBeforeJ: number;
+  keFinalJ: number; // J
+  kineticEnergyAfterJ: number;
+  keLostJ: number; // ΔW_đ_lost >= 0 (J)
+  kineticEnergyLossJ: number;
+  keRetainedPercent: number; // %
+  kineticEnergyLossPercent: number; // %
+  centerOfMassVelocityMs: number; // v_G = (m1*v1 + m2*v2)/(m1 + m2)
+  centerOfMassVelocityMps: number;
+  collisionType: 'elastic' | 'inelastic' | 'perfectly_inelastic' | 'no_collision';
+}
+
+export function calculateOneDimensionalCollision(
+  input: Collision1DInput
+): Collision1DOutput {
+  const m1 = clampValue(input.m1Kg, 0.05, 1e4);
+  const m2 = clampValue(input.m2Kg, 0.05, 1e4);
+  const v1 = clampValue(input.v1InitialMps ?? input.v1InitialMs ?? 0, -500, 500);
+  const v2 = clampValue(input.v2InitialMps ?? input.v2InitialMs ?? 0, -500, 500);
+  const e = clampValue(input.restitution ?? input.restitutionE ?? 1, 0, 1);
+  const dt = clampValue(input.contactTimeSeconds ?? input.contactDurationS ?? 0.05, 1e-4, 10);
+
+  const p1Initial = m1 * v1;
+  const p2Initial = m2 * v2;
+  const totalMomentumInitial = p1Initial + p2Initial;
+  const centerOfMassVelocityMs = totalMomentumInitial / (m1 + m2);
+  const keInitialJ = 0.5 * m1 * v1 * v1 + 0.5 * m2 * v2 * v2;
+
+  // Since Object 1 is placed to the left of Object 2, a 1D collision occurs iff v1 > v2
+  const willCollide = v1 > v2 + 1e-9;
+
+  let v1FinalMs = v1;
+  let v2FinalMs = v2;
+  if (willCollide) {
+    v1FinalMs = (m1 * v1 + m2 * v2 - m2 * e * (v1 - v2)) / (m1 + m2);
+    v2FinalMs = (m1 * v1 + m2 * v2 + m1 * e * (v1 - v2)) / (m1 + m2);
+  }
+
+  const p1Final = m1 * v1FinalMs;
+  const p2Final = m2 * v2FinalMs;
+  const totalMomentumFinal = p1Final + p2Final;
+
+  const impulseOn1Ns = p1Final - p1Initial;
+  const impulseOn2Ns = p2Final - p2Initial;
+  const averageImpactForceN = willCollide ? Math.abs(impulseOn1Ns) / dt : 0;
+
+  const keFinalJ = 0.5 * m1 * v1FinalMs * v1FinalMs + 0.5 * m2 * v2FinalMs * v2FinalMs;
+  const keLostJ = Math.max(0, keInitialJ - keFinalJ);
+  const keRetainedPercent = keInitialJ > 1e-9 ? (keFinalJ / keInitialJ) * 100 : 100;
+  const kineticEnergyLossPercent = keInitialJ > 1e-9 ? (keLostJ / keInitialJ) * 100 : 0;
+
+  let collisionType: Collision1DOutput['collisionType'] = 'no_collision';
+  if (willCollide) {
+    if (Math.abs(e - 1) < 1e-4) {
+      collisionType = 'elastic';
+    } else if (e < 1e-4) {
+      collisionType = 'perfectly_inelastic';
+    } else {
+      collisionType = 'inelastic';
+    }
+  }
+
+  return {
+    willCollide,
+    restitutionE: e,
+    restitution: e,
+    p1Initial,
+    p2Initial,
+    totalMomentumInitial,
+    totalMomentumBefore: totalMomentumInitial,
+    v1FinalMs,
+    v1FinalMps: v1FinalMs,
+    v2FinalMs,
+    v2FinalMps: v2FinalMs,
+    p1Final,
+    p2Final,
+    totalMomentumFinal,
+    totalMomentumAfter: totalMomentumFinal,
+    impulseOn1Ns,
+    impulseOn2Ns,
+    averageImpactForceN,
+    keInitialJ,
+    kineticEnergyBeforeJ: keInitialJ,
+    keFinalJ,
+    kineticEnergyAfterJ: keFinalJ,
+    keLostJ,
+    kineticEnergyLossJ: keLostJ,
+    keRetainedPercent,
+    kineticEnergyLossPercent,
+    centerOfMassVelocityMs,
+    centerOfMassVelocityMps: centerOfMassVelocityMs,
+    collisionType,
+  };
+}
+
+/**
+ * Experiment E (exp_planned_g10_circular_motion):
+ * Uniform Circular Motion & Centripetal Force
+ * v = ω*R, T = 2π/ω = 1/f, a_ht = v^2/R = ω^2*R, F_ht = m*a_ht
+ */
+export interface CircularMotionInput {
+  massKg: number; // m (> 0, kg)
+  radiusMeters?: number;
+  radiusM?: number; // R (> 0, m)
+  linearSpeedMps?: number;
+  linearSpeedMs?: number; // v (>= 0, m/s)
+  angularSpeedRadPerSec?: number;
+  angularSpeedRadS?: number; // ω (>= 0, rad/s)
+  controlMode?: 'linear_speed' | 'angular_speed';
+  maxGripForceN?: number;
+  maxAvailableGripForceN?: number; // Optional limit (e.g. max friction or string breaking tension)
+  timeSeconds?: number;
+  t?: number; // s
+}
+
+export interface CircularMotionOutput {
+  massKg: number;
+  radiusM: number;
+  radiusMeters: number;
+  linearSpeedMs: number; // v (m/s)
+  linearSpeedMps: number;
+  angularSpeedRadS: number; // ω (rad/s)
+  angularSpeedRadPerSec: number;
+  periodS: number; // T (s)
+  periodSeconds: number;
+  frequencyHz: number; // f (Hz)
+  centripetalAccelerationMs2: number; // a_ht = v^2 / R (m/s^2)
+  centripetalAccelerationMps2: number;
+  centripetalForceN: number; // F_ht = m * v^2 / R (N)
+  kineticEnergyJ: number; // W_đ = 0.5 * m * v^2 (J)
+  angleRadAtT: number;
+  angleRad: number;
+  posX: number;
+  posY: number;
+  x: number;
+  y: number;
+  velX: number;
+  velY: number;
+  vx: number;
+  vy: number;
+  accX: number;
+  accY: number;
+  ax: number;
+  ay: number;
+  exceedsMaxGrip: boolean;
+}
+
+export function calculateUniformCircularMotion(
+  input: CircularMotionInput
+): CircularMotionOutput {
+  const m = clampValue(input.massKg, 0.01, 1e5);
+  const R = clampValue(input.radiusMeters ?? input.radiusM ?? 1, 0.05, 1e4);
+  const mode = input.controlMode ?? 'linear_speed';
+  const t = clampValue(input.timeSeconds ?? input.t ?? 0, 0, 1e5);
+
+  const rawOmega = input.angularSpeedRadPerSec ?? input.angularSpeedRadS;
+  const rawV = input.linearSpeedMps ?? input.linearSpeedMs;
+
+  let v = 0;
+  let omega = 0;
+  if (mode === 'angular_speed' && rawOmega !== undefined) {
+    omega = clampValue(rawOmega, 0, 1e4);
+    v = omega * R;
+  } else if (rawV !== undefined) {
+    v = clampValue(rawV, 0, 1e4);
+    omega = v / R;
+  } else if (rawOmega !== undefined) {
+    omega = clampValue(rawOmega, 0, 1e4);
+    v = omega * R;
+  }
+
+  const periodS = omega > 1e-9 ? (2 * Math.PI) / omega : Infinity;
+  const frequencyHz = omega / (2 * Math.PI);
+  const centripetalAccelerationMs2 = (v * v) / R;
+  const centripetalForceN = m * centripetalAccelerationMs2;
+  const kineticEnergyJ = 0.5 * m * v * v;
+
+  const angleRadAtT = omega * t;
+  const cosA = Math.cos(angleRadAtT);
+  const sinA = Math.sin(angleRadAtT);
+
+  const posX = R * cosA;
+  const posY = R * sinA;
+  const velX = -v * sinA;
+  const velY = v * cosA;
+  const accX = -centripetalAccelerationMs2 * cosA;
+  const accY = -centripetalAccelerationMs2 * sinA;
+
+  const maxGrip = input.maxGripForceN ?? input.maxAvailableGripForceN ?? Infinity;
+  const exceedsMaxGrip = centripetalForceN > maxGrip + 1e-6;
+
+  return {
+    massKg: m,
+    radiusM: R,
+    radiusMeters: R,
+    linearSpeedMs: v,
+    linearSpeedMps: v,
+    angularSpeedRadS: omega,
+    angularSpeedRadPerSec: omega,
+    periodS,
+    periodSeconds: periodS,
+    frequencyHz,
+    centripetalAccelerationMs2,
+    centripetalAccelerationMps2: centripetalAccelerationMs2,
+    centripetalForceN,
+    kineticEnergyJ,
+    angleRadAtT,
+    angleRad: angleRadAtT,
+    posX,
+    posY,
+    x: posX,
+    y: posY,
+    velX,
+    velY,
+    vx: velX,
+    vy: velY,
+    accX,
+    accY,
+    ax: accX,
+    ay: accY,
+    exceedsMaxGrip,
+  };
+}
+
+/**
+ * Experiment F (exp_planned_g10_hooke_elasticity):
+ * Deformation of Solids, Hooke's Law, Spring Constant & Elastic Potential Energy
+ * F_đh = k * |Δl|, W_t = 0.5 * k * (Δl)^2 (within elastic limit Δl <= Δl_gh)
+ */
+export interface HookeElasticityInput {
+  springConstantNPerM?: number;
+  springConstantK?: number; // k (> 0, N/m)
+  naturalLengthMeters?: number;
+  naturalLengthM?: number; // l0 (> 0, m)
+  hangingMassKg?: number; // m (>= 0, kg)
+  directForceN?: number; // Optional direct pull/push force F (N, overrides m*g if provided)
+  elasticLimitExtensionMeters?: number;
+  elasticLimitExtensionM?: number; // Δl_gh (> 0, m, default 0.30)
+  gravityMps2?: number;
+  g?: number; // m/s^2
+  comparisonSpringConstantNPerM?: number;
+}
+
+export interface HookeElasticityOutput {
+  springConstantK: number;
+  springConstantNPerM: number;
+  naturalLengthM: number;
+  naturalLengthMeters: number;
+  appliedForceN: number; // F (N)
+  idealLinearExtensionM: number; // Δl_ideal = F / k (m)
+  actualExtensionM: number; // Δl (m)
+  extensionMeters: number;
+  actualExtensionCm: number; // Δl (cm)
+  totalLengthM: number; // l = l0 + Δl (m)
+  stretchedLengthMeters: number;
+  restoringForceN: number; // F_đh (N)
+  elasticPotentialEnergyJ: number; // W_t = 0.5 * k * Δl^2 (J)
+  elasticLimitExtensionM: number;
+  elasticLimitForceN: number; // F_gh = k * Δl_gh (N)
+  isWithinElasticLimit: boolean;
+  regime: 'linear_elastic' | 'beyond_elastic_limit';
+  effectiveStiffnessRatio: number; // F / Δl (N/m)
+  stiffnessRatioFOverDeltaL: number;
+  comparisonExtensionMeters: number | null;
+}
+
+export function calculateHookeSpringElasticity(
+  input: HookeElasticityInput
+): HookeElasticityOutput {
+  const k = clampValue(input.springConstantNPerM ?? input.springConstantK ?? 100, 1, 1e5);
+  const l0 = clampValue(input.naturalLengthMeters ?? input.naturalLengthM ?? 0.25, 0.05, 10);
+  const rawG = input.gravityMps2 ?? input.g;
+  const g =
+    rawG !== undefined && rawG > 0
+      ? clampValue(rawG, 0.1, 100)
+      : PHYSICS_CONSTANTS.G_DEFAULT;
+  const maxLinearExt = clampValue(
+    input.elasticLimitExtensionMeters ?? input.elasticLimitExtensionM ?? 0.3,
+    0.02,
+    5
+  );
+
+  const appliedForceN =
+    input.directForceN !== undefined
+      ? clampValue(Math.abs(input.directForceN), 0, 1e5)
+      : clampValue(input.hangingMassKg ?? 0, 0, 1e4) * g;
+
+  const elasticLimitForceN = k * maxLinearExt;
+  const idealLinearExtensionM = appliedForceN / k;
+  const isWithinElasticLimit = idealLinearExtensionM <= maxLinearExt + 1e-7;
+
+  let actualExtensionM = idealLinearExtensionM;
+  let elasticPotentialEnergyJ = 0.5 * k * actualExtensionM * actualExtensionM;
+
+  if (!isWithinElasticLimit) {
+    // Beyond elastic limit: plastic yielding causes disproportionately larger extension
+    const excessForce = appliedForceN - elasticLimitForceN;
+    actualExtensionM = maxLinearExt + (excessForce / (0.35 * k)) * 1.4;
+    elasticPotentialEnergyJ =
+      0.5 * k * maxLinearExt * maxLinearExt +
+      elasticLimitForceN * (actualExtensionM - maxLinearExt) * 0.5;
+  }
+
+  const totalLengthM = l0 + actualExtensionM;
+  const restoringForceN = isWithinElasticLimit
+    ? appliedForceN
+    : elasticLimitForceN + 0.35 * k * (actualExtensionM - maxLinearExt);
+  const effectiveStiffnessRatio =
+    actualExtensionM > 1e-9 ? appliedForceN / actualExtensionM : k;
+
+  let comparisonExtensionMeters: number | null = null;
+  if (
+    input.comparisonSpringConstantNPerM !== undefined &&
+    input.comparisonSpringConstantNPerM > 0
+  ) {
+    const k2 = clampValue(input.comparisonSpringConstantNPerM, 1, 1e5);
+    comparisonExtensionMeters = appliedForceN / k2;
+  }
+
+  return {
+    springConstantK: k,
+    springConstantNPerM: k,
+    naturalLengthM: l0,
+    naturalLengthMeters: l0,
+    appliedForceN,
+    idealLinearExtensionM,
+    actualExtensionM,
+    extensionMeters: actualExtensionM,
+    actualExtensionCm: actualExtensionM * 100,
+    totalLengthM,
+    stretchedLengthMeters: totalLengthM,
+    restoringForceN,
+    elasticPotentialEnergyJ,
+    elasticLimitExtensionM: maxLinearExt,
+    elasticLimitForceN,
+    isWithinElasticLimit,
+    regime: isWithinElasticLimit ? 'linear_elastic' : 'beyond_elastic_limit',
+    effectiveStiffnessRatio,
+    stiffnessRatioFOverDeltaL: effectiveStiffnessRatio,
+    comparisonExtensionMeters,
+  };
+}
+
+// ============================================================================
+// PHASE 1.2 — SPECIALIZED GRADE 10 SCIENTIFIC MODELS (TOPICS 10.2 & 10.3)
+// ============================================================================
+
+/**
+ * Specialized Topic 10.2 (spec_10_2_earth_and_sky):
+ * General Upper-Meridian Altitude h_max = 90° - |φ - δ|, Diurnal Visibility,
+ * Polaris Northern-Hemisphere Approximation, and Lunar Synodic Illumination
+ */
+export interface EarthAndSkyGeographicPreset {
+  id: 'hanoi' | 'hcmc' | 'equator' | 'sydney';
+  nameVi: string;
+  latitudeDeg: number; // + for Northern Hemisphere, 0 for Equator, - for Southern Hemisphere
+  hemisphere: 'northern' | 'equator' | 'southern';
+  displayCoord: string; // Unambiguous coordinate string (e.g. "21.0°N (+21.0° Bắc)", "33.9°S (-33.9° Nam)")
+  buttonLabel: string; // Unambiguous preset button label
+}
+
+export const EARTH_AND_SKY_GEOGRAPHIC_PRESETS: readonly EarthAndSkyGeographicPreset[] = [
+  {
+    id: 'hanoi',
+    nameVi: 'Hà Nội',
+    latitudeDeg: 21.0,
+    hemisphere: 'northern',
+    displayCoord: '21.0°N (+21.0° Bắc)',
+    buttonLabel: 'Hà Nội (21.0°N / Bắc)',
+  },
+  {
+    id: 'hcmc',
+    nameVi: 'TP.HCM',
+    latitudeDeg: 10.8,
+    hemisphere: 'northern',
+    displayCoord: '10.8°N (+10.8° Bắc)',
+    buttonLabel: 'TP.HCM (10.8°N / Bắc)',
+  },
+  {
+    id: 'equator',
+    nameVi: 'Xích đạo',
+    latitudeDeg: 0.0,
+    hemisphere: 'equator',
+    displayCoord: '0.0° (Xích đạo)',
+    buttonLabel: 'Xích đạo (0°)',
+  },
+  {
+    id: 'sydney',
+    nameVi: 'Sydney',
+    latitudeDeg: -33.9,
+    hemisphere: 'southern',
+    displayCoord: '33.9°S (-33.9° Nam)',
+    buttonLabel: 'Sydney (33.9°S / Nam)',
+  },
+] as const;
+
+export function formatGeographicLatitude(latitudeDeg: number): string {
+  if (!Number.isFinite(latitudeDeg) || Math.abs(latitudeDeg) < 1e-6) {
+    return '0.0° (Xích đạo)';
+  }
+  if (latitudeDeg > 0) {
+    return `${latitudeDeg.toFixed(1)}°N (+${latitudeDeg.toFixed(1)}° Bắc)`;
+  }
+  return `${Math.abs(latitudeDeg).toFixed(1)}°S (${latitudeDeg.toFixed(1)}° Nam)`;
+}
+
+export interface CelestialMeridianInput {
+  observerLatitudeDeg: number; // φ in [-90, +90] (+ = North, - = South)
+  declinationDeg?: number; // Optional explicit declination δ in [-90, +90]; if omitted, computed from axialTiltDeg & orbitalMonth
+  axialTiltDeg?: number; // ε in [0, 45] (default 23.44°)
+  orbitalMonth?: number; // 1..12 (3=Vernal Equinox, 6=June Solstice, 9=Autumnal Equinox, 12=December Solstice)
+  moonOrbitAngleDeg?: number; // Δλ in [0, 360] (0=New Moon, 180=Full Moon)
+}
+
+export interface CelestialMeridianOutput {
+  observerLatitudeDeg: number;
+  hemisphere: 'northern' | 'equator' | 'southern';
+  formattedLatitude: string;
+  declinationDeg: number;
+  zenithDistanceDeg: number; // z_min = |φ - δ|
+  rawUpperMeridianAltitudeDeg: number; // h_raw = 90° - |φ - δ| (can be < 0 if object never rises)
+  upperMeridianAltitudeDeg: number; // Clamped visible altitude max(0, min(90, 90° - |φ - δ|))
+  noonAltitudeDeg: number; // Alias for upperMeridianAltitudeDeg
+  lowerMeridianAltitudeDeg: number; // h_lower = |φ + δ| - 90° (with sign of hemisphere pole)
+  isAboveHorizonAtTransit: boolean;
+  meridianBearing: 'zenith' | 'south_of_zenith' | 'north_of_zenith';
+  diurnalRegime: 'circumpolar' | 'rises_and_sets' | 'never_rises';
+  dayLengthHours: number;
+  isPolarisVisible: boolean;
+  polarisApproxAltitudeDeg: number | null; // Approximation h_Polaris ≈ φ valid for φ >= 0° (assuming δ_Polaris ≈ +90°)
+  polarisTrueDeclinationDeg: number; // +89.26° (J2000 / current epoch)
+  polarisUpperTransitAltitudeDeg: number | null; // 90° - |φ - 89.26°| when visible
+  illuminatedFractionPercent: number; // k = (1 - cos(Δλ)) / 2 * 100%
+  moonPhaseVi: string;
+  tideRegimeVi: string;
+}
+
+export function calculateCelestialMeridianAndSky(
+  input: CelestialMeridianInput
+): CelestialMeridianOutput {
+  const phi = clampValue(
+    Number.isFinite(input.observerLatitudeDeg) ? input.observerLatitudeDeg : 21.0,
+    -90,
+    90
+  );
+  const hemisphere: CelestialMeridianOutput['hemisphere'] =
+    Math.abs(phi) < 1e-6 ? 'equator' : phi > 0 ? 'northern' : 'southern';
+  const formattedLatitude = formatGeographicLatitude(phi);
+
+  const tilt = clampValue(
+    Number.isFinite(input.axialTiltDeg) ? (input.axialTiltDeg as number) : 23.44,
+    0,
+    45
+  );
+  const month = clampValue(
+    Number.isFinite(input.orbitalMonth) ? (input.orbitalMonth as number) : 6,
+    1,
+    12
+  );
+
+  const computedSolarDec = tilt * Math.sin(((month - 3) / 12) * 2 * Math.PI);
+  const delta =
+    input.declinationDeg !== undefined && Number.isFinite(input.declinationDeg)
+      ? clampValue(input.declinationDeg, -90, 90)
+      : computedSolarDec;
+
+  // General upper-meridian altitude formula: h_max = 90° - |φ - δ|
+  const zenithDistanceDeg = Math.abs(phi - delta);
+  const rawUpperMeridianAltitudeDeg = 90 - zenithDistanceDeg;
+  const upperMeridianAltitudeDeg = clampValue(rawUpperMeridianAltitudeDeg, 0, 90);
+  const isAboveHorizonAtTransit = rawUpperMeridianAltitudeDeg >= -1e-6;
+
+  // Lower culmination altitude relative to the visible celestial pole:
+  // An object is circumpolar (never sets) if |φ + δ| >= 90° (same hemisphere pole: φ + δ >= 90° in NH or φ + δ <= -90° in SH)
+  const lowerMeridianAltitudeDeg = Math.abs(phi + delta) - 90;
+
+  // Meridian bearing at upper transit along the local observer's N-Z-S meridian:
+  // Since the zenith is at declination φ, an object with declination δ < φ transits south of zenith,
+  // while an object with declination δ > φ transits north of zenith (in both hemispheres).
+  let meridianBearing: CelestialMeridianOutput['meridianBearing'] = 'zenith';
+  if (Math.abs(phi - delta) > 1e-6) {
+    meridianBearing = phi > delta ? 'south_of_zenith' : 'north_of_zenith';
+  }
+
+  let diurnalRegime: CelestialMeridianOutput['diurnalRegime'] = 'rises_and_sets';
+  if (rawUpperMeridianAltitudeDeg < -1e-6) {
+    diurnalRegime = 'never_rises';
+  } else if (lowerMeridianAltitudeDeg >= -1e-6) {
+    diurnalRegime = 'circumpolar';
+  }
+
+  // Daylight duration from spherical astronomy hour angle cos(ω_0) = -tan(φ)*tan(δ)
+  // Clamp latitude slightly inside (-89.9999°, +89.9999°) when computing tan(φ) to avoid ±Infinity at the poles
+  const safeLatRad = degToRad(clampValue(phi, -89.9999, 89.9999));
+  const safeDecRad = degToRad(clampValue(delta, -89.9999, 89.9999));
+  const cosH0 = clampValue(-Math.tan(safeLatRad) * Math.tan(safeDecRad), -1, 1);
+  const dayLengthHours = (2 * Math.acos(cosH0) * 180) / (Math.PI * 15);
+
+  // Polaris approximation (Northern Hemisphere φ >= 0° only; Polaris true δ ≈ +89.26°)
+  const polarisTrueDeclinationDeg = 89.26;
+  const isPolarisVisible = phi >= 0;
+  const polarisApproxAltitudeDeg = isPolarisVisible ? phi : null;
+  const polarisUpperTransitAltitudeDeg = isPolarisVisible
+    ? 90 - Math.abs(phi - polarisTrueDeclinationDeg)
+    : null;
+
+  // Lunar synodic phase & illuminated fraction k = (1 - cos(Δλ)) / 2 * 100%
+  const rawMoonAngle = Number.isFinite(input.moonOrbitAngleDeg)
+    ? (input.moonOrbitAngleDeg as number)
+    : 180;
+  const normMoon = ((rawMoonAngle % 360) + 360) % 360;
+  const moonRad = degToRad(normMoon);
+  const illuminatedFractionPercent = ((1 - Math.cos(moonRad)) / 2) * 100;
+
+  let moonPhaseVi = 'Trăng khuyết';
+  if (normMoon < 15 || normMoon > 345) {
+    moonPhaseVi = 'Không trăng (Sóc) — Có thể xảy ra Nhật thực';
+  } else if (Math.abs(normMoon - 90) <= 15) {
+    moonPhaseVi = 'Trăng bán nguyệt đầu tháng (Thượng huyền)';
+  } else if (Math.abs(normMoon - 180) <= 15) {
+    moonPhaseVi = 'Trăng tròn (Vọng) — Có thể xảy ra Nguyệt thực';
+  } else if (Math.abs(normMoon - 270) <= 15) {
+    moonPhaseVi = 'Trăng bán nguyệt cuối tháng (Hạ huyền)';
+  }
+
+  const isSyzygy = normMoon <= 20 || normMoon >= 340 || Math.abs(normMoon - 180) <= 20;
+  const isQuadrature = Math.abs(normMoon - 90) <= 20 || Math.abs(normMoon - 270) <= 20;
+  const tideRegimeVi = isSyzygy
+    ? 'Triều cường thiên văn (Mặt Trời - Trái Đất - Mặt Trăng thẳng hàng)'
+    : isQuadrature
+    ? 'Triều kém thiên văn (Phương Mặt Trăng vuông góc phương Mặt Trời)'
+    : 'Thủy triều trung gian';
+
+  return {
+    observerLatitudeDeg: phi,
+    hemisphere,
+    formattedLatitude,
+    declinationDeg: delta,
+    zenithDistanceDeg,
+    rawUpperMeridianAltitudeDeg,
+    upperMeridianAltitudeDeg,
+    noonAltitudeDeg: upperMeridianAltitudeDeg,
+    lowerMeridianAltitudeDeg,
+    isAboveHorizonAtTransit,
+    meridianBearing,
+    diurnalRegime,
+    dayLengthHours,
+    isPolarisVisible,
+    polarisApproxAltitudeDeg,
+    polarisTrueDeclinationDeg,
+    polarisUpperTransitAltitudeDeg,
+    illuminatedFractionPercent,
+    moonPhaseVi,
+    tideRegimeVi,
+  };
+}
+
+/**
+ * Specialized Topic 10.3 (spec_10_3_physics_environment):
+ * IPCC / Myhre et al. (1998) Logarithmic CO₂ Radiative Forcing Relation
+ * ΔF = 5.35 * ln(C / C₀) (W/m²)
+ */
+export interface GreenhouseForcingInput {
+  co2ConcentrationPpm: number; // C (ppmv)
+  baselineCo2Ppm?: number; // C_0 (ppmv, default 280 ppm pre-industrial reference)
+  climateSensitivityLambda?: number; // Illustrative λ_climate (K / (W/m²), default 0.8)
+}
+
+export interface GreenhouseForcingOutput {
+  isValidInput: boolean;
+  co2ConcentrationPpm: number; // Effective sanitized C (ppmv)
+  baselineCo2Ppm: number; // Effective sanitized C_0 (ppmv)
+  concentrationRatio: number; // C / C_0
+  radiativeForcingWm2: number; // ΔF = 5.35 * ln(C / C_0) (W/m²)
+  climateSensitivityLambda: number; // K / (W/m²)
+  illustrativeEquilibriumTempDeltaC: number; // ΔT_eq ≈ λ * ΔF (°C or K, illustrative only)
+  isIllustrativeEquilibriumEstimate: true;
+}
+
+export function calculateGreenhouseRadiativeForcing(
+  input: GreenhouseForcingInput
+): GreenhouseForcingOutput {
+  const rawC0 = input.baselineCo2Ppm ?? 280;
+  const c0Valid = Number.isFinite(rawC0) && rawC0 > 0;
+  const baselineCo2Ppm = c0Valid ? clampValue(rawC0, 1, 1e6) : 280;
+
+  const rawC = input.co2ConcentrationPpm;
+  const cValid = Number.isFinite(rawC) && rawC > 0;
+  const isValidInput = cValid && c0Valid;
+
+  // If C <= 0 or NaN/non-finite, safely fall back to baselineCo2Ppm so ln(C/C0) = 0 without NaN or -Infinity
+  const co2ConcentrationPpm = cValid ? clampValue(rawC, 1, 1e6) : baselineCo2Ppm;
+  const concentrationRatio = co2ConcentrationPpm / baselineCo2Ppm;
+
+  // Exact Myhre et al. (1998) / IPCC TAR logarithmic CO2 radiative forcing formula
+  const radiativeForcingWm2 = 5.35 * Math.log(concentrationRatio);
+
+  const rawLambda = input.climateSensitivityLambda ?? 0.8;
+  const climateSensitivityLambda =
+    Number.isFinite(rawLambda) && rawLambda >= 0 ? clampValue(rawLambda, 0, 5) : 0.8;
+  const illustrativeEquilibriumTempDeltaC = climateSensitivityLambda * radiativeForcingWm2;
+
+  return {
+    isValidInput,
+    co2ConcentrationPpm,
+    baselineCo2Ppm,
+    concentrationRatio,
+    radiativeForcingWm2,
+    climateSensitivityLambda,
+    illustrativeEquilibriumTempDeltaC,
+    isIllustrativeEquilibriumEstimate: true,
+  };
+}
+
+// ============================================================================
+// PHASE 2 — GRADE 11 CORE CURRICULUM & SPECIALIZED TOPICS ENGINE
+// ============================================================================
+
+export const GRADE11_CONSTANTS = {
+  SPEED_OF_LIGHT_C: 299792458, // Exact SI speed of light in vacuum (m/s)
+  SPEED_OF_LIGHT_TEXTBOOK: 3e8, // Standard textbook approximation (m/s)
+  PLANCK_H: 6.62607015e-34, // Exact SI Planck constant (J·s)
+  ELEMENTARY_CHARGE_E: 1.602176634e-19, // Exact SI elementary charge (C)
+  GRAVITATIONAL_G: 6.67430e-11, // CODATA Newtonian gravitational constant (N·m²/kg²)
+  EPSILON_0: 8.8541878128e-12, // Vacuum permittivity (F/m)
+  SOUND_REFERENCE_INTENSITY_I0: 1e-12, // Reference sound intensity threshold I_0 (W/m²)
+};
+
+/**
+ * Experiment #27 (exp_planned_g11_harmonic_oscillations):
+ * Simple Harmonic Motion (SHM) of a Mass-Spring System and Simple Pendulum
+ *
+ * Models:
+ * 1) Mass-spring oscillator: ω_0 = sqrt(k / m), T_0 = 2π*sqrt(m / k)
+ * 2) Simple pendulum (small-angle approximation): ω_0 = sqrt(g / L), T_0 = 2π*sqrt(L / g)
+ * 3) Undamped kinematics (γ = 0):
+ *    x(t) = A * cos(ω_0*t + φ)
+ *    v(t) = -A * ω_0 * sin(ω_0*t + φ)
+ *    a(t) = -A * ω_0² * cos(ω_0*t + φ) = -ω_0² * x(t)
+ * 4) Underdamped oscillation (γ = b / (2m), ω_d = sqrt(ω_0² - γ²)):
+ *    x(t) = A * exp(-γ*t) * cos(ω_d*t + φ)
+ *    v(t) = dx/dt = -A * exp(-γ*t) * [γ * cos(ω_d*t + φ) + ω_d * sin(ω_d*t + φ)]
+ *    a(t) = dv/dt = (-k_eff * x(t) - b * v(t)) / m
+ * 5) Mechanical energy transformation:
+ *    E_p(t) = 0.5 * k_eff * x(t)²
+ *    E_k(t) = 0.5 * m * v(t)²
+ *    E_total(t) = E_p(t) + E_k(t) (conserved = 0.5 * k_eff * A² when undamped; monotonically decreasing when damped)
+ */
+export interface HarmonicOscillationInput {
+  oscillatorType: 'spring' | 'pendulum';
+  massKg: number; // m (kg, > 0)
+  springConstantNPerM?: number; // k (N/m, > 0, used when oscillatorType === 'spring')
+  pendulumLengthMeters?: number; // L (m, > 0, used when oscillatorType === 'pendulum')
+  gravityMps2?: number; // g (m/s², > 0, default 9.8)
+  amplitudeMeters: number; // A (m, >= 0)
+  initialPhaseRad: number; // φ (rad)
+  timeSeconds: number; // t (s, >= 0)
+  enableDamping?: boolean; // Optional lightly damped comparison mode
+  dampingCoeffNsPerM?: number; // b (N·s/m, >= 0)
+}
+
+export interface HarmonicOscillationOutput {
+  oscillatorType: 'spring' | 'pendulum';
+  massKg: number;
+  effectiveStiffnessNPerM: number; // k for spring, m*g/L for pendulum
+  pendulumLengthMeters: number;
+  gravityMps2: number;
+  amplitudeMeters: number;
+  amplitudeCm: number;
+  initialPhaseRad: number;
+  timeSeconds: number;
+  angularFrequencyRadPerSec: number; // Natural undamped angular frequency ω_0 (rad/s)
+  dampedAngularFrequencyRadPerSec: number; // Damped angular frequency ω_d = sqrt(ω_0² - γ²) (rad/s)
+  dampingRateGammaPerSec: number; // Damping coefficient γ = b / (2m) (1/s)
+  periodSeconds: number; // Natural period T_0 = 2π/ω_0 (s)
+  dampedPeriodSeconds: number; // Quasi-period T_d = 2π/ω_d (s)
+  frequencyHz: number; // f_0 = 1/T_0 (Hz)
+  energyFrequencyHz: number; // f_energy = 2*f_0 (Hz)
+  phaseAtTimeRad: number; // Φ(t) = ω_active*t + φ (rad)
+  displacementMeters: number; // x(t) (m)
+  displacementCm: number; // x(t) (cm)
+  velocityMps: number; // v(t) = dx/dt (m/s)
+  accelerationMps2: number; // a(t) = dv/dt (m/s²)
+  restoringForceN: number; // F_kv = -k_eff * x(t) (N)
+  maxSpeedMps: number; // v_max = ω_0 * A (m/s)
+  maxAccelerationMps2: number; // a_max = ω_0² * A (m/s²)
+  maxRestoringForceN: number; // F_max = k_eff * A (N)
+  potentialEnergyJ: number; // E_p(t) (J)
+  kineticEnergyJ: number; // E_k(t) (J)
+  totalMechanicalEnergyJ: number; // E_total(t) (J)
+  initialMechanicalEnergyJ: number; // E_total(0) (J)
+  dissipatedEnergyJ: number; // E_total(0) - E_total(t) >= 0 (J)
+  pendulumAngularAmplitudeDeg: number | null; // α_0 (deg) for pendulum
+  isSmallAngleApproximationValid: boolean; // true if spring or α_0 <= 10°
+  enableDamping: boolean;
+  dampedAmplitudeMeters: number; // A(t) = A * exp(-γ*t)
+}
+
+export function calculateHarmonicOscillation(
+  input: HarmonicOscillationInput
+): HarmonicOscillationOutput {
+  const oscillatorType = input.oscillatorType === 'pendulum' ? 'pendulum' : 'spring';
+  const m = clampValue(input.massKg, 0.01, 1000);
+  const kSpring = clampValue(input.springConstantNPerM ?? 50, 0.5, 1e5);
+  const L = clampValue(input.pendulumLengthMeters ?? 1.0, 0.05, 50);
+  const g = clampValue(input.gravityMps2 ?? PHYSICS_CONSTANTS.G_DEFAULT, 0.1, 100);
+  const A = clampValue(input.amplitudeMeters, 0, 10);
+  const phi = Number.isFinite(input.initialPhaseRad) ? input.initialPhaseRad : 0;
+  const t = clampValue(input.timeSeconds, 0, 1e5);
+  const enableDamping = Boolean(input.enableDamping);
+  const b = enableDamping ? clampValue(input.dampingCoeffNsPerM ?? 0.15, 0, 100) : 0;
+
+  const omega0 =
+    oscillatorType === 'spring' ? Math.sqrt(kSpring / m) : Math.sqrt(g / L);
+  const effectiveStiffnessNPerM =
+    oscillatorType === 'spring' ? kSpring : (m * g) / L;
+
+  const periodSeconds = (2 * Math.PI) / omega0;
+  const frequencyHz = 1 / periodSeconds;
+  const energyFrequencyHz = 2 * frequencyHz;
+
+  const gamma = enableDamping ? b / (2 * m) : 0;
+  const dampedFactor = enableDamping ? Math.exp(-gamma * t) : 1;
+  const dampedAmplitudeMeters = A * dampedFactor;
+  const omegaD = enableDamping
+    ? Math.sqrt(Math.max(1e-6, omega0 * omega0 - gamma * gamma))
+    : omega0;
+  const dampedPeriodSeconds = (2 * Math.PI) / omegaD;
+
+  const activeOmega = enableDamping ? omegaD : omega0;
+  const phaseAtTimeRad = activeOmega * t + phi;
+
+  const displacementMeters = dampedAmplitudeMeters * Math.cos(phaseAtTimeRad);
+  const velocityMps = enableDamping
+    ? -dampedAmplitudeMeters *
+      (gamma * Math.cos(phaseAtTimeRad) + activeOmega * Math.sin(phaseAtTimeRad))
+    : -A * omega0 * Math.sin(phaseAtTimeRad);
+
+  const accelerationMps2 = enableDamping
+    ? (-effectiveStiffnessNPerM * displacementMeters - b * velocityMps) / m
+    : -omega0 * omega0 * displacementMeters;
+
+  const restoringForceN = -effectiveStiffnessNPerM * displacementMeters;
+  const maxSpeedMps = omega0 * A;
+  const maxAccelerationMps2 = omega0 * omega0 * A;
+  const maxRestoringForceN = effectiveStiffnessNPerM * A;
+
+  const potentialEnergyJ = 0.5 * effectiveStiffnessNPerM * displacementMeters * displacementMeters;
+  const kineticEnergyJ = 0.5 * m * velocityMps * velocityMps;
+
+  // At t = 0: x(0) = A*cos(φ); v(0) = -A*(γ*cos(φ) + ω_d*sin(φ)) when damped, or -A*ω_0*sin(φ) when undamped.
+  // Since dE/dt = -b * v(t)^2 <= 0 along any solution of m*x'' + b*x' + k_eff*x = 0, E(t) <= E(0) for all t >= 0.
+  const x0 = A * Math.cos(phi);
+  const v0 = enableDamping
+    ? -A * (gamma * Math.cos(phi) + activeOmega * Math.sin(phi))
+    : -A * omega0 * Math.sin(phi);
+  const initialMechanicalEnergyJ = enableDamping
+    ? 0.5 * effectiveStiffnessNPerM * x0 * x0 + 0.5 * m * v0 * v0
+    : 0.5 * effectiveStiffnessNPerM * A * A;
+
+  // In undamped SHM, E_p + E_k = 0.5 * k_eff * A² identically; preserve exact analytical identity
+  const totalMechanicalEnergyJ = enableDamping
+    ? potentialEnergyJ + kineticEnergyJ
+    : initialMechanicalEnergyJ;
+  const dissipatedEnergyJ = Math.max(0, initialMechanicalEnergyJ - totalMechanicalEnergyJ);
+
+  let pendulumAngularAmplitudeDeg: number | null = null;
+  let isSmallAngleApproximationValid = true;
+  if (oscillatorType === 'pendulum') {
+    const alphaRad = A / L;
+    pendulumAngularAmplitudeDeg = radToDeg(alphaRad);
+    isSmallAngleApproximationValid = pendulumAngularAmplitudeDeg <= 10.0 + 1e-6;
+  }
+
+  return {
+    oscillatorType,
+    massKg: m,
+    effectiveStiffnessNPerM,
+    pendulumLengthMeters: L,
+    gravityMps2: g,
+    amplitudeMeters: A,
+    amplitudeCm: A * 100,
+    initialPhaseRad: phi,
+    timeSeconds: t,
+    angularFrequencyRadPerSec: omega0,
+    dampedAngularFrequencyRadPerSec: omegaD,
+    dampingRateGammaPerSec: gamma,
+    periodSeconds,
+    dampedPeriodSeconds,
+    frequencyHz,
+    energyFrequencyHz,
+    phaseAtTimeRad,
+    displacementMeters,
+    displacementCm: displacementMeters * 100,
+    velocityMps,
+    accelerationMps2,
+    restoringForceN,
+    maxSpeedMps,
+    maxAccelerationMps2,
+    maxRestoringForceN,
+    potentialEnergyJ,
+    kineticEnergyJ,
+    totalMechanicalEnergyJ,
+    initialMechanicalEnergyJ,
+    dissipatedEnergyJ,
+    pendulumAngularAmplitudeDeg,
+    isSmallAngleApproximationValid,
+    enableDamping,
+    dampedAmplitudeMeters,
+  };
+}
+
+/**
+ * Experiment #28 (exp_planned_g11_sound_waves):
+ * Sound Waves, Speed of Sound, Sound Intensity Level (dB), and Standing-Wave Acoustic Resonance
+ *
+ * Models:
+ * 1) Longitudinal sound wave in medium:
+ *    - Air at temperature T_C (°C): v = 331 + 0.6 * T_C (m/s)
+ *    - Water (25°C): v = 1480 m/s
+ *    - Steel: v = 5960 m/s
+ *    - Vacuum: v = 0 m/s (cannot propagate mechanical waves)
+ * 2) Wave kinematics: λ = v / f, T = 1 / f, ω = 2πf, k = 2π/λ, y(x,t) = A*cos(k*x - ω*t + φ)
+ * 3) Sound intensity level in decibels:
+ *    L_dB = 10 * log10(I / I_0), where I_0 = 10⁻¹² W/m²
+ * 4) Standing-wave resonance in length L:
+ *    - 'string_both_fixed' or 'pipe_open_open':
+ *        f_n = n * v / (2L), λ_n = 2L / n  (n = 1, 2, 3, ...)
+ *    - 'pipe_open_closed' (closed at x = 0, open at x = L):
+ *        f_n = (2n - 1) * v / (4L), λ_n = 4L / (2n - 1)  (n = 1, 2, 3, ..., harmonic number m = 2n - 1)
+ */
+export type AcousticMediumId = 'air' | 'water' | 'steel' | 'vacuum';
+export type AcousticBoundaryCondition =
+  | 'string_both_fixed'
+  | 'pipe_open_open'
+  | 'pipe_open_closed';
+
+export interface SoundWaveResonanceInput {
+  medium: AcousticMediumId;
+  airTemperatureC?: number; // T_C (°C, default 20°C -> v = 343 m/s)
+  customWaveSpeedMps?: number; // Optional override for wave speed (m/s)
+  frequencyHz: number; // f (Hz, > 0)
+  amplitudeMm?: number; // A (mm, >= 0)
+  soundIntensityWm2?: number; // I (W/m², > 0). If provided, computes L_dB = 10*log10(I / I_0)
+  soundIntensityLevelDb?: number; // L_dB (dB, >= 0). Used if soundIntensityWm2 is omitted
+  initialPhaseRad?: number; // φ (rad)
+  positionMeters?: number; // x (m)
+  timeSeconds?: number; // t (s)
+  resonatorLengthMeters?: number; // L (m, > 0, default 0.85 m)
+  boundaryCondition?: AcousticBoundaryCondition;
+  modeIndexN?: number; // n = 1, 2, 3, ... (1 = fundamental mode)
+}
+
+export interface SoundWaveResonanceOutput {
+  medium: AcousticMediumId;
+  mediumNameVi: string;
+  canPropagate: boolean;
+  airTemperatureC: number;
+  waveSpeedMps: number; // v (m/s)
+  frequencyHz: number; // f (Hz)
+  periodSeconds: number; // T = 1/f (s)
+  periodMs: number; // T (ms)
+  wavelengthMeters: number; // λ = v/f (m)
+  angularFrequencyRadPerSec: number; // ω = 2πf (rad/s)
+  waveNumberRadPerMeter: number; // k = 2π/λ (rad/m)
+  amplitudeMm: number;
+  displacementAtPointMm: number; // y(x,t) = A*cos(kx - ωt + φ) (mm)
+  referenceIntensityWm2: number; // I_0 = 10⁻¹² W/m²
+  soundIntensityWm2: number; // I (W/m²)
+  soundIntensityLevelDb: number; // L = 10 * log10(I / I_0) (dB)
+  resonatorLengthMeters: number; // L (m)
+  boundaryCondition: AcousticBoundaryCondition;
+  modeIndexN: number; // n = 1, 2, 3, ...
+  harmonicMultipleM: number; // n for both-fixed/open-open; (2n - 1) for open-closed
+  fundamentalFrequencyHz: number; // f_1 (Hz)
+  resonantFrequencyHz: number; // f_n (Hz)
+  resonantWavelengthMeters: number; // λ_n (m)
+  nodeCount: number;
+  antinodeCount: number;
+  nodePositionsMeters: number[];
+  antinodePositionsMeters: number[];
+  isSourceAtResonance: boolean; // |f - f_n| / f_n <= 0.03
+  firstFiveResonantFrequenciesHz: { modeN: number; harmonicM: number; freqHz: number; wavelengthM: number }[];
+}
+
+export function calculateSoundWaveAndResonance(
+  input: SoundWaveResonanceInput
+): SoundWaveResonanceOutput {
+  const medium: AcousticMediumId = input.medium ?? 'air';
+  const airTemperatureC = clampValue(input.airTemperatureC ?? 20, -50, 100);
+  const f = clampValue(input.frequencyHz, 1, 1e5);
+  const A = clampValue(input.amplitudeMm ?? 5, 0, 50);
+  const phi = Number.isFinite(input.initialPhaseRad) ? (input.initialPhaseRad as number) : 0;
+  const x = clampValue(input.positionMeters ?? 0, 0, 100);
+  const t = clampValue(input.timeSeconds ?? 0, 0, 1e4);
+  const L = clampValue(input.resonatorLengthMeters ?? 0.85, 0.1, 20);
+  const boundaryCondition: AcousticBoundaryCondition =
+    input.boundaryCondition ?? 'pipe_open_closed';
+  const modeIndexN = Math.round(clampValue(input.modeIndexN ?? 1, 1, 12));
+
+  let waveSpeedMps = 331 + 0.6 * airTemperatureC;
+  let mediumNameVi = `Không khí (${airTemperatureC.toFixed(0)}°C)`;
+  let canPropagate = true;
+
+  if (medium === 'water') {
+    waveSpeedMps = 1480;
+    mediumNameVi = 'Nước nguyên chất (25°C)';
+  } else if (medium === 'steel') {
+    waveSpeedMps = 5960;
+    mediumNameVi = 'Thép (Chất rắn đàn hồi)';
+  } else if (medium === 'vacuum') {
+    waveSpeedMps = 0;
+    mediumNameVi = 'Chân không (Không truyền âm)';
+    canPropagate = false;
+  }
+
+  if (
+    canPropagate &&
+    input.customWaveSpeedMps !== undefined &&
+    Number.isFinite(input.customWaveSpeedMps) &&
+    input.customWaveSpeedMps > 0
+  ) {
+    waveSpeedMps = clampValue(input.customWaveSpeedMps, 10, 20000);
+  }
+
+  const periodSeconds = 1 / f;
+  const periodMs = periodSeconds * 1000;
+  const angularFrequencyRadPerSec = 2 * Math.PI * f;
+  const wavelengthMeters = canPropagate ? waveSpeedMps / f : 0;
+  const waveNumberRadPerMeter =
+    canPropagate && wavelengthMeters > 0 ? (2 * Math.PI) / wavelengthMeters : 0;
+
+  const displacementAtPointMm = canPropagate
+    ? A * Math.cos(waveNumberRadPerMeter * x - angularFrequencyRadPerSec * t + phi)
+    : 0;
+
+  // Sound Intensity I (W/m²) and Sound Intensity Level L_dB = 10 * log10(I / I_0)
+  const I0 = GRADE11_CONSTANTS.SOUND_REFERENCE_INTENSITY_I0;
+  let soundIntensityWm2 = 0;
+  let soundIntensityLevelDb = 0;
+  if (canPropagate) {
+    if (
+      input.soundIntensityWm2 !== undefined &&
+      Number.isFinite(input.soundIntensityWm2) &&
+      input.soundIntensityWm2 > 0
+    ) {
+      soundIntensityWm2 = clampValue(input.soundIntensityWm2, I0, 1e4);
+      soundIntensityLevelDb = 10 * Math.log10(soundIntensityWm2 / I0);
+    } else if (
+      input.soundIntensityLevelDb !== undefined &&
+      Number.isFinite(input.soundIntensityLevelDb)
+    ) {
+      soundIntensityLevelDb = clampValue(input.soundIntensityLevelDb, 0, 160);
+      soundIntensityWm2 = I0 * Math.pow(10, soundIntensityLevelDb / 10);
+    } else if (A > 0) {
+      // Scale intensity quadratically with displacement amplitude (reference: A = 6 mm -> 60 dB = 10⁻⁶ W/m²)
+      soundIntensityWm2 = clampValue(1e-6 * Math.pow(A / 6, 2), I0, 1e4);
+      soundIntensityLevelDb = 10 * Math.log10(soundIntensityWm2 / I0);
+    }
+  }
+
+  // Standing-wave resonance calculations
+  const isOpenClosed = boundaryCondition === 'pipe_open_closed';
+  const harmonicMultipleM = isOpenClosed ? 2 * modeIndexN - 1 : modeIndexN;
+  const fundamentalFrequencyHz = canPropagate
+    ? isOpenClosed
+      ? waveSpeedMps / (4 * L)
+      : waveSpeedMps / (2 * L)
+    : 0;
+  const resonantFrequencyHz = harmonicMultipleM * fundamentalFrequencyHz;
+  const resonantWavelengthMeters = isOpenClosed
+    ? (4 * L) / harmonicMultipleM
+    : (2 * L) / harmonicMultipleM;
+
+  const nodePositionsMeters: number[] = [];
+  const antinodePositionsMeters: number[] = [];
+
+  if (canPropagate) {
+    if (boundaryCondition === 'string_both_fixed') {
+      // Nodes at x = k * (L / n) for k = 0..n (n + 1 nodes); Antinodes at (k + 0.5) * (L / n) for k = 0..n-1 (n antinodes)
+      for (let k = 0; k <= modeIndexN; k++) {
+        nodePositionsMeters.push((k * L) / modeIndexN);
+      }
+      for (let k = 0; k < modeIndexN; k++) {
+        antinodePositionsMeters.push(((k + 0.5) * L) / modeIndexN);
+      }
+    } else if (boundaryCondition === 'pipe_open_open') {
+      // Displacement antinodes at open ends x = k * (L / n) for k = 0..n (n + 1 antinodes); Nodes at (k + 0.5) * (L / n) (n nodes)
+      for (let k = 0; k <= modeIndexN; k++) {
+        antinodePositionsMeters.push((k * L) / modeIndexN);
+      }
+      for (let k = 0; k < modeIndexN; k++) {
+        nodePositionsMeters.push(((k + 0.5) * L) / modeIndexN);
+      }
+    } else {
+      // pipe_open_closed: Closed at x = 0 (Node), Open at x = L (Antinode)
+      // Quarter-wavelength step Δx = λ_n / 4 = L / (2n - 1)
+      // Nodes at even multiples of Δx: 0, 2Δx, 4Δx, ... (modeIndexN nodes)
+      // Antinodes at odd multiples of Δx: Δx, 3Δx, ..., (2n-1)Δx = L (modeIndexN antinodes)
+      const quarterLambda = L / harmonicMultipleM;
+      for (let k = 0; k < modeIndexN; k++) {
+        nodePositionsMeters.push(2 * k * quarterLambda);
+        antinodePositionsMeters.push((2 * k + 1) * quarterLambda);
+      }
+    }
+  }
+
+  const isSourceAtResonance =
+    canPropagate &&
+    resonantFrequencyHz > 0 &&
+    Math.abs(f - resonantFrequencyHz) / resonantFrequencyHz <= 0.03;
+
+  const firstFiveResonantFrequenciesHz = [1, 2, 3, 4, 5].map(n => {
+    const mHarm = isOpenClosed ? 2 * n - 1 : n;
+    const freqHz = mHarm * fundamentalFrequencyHz;
+    const wavelengthM = isOpenClosed ? (4 * L) / mHarm : (2 * L) / mHarm;
+    return { modeN: n, harmonicM: mHarm, freqHz, wavelengthM };
+  });
+
+  return {
+    medium,
+    mediumNameVi,
+    canPropagate,
+    airTemperatureC,
+    waveSpeedMps,
+    frequencyHz: f,
+    periodSeconds,
+    periodMs,
+    wavelengthMeters,
+    angularFrequencyRadPerSec,
+    waveNumberRadPerMeter,
+    amplitudeMm: A,
+    displacementAtPointMm,
+    referenceIntensityWm2: I0,
+    soundIntensityWm2,
+    soundIntensityLevelDb,
+    resonatorLengthMeters: L,
+    boundaryCondition,
+    modeIndexN,
+    harmonicMultipleM,
+    fundamentalFrequencyHz,
+    resonantFrequencyHz,
+    resonantWavelengthMeters,
+    nodeCount: nodePositionsMeters.length,
+    antinodeCount: antinodePositionsMeters.length,
+    nodePositionsMeters,
+    antinodePositionsMeters,
+    isSourceAtResonance,
+    firstFiveResonantFrequenciesHz,
+  };
+}
+
+/**
+ * Experiment #29 (exp_planned_g11_em_waves_spectrum):
+ * Electromagnetic Waves, EM Spectrum Classification, Photon Energy, and Young Double-Slit Fringe Spacing
+ *
+ * Models:
+ * 1) Transverse EM plane wave in vacuum: E ⊥ B ⊥ k, in phase: E_0 = c * B_0
+ * 2) Dispersion relation in vacuum: c = f * λ_0 (c = 2.99792458×10⁸ m/s);
+ *    In a dielectric medium of refractive index n >= 1: v = c / n, λ_n = λ_0 / n, while f and E = hf are invariant.
+ * 3) Photon energy: E = h * f = h * c / λ_0 (h = 6.62607015×10⁻³⁴ J·s), in J and eV
+ * 4) 7 Ordered EM spectrum regions (classified by vacuum wavelength λ_0 under the application's documented convention):
+ *    radio (λ_0 > 0.1 m) -> microwave (1 mm < λ_0 <= 0.1 m) -> infrared (760 nm < λ_0 <= 1 mm)
+ *    -> visible (380–760 nm) -> ultraviolet (10 nm <= λ_0 < 380 nm)
+ *    -> xray (0.01 nm <= λ_0 < 10 nm) -> gamma (λ_0 < 0.01 nm)
+ * 5) Additional Wave-Optics Extension: Young double-slit fringe spacing i = λ_0 * D / a
+ */
+export type EMSpectrumBandId =
+  | 'radio'
+  | 'microwave'
+  | 'infrared'
+  | 'visible'
+  | 'ultraviolet'
+  | 'xray'
+  | 'gamma';
+
+export interface EMWaveAndPhotonInput {
+  frequencyHz?: number; // f (Hz, > 0). If omitted, computed from wavelengthMeters
+  wavelengthMeters?: number; // λ_0 in vacuum (m, > 0). Takes precedence if frequencyHz is omitted
+  refractiveIndexN?: number; // n (>= 1.0, default 1.0 for vacuum)
+  polarizationPlane?: 'linear_y' | 'linear_z'; // Linear polarization orientation of E field (default 'linear_y')
+  electricFieldAmplitudeVPerM?: number; // E_0 (V/m, >= 0, default 300 V/m)
+  useExactSpeedOfLight?: boolean; // default true (299,792,458 m/s); if false uses 3.0e8 m/s
+  slitSeparationMm?: number; // a (mm, > 0, default 1.0 mm for Young double-slit extension)
+  screenDistanceMeters?: number; // D (m, > 0, default 2.0 m for Young double-slit extension)
+  positionMeters?: number; // x (m)
+  timeSeconds?: number; // t (s)
+}
+
+export interface EMWaveAndPhotonOutput {
+  isInputValid: boolean; // false if caller supplied non-positive/NaN frequency or wavelength (safely falls back to 550 nm)
+  speedOfLightMps: number; // c in vacuum (m/s)
+  speedOfLightVacuumMps: number; // c in vacuum (m/s)
+  refractiveIndexN: number; // n (>= 1.0)
+  phaseVelocityInMediumMps: number; // v = c / n (m/s)
+  frequencyHz: number; // f (Hz)
+  wavelengthMeters: number; // Vacuum wavelength λ_0 = c / f (m)
+  vacuumWavelengthMeters: number; // λ_0 = c / f (m)
+  wavelengthNm: number; // Vacuum wavelength λ_0 (nm)
+  mediumWavelengthMeters: number; // λ_n = λ_0 / n = v / f (m)
+  mediumWavelengthNm: number; // λ_n (nm)
+  periodSeconds: number; // T = 1/f (s)
+  angularFrequencyRadPerSec: number; // ω = 2πf (rad/s)
+  waveNumberRadPerMeter: number; // Vacuum wavenumber k_0 = 2π/λ_0 (rad/m)
+  mediumWaveNumberRadPerMeter: number; // Medium wavenumber k_n = 2π/λ_n = n * k_0 (rad/m)
+  electricFieldAmplitudeVPerM: number; // E_0 (V/m)
+  magneticFieldAmplitudeTesla: number; // Vacuum magnetic amplitude B_0 = E_0 / c (T)
+  mediumMagneticFieldAmplitudeTesla: number; // Non-magnetic dielectric medium amplitude B_n = E_0 / v = n * E_0 / c (T)
+  vacuumFieldRatioEOverB: number; // E_0 / B_0 = c (m/s)
+  instantaneousElectricFieldVPerM: number; // E_y(x,t)
+  instantaneousMagneticFieldTesla: number; // B_z(x,t) in vacuum
+  isTransverseOrthogonalInPhase: true;
+  polarizationState: 'linear_Ey_vertical_Bz_horizontal' | 'linear_Ez_horizontal_By_vertical';
+  photonEnergyJoules: number; // E = h * f (J)
+  photonEnergyEv: number; // E / e (eV)
+  bandId: EMSpectrumBandId;
+  bandOrderIndex: number; // 1 (Radio) .. 7 (Gamma)
+  bandNameVi: string;
+  bandNameEn: string;
+  bandApplicationsVi: string;
+  isVisibleLight: boolean;
+  visibleColorHex: string;
+  visibleColorNameVi: string;
+  youngFringeSpacingMm: number; // Additional optics extension: i = λ_0 * D / a (mm)
+  brightFringePositionsMm: number[]; // k * i for k = -3..+3 (mm)
+  darkFringePositionsMm: number[]; // (k + 0.5) * i for k = -3..+2 (mm)
+}
+
+export function classifyEMSpectrumBand(wavelengthMeters: number): {
+  bandId: EMSpectrumBandId;
+  bandOrderIndex: number;
+  bandNameVi: string;
+  bandNameEn: string;
+  bandApplicationsVi: string;
+} {
+  // Application's documented vacuum-wavelength boundary conventions (aligned with GDPT 2018 Grade 11 curriculum;
+  // note that adjacent region boundaries in physics/engineering literature are conventional and can overlap):
+  // Radio: λ > 0.1 m (f < 3 GHz)
+  // Microwave: 1 mm < λ <= 0.1 m (3 GHz <= f < 300 GHz)
+  // Infrared: 760 nm < λ <= 1 mm
+  // Visible light: 380 nm <= λ <= 760 nm
+  // Ultraviolet: 10 nm <= λ < 380 nm
+  // X-rays: 0.01 nm (1e-11 m) <= λ < 10 nm (1e-8 m)
+  // Gamma rays: λ < 0.01 nm (1e-11 m)
+  if (wavelengthMeters > 0.1) {
+    return {
+      bandId: 'radio',
+      bandOrderIndex: 1,
+      bandNameVi: 'Sóng vô tuyến (Radio)',
+      bandNameEn: 'Radio Waves',
+      bandApplicationsVi: 'Phát thanh AM/FM, truyền hình mặt đất, liên lạc hàng hải & thiên văn vô tuyến.',
+    };
+  }
+  if (wavelengthMeters > 1e-3) {
+    return {
+      bandId: 'microwave',
+      bandOrderIndex: 2,
+      bandNameVi: 'Sóng vi ba (Microwave)',
+      bandNameEn: 'Microwaves',
+      bandApplicationsVi: 'Radar hàng không, thông tin vệ tinh, mạng di động 4G/5G, Wi-Fi và lò vi sóng.',
+    };
+  }
+  if (wavelengthMeters > 760e-9) {
+    return {
+      bandId: 'infrared',
+      bandOrderIndex: 3,
+      bandNameVi: 'Tia hồng ngoại (Infrared)',
+      bandNameEn: 'Infrared (IR)',
+      bandApplicationsVi: 'Điều khiển từ xa, camera ảnh nhiệt ban đêm, cáp quang viễn thông và sưởi ấm.',
+    };
+  }
+  if (wavelengthMeters >= 380e-9) {
+    return {
+      bandId: 'visible',
+      bandOrderIndex: 4,
+      bandNameVi: 'Ánh sáng nhìn thấy (Khả kiến)',
+      bandNameEn: 'Visible Light',
+      bandApplicationsVi: 'Thị giác con người, quang hợp, chiếu sáng, quang học, máy ảnh và giao thoa khe Young.',
+    };
+  }
+  if (wavelengthMeters >= 10e-9) {
+    return {
+      bandId: 'ultraviolet',
+      bandOrderIndex: 5,
+      bandNameVi: 'Tia tử ngoại (Ultraviolet)',
+      bandNameEn: 'Ultraviolet (UV)',
+      bandApplicationsVi: 'Khử trùng nước/dụng cụ y tế, tổng hợp vitamin D, phát hiện vết nứt kim loại và quang khắc bán dẫn.',
+    };
+  }
+  if (wavelengthMeters >= 1e-11) {
+    return {
+      bandId: 'xray',
+      bandOrderIndex: 6,
+      bandNameVi: 'Tia X (Tia Rơn-ghen)',
+      bandNameEn: 'X-Rays',
+      bandApplicationsVi: 'Chụp X-quang và CT chẩn đoán y học, kiểm tra hành lý sân bay, nghiên cứu cấu trúc tinh thể.',
+    };
+  }
+  return {
+    bandId: 'gamma',
+    bandOrderIndex: 7,
+    bandNameVi: 'Tia Gamma (γ)',
+    bandNameEn: 'Gamma Rays',
+    bandApplicationsVi: 'Xạ trị tiêu diệt tế bào ung thư (Dao Gamma), vật lý hạt nhân và thiên văn năng lượng cao.',
+  };
+}
+
+export function calculateElectromagneticWaveAndPhoton(
+  input: EMWaveAndPhotonInput
+): EMWaveAndPhotonOutput {
+  const c =
+    input.useExactSpeedOfLight === false
+      ? GRADE11_CONSTANTS.SPEED_OF_LIGHT_TEXTBOOK
+      : GRADE11_CONSTANTS.SPEED_OF_LIGHT_C;
+
+  const refractiveIndexN =
+    input.refractiveIndexN !== undefined &&
+    Number.isFinite(input.refractiveIndexN) &&
+    input.refractiveIndexN >= 1.0
+      ? clampValue(input.refractiveIndexN, 1.0, 10.0)
+      : 1.0;
+
+  const hasValidFreq =
+    input.frequencyHz !== undefined &&
+    Number.isFinite(input.frequencyHz) &&
+    input.frequencyHz > 0;
+  const hasValidWavelength =
+    input.wavelengthMeters !== undefined &&
+    Number.isFinite(input.wavelengthMeters) &&
+    input.wavelengthMeters > 0;
+  const hasExplicitInvalidInput =
+    (input.frequencyHz !== undefined && !hasValidFreq) ||
+    (input.wavelengthMeters !== undefined && !hasValidWavelength);
+  const isInputValid = !hasExplicitInvalidInput;
+
+  let frequencyHz: number;
+  let wavelengthMeters: number;
+
+  if (hasValidFreq) {
+    frequencyHz = clampValue(input.frequencyHz as number, 1, 1e24);
+    wavelengthMeters = c / frequencyHz;
+  } else if (hasValidWavelength) {
+    wavelengthMeters = clampValue(input.wavelengthMeters as number, 1e-16, 1e8);
+    frequencyHz = c / wavelengthMeters;
+  } else {
+    // Safe fallback: green laser 550 nm in vacuum
+    wavelengthMeters = 550e-9;
+    frequencyHz = c / wavelengthMeters;
+  }
+
+  const phaseVelocityInMediumMps = c / refractiveIndexN;
+  const wavelengthNm = wavelengthMeters * 1e9;
+  const mediumWavelengthMeters = wavelengthMeters / refractiveIndexN;
+  const mediumWavelengthNm = mediumWavelengthMeters * 1e9;
+  const periodSeconds = 1 / frequencyHz;
+  const angularFrequencyRadPerSec = 2 * Math.PI * frequencyHz;
+  const waveNumberRadPerMeter = (2 * Math.PI) / wavelengthMeters;
+  const mediumWaveNumberRadPerMeter = waveNumberRadPerMeter * refractiveIndexN;
+
+  const E0 = clampValue(input.electricFieldAmplitudeVPerM ?? 300, 0, 1e9);
+  const B0 = E0 / c;
+  const mediumB0 = E0 / phaseVelocityInMediumMps;
+
+  const x = Number.isFinite(input.positionMeters) ? (input.positionMeters as number) : 0;
+  const t = Number.isFinite(input.timeSeconds) ? (input.timeSeconds as number) : 0;
+  const phase = waveNumberRadPerMeter * x - angularFrequencyRadPerSec * t;
+  const instantaneousElectricFieldVPerM = E0 * Math.cos(phase);
+  const instantaneousMagneticFieldTesla = B0 * Math.cos(phase);
+
+  const photonEnergyJoules = GRADE11_CONSTANTS.PLANCK_H * frequencyHz;
+  const photonEnergyEv = photonEnergyJoules / GRADE11_CONSTANTS.ELEMENTARY_CHARGE_E;
+
+  const bandInfo = classifyEMSpectrumBand(wavelengthMeters);
+  const isVisibleLight = bandInfo.bandId === 'visible';
+
+  let visibleColorHex = '#38bdf8';
+  let visibleColorNameVi = 'Ngoài vùng khả kiến';
+  if (isVisibleLight) {
+    if (wavelengthNm < 430) {
+      visibleColorHex = '#8b5cf6';
+      visibleColorNameVi = 'Tím (380–430 nm)';
+    } else if (wavelengthNm < 490) {
+      visibleColorHex = '#3b82f6';
+      visibleColorNameVi = 'Lam (430–490 nm)';
+    } else if (wavelengthNm < 565) {
+      visibleColorHex = '#22c55e';
+      visibleColorNameVi = 'Lục (490–565 nm)';
+    } else if (wavelengthNm < 590) {
+      visibleColorHex = '#eab308';
+      visibleColorNameVi = 'Vàng (565–590 nm)';
+    } else if (wavelengthNm < 625) {
+      visibleColorHex = '#f97316';
+      visibleColorNameVi = 'Cam (590–625 nm)';
+    } else {
+      visibleColorHex = '#ef4444';
+      visibleColorNameVi = 'Đỏ (625–760 nm)';
+    }
+  }
+
+  // Additional Wave-Optics Extension: Young double-slit fringe spacing i = λ_0 * D / a
+  const aMm = clampValue(input.slitSeparationMm ?? 1.0, 0.05, 20);
+  const DMeters = clampValue(input.screenDistanceMeters ?? 2.0, 0.1, 20);
+  const youngFringeSpacingMm = (wavelengthMeters * DMeters * 1e6) / aMm;
+  const brightFringePositionsMm = [-3, -2, -1, 0, 1, 2, 3].map(k => k * youngFringeSpacingMm);
+  const darkFringePositionsMm = [-3, -2, -1, 0, 1, 2].map(k => (k + 0.5) * youngFringeSpacingMm);
+
+  const polarizationState =
+    input.polarizationPlane === 'linear_z'
+      ? 'linear_Ez_horizontal_By_vertical'
+      : 'linear_Ey_vertical_Bz_horizontal';
+
+  return {
+    isInputValid,
+    speedOfLightMps: c,
+    speedOfLightVacuumMps: c,
+    refractiveIndexN,
+    phaseVelocityInMediumMps,
+    frequencyHz,
+    wavelengthMeters,
+    vacuumWavelengthMeters: wavelengthMeters,
+    wavelengthNm,
+    mediumWavelengthMeters,
+    mediumWavelengthNm,
+    periodSeconds,
+    angularFrequencyRadPerSec,
+    waveNumberRadPerMeter,
+    mediumWaveNumberRadPerMeter,
+    electricFieldAmplitudeVPerM: E0,
+    magneticFieldAmplitudeTesla: B0,
+    mediumMagneticFieldAmplitudeTesla: mediumB0,
+    vacuumFieldRatioEOverB: c,
+    instantaneousElectricFieldVPerM,
+    instantaneousMagneticFieldTesla,
+    isTransverseOrthogonalInPhase: true,
+    polarizationState,
+    photonEnergyJoules,
+    photonEnergyEv,
+    bandId: bandInfo.bandId,
+    bandOrderIndex: bandInfo.bandOrderIndex,
+    bandNameVi: bandInfo.bandNameVi,
+    bandNameEn: bandInfo.bandNameEn,
+    bandApplicationsVi: bandInfo.bandApplicationsVi,
+    isVisibleLight,
+    visibleColorHex,
+    visibleColorNameVi,
+    youngFringeSpacingMm,
+    brightFringePositionsMm,
+    darkFringePositionsMm,
+  };
+}
+
+/**
+ * Experiment #30 (exp_planned_g11_capacitor_charge_discharge):
+ * Parallel-Plate Capacitor, Capacitor Networks, and RC Circuit Charging/Discharging
+ *
+ * Models:
+ * 1) Time constant: τ = R * C (s)
+ * 2) Charging through resistor R from source V_s (with initial capacitor voltage V_0, default 0):
+ *    V_C(t) = V_0 + (V_s - V_0) * (1 - exp(-t / (R*C)))
+ *    Q(t) = C * V_C(t)
+ *    I(t) = ((V_s - V_0) / R) * exp(-t / (R*C))
+ * 3) Discharging from initial voltage V_0 through resistor R:
+ *    V_C(t) = V_0 * exp(-t / (R*C))
+ *    Q(t) = C * V_0 * exp(-t / (R*C))
+ *    I(t) = -(V_0 / R) * exp(-t / (R*C))
+ * 4) Electrostatic energy stored in capacitor:
+ *    E_C(t) = 0.5 * C * V_C(t)² = 0.5 * Q(t)² / C
+ */
+export interface RCCircuitTransientInput {
+  mode: 'charging' | 'discharging';
+  sourceVoltageV: number; // V_s (V, >= 0)
+  initialCapacitorVoltageV?: number; // V_0 (V, >= 0; defaults to 0 for charging, sourceVoltageV for discharging)
+  resistanceOhms: number; // R (Ω, > 0)
+  capacitanceMicroFarads: number; // C (μF, > 0)
+  secondCapacitanceMicroFarads?: number; // C_2 (μF, optional for series/parallel network exploration)
+  networkMode?: 'single' | 'parallel' | 'series';
+  timeSeconds: number; // t (s, >= 0)
+  dielectricConstantEpsR?: number; // ε_r (>= 1, optional parallel-plate geometry)
+  plateAreaCm2?: number; // S (cm², optional parallel-plate geometry)
+  plateSeparationMm?: number; // d (mm, optional parallel-plate geometry)
+}
+
+export interface RCCircuitTauMilestone {
+  multiple: number; // 1..5
+  timeSeconds: number; // k * τ
+  capacitorVoltageV: number;
+  chargeMicroCoulombs: number;
+  currentMilliAmps: number;
+  storedEnergyMilliJoules: number;
+  percentOfAsymptote: number;
+}
+
+export interface RCCircuitTransientOutput {
+  mode: 'charging' | 'discharging';
+  networkMode: 'single' | 'parallel' | 'series';
+  sourceVoltageV: number;
+  initialCapacitorVoltageV: number;
+  resistanceOhms: number;
+  capacitanceMicroFarads: number;
+  secondCapacitanceMicroFarads: number;
+  equivalentCapacitanceMicroFarads: number; // C_eq (μF)
+  equivalentCapacitanceFarads: number; // C_eq (F)
+  timeConstantTauSeconds: number; // τ = R * C_eq (s)
+  timeSeconds: number;
+  timeInTauUnits: number; // t / τ
+  capacitorVoltageV: number; // V_C(t) (V)
+  resistorVoltageV: number; // V_R(t) (V)
+  chargeCoulombs: number; // Q(t) (C)
+  chargeMicroCoulombs: number; // Q(t) (μC)
+  currentAmps: number; // I(t) (A, positive for charging, negative for discharging)
+  currentMilliAmps: number; // I(t) (mA)
+  initialCurrentAmps: number; // I(0) (A)
+  storedEnergyJoules: number; // E_C(t) = 0.5 * C_eq * V_C(t)² (J)
+  storedEnergyMilliJoules: number; // E_C(t) (mJ)
+  maxStoredEnergyJoules: number; // E_max = 0.5 * C_eq * V_ref² (J)
+  parallelPlateGeometricCapPicoFarads: number; // C_geom = ε_r * ε_0 * S / d (pF)
+  tauMilestones: RCCircuitTauMilestone[];
+}
+
+export function calculateRCCircuitTransient(
+  input: RCCircuitTransientInput
+): RCCircuitTransientOutput {
+  const mode = input.mode === 'discharging' ? 'discharging' : 'charging';
+  const networkMode = input.networkMode ?? 'single';
+  const Vs = clampValue(input.sourceVoltageV, 0, 1000);
+  const V0Default = mode === 'charging' ? 0 : Vs;
+  const V0 =
+    input.initialCapacitorVoltageV !== undefined && Number.isFinite(input.initialCapacitorVoltageV)
+      ? clampValue(input.initialCapacitorVoltageV, 0, 1000)
+      : V0Default;
+
+  const R = clampValue(input.resistanceOhms, 1, 1e7);
+  const C1uF = clampValue(input.capacitanceMicroFarads, 0.1, 1e6);
+  const C2uF = clampValue(input.secondCapacitanceMicroFarads ?? C1uF, 0.1, 1e6);
+
+  let equivalentCapacitanceMicroFarads = C1uF;
+  if (networkMode === 'parallel') {
+    equivalentCapacitanceMicroFarads = C1uF + C2uF;
+  } else if (networkMode === 'series') {
+    equivalentCapacitanceMicroFarads = (C1uF * C2uF) / (C1uF + C2uF);
+  }
+
+  const CeqFarads = equivalentCapacitanceMicroFarads * 1e-6;
+  const tau = R * CeqFarads;
+  const t = clampValue(input.timeSeconds, 0, 1e6);
+  const timeInTauUnits = tau > 0 ? t / tau : 0;
+
+  const expFactor = tau > 0 ? Math.exp(-t / tau) : 0;
+
+  let capacitorVoltageV: number;
+  let resistorVoltageV: number;
+  let currentAmps: number;
+  let initialCurrentAmps: number;
+
+  if (mode === 'charging') {
+    capacitorVoltageV = V0 + (Vs - V0) * (1 - expFactor);
+    resistorVoltageV = (Vs - V0) * expFactor;
+    initialCurrentAmps = (Vs - V0) / R;
+    currentAmps = initialCurrentAmps * expFactor;
+  } else {
+    capacitorVoltageV = V0 * expFactor;
+    resistorVoltageV = -capacitorVoltageV;
+    initialCurrentAmps = -V0 / R;
+    currentAmps = initialCurrentAmps * expFactor;
+  }
+
+  const chargeCoulombs = CeqFarads * capacitorVoltageV;
+  const chargeMicroCoulombs = equivalentCapacitanceMicroFarads * capacitorVoltageV;
+  const currentMilliAmps = currentAmps * 1000;
+  const storedEnergyJoules = 0.5 * CeqFarads * capacitorVoltageV * capacitorVoltageV;
+  const storedEnergyMilliJoules = storedEnergyJoules * 1000;
+  const vRef = mode === 'charging' ? Math.max(Vs, V0) : V0;
+  const maxStoredEnergyJoules = 0.5 * CeqFarads * vRef * vRef;
+
+  // Parallel-plate geometry calculation: C = ε_r * ε_0 * S / d
+  const epsR = clampValue(input.dielectricConstantEpsR ?? 1.0, 1.0, 1000);
+  const areaM2 = clampValue(input.plateAreaCm2 ?? 200, 1, 1e5) * 1e-4;
+  const distM = clampValue(input.plateSeparationMm ?? 2.0, 0.1, 100) * 1e-3;
+  const parallelPlateGeometricCapPicoFarads =
+    ((epsR * GRADE11_CONSTANTS.EPSILON_0 * areaM2) / distM) * 1e12;
+
+  const tauMilestones: RCCircuitTauMilestone[] = [1, 2, 3, 4, 5].map(k => {
+    const tk = k * tau;
+    const ek = Math.exp(-k);
+    const vc = mode === 'charging' ? V0 + (Vs - V0) * (1 - ek) : V0 * ek;
+    const ic = mode === 'charging' ? ((Vs - V0) / R) * ek : -(V0 / R) * ek;
+    const qc = equivalentCapacitanceMicroFarads * vc;
+    const ecMj = 0.5 * CeqFarads * vc * vc * 1000;
+    const pct = mode === 'charging' ? (1 - ek) * 100 : ek * 100;
+    return {
+      multiple: k,
+      timeSeconds: tk,
+      capacitorVoltageV: vc,
+      chargeMicroCoulombs: qc,
+      currentMilliAmps: ic * 1000,
+      storedEnergyMilliJoules: ecMj,
+      percentOfAsymptote: pct,
+    };
+  });
+
+  return {
+    mode,
+    networkMode,
+    sourceVoltageV: Vs,
+    initialCapacitorVoltageV: V0,
+    resistanceOhms: R,
+    capacitanceMicroFarads: C1uF,
+    secondCapacitanceMicroFarads: C2uF,
+    equivalentCapacitanceMicroFarads,
+    equivalentCapacitanceFarads: CeqFarads,
+    timeConstantTauSeconds: tau,
+    timeSeconds: t,
+    timeInTauUnits,
+    capacitorVoltageV,
+    resistorVoltageV,
+    chargeCoulombs,
+    chargeMicroCoulombs,
+    currentAmps,
+    currentMilliAmps,
+    initialCurrentAmps,
+    storedEnergyJoules,
+    storedEnergyMilliJoules,
+    maxStoredEnergyJoules,
+    parallelPlateGeometricCapPicoFarads,
+    tauMilestones,
+  };
+}
+
+/**
+ * Specialized Topic 11.1 (spec_11_1_gravitational_fields):
+ * Newton's Law of Universal Gravitation, Gravitational Field Strength, and Satellite Orbits
+ *
+ * Models:
+ * 1) Gravitational field strength outside a spherically symmetric body (r >= R):
+ *    g(r) = G * M / r²
+ * 2) Gravitational force on a test mass m at distance r:
+ *    F(r) = G * M * m / r² = m * g(r)
+ * 3) Gravitational potential & potential energy:
+ *    V(r) = -G * M / r ,  W_t(r) = -G * M * m / r
+ * 4) Surface cosmic velocities (conventional first & second cosmic velocities near surface r = R):
+ *    v_1,surface = sqrt(G * M / R) ,  v_2,surface = sqrt(2 * G * M / R)
+ * 5) Circular orbital speed & escape speed at arbitrary exterior orbital radius r >= R:
+ *    v_orb(r) = sqrt(G * M / r) ,  v_esc(r) = sqrt(2 * G * M / r)
+ */
+export type CelestialBodyPresetId = 'earth' | 'moon' | 'mars' | 'jupiter' | 'custom';
+
+export interface CelestialBodyGravitySpec {
+  id: CelestialBodyPresetId;
+  nameVi: string;
+  massKg: number; // M (kg)
+  radiusKm: number; // R (km)
+}
+
+export const CELESTIAL_GRAVITY_PRESETS: Record<
+  Exclude<CelestialBodyPresetId, 'custom'>,
+  CelestialBodyGravitySpec
+> = {
+  earth: {
+    id: 'earth',
+    nameVi: 'Trái Đất (Earth)',
+    massKg: 5.972e24,
+    radiusKm: 6371,
+  },
+  moon: {
+    id: 'moon',
+    nameVi: 'Mặt Trăng (Moon)',
+    massKg: 7.342e22,
+    radiusKm: 1737.4,
+  },
+  mars: {
+    id: 'mars',
+    nameVi: 'Sao Hỏa (Mars)',
+    massKg: 6.417e23,
+    radiusKm: 3389.5,
+  },
+  jupiter: {
+    id: 'jupiter',
+    nameVi: 'Sao Mộc (Jupiter)',
+    massKg: 1.898e27,
+    radiusKm: 69911,
+  },
+};
+
+export interface GravitationalFieldInput {
+  presetId?: CelestialBodyPresetId;
+  sourceMassKg?: number; // M (kg, > 0; overrides preset if provided)
+  bodyRadiusKm?: number; // R (km, > 0; overrides preset if provided)
+  testMassKg: number; // m (kg, > 0)
+  radialDistanceKm?: number; // r (km from center; if omitted, computed as R + altitudeKm)
+  altitudeKm?: number; // h = r - R (km above surface)
+}
+
+export interface GravitationalFieldOutput {
+  presetId: CelestialBodyPresetId;
+  bodyNameVi: string;
+  sourceMassKg: number; // M (kg)
+  bodyRadiusKm: number; // R (km)
+  bodyRadiusMeters: number; // R (m)
+  testMassKg: number; // m (kg)
+  requestedRadialDistanceKm: number; // raw requested r (km)
+  isOutsideOrOnSurface: boolean; // r >= R (point-mass formula validity safeguard)
+  effectiveRadialDistanceKm: number; // clamped r >= R (km)
+  effectiveRadialDistanceMeters: number; // r (m)
+  altitudeKm: number; // h = r - R (km)
+  surfaceGravityMps2: number; // g_0 = G * M / R² (m/s²)
+  fieldStrengthMps2: number; // g(r) = G * M / r² (m/s²)
+  fieldRatioToSurface: number; // g(r) / g_0 = (R / r)²
+  gravitationalForceN: number; // F(r) = G * M * m / r² = m * g(r) (N)
+  gravitationalPotentialJPerKg: number; // V(r) = -G * M / r (J/kg)
+  gravitationalPotentialEnergyJ: number; // W_t(r) = -G * M * m / r (J)
+  surfaceFirstCosmicVelocityKms: number; // Conventional 1st cosmic velocity at surface r = R: sqrt(G*M/R) (km/s)
+  surfaceSecondCosmicVelocityKms: number; // Conventional 2nd cosmic velocity at surface r = R: sqrt(2*G*M/R) (km/s)
+  circularOrbitalSpeedKms: number; // Circular orbital speed at radius r: v_orb(r) = sqrt(G * M / r) (km/s)
+  escapeSpeedKms: number; // Local escape speed from radius r: v_esc(r) = sqrt(2 * G * M / r) (km/s)
+  orbitalPeriodMinutes: number; // T = 2π * r / v_orb(r) (minutes)
+}
+
+export function calculateGravitationalFieldAndForce(
+  input: GravitationalFieldInput
+): GravitationalFieldOutput {
+  const presetId: CelestialBodyPresetId = input.presetId ?? 'earth';
+  const basePreset =
+    presetId !== 'custom' && CELESTIAL_GRAVITY_PRESETS[presetId]
+      ? CELESTIAL_GRAVITY_PRESETS[presetId]
+      : CELESTIAL_GRAVITY_PRESETS.earth;
+
+  const M =
+    input.sourceMassKg !== undefined && Number.isFinite(input.sourceMassKg) && input.sourceMassKg > 0
+      ? clampValue(input.sourceMassKg, 1e10, 1e32)
+      : basePreset.massKg;
+
+  const Rkm =
+    input.bodyRadiusKm !== undefined && Number.isFinite(input.bodyRadiusKm) && input.bodyRadiusKm > 0
+      ? clampValue(input.bodyRadiusKm, 1, 1e7)
+      : basePreset.radiusKm;
+
+  const Rmeters = Rkm * 1000;
+  const m = clampValue(input.testMassKg, 0.1, 1e12);
+
+  let requestedRadialDistanceKm: number;
+  if (input.radialDistanceKm !== undefined && Number.isFinite(input.radialDistanceKm)) {
+    requestedRadialDistanceKm = input.radialDistanceKm;
+  } else {
+    const hKm = Number.isFinite(input.altitudeKm) ? (input.altitudeKm as number) : 400;
+    requestedRadialDistanceKm = Rkm + hKm;
+  }
+
+  // Safeguard: point-mass exterior formula g(r) = GM/r² is only valid for r >= R
+  const isOutsideOrOnSurface = requestedRadialDistanceKm >= Rkm - 1e-6;
+  const effectiveRadialDistanceKm = clampValue(requestedRadialDistanceKm, Rkm, 1e9);
+  const rMeters = effectiveRadialDistanceKm * 1000;
+  const altitudeKm = effectiveRadialDistanceKm - Rkm;
+
+  const G = GRADE11_CONSTANTS.GRAVITATIONAL_G;
+  const surfaceGravityMps2 = (G * M) / (Rmeters * Rmeters);
+  const fieldStrengthMps2 = (G * M) / (rMeters * rMeters);
+  const fieldRatioToSurface = (Rkm / effectiveRadialDistanceKm) ** 2;
+  const gravitationalForceN = m * fieldStrengthMps2;
+
+  const gravitationalPotentialJPerKg = -(G * M) / rMeters;
+  const gravitationalPotentialEnergyJ = gravitationalPotentialJPerKg * m;
+
+  const v1SurfaceMps = Math.sqrt((G * M) / Rmeters);
+  const v2SurfaceMps = Math.sqrt(2) * v1SurfaceMps;
+  const surfaceFirstCosmicVelocityKms = v1SurfaceMps / 1000;
+  const surfaceSecondCosmicVelocityKms = v2SurfaceMps / 1000;
+
+  const v1Mps = Math.sqrt((G * M) / rMeters);
+  const v2Mps = Math.sqrt(2) * v1Mps;
+  const circularOrbitalSpeedKms = v1Mps / 1000;
+  const escapeSpeedKms = v2Mps / 1000;
+  const orbitalPeriodMinutes = (2 * Math.PI * rMeters) / v1Mps / 60;
+
+  return {
+    presetId,
+    bodyNameVi: presetId === 'custom' ? 'Thiên thể tùy chỉnh' : basePreset.nameVi,
+    sourceMassKg: M,
+    bodyRadiusKm: Rkm,
+    bodyRadiusMeters: Rmeters,
+    testMassKg: m,
+    requestedRadialDistanceKm,
+    isOutsideOrOnSurface,
+    effectiveRadialDistanceKm,
+    effectiveRadialDistanceMeters: rMeters,
+    altitudeKm,
+    surfaceGravityMps2,
+    fieldStrengthMps2,
+    fieldRatioToSurface,
+    gravitationalForceN,
+    gravitationalPotentialJPerKg,
+    gravitationalPotentialEnergyJ,
+    surfaceFirstCosmicVelocityKms,
+    surfaceSecondCosmicVelocityKms,
+    circularOrbitalSpeedKms,
+    escapeSpeedKms,
+    orbitalPeriodMinutes,
+  };
+}
+
+/**
+ * Specialized Topic 11.2 (spec_11_2_radio_wave_transmission):
+ * Educational Simulation of Radio-Wave Information Transmission: AM / FM Modulation, Channel Noise & Attenuation
+ *
+ * Models:
+ * 1) Baseband message signal: m(t) = A_m * cos(2π * f_m * t)
+ * 2) Carrier wave: c(t) = A_c * cos(2π * f_c * t)
+ * 3) AM modulation:
+ *    s_AM(t) = A_c * [1 + k_a * cos(2π * f_m * t)] * cos(2π * f_c * t)
+ *    where k_a = A_m / A_c (overmodulation distortion occurs if k_a > 1)
+ *    Bandwidth: B_AM = 2 * f_m
+ * 4) FM modulation:
+ *    s_FM(t) = A_c * cos(2π * f_c * t + β * sin(2π * f_m * t))
+ *    where β = Δf / f_m is the FM modulation index, instantaneous freq f_i(t) = f_c + Δf * cos(2π * f_m * t)
+ *    Carson bandwidth: B_FM = 2 * (Δf + f_m)
+ * 5) Signal attenuation & SNR in decibels (dB):
+ *    L_dB = α * d = 10 * log10(P_tx / P_rx) ,  SNR_dB = 10 * log10(P_rx,signal / P_noise)
+ */
+export interface RadioWaveModulationInput {
+  modulationType: 'AM' | 'FM';
+  carrierFreqKHz: number; // f_c (kHz, > 0)
+  carrierAmplitudeV: number; // A_c (V, > 0)
+  messageFreqKHz: number; // f_m (kHz, > 0)
+  amModulationIndexKa?: number; // k_a (>= 0, standard 0..1)
+  fmFreqDeviationKHz?: number; // Δf (kHz, >= 0)
+  channelNoiseAmplitudeV?: number; // η_0 (V, >= 0)
+  attenuationDbPerKm?: number; // α (dB/km, >= 0)
+  transmissionDistanceKm?: number; // d (km, >= 0)
+  transmitPowerWatts?: number; // P_tx (W, > 0)
+  timeMilliseconds?: number; // t (ms)
+}
+
+export interface RadioWaveModulationOutput {
+  isEducationalSimulationModel: true;
+  modulationType: 'AM' | 'FM';
+  carrierFreqKHz: number;
+  carrierAmplitudeV: number;
+  messageFreqKHz: number;
+  carrierToMessageFreqRatio: number; // f_c / f_m
+  amModulationIndexKa: number; // k_a
+  amModulationDepthPercent: number; // k_a * 100 (%)
+  isAmOvermodulated: boolean; // k_a > 1.0
+  fmFreqDeviationKHz: number; // Δf (kHz)
+  fmModulationIndexBeta: number; // β = Δf / f_m
+  bandwidthKHz: number; // B_AM = 2*f_m or B_FM = 2*(Δf + f_m) (kHz)
+  upperSidebandFreqKHz: number; // f_c + f_m (kHz)
+  lowerSidebandFreqKHz: number; // f_c - f_m (kHz)
+  messageValueAtTimeV: number; // m(t)
+  carrierValueAtTimeV: number; // c(t)
+  modulatedValueAtTimeV: number; // s_AM(t) or s_FM(t)
+  reconstructedMessageAtTimeV: number; // Demodulated envelope / frequency-discriminated signal m̂(t)
+  instantaneousFreqKHz: number; // f_c for AM; f_c + Δf*cos(2πf_m*t) for FM
+  totalAttenuationDb: number; // α * d (dB)
+  voltageAttenuationFactor: number; // 10^(-L_dB / 20)
+  transmitPowerWatts: number;
+  receivedPowerMilliWatts: number; // P_rx = P_tx * 10^(-L_dB / 10) (mW)
+  snrDb: number; // Signal-to-noise ratio (dB)
+  demodulationQualityPercent: number; // 0..100%
+}
+
+export function calculateRadioWaveModulation(
+  input: RadioWaveModulationInput
+): RadioWaveModulationOutput {
+  const modulationType = input.modulationType === 'FM' ? 'FM' : 'AM';
+  const fc = clampValue(input.carrierFreqKHz, 10, 1e6);
+  const Ac = clampValue(input.carrierAmplitudeV, 0.1, 100);
+  const fm = clampValue(input.messageFreqKHz, 0.1, fc * 0.45);
+  const ka = clampValue(input.amModulationIndexKa ?? 0.6, 0, 2.0);
+  const deltaF = clampValue(input.fmFreqDeviationKHz ?? 25, 0, fc * 0.45);
+  const noiseAmp = clampValue(input.channelNoiseAmplitudeV ?? 0.1, 0, 10);
+  const alphaDbPerKm = clampValue(input.attenuationDbPerKm ?? 0.5, 0, 20);
+  const distKm = clampValue(input.transmissionDistanceKm ?? 10, 0, 1000);
+  const pTxWatts = clampValue(input.transmitPowerWatts ?? 10, 0.01, 1e6);
+  const tSec = clampValue(input.timeMilliseconds ?? 0, 0, 1e5) * 1e-3;
+
+  const omegaM = 2 * Math.PI * (fm * 1000);
+  const omegaC = 2 * Math.PI * (fc * 1000);
+
+  const cosM = Math.cos(omegaM * tSec);
+  const sinM = Math.sin(omegaM * tSec);
+  const cosC = Math.cos(omegaC * tSec);
+
+  const messageValueAtTimeV = ka * Ac * cosM;
+  const carrierValueAtTimeV = Ac * cosC;
+
+  const fmModulationIndexBeta = deltaF / fm;
+  const isAmOvermodulated = modulationType === 'AM' && ka > 1.0 + 1e-6;
+
+  let modulatedValueAtTimeV: number;
+  let instantaneousFreqKHz: number;
+  let bandwidthKHz: number;
+  let reconstructedMessageAtTimeV: number;
+
+  if (modulationType === 'AM') {
+    modulatedValueAtTimeV = Ac * (1 + ka * cosM) * cosC;
+    instantaneousFreqKHz = fc;
+    bandwidthKHz = 2 * fm;
+    // Diode envelope detector recovers |A_c * (1 + k_a * cos(ω_m t))| - A_c;
+    // when k_a <= 1 this equals m(t) = k_a * A_c * cos(ω_m t), whereas for k_a > 1 envelope inversion distorts negative troughs
+    reconstructedMessageAtTimeV = isAmOvermodulated
+      ? Ac * Math.abs(1 + ka * cosM) - Ac
+      : messageValueAtTimeV;
+  } else {
+    modulatedValueAtTimeV = Ac * Math.cos(omegaC * tSec + fmModulationIndexBeta * sinM);
+    instantaneousFreqKHz = fc + deltaF * cosM;
+    // Carson's rule for FM bandwidth: B_FM = 2 * (Δf + f_m)
+    bandwidthKHz = 2 * (deltaF + fm);
+    // Ideal FM frequency discriminator recovers signal proportional to instantaneous frequency deviation (f_i(t) - f_c)
+    reconstructedMessageAtTimeV = messageValueAtTimeV;
+  }
+
+  const totalAttenuationDb = alphaDbPerKm * distKm;
+  const voltageAttenuationFactor = Math.pow(10, -totalAttenuationDb / 20);
+  const receivedPowerWatts = pTxWatts * Math.pow(10, -totalAttenuationDb / 10);
+  const receivedPowerMilliWatts = receivedPowerWatts * 1000;
+
+  const signalPowerProxy = 0.5 * Ac * Ac;
+  const noisePowerProxy = Math.max(1e-6, 0.5 * noiseAmp * noiseAmp);
+  const rawSnrDb = 10 * Math.log10(signalPowerProxy / noisePowerProxy) - totalAttenuationDb * 0.35;
+  const snrDb = clampValue(rawSnrDb, -10, 60);
+
+  // FM has superior immunity to amplitude noise compared to AM
+  const baseQuality =
+    modulationType === 'FM'
+      ? clampValue(55 + snrDb * 1.4, 10, 99.5)
+      : clampValue(40 + snrDb * 1.3 - (isAmOvermodulated ? (ka - 1) * 45 : 0), 5, 98);
+
+  return {
+    isEducationalSimulationModel: true,
+    modulationType,
+    carrierFreqKHz: fc,
+    carrierAmplitudeV: Ac,
+    messageFreqKHz: fm,
+    carrierToMessageFreqRatio: fc / fm,
+    amModulationIndexKa: ka,
+    amModulationDepthPercent: ka * 100,
+    isAmOvermodulated,
+    fmFreqDeviationKHz: deltaF,
+    fmModulationIndexBeta,
+    bandwidthKHz,
+    upperSidebandFreqKHz: fc + fm,
+    lowerSidebandFreqKHz: Math.max(0, fc - fm),
+    messageValueAtTimeV,
+    carrierValueAtTimeV,
+    modulatedValueAtTimeV,
+    reconstructedMessageAtTimeV,
+    instantaneousFreqKHz,
+    totalAttenuationDb,
+    voltageAttenuationFactor,
+    transmitPowerWatts: pTxWatts,
+    receivedPowerMilliWatts,
+    snrDb,
+    demodulationQualityPercent: baseQuality,
+  };
+}
+
+/**
+ * Specialized Topic 11.3 (spec_11_3_intro_electronics):
+ * Introduction to Electronics: Semiconductor Diode / LED Bias, Half-Wave & Full-Wave Rectification,
+ * Loaded Capacitor-Filter Ripple, and LDR / NTC Sensor Voltage Divider
+ *
+ * Models:
+ * 1) Constant-threshold piecewise-linear Diode / LED circuit with DC input V_in and series resistor R:
+ *    - Forward conducting (V_in > V_F): V_D = V_F, V_R = V_in - V_F, I = (V_in - V_F) / R
+ *    - Forward sub-threshold (0 <= V_in <= V_F): I = 0, V_R = 0, V_D = V_in
+ *    - Reverse biased (V_in < 0): I = 0, V_R = 0, V_D = V_in
+ * 2) AC Rectifier (input v_in(t) = V_peak * sin(2πf*t)) with Silicon rectifier diodes (V_F,Si = 0.7 V per diode):
+ *    - Half-wave (1 diode): V_out,peak = max(0, V_peak - 0.7), V_DC,unfiltered = V_out,peak / π, f_ripple = f
+ *    - Full-wave bridge (4 diodes, 2 conducting per half-cycle): V_out,peak = max(0, V_peak - 1.4), V_DC,unfiltered = 2 * V_out,peak / π, f_ripple = 2f
+ * 3) Loaded Capacitor Filter (C_filter across load resistance R_load):
+ *    - Capacitor discharges through R_load between peaks with time constant τ_load = R_load * C_filter:
+ *      ΔV_ripple = V_out,peak * (1 - exp(-1 / (f_ripple * R_load * C_filter)))
+ *      (monotonically decreases as C_filter, R_load, or f_ripple increases; for large R_load*f_ripple*C_filter, ΔV_ripple ≈ V_out,peak / (f_ripple * R_load * C_filter))
+ *      V_DC,filtered = V_out,peak - 0.5 * ΔV_ripple
+ * 4) Sensor voltage divider (LDR / NTC thermistor in series with R_fixed across V_cc = 5.0 V):
+ *    - V_out = V_cc * R_sensor / (R_fixed + R_sensor)
+ */
+export type DiodeComponentType = 'si_diode' | 'ge_diode' | 'led_red' | 'led_green' | 'led_blue';
+
+export const DIODE_THRESHOLD_SPECS: Record<
+  DiodeComponentType,
+  { nameVi: string; forwardVoltageV: number; maxSafeCurrentMa: number; colorHex: string }
+> = {
+  si_diode: {
+    nameVi: 'Diode chỉnh lưu Silic (1N4007)',
+    forwardVoltageV: 0.7,
+    maxSafeCurrentMa: 1000,
+    colorHex: '#64748b',
+  },
+  ge_diode: {
+    nameVi: 'Diode tách sóng Germani',
+    forwardVoltageV: 0.3,
+    maxSafeCurrentMa: 100,
+    colorHex: '#94a3b8',
+  },
+  led_red: {
+    nameVi: 'LED Đỏ (GaAsP)',
+    forwardVoltageV: 1.8,
+    maxSafeCurrentMa: 25,
+    colorHex: '#ef4444',
+  },
+  led_green: {
+    nameVi: 'LED Lục (GaP)',
+    forwardVoltageV: 2.2,
+    maxSafeCurrentMa: 25,
+    colorHex: '#22c55e',
+  },
+  led_blue: {
+    nameVi: 'LED Lam / Trắng (InGaN)',
+    forwardVoltageV: 3.0,
+    maxSafeCurrentMa: 25,
+    colorHex: '#3b82f6',
+  },
+};
+
+export interface IntroElectronicsInput {
+  diodeType: DiodeComponentType;
+  dcSupplyVoltageV: number; // V_in (V, can be negative for reverse bias or positive for forward bias)
+  seriesResistanceOhms: number; // R (Ω, > 0)
+  rectifierMode?: 'half_wave' | 'full_wave_bridge';
+  acPeakVoltageV?: number; // V_peak (V, > 0, default 12 V)
+  acFrequencyHz?: number; // f (Hz, default 50 Hz)
+  filterCapacitanceMicroFarads?: number; // C_filter (μF, >= 0)
+  rectifierLoadResistanceOhms?: number; // R_load (Ω, > 0; defaults to seriesResistanceOhms)
+  sensorResistanceKiloOhms?: number; // R_sensor (kΩ, > 0)
+  fixedDividerResistanceKiloOhms?: number; // R_fixed (kΩ, > 0)
+  comparatorThresholdV?: number; // V_ref (V)
+}
+
+export interface IntroElectronicsOutput {
+  isValidCircuitInput: boolean; // false if caller provided non-positive resistance, negative capacitance, or NaN
+  diodeType: DiodeComponentType;
+  diodeNameVi: string;
+  forwardThresholdVoltageV: number; // V_F (V)
+  dcSupplyVoltageV: number; // V_in (V)
+  seriesResistanceOhms: number; // R (Ω)
+  biasState: 'forward_conducting' | 'forward_subthreshold' | 'reverse_blocked';
+  biasStateLabelVi: string;
+  diodeVoltageDropV: number; // V_D (V)
+  resistorVoltageDropV: number; // V_R (V)
+  forwardCurrentAmps: number; // I (A)
+  forwardCurrentMilliAmps: number; // I (mA)
+  diodePowerMilliWatts: number; // P_D = V_D * I (mW)
+  resistorPowerMilliWatts: number; // P_R = V_R * I (mW)
+  maxSafeCurrentMa: number;
+  isCurrentExceededWarning: boolean; // I > I_max_safe
+  recommendedMinResistorOhmsFor20mA: number; // R_min = max(0, (V_in - V_F) / 0.020)
+  rectifierMode: 'half_wave' | 'full_wave_bridge';
+  acPeakVoltageV: number;
+  acRmsVoltageV: number; // V_peak / sqrt(2)
+  rectifiedPeakVoltageV: number; // V_out,peak
+  rectifiedAverageDcVoltageV: number; // V_DC (unfiltered)
+  rippleFrequencyHz: number; // f for half-wave, 2f for full-wave
+  rectifierLoadResistanceOhms: number; // R_load (Ω)
+  filterCapacitanceMicroFarads: number; // C_filter (μF)
+  peakToPeakRippleVoltageV: number; // ΔV_ripple (V) across loaded filter capacitor
+  filteredDcVoltageApproxV: number; // Average DC output voltage with smoothing capacitor C_filter
+  sensorDividerOutputV: number; // V_out of sensor divider (assuming V_cc = 5 V)
+  isComparatorOutputHigh: boolean; // V_out >= V_ref
+}
+
+export function calculateIntroElectronicsCircuit(
+  input: IntroElectronicsInput
+): IntroElectronicsOutput {
+  const isResistanceValid =
+    Number.isFinite(input.seriesResistanceOhms) && input.seriesResistanceOhms > 0;
+  const isSupplyValid = Number.isFinite(input.dcSupplyVoltageV);
+  const isFilterCapValid =
+    input.filterCapacitanceMicroFarads === undefined ||
+    (Number.isFinite(input.filterCapacitanceMicroFarads) &&
+      input.filterCapacitanceMicroFarads >= 0);
+  const isAcPeakValid =
+    input.acPeakVoltageV === undefined ||
+    (Number.isFinite(input.acPeakVoltageV) && input.acPeakVoltageV > 0);
+  const isValidCircuitInput =
+    isResistanceValid && isSupplyValid && isFilterCapValid && isAcPeakValid;
+
+  const diodeType: DiodeComponentType = input.diodeType ?? 'led_red';
+  const spec = DIODE_THRESHOLD_SPECS[diodeType] ?? DIODE_THRESHOLD_SPECS.led_red;
+  const VF = spec.forwardVoltageV;
+  const Vin = Number.isFinite(input.dcSupplyVoltageV)
+    ? clampValue(input.dcSupplyVoltageV, -30, 30)
+    : 0;
+  const R = isResistanceValid ? clampValue(input.seriesResistanceOhms, 10, 1e6) : 220;
+
+  let biasState: IntroElectronicsOutput['biasState'] = 'reverse_blocked';
+  let biasStateLabelVi = 'Phân cực ngược (Diode khóa, I ≈ 0 mA)';
+  let diodeVoltageDropV = Vin;
+  let resistorVoltageDropV = 0;
+  let forwardCurrentAmps = 0;
+
+  if (Vin > VF) {
+    biasState = 'forward_conducting';
+    biasStateLabelVi = `Phân cực thuận dẫn điện (V_in > V_F = ${VF.toFixed(1)} V)`;
+    diodeVoltageDropV = VF;
+    resistorVoltageDropV = Vin - VF;
+    forwardCurrentAmps = resistorVoltageDropV / R;
+  } else if (Vin >= 0) {
+    biasState = 'forward_subthreshold';
+    biasStateLabelVi = `Phân cực thuận chưa mở (0 ≤ V_in ≤ V_F = ${VF.toFixed(1)} V ⇒ I ≈ 0 mA)`;
+    diodeVoltageDropV = Vin;
+    resistorVoltageDropV = 0;
+    forwardCurrentAmps = 0;
+  }
+
+  const forwardCurrentMilliAmps = forwardCurrentAmps * 1000;
+  const diodePowerMilliWatts = diodeVoltageDropV * forwardCurrentMilliAmps;
+  const resistorPowerMilliWatts = resistorVoltageDropV * forwardCurrentMilliAmps;
+  const isCurrentExceededWarning = forwardCurrentMilliAmps > spec.maxSafeCurrentMa;
+  const recommendedMinResistorOhmsFor20mA =
+    Vin > VF ? Math.ceil((Vin - VF) / 0.02) : 0;
+
+  // Rectifier calculations (using constant-threshold Si rectifier diode drop 0.7 V per conducting diode)
+  const rectifierMode =
+    input.rectifierMode === 'full_wave_bridge' ? 'full_wave_bridge' : 'half_wave';
+  const acPeakVoltageV =
+    input.acPeakVoltageV !== undefined && isAcPeakValid
+      ? clampValue(input.acPeakVoltageV, 1, 240)
+      : 12;
+  const acFrequencyHz =
+    input.acFrequencyHz !== undefined &&
+    Number.isFinite(input.acFrequencyHz) &&
+    input.acFrequencyHz > 0
+      ? clampValue(input.acFrequencyHz, 10, 1000)
+      : 50;
+  const acRmsVoltageV = acPeakVoltageV / Math.SQRT2;
+  const siDrop = 0.7;
+
+  const rectifiedPeakVoltageV =
+    rectifierMode === 'half_wave'
+      ? Math.max(0, acPeakVoltageV - siDrop)
+      : Math.max(0, acPeakVoltageV - 2 * siDrop);
+
+  const rectifiedAverageDcVoltageV =
+    rectifierMode === 'half_wave'
+      ? rectifiedPeakVoltageV / Math.PI
+      : (2 * rectifiedPeakVoltageV) / Math.PI;
+
+  const rippleFrequencyHz =
+    rectifierMode === 'half_wave' ? acFrequencyHz : 2 * acFrequencyHz;
+
+  const rLoad =
+    input.rectifierLoadResistanceOhms !== undefined &&
+    Number.isFinite(input.rectifierLoadResistanceOhms) &&
+    input.rectifierLoadResistanceOhms > 0
+      ? clampValue(input.rectifierLoadResistanceOhms, 10, 1e6)
+      : R;
+
+  const filterCapUF =
+    input.filterCapacitanceMicroFarads !== undefined && isFilterCapValid
+      ? clampValue(input.filterCapacitanceMicroFarads, 0, 100000)
+      : 0;
+
+  let peakToPeakRippleVoltageV = rectifiedPeakVoltageV;
+  let filteredDcVoltageApproxV = rectifiedAverageDcVoltageV;
+  if (filterCapUF > 0 && rectifiedPeakVoltageV > 0) {
+    // Exponential discharge across load R_load over ripple period T_r = 1 / f_ripple:
+    // ΔV_ripple = V_out,peak * (1 - exp(-1 / (f_ripple * R_load * C_filter)))
+    const tauLoad = rLoad * (filterCapUF * 1e-6);
+    const dischargeFraction = 1 - Math.exp(-1 / (rippleFrequencyHz * tauLoad));
+    peakToPeakRippleVoltageV = rectifiedPeakVoltageV * dischargeFraction;
+    filteredDcVoltageApproxV = Math.max(
+      rectifiedAverageDcVoltageV,
+      rectifiedPeakVoltageV - 0.5 * peakToPeakRippleVoltageV
+    );
+  }
+
+  // Sensor voltage divider across V_cc = 5.0 V
+  const vcc = 5.0;
+  const rSensorK = clampValue(input.sensorResistanceKiloOhms ?? 10, 0.1, 500);
+  const rFixedK = clampValue(input.fixedDividerResistanceKiloOhms ?? 10, 0.1, 500);
+  const vRef = clampValue(input.comparatorThresholdV ?? 2.5, 0.5, 4.5);
+  const sensorDividerOutputV = (vcc * rSensorK) / (rFixedK + rSensorK);
+  const isComparatorOutputHigh = sensorDividerOutputV >= vRef;
+
+  return {
+    isValidCircuitInput,
+    diodeType,
+    diodeNameVi: spec.nameVi,
+    forwardThresholdVoltageV: VF,
+    dcSupplyVoltageV: Vin,
+    seriesResistanceOhms: R,
+    biasState,
+    biasStateLabelVi,
+    diodeVoltageDropV,
+    resistorVoltageDropV,
+    forwardCurrentAmps,
+    forwardCurrentMilliAmps,
+    diodePowerMilliWatts,
+    resistorPowerMilliWatts,
+    maxSafeCurrentMa: spec.maxSafeCurrentMa,
+    isCurrentExceededWarning,
+    recommendedMinResistorOhmsFor20mA,
+    rectifierMode,
+    acPeakVoltageV,
+    acRmsVoltageV,
+    rectifiedPeakVoltageV,
+    rectifiedAverageDcVoltageV,
+    rippleFrequencyHz,
+    rectifierLoadResistanceOhms: rLoad,
+    filterCapacitanceMicroFarads: filterCapUF,
+    peakToPeakRippleVoltageV,
+    filteredDcVoltageApproxV,
+    sensorDividerOutputV,
+    isComparatorOutputHigh,
+  };
+}
+
+// ============================================================================
+// PHASE 3: GRADE 12 CORE EXPERIMENTS (#31–#34) & SPECIALIZED TOPICS (12.1–12.3)
+// ============================================================================
+
+export const GRADE12_CONSTANTS = {
+  SPEED_OF_LIGHT_C: 299792458, // m/s
+  PLANCK_H: 6.62607015e-34, // J·s
+  ELEMENTARY_CHARGE_E: 1.602176634e-19, // C (1 eV = 1.602176634e-19 J)
+  ELECTRON_MASS_KG: 9.1093837015e-31, // kg
+  PROTON_MASS_KG: 1.67262192369e-27, // kg
+  NEUTRON_MASS_KG: 1.67492749804e-27, // kg
+  PROTON_MASS_AMU: 1.007276466621, // amu (u)
+  NEUTRON_MASS_AMU: 1.00866491588, // amu (u)
+  AMU_TO_KG: 1.6605390666e-27, // kg/u
+  AMU_TO_MEV: 931.5, // Standard GDPT 2018 conversion: 1 u·c² = 931.5 MeV
+  MEV_TO_JOULES: 1.602176634e-13, // J/MeV
+  AVOGADRO_NA: 6.02214076e23, // mol^-1
+  BOHR_RADIUS_NM: 0.0529177, // r_0 ≈ 0.529 Å = 0.0529 nm
+  HYDROGEN_GROUND_ENERGY_EV: -13.6, // E_1 = -13.6 eV
+  PROTON_GYROMAGNETIC_MHZ_PER_T: 42.577478, // γ/(2π) for 1H in MHz/T
+} as const;
+
+/**
+ * Experiment #31 (exp_planned_g12_faraday_induction):
+ * Electromagnetic Induction, Faraday's Law, Lenz's Law & AC Generator
+ *
+ * Formulas:
+ * - Magnetic flux through a single turn: Φ = B * A * cos(θ) (Wb)
+ * - Total flux linkage through N turns: Ψ = N * Φ = N * B * A * cos(θ) (Wb)
+ * - Faraday's law of electromagnetic induction (average EMF over Δt):
+ *   e_c = -N * (ΔΦ / Δt) (V), magnitude |e_c| = N * |ΔΦ / Δt|
+ * - Induced current in closed coil of resistance R: i_c = e_c / R (A)
+ * - Lenz's law physical rule:
+ *   The induced current produces an induced magnetic field B_ind that opposes the CHANGE in magnetic flux ΔΦ
+ *   (NOT necessarily opposing the external magnetic field B_ext itself):
+ *   + When |Φ| increases (d|Φ|/dt > 0): B_ind is antiparallel to B_ext (opposes external field).
+ *   + When |Φ| decreases (d|Φ|/dt < 0): B_ind is parallel to B_ext (reinforces external field to oppose decrease).
+ *   + When ΔΦ = 0: e_c = 0, i_c = 0 (no induction in a static, unchanging flux).
+ * - Rotating-coil AC Generator in uniform magnetic field B:
+ *   Φ(t) = B * A * cos(ω*t + φ_0)
+ *   e(t) = -N * dΦ/dt = N * B * A * ω * sin(ω*t + φ_0) = E_0 * sin(ω*t + φ_0)
+ *   Peak EMF: E_0 = N * B * A * ω (V), RMS EMF: E_rms = E_0 / sqrt(2) (V)
+ */
+export type LenzOppositionMode =
+  | 'opposes_external_field' // |Φ| is increasing -> B_ind opposes B_ext
+  | 'reinforces_external_field' // |Φ| is decreasing -> B_ind reinforces B_ext
+  | 'zero_change_no_induction'; // ΔΦ = 0 -> e_c = 0
+
+export interface FaradayInductionInput {
+  mode?: 'flux_step' | 'moving_magnet' | 'ac_generator';
+  turnsN: number; // N (turns, >= 1)
+  coilAreaM2: number; // A (m², > 0)
+  initialFieldTesla?: number; // B_1 (T)
+  finalFieldTesla?: number; // B_2 (T)
+  initialAngleDeg?: number; // θ_1 (deg, angle between n̂ and B⃗)
+  finalAngleDeg?: number; // θ_2 (deg)
+  deltaTimeSeconds?: number; // Δt (s, > 0)
+  coilResistanceOhms?: number; // R (Ω, > 0)
+  // Moving magnet parameters (optional mode='moving_magnet')
+  magnetPoleFacingCoil?: 'N' | 'S';
+  magnetVelocityMps?: number; // v > 0 approaching coil, v < 0 receding from coil, v = 0 stationary
+  magnetDistanceMeters?: number; // z (m, distance from magnet center to coil plane)
+  magnetSurfaceFieldTesla?: number; // B_0 (T)
+  // AC generator parameters (optional mode='ac_generator')
+  angularFrequencyRadPerSec?: number; // ω (rad/s, >= 0)
+  generatorFrequencyHz?: number; // f (Hz, overrides ω if provided)
+  initialPhaseRad?: number; // φ_0 (rad)
+  timeSeconds?: number; // t (s)
+}
+
+export interface FaradayInductionOutput {
+  isInputValid: boolean;
+  mode: 'flux_step' | 'moving_magnet' | 'ac_generator';
+  turnsN: number;
+  coilAreaM2: number;
+  coilResistanceOhms: number;
+  initialFluxWb: number; // Φ_1 = B_1 * A * cos(θ_1) (Wb)
+  finalFluxWb: number; // Φ_2 = B_2 * A * cos(θ_2) (Wb)
+  deltaFluxWb: number; // ΔΦ = Φ_2 - Φ_1 (Wb)
+  deltaTimeSeconds: number; // Δt (s)
+  fluxRateOfChangeWbPerSec: number; // dΦ/dt = ΔΦ / Δt (Wb/s)
+  inducedEmfVolts: number; // e_c = -N * ΔΦ / Δt (V, signed per Faraday-Lenz law)
+  inducedEmfMagnitudeVolts: number; // |e_c| = N * |ΔΦ / Δt| (V)
+  inducedCurrentAmps: number; // i_c = e_c / R (A)
+  inducedCurrentMagnitudeAmps: number; // |i_c| = |e_c| / R (A)
+  inducedChargeCoulombs: number; // Δq = |i_c| * Δt = N * |ΔΦ| / R (C)
+  thermalPowerWatts: number; // P = e_c² / R (W)
+  lenzOppositionMode: LenzOppositionMode;
+  lenzInducedFieldRelativeToExternal: 'antiparallel' | 'parallel' | 'none';
+  lenzCurrentSenseViewer: 'counter_clockwise' | 'clockwise' | 'none';
+  lenzExplanationVi: string;
+  // AC Generator outputs
+  generatorOmegaRadPerSec: number; // ω (rad/s)
+  generatorFrequencyHz: number; // f = ω / (2π) (Hz)
+  generatorPeriodSeconds: number; // T = 1 / f (s, or 0 if ω = 0)
+  generatorPeakFluxWb: number; // Φ_0 = B * A (Wb)
+  generatorPeakEmfVolts: number; // E_0 = N * B * A * ω (V)
+  generatorRmsEmfVolts: number; // E_rms = E_0 / sqrt(2) (V)
+  generatorInstantaneousFluxWb: number; // Φ(t) = B * A * cos(ωt + φ_0) (Wb)
+  generatorInstantaneousEmfVolts: number; // e(t) = E_0 * sin(ωt + φ_0) (V)
+  generatorInstantaneousCurrentAmps: number; // i(t) = e(t) / R (A)
+}
+
+export function calculateFaradayInduction(input: FaradayInductionInput): FaradayInductionOutput {
+  const mode = input.mode ?? 'flux_step';
+  const isNValid = Number.isFinite(input.turnsN) && input.turnsN >= 1;
+  const isAreaValid = Number.isFinite(input.coilAreaM2) && input.coilAreaM2 > 0;
+  const isDtValid =
+    input.deltaTimeSeconds === undefined ||
+    (Number.isFinite(input.deltaTimeSeconds) && input.deltaTimeSeconds > 0);
+  const isRValid =
+    input.coilResistanceOhms === undefined ||
+    (Number.isFinite(input.coilResistanceOhms) && input.coilResistanceOhms > 0);
+  const isInputValid = isNValid && isAreaValid && isDtValid && isRValid;
+
+  const N = isNValid ? Math.round(clampValue(input.turnsN, 1, 100000)) : 100;
+  const A = isAreaValid ? clampValue(input.coilAreaM2, 1e-6, 100) : 0.01;
+  const R = isRValid ? clampValue(input.coilResistanceOhms ?? 10, 0.01, 1e6) : 10;
+  const dt = isDtValid ? clampValue(input.deltaTimeSeconds ?? 0.1, 1e-5, 3600) : 0.1;
+
+  let initialFluxWb = 0;
+  let finalFluxWb = 0;
+  let deltaFluxWb = 0;
+  let fluxRateOfChangeWbPerSec = 0;
+
+  const degToRad = Math.PI / 180;
+  const B1 = Number.isFinite(input.initialFieldTesla)
+    ? clampValue(input.initialFieldTesla as number, -50, 50)
+    : 0.5;
+  const B2 = Number.isFinite(input.finalFieldTesla)
+    ? clampValue(input.finalFieldTesla as number, -50, 50)
+    : B1;
+  const theta1Rad =
+    (Number.isFinite(input.initialAngleDeg) ? (input.initialAngleDeg as number) : 0) * degToRad;
+  const theta2Rad =
+    (Number.isFinite(input.finalAngleDeg)
+      ? (input.finalAngleDeg as number)
+      : input.initialAngleDeg ?? 0) * degToRad;
+
+  if (mode === 'moving_magnet') {
+    const pole = input.magnetPoleFacingCoil ?? 'N';
+    const poleSign = pole === 'N' ? 1 : -1;
+    const vMag = Number.isFinite(input.magnetVelocityMps)
+      ? clampValue(input.magnetVelocityMps as number, -20, 20)
+      : 0;
+    const z1 = Number.isFinite(input.magnetDistanceMeters)
+      ? clampValue(input.magnetDistanceMeters as number, 0.02, 2.0)
+      : 0.12;
+    const B0 = Number.isFinite(input.magnetSurfaceFieldTesla)
+      ? clampValue(input.magnetSurfaceFieldTesla as number, 0.01, 5.0)
+      : 0.8;
+    // Axial dipole field model B(z) = poleSign * B0 * (d0 / z)³ with characteristic length d0 = 0.06 m
+    const d0 = 0.06;
+    const z2 = clampValue(z1 - vMag * dt, 0.02, 2.5);
+    const B_at_z1 = poleSign * B0 * Math.pow(d0 / z1, 3);
+    const B_at_z2 = poleSign * B0 * Math.pow(d0 / z2, 3);
+    initialFluxWb = B_at_z1 * A;
+    finalFluxWb = B_at_z2 * A;
+    deltaFluxWb = finalFluxWb - initialFluxWb;
+    fluxRateOfChangeWbPerSec = Math.abs(vMag) < 1e-9 ? 0 : deltaFluxWb / dt;
+  } else {
+    initialFluxWb = B1 * A * Math.cos(theta1Rad);
+    finalFluxWb = B2 * A * Math.cos(theta2Rad);
+    deltaFluxWb = finalFluxWb - initialFluxWb;
+    fluxRateOfChangeWbPerSec = deltaFluxWb / dt;
+  }
+
+  // AC Generator calculations
+  let omega = 0;
+  if (input.generatorFrequencyHz !== undefined && Number.isFinite(input.generatorFrequencyHz)) {
+    omega = 2 * Math.PI * Math.max(0, input.generatorFrequencyHz);
+  } else if (
+    input.angularFrequencyRadPerSec !== undefined &&
+    Number.isFinite(input.angularFrequencyRadPerSec)
+  ) {
+    omega = Math.max(0, input.angularFrequencyRadPerSec);
+  } else {
+    omega = 2 * Math.PI * 50; // default 50 Hz
+  }
+
+  const genFreqHz = omega / (2 * Math.PI);
+  const genPeriodSec = genFreqHz > 1e-9 ? 1 / genFreqHz : 0;
+  const phi0 = Number.isFinite(input.initialPhaseRad) ? (input.initialPhaseRad as number) : 0;
+  const tSec = Number.isFinite(input.timeSeconds) ? Math.max(0, input.timeSeconds as number) : 0;
+  const B_gen = Math.abs(B1);
+  const generatorPeakFluxWb = B_gen * A;
+  const generatorPeakEmfVolts = N * B_gen * A * omega;
+  const generatorRmsEmfVolts = generatorPeakEmfVolts / Math.SQRT2;
+  const phaseAtT = omega * tSec + phi0;
+  const generatorInstantaneousFluxWb = generatorPeakFluxWb * Math.cos(phaseAtT);
+  const generatorInstantaneousEmfVolts = generatorPeakEmfVolts * Math.sin(phaseAtT);
+  const generatorInstantaneousCurrentAmps = generatorInstantaneousEmfVolts / R;
+
+  if (mode === 'ac_generator') {
+    // In AC generator mode, instantaneous rate of change at t is dΦ/dt = -B*A*ω*sin(ωt + φ_0)
+    fluxRateOfChangeWbPerSec = -B_gen * A * omega * Math.sin(phaseAtT);
+    initialFluxWb = generatorPeakFluxWb * Math.cos(phi0);
+    finalFluxWb = generatorInstantaneousFluxWb;
+    deltaFluxWb = finalFluxWb - initialFluxWb;
+  }
+
+  const inducedEmfVolts = -N * fluxRateOfChangeWbPerSec;
+  const inducedEmfMagnitudeVolts = Math.abs(inducedEmfVolts);
+  const inducedCurrentAmps = inducedEmfVolts / R;
+  const inducedCurrentMagnitudeAmps = Math.abs(inducedCurrentAmps);
+  const inducedChargeCoulombs = (N * Math.abs(deltaFluxWb)) / R;
+  const thermalPowerWatts = (inducedEmfVolts * inducedEmfVolts) / R;
+
+  // Lenz's law physical classification:
+  // Compare magnitude of flux |Φ_2| vs |Φ_1| (or sign of Φ * dΦ/dt)
+  let lenzOppositionMode: LenzOppositionMode = 'zero_change_no_induction';
+  let lenzInducedFieldRelativeToExternal: 'antiparallel' | 'parallel' | 'none' = 'none';
+  let lenzCurrentSenseViewer: 'counter_clockwise' | 'clockwise' | 'none' = 'none';
+  let lenzExplanationVi =
+    'Từ thông Φ không biến thiên (dΦ/dt = 0) ⇒ Suất điện động cảm ứng e_c = 0 V, không có dòng điện cảm ứng.';
+
+  if (Math.abs(fluxRateOfChangeWbPerSec) > 1e-9) {
+    const absPhi1 = Math.abs(initialFluxWb);
+    const absPhi2 = Math.abs(finalFluxWb);
+    const isFluxMagnitudeIncreasing =
+      mode === 'ac_generator'
+        ? generatorInstantaneousFluxWb * fluxRateOfChangeWbPerSec > 0
+        : absPhi2 > absPhi1 + 1e-12 || (absPhi1 < 1e-12 && absPhi2 > 1e-12);
+
+    if (isFluxMagnitudeIncreasing) {
+      lenzOppositionMode = 'opposes_external_field';
+      lenzInducedFieldRelativeToExternal = 'antiparallel';
+      lenzExplanationVi =
+        'Định luật Lenz: Từ thông |Φ| qua mạch ĐANG TĂNG ⇒ Từ trường cảm ứng B⃗_c ngược chiều với từ trường ngoài B⃗ để chống lại sự tăng từ thông.';
+    } else {
+      lenzOppositionMode = 'reinforces_external_field';
+      lenzInducedFieldRelativeToExternal = 'parallel';
+      lenzExplanationVi =
+        'Định luật Lenz: Từ thông |Φ| qua mạch ĐANG GIẢM ⇒ Từ trường cảm ứng B⃗_c cùng chiều với từ trường ngoài B⃗ để chống lại sự giảm từ thông.';
+    }
+
+    // Conventional viewer sense (looking along +n̂): if e_c > 0 -> counter-clockwise, if e_c < 0 -> clockwise
+    lenzCurrentSenseViewer = inducedEmfVolts > 0 ? 'counter_clockwise' : 'clockwise';
+  }
+
+  return {
+    isInputValid,
+    mode,
+    turnsN: N,
+    coilAreaM2: A,
+    coilResistanceOhms: R,
+    initialFluxWb,
+    finalFluxWb,
+    deltaFluxWb,
+    deltaTimeSeconds: dt,
+    fluxRateOfChangeWbPerSec,
+    inducedEmfVolts,
+    inducedEmfMagnitudeVolts,
+    inducedCurrentAmps,
+    inducedCurrentMagnitudeAmps,
+    inducedChargeCoulombs,
+    thermalPowerWatts,
+    lenzOppositionMode,
+    lenzInducedFieldRelativeToExternal,
+    lenzCurrentSenseViewer,
+    lenzExplanationVi,
+    generatorOmegaRadPerSec: omega,
+    generatorFrequencyHz: genFreqHz,
+    generatorPeriodSeconds: genPeriodSec,
+    generatorPeakFluxWb,
+    generatorPeakEmfVolts,
+    generatorRmsEmfVolts,
+    generatorInstantaneousFluxWb,
+    generatorInstantaneousEmfVolts,
+    generatorInstantaneousCurrentAmps,
+  };
+}
+
+/**
+ * Experiment #32 (exp_planned_g12_ac_rlc_circuit):
+ * Alternating Current & Series RLC Circuit Lab
+ *
+ * Formulas:
+ * - Instantaneous voltage & current:
+ *   u(t) = U_0 * cos(ωt + φ_u),   i(t) = I_0 * cos(ωt + φ_i)
+ * - RMS values: U = U_0 / sqrt(2),  I = I_0 / sqrt(2)
+ * - Reactances & Impedance:
+ *   Z_L = ω * L = 2πf * L
+ *   Z_C = 1 / (ω * C) = 1 / (2πf * C)
+ *   Z = sqrt(R² + (Z_L - Z_C)²)
+ * - Phase difference φ = φ_u - φ_i:
+ *   tan(φ) = (Z_L - Z_C) / R,   cos(φ) = R / Z,   sin(φ) = (Z_L - Z_C) / Z
+ * - Electrical Resonance:
+ *   Z_L = Z_C  <=>  ω_0 = 1 / sqrt(L * C),   f_0 = 1 / (2π * sqrt(L * C))
+ *   At resonance: Z = Z_min = R,  φ = 0,  cos(φ) = 1,  I_max = U / R,  P_max = U² / R
+ * - Power:
+ *   Active power P = U * I * cos(φ) = I² * R (W)
+ *   Reactive power Q = U * I * sin(φ) = I² * (Z_L - Z_C) (var)
+ *   Apparent power S = U * I = I² * Z (VA)
+ */
+export interface SeriesRLCInput {
+  rmsVoltageV?: number; // U (V, > 0; takes precedence if provided)
+  peakVoltageV?: number; // U_0 (V, > 0; used if rmsVoltageV is omitted)
+  frequencyHz?: number; // f (Hz, > 0)
+  angularFrequencyRadPerSec?: number; // ω (rad/s, > 0; used if frequencyHz is omitted)
+  resistanceOhms: number; // R (Ω, > 0)
+  inductanceHenries: number; // L (H, > 0)
+  capacitanceFarads: number; // C (F, > 0)
+  voltagePhaseRad?: number; // φ_u (rad, default 0)
+  timeSeconds?: number; // t (s, default 0)
+}
+
+export interface SeriesRLCOutput {
+  isInputValid: boolean;
+  frequencyHz: number; // f (Hz)
+  periodSeconds: number; // T = 1/f (s)
+  angularFrequencyRadPerSec: number; // ω = 2πf (rad/s)
+  rmsVoltageV: number; // U = U_0 / sqrt(2) (V)
+  peakVoltageV: number; // U_0 = U * sqrt(2) (V)
+  resistanceOhms: number; // R (Ω)
+  inductanceHenries: number; // L (H)
+  capacitanceFarads: number; // C (F)
+  inductiveReactanceOhms: number; // Z_L = ωL (Ω)
+  capacitiveReactanceOhms: number; // Z_C = 1/(ωC) (Ω)
+  netReactanceOhms: number; // X = Z_L - Z_C (Ω)
+  impedanceOhms: number; // Z = sqrt(R² + (Z_L - Z_C)²) (Ω)
+  rmsCurrentAmps: number; // I = U / Z (A)
+  peakCurrentAmps: number; // I_0 = U_0 / Z = I * sqrt(2) (A)
+  tanPhi: number; // (Z_L - Z_C) / R
+  phaseDifferenceRad: number; // φ = φ_u - φ_i = atan2(Z_L - Z_C, R) (rad)
+  phaseDifferenceDeg: number; // φ in degrees (-90°..+90°)
+  voltagePhaseRad: number; // φ_u (rad)
+  currentPhaseRad: number; // φ_i = φ_u - φ (rad)
+  circuitRegime: 'inductive' | 'capacitive' | 'resonant';
+  isResonance: boolean; // |Z_L - Z_C| / R < 1e-3
+  resonantAngularFrequencyRadPerSec: number; // ω_0 = 1 / sqrt(LC) (rad/s)
+  resonantFrequencyHz: number; // f_0 = 1 / (2π * sqrt(LC)) (Hz)
+  maxResonantRmsCurrentAmps: number; // I_max = U / R (A)
+  maxResonantActivePowerWatts: number; // P_max = U² / R (W)
+  qualityFactorQ: number; // Q = (1/R) * sqrt(L/C)
+  rmsVoltageResistorV: number; // U_R = I * R (V)
+  rmsVoltageInductorV: number; // U_L = I * Z_L (V)
+  rmsVoltageCapacitorV: number; // U_C = I * Z_C (V)
+  powerFactorCosPhi: number; // cos(φ) = R / Z (0..1)
+  activePowerWatts: number; // P = U * I * cos(φ) = I² * R (W)
+  reactivePowerVar: number; // Q = U * I * sin(φ) (var)
+  apparentPowerVA: number; // S = U * I (VA)
+  instantaneousVoltageV: number; // u(t) = U_0 * cos(ωt + φ_u) (V)
+  instantaneousCurrentAmps: number; // i(t) = I_0 * cos(ωt + φ_i) (A)
+  instantaneousPowerWatts: number; // p(t) = u(t) * i(t) (W)
+}
+
+export function calculateSeriesRLC(input: SeriesRLCInput): SeriesRLCOutput {
+  const isRValid = Number.isFinite(input.resistanceOhms) && input.resistanceOhms > 0;
+  const isLValid = Number.isFinite(input.inductanceHenries) && input.inductanceHenries > 0;
+  const isCValid = Number.isFinite(input.capacitanceFarads) && input.capacitanceFarads > 0;
+  const hasValidFreq =
+    (input.frequencyHz !== undefined &&
+      Number.isFinite(input.frequencyHz) &&
+      input.frequencyHz > 0) ||
+    (input.angularFrequencyRadPerSec !== undefined &&
+      Number.isFinite(input.angularFrequencyRadPerSec) &&
+      input.angularFrequencyRadPerSec > 0);
+  const hasValidVoltage =
+    (input.rmsVoltageV !== undefined &&
+      Number.isFinite(input.rmsVoltageV) &&
+      input.rmsVoltageV > 0) ||
+    (input.peakVoltageV !== undefined &&
+      Number.isFinite(input.peakVoltageV) &&
+      input.peakVoltageV > 0);
+
+  const isInputValid = isRValid && isLValid && isCValid && hasValidFreq && hasValidVoltage;
+
+  const R = isRValid ? clampValue(input.resistanceOhms, 0.1, 1e6) : 100;
+  const L = isLValid ? clampValue(input.inductanceHenries, 1e-6, 100) : 0.318309886;
+  const C = isCValid ? clampValue(input.capacitanceFarads, 1e-12, 1) : 31.8309886e-6;
+
+  let frequencyHz = 50;
+  let omega = 2 * Math.PI * 50;
+  if (
+    input.frequencyHz !== undefined &&
+    Number.isFinite(input.frequencyHz) &&
+    input.frequencyHz > 0
+  ) {
+    frequencyHz = clampValue(input.frequencyHz, 0.1, 1e7);
+    omega = 2 * Math.PI * frequencyHz;
+  } else if (
+    input.angularFrequencyRadPerSec !== undefined &&
+    Number.isFinite(input.angularFrequencyRadPerSec) &&
+    input.angularFrequencyRadPerSec > 0
+  ) {
+    omega = clampValue(input.angularFrequencyRadPerSec, 0.1, 2 * Math.PI * 1e7);
+    frequencyHz = omega / (2 * Math.PI);
+  }
+
+  let rmsVoltageV = 220;
+  let peakVoltageV = 220 * Math.SQRT2;
+  if (
+    input.rmsVoltageV !== undefined &&
+    Number.isFinite(input.rmsVoltageV) &&
+    input.rmsVoltageV > 0
+  ) {
+    rmsVoltageV = clampValue(input.rmsVoltageV, 0.1, 1e6);
+    peakVoltageV = rmsVoltageV * Math.SQRT2;
+  } else if (
+    input.peakVoltageV !== undefined &&
+    Number.isFinite(input.peakVoltageV) &&
+    input.peakVoltageV > 0
+  ) {
+    peakVoltageV = clampValue(input.peakVoltageV, 0.1, 1e6 * Math.SQRT2);
+    rmsVoltageV = peakVoltageV / Math.SQRT2;
+  }
+
+  const periodSeconds = 1 / frequencyHz;
+  const ZL = omega * L;
+  const ZC = 1 / (omega * C);
+  const netReactanceOhms = ZL - ZC;
+  const Z = Math.hypot(R, netReactanceOhms);
+
+  const rmsCurrentAmps = rmsVoltageV / Z;
+  const peakCurrentAmps = peakVoltageV / Z;
+
+  const tanPhi = netReactanceOhms / R;
+  const phaseDifferenceRad = Math.atan2(netReactanceOhms, R);
+  const phaseDifferenceDeg = (phaseDifferenceRad * 180) / Math.PI;
+
+  const phiU = Number.isFinite(input.voltagePhaseRad) ? (input.voltagePhaseRad as number) : 0;
+  const phiI = phiU - phaseDifferenceRad;
+
+  const isResonance = Math.abs(netReactanceOhms) / R < 1e-3;
+  let circuitRegime: SeriesRLCOutput['circuitRegime'] = 'resonant';
+  if (!isResonance) {
+    circuitRegime = ZL > ZC ? 'inductive' : 'capacitive';
+  }
+
+  const resonantAngularFrequencyRadPerSec = 1 / Math.sqrt(L * C);
+  const resonantFrequencyHz = resonantAngularFrequencyRadPerSec / (2 * Math.PI);
+  const maxResonantRmsCurrentAmps = rmsVoltageV / R;
+  const maxResonantActivePowerWatts = (rmsVoltageV * rmsVoltageV) / R;
+  const qualityFactorQ = (1 / R) * Math.sqrt(L / C);
+
+  const rmsVoltageResistorV = rmsCurrentAmps * R;
+  const rmsVoltageInductorV = rmsCurrentAmps * ZL;
+  const rmsVoltageCapacitorV = rmsCurrentAmps * ZC;
+
+  const powerFactorCosPhi = R / Z;
+  const sinPhi = netReactanceOhms / Z;
+  const activePowerWatts = rmsVoltageV * rmsCurrentAmps * powerFactorCosPhi;
+  const reactivePowerVar = rmsVoltageV * rmsCurrentAmps * sinPhi;
+  const apparentPowerVA = rmsVoltageV * rmsCurrentAmps;
+
+  const tSec = Number.isFinite(input.timeSeconds) ? (input.timeSeconds as number) : 0;
+  const instantaneousVoltageV = peakVoltageV * Math.cos(omega * tSec + phiU);
+  const instantaneousCurrentAmps = peakCurrentAmps * Math.cos(omega * tSec + phiI);
+  const instantaneousPowerWatts = instantaneousVoltageV * instantaneousCurrentAmps;
+
+  return {
+    isInputValid,
+    frequencyHz,
+    periodSeconds,
+    angularFrequencyRadPerSec: omega,
+    rmsVoltageV,
+    peakVoltageV,
+    resistanceOhms: R,
+    inductanceHenries: L,
+    capacitanceFarads: C,
+    inductiveReactanceOhms: ZL,
+    capacitiveReactanceOhms: ZC,
+    netReactanceOhms,
+    impedanceOhms: Z,
+    rmsCurrentAmps,
+    peakCurrentAmps,
+    tanPhi,
+    phaseDifferenceRad,
+    phaseDifferenceDeg,
+    voltagePhaseRad: phiU,
+    currentPhaseRad: phiI,
+    circuitRegime,
+    isResonance,
+    resonantAngularFrequencyRadPerSec,
+    resonantFrequencyHz,
+    maxResonantRmsCurrentAmps,
+    maxResonantActivePowerWatts,
+    qualityFactorQ,
+    rmsVoltageResistorV,
+    rmsVoltageInductorV,
+    rmsVoltageCapacitorV,
+    powerFactorCosPhi,
+    activePowerWatts,
+    reactivePowerVar,
+    apparentPowerVA,
+    instantaneousVoltageV,
+    instantaneousCurrentAmps,
+    instantaneousPowerWatts,
+  };
+}
+
+/**
+ * Experiment #33 (exp_planned_g12_nuclear_decay):
+ * Nuclear Structure, Mass Defect, Binding Energy & Radioactive Decay Law
+ *
+ * Formulas:
+ * - Nucleon composition: Mass number A = Z + N => Neutron number N = A - Z
+ * - Mass defect: Δm = Z * m_p + (A - Z) * m_n - m_X (amu)
+ * - Binding energy: W_lk = Δm * c² = Δm * 931.5 (MeV)
+ * - Specific binding energy (per nucleon): ε = W_lk / A (MeV/nucleon)
+ * - Radioactive decay law:
+ *   λ = ln(2) / T_1/2 ,   τ = 1 / λ = T_1/2 / ln(2)
+ *   N(t) = N_0 * 2^(-t / T_1/2) = N_0 * e^(-λ * t)
+ *   ΔN(t) = N_0 - N(t) = N_0 * (1 - 2^(-t / T_1/2))
+ *   Activity: H(t) = λ * N(t) = H_0 * 2^(-t / T_1/2) (Bq)
+ * - Decay modes & Conservation of A and Z:
+ *   + Alpha (α = ⁴₂He):  ᴬ_Z X -> ᴬ⁻⁴_{Z-2} Y + ⁴₂He
+ *   + Beta minus (β⁻ = ⁰_{-1}e):  ᴬ_Z X -> ᴬ_{Z+1} Y + ⁰_{-1}e + ν̄_e
+ *   + Beta plus (β⁺ = ⁰_{+1}e):  ᴬ_Z X -> ᴬ_{Z-1} Y + ⁰_{+1}e + ν_e
+ *   + Gamma (γ = ⁰₀γ):  ᴬ_Z X* -> ᴬ_Z X + γ
+ */
+export type NuclearDecayMode = 'alpha' | 'beta_minus' | 'beta_plus' | 'gamma' | 'stable';
+export type NuclidePresetId =
+  | 'C-14'
+  | 'I-131'
+  | 'Po-210'
+  | 'Co-60'
+  | 'Na-22'
+  | 'Tc-99m'
+  | 'U-238'
+  | 'He-4'
+  | 'Fe-56'
+  | 'custom';
+
+export interface NuclidePresetSpec {
+  id: Exclude<NuclidePresetId, 'custom'>;
+  symbol: string;
+  nameVi: string;
+  atomicNumberZ: number;
+  massNumberA: number;
+  nuclearMassAmu: number; // bare nuclear mass m_X (amu)
+  halfLifeValue: number; // T_1/2 in halfLifeUnit (Infinity if stable)
+  halfLifeUnit: 'seconds' | 'hours' | 'days' | 'years';
+  halfLifeSeconds: number;
+  decayMode: NuclearDecayMode;
+  daughterSymbol: string;
+  applicationVi: string;
+}
+
+export const NUCLIDE_PRESETS: Record<Exclude<NuclidePresetId, 'custom'>, NuclidePresetSpec> = {
+  'C-14': {
+    id: 'C-14',
+    symbol: '¹⁴₆C',
+    nameVi: 'Carbon-14 (Định tuổi khảo cổ)',
+    atomicNumberZ: 6,
+    massNumberA: 14,
+    nuclearMassAmu: 13.99995,
+    halfLifeValue: 5730,
+    halfLifeUnit: 'years',
+    halfLifeSeconds: 5730 * 365.25 * 86400,
+    decayMode: 'beta_minus',
+    daughterSymbol: '¹⁴₇N',
+    applicationVi: 'Định tuổi cổ vật, hóa thạch hữu cơ (đến ~50.000 năm).',
+  },
+  'I-131': {
+    id: 'I-131',
+    symbol: '¹³¹₅₃I',
+    nameVi: 'Iodine-131 (Chẩn đoán & điều trị tuyến giáp)',
+    atomicNumberZ: 53,
+    massNumberA: 131,
+    nuclearMassAmu: 130.87705,
+    halfLifeValue: 8.02,
+    halfLifeUnit: 'days',
+    halfLifeSeconds: 8.02 * 86400,
+    decayMode: 'beta_minus',
+    daughterSymbol: '¹³¹₅₄Xe',
+    applicationVi: 'Đồng vị đánh dấu phóng xạ trong y học hạt nhân (tuyến giáp).',
+  },
+  'Po-210': {
+    id: 'Po-210',
+    symbol: '²¹⁰₈₄Po',
+    nameVi: 'Polonium-210 (Phân rã hạt α chuẩn SGK)',
+    atomicNumberZ: 84,
+    massNumberA: 210,
+    nuclearMassAmu: 209.93678,
+    halfLifeValue: 138.376,
+    halfLifeUnit: 'days',
+    halfLifeSeconds: 138.376 * 86400,
+    decayMode: 'alpha',
+    daughterSymbol: '²⁰⁶₈₂Pb',
+    applicationVi: 'Bài toán chuẩn SGK Vật lí 12 về phân rã α tạo hạt nhân chì bền ²⁰⁶₈₂Pb.',
+  },
+  'Co-60': {
+    id: 'Co-60',
+    symbol: '⁶⁰₂₇Co',
+    nameVi: 'Cobalt-60 (Xạ trị & kiểm tra khuyết tật công nghiệp)',
+    atomicNumberZ: 27,
+    massNumberA: 60,
+    nuclearMassAmu: 59.91901,
+    halfLifeValue: 5.2714,
+    halfLifeUnit: 'years',
+    halfLifeSeconds: 5.2714 * 365.25 * 86400,
+    decayMode: 'beta_minus',
+    daughterSymbol: '⁶⁰₂₈Ni',
+    applicationVi: 'Nguồn phát tia γ sau phân rã β⁻ dùng trong xạ trị và chiếu xạ thực phẩm.',
+  },
+  'Na-22': {
+    id: 'Na-22',
+    symbol: '²²₁₁Na',
+    nameVi: 'Sodium-22 (Phân rã Positron β⁺ trong chụp PET)',
+    atomicNumberZ: 11,
+    massNumberA: 22,
+    nuclearMassAmu: 21.994437,
+    halfLifeValue: 2.602,
+    halfLifeUnit: 'years',
+    halfLifeSeconds: 2.602 * 365.25 * 86400,
+    decayMode: 'beta_plus',
+    daughterSymbol: '²²₁₀Ne',
+    applicationVi: 'Nguồn phát positron β⁺ tiêu biểu minh họa bảo toàn điện tích và số khối.',
+  },
+  'Tc-99m': {
+    id: 'Tc-99m',
+    symbol: '⁹⁹ᵐ₄₃Tc',
+    nameVi: 'Technetium-99m (Đồng vị phát tia γ chẩn đoán SPECT)',
+    atomicNumberZ: 43,
+    massNumberA: 99,
+    nuclearMassAmu: 98.88235,
+    halfLifeValue: 6.01,
+    halfLifeUnit: 'hours',
+    halfLifeSeconds: 6.01 * 3600,
+    decayMode: 'gamma',
+    daughterSymbol: '⁹⁹₄₃Tc',
+    applicationVi: 'Chuyển mức đồng phân phát photon γ thuần túy (không đổi Z, A), chu kỳ bán rã ngắn.',
+  },
+  'U-238': {
+    id: 'U-238',
+    symbol: '²³⁸₉₂U',
+    nameVi: 'Uranium-238 (Định tuổi địa chất Trái Đất)',
+    atomicNumberZ: 92,
+    massNumberA: 238,
+    nuclearMassAmu: 238.0003,
+    halfLifeValue: 4.468e9,
+    halfLifeUnit: 'years',
+    halfLifeSeconds: 4.468e9 * 365.25 * 86400,
+    decayMode: 'alpha',
+    daughterSymbol: '²³⁴₉₀Th',
+    applicationVi: 'Chuỗi phân rã phóng xạ tự nhiên và định tuổi đá địa chất hàng tỉ năm.',
+  },
+  'He-4': {
+    id: 'He-4',
+    symbol: '⁴₂He',
+    nameVi: 'Helium-4 (Hạt α bền vững)',
+    atomicNumberZ: 2,
+    massNumberA: 4,
+    nuclearMassAmu: 4.001506,
+    halfLifeValue: Number.POSITIVE_INFINITY,
+    halfLifeUnit: 'years',
+    halfLifeSeconds: Number.POSITIVE_INFINITY,
+    decayMode: 'stable',
+    daughterSymbol: '⁴₂He (Bền)',
+    applicationVi: 'Hạt nhân nhẹ rất bền với năng lượng liên kết riêng ≈ 7.07 MeV/nucleon.',
+  },
+  'Fe-56': {
+    id: 'Fe-56',
+    symbol: '⁵⁶₂₆Fe',
+    nameVi: 'Iron-56 (Đỉnh bền vững hạt nhân)',
+    atomicNumberZ: 26,
+    massNumberA: 56,
+    nuclearMassAmu: 55.92067,
+    halfLifeValue: Number.POSITIVE_INFINITY,
+    halfLifeUnit: 'years',
+    halfLifeSeconds: Number.POSITIVE_INFINITY,
+    decayMode: 'stable',
+    daughterSymbol: '⁵⁶₂₆Fe (Bền)',
+    applicationVi: 'Hạt nhân có năng lượng liên kết riêng lớn nhất (≈ 8.79 MeV/nucleon).',
+  },
+};
+
+export interface NuclearDecayInput {
+  presetId?: NuclidePresetId;
+  atomicNumberZ?: number; // Z (>= 1)
+  massNumberA?: number; // A (>= Z)
+  nuclearMassAmu?: number; // m_X (amu)
+  decayMode?: NuclearDecayMode;
+  halfLifeValue?: number; // T_1/2 (> 0, in same unit as elapsedTime)
+  halfLifeSeconds?: number; // optional explicit T_1/2 in seconds for activity H(t) in Bq
+  initialNucleiCount?: number; // N_0 (> 0)
+  initialMassGrams?: number; // m_0 (g, > 0; if provided, N_0 can also be derived or tracked alongside)
+  elapsedTime?: number; // t (>= 0, in same unit as halfLifeValue)
+  statisticalEnsembleSize?: number; // M (e.g. 200..2000 nuclei for Monte Carlo realization)
+  randomSeed?: number; // deterministic seed for reproducible statistical realization
+}
+
+export interface NuclearDecayOutput {
+  isEducationalSafetyModel: true;
+  isInputValid: boolean;
+  presetId: NuclidePresetId;
+  parentSymbol: string;
+  atomicNumberZ: number; // Z
+  massNumberA: number; // A
+  neutronNumberN: number; // N = A - Z
+  nuclearMassAmu: number; // m_X (u)
+  constituentNucleonsMassAmu: number; // Z*m_p + N*m_n (u)
+  massDefectAmu: number; // Δm (u)
+  massDefectKg: number; // Δm (kg)
+  bindingEnergyMeV: number; // W_lk = Δm * 931.5 (MeV)
+  bindingEnergyJoules: number; // W_lk (J)
+  bindingEnergyPerNucleonMeV: number; // ε = W_lk / A (MeV/nucleon)
+  decayMode: NuclearDecayMode;
+  daughterAtomicNumberZ: number;
+  daughterMassNumberA: number;
+  daughterNeutronNumberN: number;
+  emittedParticleSymbol: string;
+  emittedParticleZ: number;
+  emittedParticleA: number;
+  decayEquationText: string;
+  isNucleonNumberConserved: boolean; // A_parent === A_daughter + A_emitted
+  isChargeConserved: boolean; // Z_parent === Z_daughter + Z_emitted
+  halfLifeValue: number; // T_1/2
+  elapsedTime: number; // t
+  elapsedHalfLives: number; // t / T_1/2
+  decayConstantLambdaPerUnit: number; // λ = ln(2) / T_1/2
+  decayConstantLambdaPerSec: number; // λ_s = ln(2) / T_1/2(s) (s⁻¹)
+  meanLifetimeTau: number; // τ = 1 / λ = T_1/2 / ln(2)
+  initialNucleiCount: number; // N_0
+  remainingFraction: number; // N(t) / N_0 = 2^(-t / T_1/2)
+  decayedFraction: number; // ΔN(t) / N_0 = 1 - 2^(-t / T_1/2)
+  remainingNucleiDeterministic: number; // N(t) = N_0 * 2^(-t / T_1/2)
+  decayedNucleiDeterministic: number; // ΔN(t) = N_0 - N(t)
+  initialMassGrams: number; // m_0 (g)
+  remainingMassGrams: number; // m(t) = m_0 * 2^(-t / T_1/2) (g)
+  decayedMassGrams: number; // Δm_sample(t) = m_0 - m(t) (g)
+  initialActivityBq: number; // H_0 = λ_s * N_0 (Bq)
+  currentActivityBq: number; // H(t) = λ_s * N(t) (Bq)
+  statisticalEnsembleSize: number;
+  statisticalExpectedRemaining: number; // M * 2^(-t / T_1/2)
+  statisticalRealizedRemaining: number; // integer count from binomial realization with survival prob p = 2^(-t / T_1/2)
+  statisticalRelativeDeviationPercent: number;
+}
+
+export function calculateNuclearDecay(input: NuclearDecayInput): NuclearDecayOutput {
+  const presetId: NuclidePresetId = input.presetId ?? 'Po-210';
+  const basePreset =
+    presetId !== 'custom' && NUCLIDE_PRESETS[presetId]
+      ? NUCLIDE_PRESETS[presetId]
+      : NUCLIDE_PRESETS['Po-210'];
+
+  const rawZ = input.atomicNumberZ ?? basePreset.atomicNumberZ;
+  const rawA = input.massNumberA ?? basePreset.massNumberA;
+  const rawT12 = input.halfLifeValue ?? basePreset.halfLifeValue;
+  const rawT = input.elapsedTime ?? 0;
+  const rawN0 = input.initialNucleiCount ?? 1e12;
+
+  const isZValid = Number.isFinite(rawZ) && rawZ >= 1;
+  const isAValid = Number.isFinite(rawA) && rawA >= rawZ;
+  const isT12Valid = (Number.isFinite(rawT12) && rawT12 > 0) || rawT12 === Number.POSITIVE_INFINITY;
+  const isTimeValid = Number.isFinite(rawT) && rawT >= 0;
+  const isN0Valid = Number.isFinite(rawN0) && rawN0 > 0;
+  const isInputValid = isZValid && isAValid && isT12Valid && isTimeValid && isN0Valid;
+
+  const Z = isZValid ? Math.round(clampValue(rawZ, 1, 118)) : basePreset.atomicNumberZ;
+  const A = isAValid ? Math.round(clampValue(rawA, Z, 300)) : Math.max(Z, basePreset.massNumberA);
+  const N = A - Z;
+
+  const constituentNucleonsMassAmu =
+    Z * GRADE12_CONSTANTS.PROTON_MASS_AMU + N * GRADE12_CONSTANTS.NEUTRON_MASS_AMU;
+
+  let nuclearMassAmu: number;
+  if (
+    input.nuclearMassAmu !== undefined &&
+    Number.isFinite(input.nuclearMassAmu) &&
+    input.nuclearMassAmu > 0
+  ) {
+    nuclearMassAmu = input.nuclearMassAmu;
+  } else if (presetId !== 'custom' && Z === basePreset.atomicNumberZ && A === basePreset.massNumberA) {
+    nuclearMassAmu = basePreset.nuclearMassAmu;
+  } else {
+    // Semi-empirical typical ~8.0 MeV/nucleon mass defect fallback for custom (Z, A)
+    const approxDefectAmu = (A * 8.0) / GRADE12_CONSTANTS.AMU_TO_MEV;
+    nuclearMassAmu = Math.max(0.5, constituentNucleonsMassAmu - approxDefectAmu);
+  }
+
+  const massDefectAmu = Math.max(0, constituentNucleonsMassAmu - nuclearMassAmu);
+  const massDefectKg = massDefectAmu * GRADE12_CONSTANTS.AMU_TO_KG;
+  const bindingEnergyMeV = massDefectAmu * GRADE12_CONSTANTS.AMU_TO_MEV;
+  const bindingEnergyJoules = bindingEnergyMeV * GRADE12_CONSTANTS.MEV_TO_JOULES;
+  const bindingEnergyPerNucleonMeV = A > 0 ? bindingEnergyMeV / A : 0;
+
+  let decayMode: NuclearDecayMode = input.decayMode ?? basePreset.decayMode;
+  // Physical guard: alpha decay requires Z >= 3 and A >= 5; beta_plus requires Z >= 2
+  if (decayMode === 'alpha' && (Z < 3 || A < 5)) {
+    decayMode = 'stable';
+  } else if (decayMode === 'beta_plus' && Z < 2) {
+    decayMode = 'stable';
+  }
+
+  let daughterZ = Z;
+  let daughterA = A;
+  let emittedParticleSymbol = '—';
+  let emittedZ = 0;
+  let emittedA = 0;
+  const parentSym = presetId !== 'custom' ? basePreset.symbol : `^${A}_${Z}X`;
+  const daughterSym = presetId !== 'custom' ? basePreset.daughterSymbol : '';
+
+  if (decayMode === 'alpha') {
+    daughterZ = Z - 2;
+    daughterA = A - 4;
+    emittedZ = 2;
+    emittedA = 4;
+    emittedParticleSymbol = '⁴₂He (α)';
+  } else if (decayMode === 'beta_minus') {
+    daughterZ = Z + 1;
+    daughterA = A;
+    emittedZ = -1;
+    emittedA = 0;
+    emittedParticleSymbol = '⁰₋₁e (β⁻) + ν̄ₑ';
+  } else if (decayMode === 'beta_plus') {
+    daughterZ = Z - 1;
+    daughterA = A;
+    emittedZ = 1;
+    emittedA = 0;
+    emittedParticleSymbol = '⁰₊₁e (β⁺) + νₑ';
+  } else if (decayMode === 'gamma') {
+    daughterZ = Z;
+    daughterA = A;
+    emittedZ = 0;
+    emittedA = 0;
+    emittedParticleSymbol = '⁰₀γ (Photon tia gamma)';
+  }
+
+  const daughterN = daughterA - daughterZ;
+  const isNucleonNumberConserved = A === daughterA + emittedA;
+  const isChargeConserved = Z === daughterZ + emittedZ;
+
+  const formattedDaughter = daughterSym || `^${daughterA}_${daughterZ}Y`;
+  const decayEquationText =
+    decayMode === 'stable'
+      ? `${parentSym} (Hạt nhân bền, không tự phân rã)`
+      : `${parentSym} → ${formattedDaughter} + ${emittedParticleSymbol}`;
+
+  const halfLifeValue = isT12Valid
+    ? rawT12 === Number.POSITIVE_INFINITY
+      ? Number.POSITIVE_INFINITY
+      : clampValue(rawT12, 1e-6, 1e15)
+    : basePreset.halfLifeValue;
+  const elapsedTime = isTimeValid ? clampValue(rawT, 0, 1e15) : 0;
+
+  let elapsedHalfLives = 0;
+  let decayConstantLambdaPerUnit = 0;
+  let decayConstantLambdaPerSec = 0;
+  let meanLifetimeTau = Number.POSITIVE_INFINITY;
+  let remainingFraction = 1.0;
+
+  if (decayMode !== 'stable' && Number.isFinite(halfLifeValue) && halfLifeValue > 0) {
+    elapsedHalfLives = elapsedTime / halfLifeValue;
+    decayConstantLambdaPerUnit = Math.LN2 / halfLifeValue;
+    meanLifetimeTau = halfLifeValue / Math.LN2;
+    remainingFraction = Math.pow(2, -elapsedHalfLives);
+
+    const halfLifeSec =
+      input.halfLifeSeconds !== undefined &&
+      Number.isFinite(input.halfLifeSeconds) &&
+      input.halfLifeSeconds > 0
+        ? input.halfLifeSeconds
+        : presetId !== 'custom' && Number.isFinite(basePreset.halfLifeSeconds)
+          ? (halfLifeValue / basePreset.halfLifeValue) * basePreset.halfLifeSeconds
+          : halfLifeValue;
+    decayConstantLambdaPerSec = Math.LN2 / halfLifeSec;
+  }
+
+  const decayedFraction = 1 - remainingFraction;
+  const N0 = isN0Valid ? clampValue(rawN0, 1, 1e30) : 1e12;
+  const remainingNucleiDeterministic = N0 * remainingFraction;
+  const decayedNucleiDeterministic = N0 * decayedFraction;
+
+  const initialMassGrams =
+    input.initialMassGrams !== undefined &&
+    Number.isFinite(input.initialMassGrams) &&
+    input.initialMassGrams > 0
+      ? clampValue(input.initialMassGrams, 1e-12, 1e9)
+      : (N0 / GRADE12_CONSTANTS.AVOGADRO_NA) * A;
+  const remainingMassGrams = initialMassGrams * remainingFraction;
+  const decayedMassGrams = initialMassGrams * decayedFraction;
+
+  const initialActivityBq = decayConstantLambdaPerSec * N0;
+  const currentActivityBq = decayConstantLambdaPerSec * remainingNucleiDeterministic;
+
+  // Deterministic pseudo-random binomial realization of M nuclei to contrast stochastic vs continuous decay
+  const M = Math.round(clampValue(input.statisticalEnsembleSize ?? 400, 20, 5000));
+  const expectedM = M * remainingFraction;
+  let seed = Math.round(
+    (input.randomSeed ?? 137) + Z * 31 + A * 17 + Math.round(elapsedHalfLives * 100)
+  );
+  let survivedCount = 0;
+  for (let i = 0; i < M; i++) {
+    // LCG deterministic PRNG in [0, 1)
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    const u = seed / 4294967296;
+    if (u < remainingFraction) {
+      survivedCount++;
+    }
+  }
+  const statisticalRelativeDeviationPercent =
+    expectedM > 1e-6 ? (Math.abs(survivedCount - expectedM) / expectedM) * 100 : 0;
+
+  return {
+    isEducationalSafetyModel: true,
+    isInputValid,
+    presetId,
+    parentSymbol: parentSym,
+    atomicNumberZ: Z,
+    massNumberA: A,
+    neutronNumberN: N,
+    nuclearMassAmu,
+    constituentNucleonsMassAmu,
+    massDefectAmu,
+    massDefectKg,
+    bindingEnergyMeV,
+    bindingEnergyJoules,
+    bindingEnergyPerNucleonMeV,
+    decayMode,
+    daughterAtomicNumberZ: daughterZ,
+    daughterMassNumberA: daughterA,
+    daughterNeutronNumberN: daughterN,
+    emittedParticleSymbol,
+    emittedParticleZ: emittedZ,
+    emittedParticleA: emittedA,
+    decayEquationText,
+    isNucleonNumberConserved,
+    isChargeConserved,
+    halfLifeValue,
+    elapsedTime,
+    elapsedHalfLives,
+    decayConstantLambdaPerUnit,
+    decayConstantLambdaPerSec,
+    meanLifetimeTau,
+    initialNucleiCount: N0,
+    remainingFraction,
+    decayedFraction,
+    remainingNucleiDeterministic,
+    decayedNucleiDeterministic,
+    initialMassGrams,
+    remainingMassGrams,
+    decayedMassGrams,
+    initialActivityBq,
+    currentActivityBq,
+    statisticalEnsembleSize: M,
+    statisticalExpectedRemaining: expectedM,
+    statisticalRealizedRemaining: survivedCount,
+    statisticalRelativeDeviationPercent,
+  };
+}
+
+/**
+ * Experiment #34 (exp_planned_g12_photoelectric_quantum):
+ * Photoelectric Effect & Quantum Light Lab
+ *
+ * Formulas:
+ * - Photon energy: ε = h * f = h * c / λ (J and eV)
+ * - Work function: A = W_0 (J and eV)
+ * - Photoelectric threshold:
+ *   f_0 = W_0 / h ,   λ_0 = h * c / W_0
+ * - Emission condition (Einstein's single-photon law):
+ *   Emission occurs IF AND ONLY IF f >= f_0  (i.e. λ <= λ_0).
+ *   If f < f_0 (λ > λ_0), NO photoelectrons are emitted and saturation current I_bh = 0,
+ *   regardless of how large the light intensity is.
+ * - Einstein's photoelectric equation (for f >= f_0):
+ *   h * f = W_0 + K_max  =>  K_max = h * f - W_0 = (1/2) * m_e * v_max²
+ * - Stopping potential U_h (or U_s):
+ *   e * U_s = K_max  =>  U_s = K_max(J) / e = K_max(eV) (V)
+ * - Saturation photocurrent (for f >= f_0):
+ *   n_photon = P_light / (h * f) ,   I_bh = η * e * n_photon  (strictly proportional to intensity P_light at fixed f)
+ */
+export type PhotoelectricCathodeId = 'Cs' | 'K' | 'Na' | 'Ca' | 'Zn' | 'Cu' | 'Pt' | 'custom';
+
+export interface PhotoelectricCathodeSpec {
+  id: Exclude<PhotoelectricCathodeId, 'custom'>;
+  symbol: string;
+  nameVi: string;
+  workFunctionEv: number; // W_0 (eV)
+  thresholdBandVi: string;
+  colorHex: string;
+}
+
+export const PHOTOELECTRIC_CATHODE_PRESETS: Record<
+  Exclude<PhotoelectricCathodeId, 'custom'>,
+  PhotoelectricCathodeSpec
+> = {
+  Cs: {
+    id: 'Cs',
+    symbol: 'Cs',
+    nameVi: 'Xêzi (Cesium — Kim loại kiềm nhạy sáng khả kiến)',
+    workFunctionEv: 1.9,
+    thresholdBandVi: 'Ánh sáng đỏ-cam (λ₀ ≈ 653 nm)',
+    colorHex: '#f59e0b',
+  },
+  K: {
+    id: 'K',
+    symbol: 'K',
+    nameVi: 'Kali (Potassium — Nhạy ánh sáng lục-lam)',
+    workFunctionEv: 2.26,
+    thresholdBandVi: 'Ánh sáng lục (λ₀ ≈ 549 nm)',
+    colorHex: '#10b981',
+  },
+  Na: {
+    id: 'Na',
+    symbol: 'Na',
+    nameVi: 'Natri (Sodium — Kim loại kiềm chuẩn thí nghiệm)',
+    workFunctionEv: 2.48,
+    thresholdBandVi: 'Ánh sáng lam-lục (λ₀ ≈ 500 nm)',
+    colorHex: '#06b6d4',
+  },
+  Ca: {
+    id: 'Ca',
+    symbol: 'Ca',
+    nameVi: 'Canxi (Calcium — Kim loại kiềm thổ)',
+    workFunctionEv: 2.9,
+    thresholdBandVi: 'Ánh sáng tím (λ₀ ≈ 428 nm)',
+    colorHex: '#8b5cf6',
+  },
+  Zn: {
+    id: 'Zn',
+    symbol: 'Zn',
+    nameVi: 'Kẽm (Zinc — Chuẩn thí nghiệm Hồ quang – Tĩnh điện kế SGK)',
+    workFunctionEv: 3.63,
+    thresholdBandVi: 'Tử ngoại gần UV-A (λ₀ ≈ 342 nm)',
+    colorHex: '#64748b',
+  },
+  Cu: {
+    id: 'Cu',
+    symbol: 'Cu',
+    nameVi: 'Đồng (Copper — Chỉ gây quang điện với tia tử ngoại)',
+    workFunctionEv: 4.14,
+    thresholdBandVi: 'Tử ngoại UV-B (λ₀ ≈ 300 nm)',
+    colorHex: '#ea580c',
+  },
+  Pt: {
+    id: 'Pt',
+    symbol: 'Pt',
+    nameVi: 'Bạch kim (Platinum — Công thoát lớn)',
+    workFunctionEv: 5.65,
+    thresholdBandVi: 'Tử ngoại sâu UV-C (λ₀ ≈ 219 nm)',
+    colorHex: '#94a3b8',
+  },
+};
+
+export interface PhotoelectricEffectInput {
+  cathodeId?: PhotoelectricCathodeId;
+  workFunctionEv?: number; // W_0 (eV, > 0; overrides cathodeId if provided)
+  wavelengthNm?: number; // λ (nm, > 0)
+  frequencyHz?: number; // f (Hz, > 0; used if wavelengthNm is omitted)
+  opticalPowerMilliWatts?: number; // P_opt (mW, >= 0; proportional to light intensity)
+  appliedAnodeVoltageV?: number; // U_AK (V, can be negative retarding or positive accelerating)
+  quantumEfficiencyEta?: number; // η (0..1, electrons emitted per photon when f >= f_0, default 0.05)
+}
+
+export interface PhotoelectricEffectOutput {
+  isInputValid: boolean;
+  cathodeId: PhotoelectricCathodeId;
+  cathodeNameVi: string;
+  workFunctionEv: number; // W_0 (eV)
+  workFunctionJoules: number; // W_0 (J)
+  thresholdFrequencyHz: number; // f_0 = W_0 / h (Hz)
+  thresholdWavelengthMeters: number; // λ_0 = c / f_0 (m)
+  thresholdWavelengthNm: number; // λ_0 (nm)
+  incidentWavelengthMeters: number; // λ (m)
+  incidentWavelengthNm: number; // λ (nm)
+  incidentFrequencyHz: number; // f = c / λ (Hz)
+  photonEnergyJoules: number; // ε = h * f (J)
+  photonEnergyEv: number; // ε (eV)
+  photonMomentumKgMps: number; // p = h / λ (kg·m/s)
+  isAboveThreshold: boolean; // f >= f_0 (λ <= λ_0)
+  maxKineticEnergyEv: number; // K_max = max(0, ε - W_0) (eV)
+  maxKineticEnergyJoules: number; // K_max (J)
+  stoppingPotentialVolts: number; // U_s = K_max(eV) (V, >= 0)
+  maxPhotoelectronSpeedMps: number; // v_max = sqrt(2 * K_max / m_e) (m/s)
+  photoelectronDeBroglieWavelengthNm: number; // λ_e = h / (m_e * v_max) (nm, or 0 if no emission)
+  opticalPowerMilliWatts: number; // P_opt (mW)
+  incidentPhotonFluxPerSec: number; // Φ_ph = P_opt / ε (photons/s)
+  quantumEfficiencyEta: number; // η
+  saturationCurrentMicroAmps: number; // I_bh (μA; 0 if f < f_0, else η * e * Φ_ph)
+  appliedAnodeVoltageV: number; // U_AK (V)
+  instantaneousPhotocurrentMicroAmps: number; // I(U_AK) (μA; 0 if U_AK <= -U_s or f < f_0)
+  isStoppedByRetardingPotential: boolean; // isAboveThreshold && U_AK <= -U_s
+}
+
+export function calculatePhotoelectricEffect(
+  input: PhotoelectricEffectInput
+): PhotoelectricEffectOutput {
+  const cathodeId: PhotoelectricCathodeId = input.cathodeId ?? 'Na';
+  const baseSpec =
+    cathodeId !== 'custom' && PHOTOELECTRIC_CATHODE_PRESETS[cathodeId]
+      ? PHOTOELECTRIC_CATHODE_PRESETS[cathodeId]
+      : PHOTOELECTRIC_CATHODE_PRESETS.Na;
+
+  const isWorkValid =
+    input.workFunctionEv === undefined ||
+    (Number.isFinite(input.workFunctionEv) && input.workFunctionEv > 0);
+  const hasValidLambda =
+    input.wavelengthNm !== undefined &&
+    Number.isFinite(input.wavelengthNm) &&
+    input.wavelengthNm > 0;
+  const hasValidFreq =
+    input.frequencyHz !== undefined &&
+    Number.isFinite(input.frequencyHz) &&
+    input.frequencyHz > 0;
+  const isWaveValid =
+    (input.wavelengthNm === undefined && input.frequencyHz === undefined) ||
+    hasValidLambda ||
+    hasValidFreq;
+  const isPowerValid =
+    input.opticalPowerMilliWatts === undefined ||
+    (Number.isFinite(input.opticalPowerMilliWatts) && input.opticalPowerMilliWatts >= 0);
+
+  const isInputValid = isWorkValid && isWaveValid && isPowerValid;
+
+  const workFunctionEv =
+    input.workFunctionEv !== undefined && isWorkValid
+      ? clampValue(input.workFunctionEv, 0.5, 20.0)
+      : baseSpec.workFunctionEv;
+
+  const h = GRADE12_CONSTANTS.PLANCK_H;
+  const c = GRADE12_CONSTANTS.SPEED_OF_LIGHT_C;
+  const e = GRADE12_CONSTANTS.ELEMENTARY_CHARGE_E;
+  const me = GRADE12_CONSTANTS.ELECTRON_MASS_KG;
+
+  const workFunctionJoules = workFunctionEv * e;
+  const thresholdFrequencyHz = workFunctionJoules / h;
+  const thresholdWavelengthMeters = c / thresholdFrequencyHz;
+  const thresholdWavelengthNm = thresholdWavelengthMeters * 1e9;
+
+  let incidentWavelengthNm = 400;
+  let incidentWavelengthMeters = 400e-9;
+  let incidentFrequencyHz = c / incidentWavelengthMeters;
+
+  if (hasValidLambda) {
+    incidentWavelengthNm = clampValue(input.wavelengthNm as number, 10, 10000);
+    incidentWavelengthMeters = incidentWavelengthNm * 1e-9;
+    incidentFrequencyHz = c / incidentWavelengthMeters;
+  } else if (hasValidFreq) {
+    incidentFrequencyHz = clampValue(input.frequencyHz as number, 1e11, 3e17);
+    incidentWavelengthMeters = c / incidentFrequencyHz;
+    incidentWavelengthNm = incidentWavelengthMeters * 1e9;
+  }
+
+  const photonEnergyJoules = h * incidentFrequencyHz;
+  const photonEnergyEv = photonEnergyJoules / e;
+  const photonMomentumKgMps = h / incidentWavelengthMeters;
+
+  // Threshold check with tiny floating-point tolerance
+  const isAboveThreshold = photonEnergyEv >= workFunctionEv - 1e-9;
+  const maxKineticEnergyEv = isAboveThreshold ? Math.max(0, photonEnergyEv - workFunctionEv) : 0;
+  const maxKineticEnergyJoules = maxKineticEnergyEv * e;
+  const stoppingPotentialVolts = maxKineticEnergyEv; // since e * U_s = K_max(J) => U_s(V) = K_max(eV)
+  const maxPhotoelectronSpeedMps =
+    maxKineticEnergyJoules > 0 ? Math.sqrt((2 * maxKineticEnergyJoules) / me) : 0;
+  const photoelectronDeBroglieWavelengthNm =
+    maxPhotoelectronSpeedMps > 0 ? (h / (me * maxPhotoelectronSpeedMps)) * 1e9 : 0;
+
+  const opticalPowerMilliWatts =
+    input.opticalPowerMilliWatts !== undefined && isPowerValid
+      ? clampValue(input.opticalPowerMilliWatts, 0, 10000)
+      : 10;
+  const opticalPowerWatts = opticalPowerMilliWatts * 1e-3;
+  const incidentPhotonFluxPerSec =
+    photonEnergyJoules > 0 ? opticalPowerWatts / photonEnergyJoules : 0;
+
+  const eta = clampValue(input.quantumEfficiencyEta ?? 0.05, 0.001, 1.0);
+
+  // Crucial quantum law: if f < f_0, saturation current is strictly 0 regardless of intensity
+  const saturationCurrentAmps = isAboveThreshold ? eta * e * incidentPhotonFluxPerSec : 0;
+  const saturationCurrentMicroAmps = saturationCurrentAmps * 1e6;
+
+  const appliedAnodeVoltageV = Number.isFinite(input.appliedAnodeVoltageV)
+    ? clampValue(input.appliedAnodeVoltageV as number, -15, 25)
+    : 5.0;
+
+  const isStoppedByRetardingPotential =
+    isAboveThreshold && appliedAnodeVoltageV <= -stoppingPotentialVolts + 1e-9;
+
+  let instantaneousPhotocurrentMicroAmps = 0;
+  if (isAboveThreshold && !isStoppedByRetardingPotential && saturationCurrentMicroAmps > 0) {
+    const vSat = 2.0; // full collection saturation around +2.0 V anode potential
+    if (appliedAnodeVoltageV >= vSat) {
+      instantaneousPhotocurrentMicroAmps = saturationCurrentMicroAmps;
+    } else {
+      const span = Math.max(1e-6, vSat + stoppingPotentialVolts);
+      const normalized = clampValue(
+        (appliedAnodeVoltageV + stoppingPotentialVolts) / span,
+        0,
+        1
+      );
+      // Smooth S-curve rise from -U_s to +V_sat
+      instantaneousPhotocurrentMicroAmps =
+        saturationCurrentMicroAmps * (1 - Math.pow(1 - normalized, 2));
+    }
+  }
+
+  return {
+    isInputValid,
+    cathodeId,
+    cathodeNameVi: cathodeId === 'custom' ? 'Kim loại tùy chỉnh' : baseSpec.nameVi,
+    workFunctionEv,
+    workFunctionJoules,
+    thresholdFrequencyHz,
+    thresholdWavelengthMeters,
+    thresholdWavelengthNm,
+    incidentWavelengthMeters,
+    incidentWavelengthNm,
+    incidentFrequencyHz,
+    photonEnergyJoules,
+    photonEnergyEv,
+    photonMomentumKgMps,
+    isAboveThreshold,
+    maxKineticEnergyEv,
+    maxKineticEnergyJoules,
+    stoppingPotentialVolts,
+    maxPhotoelectronSpeedMps,
+    photoelectronDeBroglieWavelengthNm,
+    opticalPowerMilliWatts,
+    incidentPhotonFluxPerSec,
+    quantumEfficiencyEta: eta,
+    saturationCurrentMicroAmps,
+    appliedAnodeVoltageV,
+    instantaneousPhotocurrentMicroAmps,
+    isStoppedByRetardingPotential,
+  };
+}
+
+/**
+ * Specialized Topic 12.1 (spec_12_1_ac_applications):
+ * Alternating-Current Applications: Ideal & Practical Transformer, High-Voltage Power Transmission & Loss Reduction
+ *
+ * Formulas:
+ * 1) Transformer:
+ *    - Transformation ratio: k = N_2 / N_1
+ *    - Ideal open-circuit voltage relation: U_2 / U_1 = N_2 / N_1  =>  U_2,ideal = U_1 * (N_2 / N_1)
+ *    - Ideal current relation (efficiency η = 100%): I_1,ideal / I_2 = N_2 / N_1  (since P_1 = P_2)
+ *    - Practical transformer with core (hysteresis + eddy current) and copper (I²R) losses (efficiency η < 100%):
+ *      P_2 = U_2 * I_2 * cos(φ_load) ,   P_1 = P_2 / η ,   ΔP_transformer = P_1 - P_2
+ * 2) High-Voltage Power Transmission Line:
+ *    - Transmitted active power P_tx at sending voltage U_tx and power factor cos(φ) over line resistance R_line:
+ *      I_line = P_tx / (U_tx * cos(φ))
+ *      ΔU_line = I_line * R_line
+ *      ΔP_loss = I_line² * R_line = (P_tx² * R_line) / (U_tx² * cos²(φ))
+ *    - Stepping up sending voltage by factor M (U'_tx = M * U_tx) reduces Joule line loss by factor M²:
+ *      ΔP'_loss = ΔP_loss / M²
+ */
+export interface TransformerAndTransmissionInput {
+  primaryVoltageV: number; // U_1 (V, > 0)
+  primaryTurnsN1: number; // N_1 (turns, >= 1)
+  secondaryTurnsN2: number; // N_2 (turns, >= 1)
+  secondaryLoadCurrentAmps?: number; // I_2 (A, >= 0)
+  loadPowerFactorCosPhi?: number; // cos(φ) (0.1..1.0, default 0.9)
+  transformerEfficiencyPercent?: number; // η_tr (50..100%, default 100% for ideal mode)
+  // High-voltage transmission parameters
+  transmittedPowerKw?: number; // P_tx (kW, > 0)
+  transmissionVoltageKv?: number; // U_tx (kV, > 0)
+  lineResistanceOhms?: number; // R_line (Ω, >= 0)
+  comparisonStepUpFactorM?: number; // M (>= 1, e.g. 10x voltage step-up comparison)
+}
+
+export interface TransformerAndTransmissionOutput {
+  isInputValid: boolean;
+  primaryVoltageV: number;
+  primaryTurnsN1: number;
+  secondaryTurnsN2: number;
+  turnsRatioN2OverN1: number; // k = N_2 / N_1
+  transformerType: 'step_up' | 'step_down' | 'isolation';
+  idealSecondaryVoltageV: number; // U_2,ideal = U_1 * (N_2 / N_1)
+  secondaryLoadCurrentAmps: number; // I_2 (A)
+  idealPrimaryCurrentAmps: number; // I_1,ideal = I_2 * (N_2 / N_1) (A)
+  transformerEfficiencyFraction: number; // η (0.5..1.0)
+  secondaryOutputPowerWatts: number; // P_2 = U_2 * I_2 * cos(φ) (W)
+  primaryInputPowerWatts: number; // P_1 = P_2 / η (W)
+  transformerPowerLossWatts: number; // ΔP_tr = P_1 - P_2 (W)
+  practicalPrimaryCurrentAmps: number; // I_1,practical = I_1,ideal / η (A)
+  // High-voltage transmission line outputs
+  transmittedPowerWatts: number; // P_tx (W)
+  transmissionVoltageVolts: number; // U_tx (V)
+  lineResistanceOhms: number; // R_line (Ω)
+  loadPowerFactorCosPhi: number; // cos(φ)
+  lineCurrentAmps: number; // I_line = P_tx / (U_tx * cos(φ)) (A)
+  lineVoltageDropVolts: number; // ΔU = I_line * R_line (V)
+  linePowerLossWatts: number; // ΔP_loss = I_line² * R_line (W)
+  linePowerLossPercent: number; // (ΔP_loss / P_tx) * 100 (%)
+  deliveredPowerWatts: number; // P_rx = max(0, P_tx - ΔP_loss) (W)
+  transmissionEfficiencyPercent: number; // (P_rx / P_tx) * 100 (%)
+  comparisonStepUpFactorM: number; // M
+  steppedUpLineLossWatts: number; // ΔP_loss / M² (W)
+  lossReductionFactorM2: number; // M²
+}
+
+export function calculateTransformerAndTransmission(
+  input: TransformerAndTransmissionInput
+): TransformerAndTransmissionOutput {
+  const isU1Valid = Number.isFinite(input.primaryVoltageV) && input.primaryVoltageV > 0;
+  const isN1Valid = Number.isFinite(input.primaryTurnsN1) && input.primaryTurnsN1 >= 1;
+  const isN2Valid = Number.isFinite(input.secondaryTurnsN2) && input.secondaryTurnsN2 >= 1;
+  const isPtxValid =
+    input.transmittedPowerKw === undefined ||
+    (Number.isFinite(input.transmittedPowerKw) && input.transmittedPowerKw > 0);
+  const isUtxValid =
+    input.transmissionVoltageKv === undefined ||
+    (Number.isFinite(input.transmissionVoltageKv) && input.transmissionVoltageKv > 0);
+  const isRlineValid =
+    input.lineResistanceOhms === undefined ||
+    (Number.isFinite(input.lineResistanceOhms) && input.lineResistanceOhms >= 0);
+
+  const isInputValid =
+    isU1Valid && isN1Valid && isN2Valid && isPtxValid && isUtxValid && isRlineValid;
+
+  const U1 = isU1Valid ? clampValue(input.primaryVoltageV, 1, 1e6) : 220;
+  const N1 = isN1Valid ? Math.round(clampValue(input.primaryTurnsN1, 1, 1e6)) : 500;
+  const N2 = isN2Valid ? Math.round(clampValue(input.secondaryTurnsN2, 1, 1e6)) : 1000;
+
+  const turnsRatioN2OverN1 = N2 / N1;
+  const transformerType: TransformerAndTransmissionOutput['transformerType'] =
+    Math.abs(N2 - N1) === 0 ? 'isolation' : N2 > N1 ? 'step_up' : 'step_down';
+
+  const idealSecondaryVoltageV = U1 * turnsRatioN2OverN1;
+  const I2 =
+    input.secondaryLoadCurrentAmps !== undefined &&
+    Number.isFinite(input.secondaryLoadCurrentAmps) &&
+    input.secondaryLoadCurrentAmps >= 0
+      ? clampValue(input.secondaryLoadCurrentAmps, 0, 1e5)
+      : 5.0;
+
+  const idealPrimaryCurrentAmps = I2 * turnsRatioN2OverN1;
+  const cosPhi = clampValue(input.loadPowerFactorCosPhi ?? 0.9, 0.1, 1.0);
+  const etaPercent = clampValue(input.transformerEfficiencyPercent ?? 100, 50, 100);
+  const eta = etaPercent / 100;
+
+  const secondaryOutputPowerWatts = idealSecondaryVoltageV * I2 * cosPhi;
+  const primaryInputPowerWatts = secondaryOutputPowerWatts / eta;
+  const transformerPowerLossWatts = primaryInputPowerWatts - secondaryOutputPowerWatts;
+  const practicalPrimaryCurrentAmps = idealPrimaryCurrentAmps / eta;
+
+  // High-voltage transmission calculations
+  const pTxKw =
+    input.transmittedPowerKw !== undefined && isPtxValid
+      ? clampValue(input.transmittedPowerKw, 0.1, 1e7)
+      : 1000; // 1000 kW = 1 MW
+  const uTxKv =
+    input.transmissionVoltageKv !== undefined && isUtxValid
+      ? clampValue(input.transmissionVoltageKv, 0.22, 1000)
+      : 22; // 22 kV
+  const rLine =
+    input.lineResistanceOhms !== undefined && isRlineValid
+      ? clampValue(input.lineResistanceOhms, 0, 10000)
+      : 10;
+
+  const P_tx = pTxKw * 1000;
+  const U_tx = uTxKv * 1000;
+  const lineCurrentAmps = P_tx / (U_tx * cosPhi);
+  const lineVoltageDropVolts = lineCurrentAmps * rLine;
+  const rawLinePowerLossWatts = lineCurrentAmps * lineCurrentAmps * rLine;
+  const linePowerLossWatts = Math.min(P_tx, rawLinePowerLossWatts);
+  const linePowerLossPercent = (linePowerLossWatts / P_tx) * 100;
+  const deliveredPowerWatts = Math.max(0, P_tx - linePowerLossWatts);
+  const transmissionEfficiencyPercent = (deliveredPowerWatts / P_tx) * 100;
+
+  const M = clampValue(input.comparisonStepUpFactorM ?? 10, 1, 1000);
+  const lossReductionFactorM2 = M * M;
+  const steppedUpLineLossWatts = Math.min(P_tx, rawLinePowerLossWatts / lossReductionFactorM2);
+
+  return {
+    isInputValid,
+    primaryVoltageV: U1,
+    primaryTurnsN1: N1,
+    secondaryTurnsN2: N2,
+    turnsRatioN2OverN1,
+    transformerType,
+    idealSecondaryVoltageV,
+    secondaryLoadCurrentAmps: I2,
+    idealPrimaryCurrentAmps,
+    transformerEfficiencyFraction: eta,
+    secondaryOutputPowerWatts,
+    primaryInputPowerWatts,
+    transformerPowerLossWatts,
+    practicalPrimaryCurrentAmps,
+    transmittedPowerWatts: P_tx,
+    transmissionVoltageVolts: U_tx,
+    lineResistanceOhms: rLine,
+    loadPowerFactorCosPhi: cosPhi,
+    lineCurrentAmps,
+    lineVoltageDropVolts,
+    linePowerLossWatts,
+    linePowerLossPercent,
+    deliveredPowerWatts,
+    transmissionEfficiencyPercent,
+    comparisonStepUpFactorM: M,
+    steppedUpLineLossWatts,
+    lossReductionFactorM2,
+  };
+}
+
+/**
+ * Specialized Topic 12.2 (spec_12_2_medical_physics):
+ * Applications of Physics in Medical Diagnosis (X-ray, CT, Ultrasound & MRI Educational Models)
+ *
+ * Formulas:
+ * 1) X-ray Tube & Beer-Lambert Attenuation:
+ *    - Duane-Hunt minimum bremsstrahlung wavelength: λ_min = h * c / (e * U_AK)
+ *    - Exponential intensity attenuation through homogeneous tissue of thickness x (cm):
+ *      I(x) = I_0 * e^(-μ * x)
+ *    - Half-value layer: HVL = ln(2) / μ (cm)
+ *    - CT Hounsfield Unit: HU = 1000 * (μ - μ_water) / μ_water
+ * 2) Diagnostic Ultrasound (Acoustic Impedance, Reflection & Pulse-Echo Depth):
+ *    - Acoustic impedance: Z = ρ * c_sound (Rayl = kg/(m²·s))
+ *    - Intensity reflection coefficient at normal incidence between medium 1 and medium 2:
+ *      R = ((Z_2 - Z_1) / (Z_2 + Z_1))² ,   Transmission coefficient: T = 1 - R = 4*Z_1*Z_2 / (Z_1 + Z_2)²
+ *    - Pulse-echo round-trip depth: d = (c_sound * t_echo) / 2
+ *    - Doppler blood-flow frequency shift: Δf = 2 * f_0 * v_blood * cos(θ) / c_sound
+ * 3) Magnetic Resonance Imaging (MRI):
+ *    - Proton Larmor precession frequency: f_0 = (γ / 2π) * B_0  where γ/(2π) = 42.577478 MHz/T
+ *    - Longitudinal spin-lattice recovery: M_z(t) = M_0 * (1 - e^(-t / T_1))
+ *    - Transverse spin-spin decay: M_xy(t) = M_0 * e^(-t / T_2)
+ */
+export type MedicalTissueId = 'air' | 'fat' | 'soft_tissue' | 'bone' | 'lead_shield';
+export type UltrasoundInterfaceId =
+  | 'air_to_skin_no_gel'
+  | 'gel_to_skin'
+  | 'soft_tissue_to_fat'
+  | 'soft_tissue_to_bone';
+
+export interface MedicalTissueSpec {
+  id: MedicalTissueId;
+  nameVi: string;
+  linearAttenuationMuPerCm: number; // μ (cm⁻¹) at ~60 keV diagnostic X-ray energy
+  acousticImpedanceMRayl: number; // Z (10⁶ kg/(m²·s) = MRayl)
+  soundSpeedMps: number; // c (m/s)
+  mriT1Ms: number; // T_1 (ms at 1.5 T)
+  mriT2Ms: number; // T_2 (ms at 1.5 T)
+}
+
+export const MEDICAL_TISSUE_PRESETS: Record<MedicalTissueId, MedicalTissueSpec> = {
+  air: {
+    id: 'air',
+    nameVi: 'Không khí (Phổi / Khoang rỗng)',
+    linearAttenuationMuPerCm: 0.0004,
+    acousticImpedanceMRayl: 0.000429,
+    soundSpeedMps: 343,
+    mriT1Ms: 1,
+    mriT2Ms: 1,
+  },
+  fat: {
+    id: 'fat',
+    nameVi: 'Mô mỡ (Adipose tissue)',
+    linearAttenuationMuPerCm: 0.18,
+    acousticImpedanceMRayl: 1.38,
+    soundSpeedMps: 1450,
+    mriT1Ms: 260,
+    mriT2Ms: 80,
+  },
+  soft_tissue: {
+    id: 'soft_tissue',
+    nameVi: 'Mô mềm / Cơ / Nước (Soft tissue)',
+    linearAttenuationMuPerCm: 0.2,
+    acousticImpedanceMRayl: 1.63,
+    soundSpeedMps: 1540,
+    mriT1Ms: 900,
+    mriT2Ms: 90,
+  },
+  bone: {
+    id: 'bone',
+    nameVi: 'Xương đặc (Cortical bone)',
+    linearAttenuationMuPerCm: 0.6,
+    acousticImpedanceMRayl: 7.8,
+    soundSpeedMps: 4080,
+    mriT1Ms: 500,
+    mriT2Ms: 5,
+  },
+  lead_shield: {
+    id: 'lead_shield',
+    nameVi: 'Tạp dề Chì bảo hộ bức xạ (Pb)',
+    linearAttenuationMuPerCm: 55.0,
+    acousticImpedanceMRayl: 24.6,
+    soundSpeedMps: 2160,
+    mriT1Ms: 1,
+    mriT2Ms: 1,
+  },
+};
+
+export interface MedicalPhysicsInput {
+  // X-ray & CT inputs
+  tissueId?: MedicalTissueId;
+  customMuPerCm?: number; // μ (cm⁻¹, > 0)
+  thicknessCm?: number; // x (cm, >= 0)
+  incidentXrayIntensityPercent?: number; // I_0 (%, default 100)
+  xrayTubeVoltageKv?: number; // U_AK (kV, > 0, default 80 kV)
+  // Ultrasound inputs
+  ultrasoundInterface?: UltrasoundInterfaceId;
+  customZ1MRayl?: number; // Z_1 (MRayl, > 0)
+  customZ2MRayl?: number; // Z_2 (MRayl, > 0)
+  echoTimeMicroseconds?: number; // t_echo (μs, >= 0)
+  ultrasoundSpeedMps?: number; // c_sound (m/s, > 0, default 1540 m/s in soft tissue)
+  ultrasoundProbeFreqMHz?: number; // f_0 (MHz, default 5.0 MHz)
+  bloodFlowSpeedMps?: number; // v_blood (m/s, default 0.30 m/s)
+  dopplerAngleDeg?: number; // θ (deg, default 45°)
+  // MRI inputs
+  mriFieldTesla?: number; // B_0 (T, > 0, default 1.5 T)
+  mriEvolutionTimeMs?: number; // t (ms, >= 0, default 400 ms)
+}
+
+export interface MedicalPhysicsOutput {
+  isEducationalNonClinicalModel: true;
+  isInputValid: boolean;
+  // X-ray & CT outputs
+  tissueId: MedicalTissueId;
+  tissueNameVi: string;
+  linearAttenuationMuPerCm: number; // μ (cm⁻¹)
+  thicknessCm: number; // x (cm)
+  halfValueLayerCm: number; // HVL = ln(2) / μ (cm)
+  incidentXrayIntensityPercent: number; // I_0
+  transmittedXrayIntensityPercent: number; // I = I_0 * e^(-μ*x)
+  absorbedXrayFractionPercent: number; // (1 - e^(-μ*x)) * 100 (%)
+  softTissueReferenceTransmittedPercent: number; // I_soft(x) = I_0 * e^(-0.20 * x)
+  boneReferenceTransmittedPercent: number; // I_bone(x) = I_0 * e^(-0.60 * x)
+  boneToSoftTissueContrastRatio: number; // (I_soft - I_bone) / I_soft
+  hounsfieldUnitHU: number; // HU = 1000 * (μ - μ_water) / μ_water
+  xrayTubeVoltageKv: number; // U_AK (kV)
+  xrayMinWavelengthPm: number; // λ_min = hc / (e * U_AK) (pm)
+  // Ultrasound outputs
+  z1MRayl: number;
+  z2MRayl: number;
+  intensityReflectionCoefficient: number; // R = ((Z_2 - Z_1)/(Z_2 + Z_1))² (0..1)
+  intensityReflectionPercent: number; // R * 100 (%)
+  intensityTransmissionCoefficient: number; // T = 1 - R (0..1)
+  intensityTransmissionPercent: number; // T * 100 (%)
+  echoTimeMicroseconds: number; // t_echo (μs)
+  ultrasoundSpeedMps: number; // c (m/s)
+  reflectorDepthMeters: number; // d = c * t / 2 (m)
+  reflectorDepthCm: number; // d (cm)
+  dopplerShiftHz: number; // Δf = 2 * f_0 * v_blood * cos(θ) / c (Hz)
+  // MRI outputs
+  mriFieldTesla: number; // B_0 (T)
+  larmorFrequencyMHz: number; // f_0 = 42.577478 * B_0 (MHz)
+  mriEvolutionTimeMs: number; // t (ms)
+  mriLongitudinalRecoveryRatioMz: number; // M_z(t) / M_0 = 1 - e^(-t / T_1)
+  mriTransverseDecayRatioMxy: number; // M_xy(t) / M_0 = e^(-t / T_2)
+}
+
+export function calculateMedicalPhysicsModels(
+  input: MedicalPhysicsInput
+): MedicalPhysicsOutput {
+  const tissueId: MedicalTissueId = input.tissueId ?? 'bone';
+  const spec = MEDICAL_TISSUE_PRESETS[tissueId] ?? MEDICAL_TISSUE_PRESETS.bone;
+
+  const isMuValid =
+    input.customMuPerCm === undefined ||
+    (Number.isFinite(input.customMuPerCm) && input.customMuPerCm > 0);
+  const isThickValid =
+    input.thicknessCm === undefined ||
+    (Number.isFinite(input.thicknessCm) && input.thicknessCm >= 0);
+  const isEchoValid =
+    input.echoTimeMicroseconds === undefined ||
+    (Number.isFinite(input.echoTimeMicroseconds) && input.echoTimeMicroseconds >= 0);
+  const isB0Valid =
+    input.mriFieldTesla === undefined ||
+    (Number.isFinite(input.mriFieldTesla) && input.mriFieldTesla > 0);
+  const isZValid =
+    (input.customZ1MRayl === undefined ||
+      (Number.isFinite(input.customZ1MRayl) && input.customZ1MRayl > 0)) &&
+    (input.customZ2MRayl === undefined ||
+      (Number.isFinite(input.customZ2MRayl) && input.customZ2MRayl > 0));
+
+  const isInputValid = isMuValid && isThickValid && isEchoValid && isB0Valid && isZValid;
+
+  const mu =
+    input.customMuPerCm !== undefined && isMuValid
+      ? clampValue(input.customMuPerCm, 1e-4, 200)
+      : spec.linearAttenuationMuPerCm;
+  const xCm =
+    input.thicknessCm !== undefined && isThickValid
+      ? clampValue(input.thicknessCm, 0, 100)
+      : 3.0;
+  const I0 = clampValue(input.incidentXrayIntensityPercent ?? 100, 1, 100);
+
+  const halfValueLayerCm = Math.LN2 / mu;
+  const transmissionFactor = Math.exp(-mu * xCm);
+  const transmittedXrayIntensityPercent = I0 * transmissionFactor;
+  const absorbedXrayFractionPercent = (1 - transmissionFactor) * 100;
+
+  const muWater = MEDICAL_TISSUE_PRESETS.soft_tissue.linearAttenuationMuPerCm; // 0.20 cm⁻¹
+  const muBone = MEDICAL_TISSUE_PRESETS.bone.linearAttenuationMuPerCm; // 0.60 cm⁻¹
+  const softTissueReferenceTransmittedPercent = I0 * Math.exp(-muWater * xCm);
+  const boneReferenceTransmittedPercent = I0 * Math.exp(-muBone * xCm);
+  const boneToSoftTissueContrastRatio =
+    softTissueReferenceTransmittedPercent > 1e-9
+      ? (softTissueReferenceTransmittedPercent - boneReferenceTransmittedPercent) /
+        softTissueReferenceTransmittedPercent
+      : 0;
+  const hounsfieldUnitHU = 1000 * ((mu - muWater) / muWater);
+
+  const xrayTubeVoltageKv = clampValue(input.xrayTubeVoltageKv ?? 80, 10, 250);
+  const xrayMinWavelengthMeters =
+    (GRADE12_CONSTANTS.PLANCK_H * GRADE12_CONSTANTS.SPEED_OF_LIGHT_C) /
+    (GRADE12_CONSTANTS.ELEMENTARY_CHARGE_E * (xrayTubeVoltageKv * 1000));
+  const xrayMinWavelengthPm = xrayMinWavelengthMeters * 1e12;
+
+  // Ultrasound acoustic impedance & reflection
+  let z1 = 1.63; // soft tissue / gel
+  let z2 = 1.38; // fat
+  const iface: UltrasoundInterfaceId = input.ultrasoundInterface ?? 'soft_tissue_to_fat';
+  if (iface === 'air_to_skin_no_gel') {
+    z1 = 0.000429; // air
+    z2 = 1.63; // skin / soft tissue
+  } else if (iface === 'gel_to_skin') {
+    z1 = 1.6; // coupling gel
+    z2 = 1.63; // skin / soft tissue
+  } else if (iface === 'soft_tissue_to_fat') {
+    z1 = 1.63;
+    z2 = 1.38;
+  } else if (iface === 'soft_tissue_to_bone') {
+    z1 = 1.63;
+    z2 = 7.8;
+  }
+  if (input.customZ1MRayl !== undefined && isZValid) {
+    z1 = clampValue(input.customZ1MRayl, 1e-5, 100);
+  }
+  if (input.customZ2MRayl !== undefined && isZValid) {
+    z2 = clampValue(input.customZ2MRayl, 1e-5, 100);
+  }
+
+  const rAmp = (z2 - z1) / (z2 + z1);
+  const intensityReflectionCoefficient = rAmp * rAmp;
+  const intensityTransmissionCoefficient = 1 - intensityReflectionCoefficient;
+
+  const echoTimeMicroseconds =
+    input.echoTimeMicroseconds !== undefined && isEchoValid
+      ? clampValue(input.echoTimeMicroseconds, 0, 2000)
+      : 65; // 65 μs -> ~5.0 cm depth in soft tissue
+  const cSound = clampValue(input.ultrasoundSpeedMps ?? 1540, 100, 10000);
+  const reflectorDepthMeters = (cSound * (echoTimeMicroseconds * 1e-6)) / 2;
+  const reflectorDepthCm = reflectorDepthMeters * 100;
+
+  const f0Hz = clampValue(input.ultrasoundProbeFreqMHz ?? 5.0, 1.0, 20.0) * 1e6;
+  const vBlood = clampValue(input.bloodFlowSpeedMps ?? 0.3, 0, 5.0);
+  const thetaRad = (clampValue(input.dopplerAngleDeg ?? 45, 0, 89) * Math.PI) / 180;
+  const dopplerShiftHz = (2 * f0Hz * vBlood * Math.cos(thetaRad)) / cSound;
+
+  // MRI Larmor frequency & relaxation
+  const mriFieldTesla =
+    input.mriFieldTesla !== undefined && isB0Valid
+      ? clampValue(input.mriFieldTesla, 0.1, 15.0)
+      : 1.5;
+  const larmorFrequencyMHz = GRADE12_CONSTANTS.PROTON_GYROMAGNETIC_MHZ_PER_T * mriFieldTesla;
+  const mriEvolutionTimeMs = clampValue(input.mriEvolutionTimeMs ?? 400, 0, 5000);
+  const mriLongitudinalRecoveryRatioMz = 1 - Math.exp(-mriEvolutionTimeMs / spec.mriT1Ms);
+  const mriTransverseDecayRatioMxy = Math.exp(-mriEvolutionTimeMs / spec.mriT2Ms);
+
+  return {
+    isEducationalNonClinicalModel: true,
+    isInputValid,
+    tissueId,
+    tissueNameVi: spec.nameVi,
+    linearAttenuationMuPerCm: mu,
+    thicknessCm: xCm,
+    halfValueLayerCm,
+    incidentXrayIntensityPercent: I0,
+    transmittedXrayIntensityPercent,
+    absorbedXrayFractionPercent,
+    softTissueReferenceTransmittedPercent,
+    boneReferenceTransmittedPercent,
+    boneToSoftTissueContrastRatio,
+    hounsfieldUnitHU,
+    xrayTubeVoltageKv,
+    xrayMinWavelengthPm,
+    z1MRayl: z1,
+    z2MRayl: z2,
+    intensityReflectionCoefficient,
+    intensityReflectionPercent: intensityReflectionCoefficient * 100,
+    intensityTransmissionCoefficient,
+    intensityTransmissionPercent: intensityTransmissionCoefficient * 100,
+    echoTimeMicroseconds,
+    ultrasoundSpeedMps: cSound,
+    reflectorDepthMeters,
+    reflectorDepthCm,
+    dopplerShiftHz,
+    mriFieldTesla,
+    larmorFrequencyMHz,
+    mriEvolutionTimeMs,
+    mriLongitudinalRecoveryRatioMz,
+    mriTransverseDecayRatioMxy,
+  };
+}
+
+/**
+ * Specialized Topic 12.3 (spec_12_3_intro_quantum):
+ * Introduction to Quantum Physics: Photon Energy/Momentum, de Broglie Matter Waves & Bohr Atomic Energy Levels
+ *
+ * Formulas:
+ * 1) Photon quantum relations:
+ *    E = h * f = h * c / λ ,   p = h / λ = E / c
+ * 2) de Broglie matter-wave hypothesis (non-relativistic domain v << c, typically v / c <= 0.10):
+ *    p = m * v ,   λ_dB = h / p = h / (m * v)
+ * 3) Bohr Hydrogen-like discrete energy levels & spectral transitions:
+ *    E_n = -13.6 / n² (eV) ,   r_n = n² * r_0 (r_0 = 0.0529 nm)
+ *    Transition between n_initial and n_final:
+ *    ΔE = |E_initial - E_final| = h * f = h * c / λ
+ *    + If n_initial > n_final: Emission of a photon of energy ΔE
+ *    + If n_initial < n_final: Absorption of a photon of energy ΔE
+ */
+export type MatterParticlePresetId =
+  | 'electron'
+  | 'proton'
+  | 'neutron'
+  | 'alpha'
+  | 'macroscopic_bullet'
+  | 'custom';
+
+export interface QuantumPhysicsInput {
+  // Photon inputs
+  photonWavelengthNm?: number; // λ (nm, > 0)
+  // de Broglie particle inputs
+  particlePresetId?: MatterParticlePresetId;
+  customParticleMassKg?: number; // m (kg, > 0)
+  particleSpeedMps?: number; // v (m/s, > 0)
+  // Bohr atomic transition inputs
+  initialQuantumNumberN?: number; // n_i (integer >= 1)
+  finalQuantumNumberN?: number; // n_f (integer >= 1)
+}
+
+export interface QuantumPhysicsOutput {
+  isInputValid: boolean;
+  // Photon outputs
+  photonWavelengthNm: number;
+  photonFrequencyHz: number;
+  photonEnergyJoules: number;
+  photonEnergyEv: number;
+  photonMomentumKgMps: number;
+  // de Broglie matter-wave outputs
+  particlePresetId: MatterParticlePresetId;
+  particleNameVi: string;
+  particleMassKg: number; // m (kg)
+  particleSpeedMps: number; // v (m/s)
+  speedRatioBetaVOverC: number; // β = v / c
+  isNonRelativisticValid: boolean; // v / c <= 0.10 (explicit non-relativistic domain check)
+  particleMomentumKgMps: number; // p = m * v (kg·m/s)
+  particleKineticEnergyJoules: number; // K = (1/2) * m * v² (J)
+  particleKineticEnergyEv: number; // K (eV)
+  deBroglieWavelengthMeters: number; // λ_dB = h / (m * v) (m)
+  deBroglieWavelengthNm: number; // λ_dB (nm)
+  deBroglieWavelengthPm: number; // λ_dB (pm)
+  // Bohr atomic model outputs
+  initialQuantumNumberN: number; // n_i
+  finalQuantumNumberN: number; // n_f
+  initialEnergyEv: number; // E_i = -13.6 / n_i² (eV)
+  finalEnergyEv: number; // E_f = -13.6 / n_f² (eV)
+  initialBohrRadiusNm: number; // r_i = n_i² * r_0 (nm)
+  finalBohrRadiusNm: number; // r_f = n_f² * r_0 (nm)
+  transitionType: 'emission' | 'absorption' | 'stationary';
+  transitionEnergyEv: number; // ΔE = |E_i - E_f| (eV)
+  transitionEnergyJoules: number; // ΔE (J)
+  transitionFrequencyHz: number; // f = ΔE / h (Hz)
+  transitionWavelengthMeters: number; // λ = hc / ΔE (m, or 0 if stationary)
+  transitionWavelengthNm: number; // λ (nm, or 0 if stationary)
+  spectralSeriesNameVi: string; // Lyman (UV), Balmer (Khả kiến/UV gần), Paschen (Hồng ngoại), ...
+}
+
+export function calculateQuantumPhysicsModels(
+  input: QuantumPhysicsInput
+): QuantumPhysicsOutput {
+  const h = GRADE12_CONSTANTS.PLANCK_H;
+  const c = GRADE12_CONSTANTS.SPEED_OF_LIGHT_C;
+  const e = GRADE12_CONSTANTS.ELEMENTARY_CHARGE_E;
+
+  const isWaveValid =
+    input.photonWavelengthNm === undefined ||
+    (Number.isFinite(input.photonWavelengthNm) && input.photonWavelengthNm > 0);
+  const isMassValid =
+    input.customParticleMassKg === undefined ||
+    (Number.isFinite(input.customParticleMassKg) && input.customParticleMassKg > 0);
+  const isSpeedValid =
+    input.particleSpeedMps === undefined ||
+    (Number.isFinite(input.particleSpeedMps) &&
+      input.particleSpeedMps > 0 &&
+      input.particleSpeedMps < c);
+  const isNValid =
+    (input.initialQuantumNumberN === undefined ||
+      (Number.isFinite(input.initialQuantumNumberN) && input.initialQuantumNumberN >= 1)) &&
+    (input.finalQuantumNumberN === undefined ||
+      (Number.isFinite(input.finalQuantumNumberN) && input.finalQuantumNumberN >= 1));
+
+  const isInputValid = isWaveValid && isMassValid && isSpeedValid && isNValid;
+
+  // 1) Photon calculations
+  const photonWavelengthNm =
+    input.photonWavelengthNm !== undefined && isWaveValid
+      ? clampValue(input.photonWavelengthNm, 0.001, 1e6)
+      : 500;
+  const photonWavelengthMeters = photonWavelengthNm * 1e-9;
+  const photonFrequencyHz = c / photonWavelengthMeters;
+  const photonEnergyJoules = h * photonFrequencyHz;
+  const photonEnergyEv = photonEnergyJoules / e;
+  const photonMomentumKgMps = h / photonWavelengthMeters;
+
+  // 2) de Broglie matter-wave calculations
+  const particlePresetId: MatterParticlePresetId = input.particlePresetId ?? 'electron';
+  let particleMassKg: number = GRADE12_CONSTANTS.ELECTRON_MASS_KG;
+  let particleNameVi = 'Electron (m_e ≈ 9.11 × 10⁻³¹ kg)';
+  if (particlePresetId === 'proton') {
+    particleMassKg = GRADE12_CONSTANTS.PROTON_MASS_KG;
+    particleNameVi = 'Proton (m_p ≈ 1.673 × 10⁻²⁷ kg)';
+  } else if (particlePresetId === 'neutron') {
+    particleMassKg = GRADE12_CONSTANTS.NEUTRON_MASS_KG;
+    particleNameVi = 'Neutron (m_n ≈ 1.675 × 10⁻²⁷ kg)';
+  } else if (particlePresetId === 'alpha') {
+    particleMassKg = 4.001506 * GRADE12_CONSTANTS.AMU_TO_KG;
+    particleNameVi = 'Hạt Alpha ⁴₂He (m_α ≈ 6.64 × 10⁻²⁷ kg)';
+  } else if (particlePresetId === 'macroscopic_bullet') {
+    particleMassKg = 0.01; // 10 g macroscopic object
+    particleNameVi = 'Vật vĩ mô (Viên đạn m = 10 g — λ_dB cực nhỏ không quan sát được nhiễu xạ)';
+  }
+  if (input.customParticleMassKg !== undefined && isMassValid) {
+    particleMassKg = clampValue(input.customParticleMassKg, 1e-35, 1e10);
+    if (particlePresetId === 'custom') {
+      particleNameVi = 'Hạt tùy chỉnh';
+    }
+  }
+
+  const particleSpeedMps =
+    input.particleSpeedMps !== undefined && isSpeedValid
+      ? clampValue(input.particleSpeedMps, 1e-3, 0.99 * c)
+      : 2.0e6; // default 2.0 × 10⁶ m/s (v/c ≈ 0.0067 << 1)
+
+  const speedRatioBetaVOverC = particleSpeedMps / c;
+  // Non-relativistic formula p = mv is accurate within <0.5% when v/c <= 0.10
+  const isNonRelativisticValid = speedRatioBetaVOverC <= 0.100001;
+  const particleMomentumKgMps = particleMassKg * particleSpeedMps;
+  const particleKineticEnergyJoules = 0.5 * particleMassKg * particleSpeedMps * particleSpeedMps;
+  const particleKineticEnergyEv = particleKineticEnergyJoules / e;
+  const deBroglieWavelengthMeters = h / particleMomentumKgMps;
+  const deBroglieWavelengthNm = deBroglieWavelengthMeters * 1e9;
+  const deBroglieWavelengthPm = deBroglieWavelengthMeters * 1e12;
+
+  // 3) Bohr Hydrogen energy levels & transitions
+  const ni =
+    input.initialQuantumNumberN !== undefined && isNValid
+      ? Math.round(clampValue(input.initialQuantumNumberN, 1, 10))
+      : 3;
+  const nf =
+    input.finalQuantumNumberN !== undefined && isNValid
+      ? Math.round(clampValue(input.finalQuantumNumberN, 1, 10))
+      : 2;
+
+  const initialEnergyEv = GRADE12_CONSTANTS.HYDROGEN_GROUND_ENERGY_EV / (ni * ni);
+  const finalEnergyEv = GRADE12_CONSTANTS.HYDROGEN_GROUND_ENERGY_EV / (nf * nf);
+  const initialBohrRadiusNm = ni * ni * GRADE12_CONSTANTS.BOHR_RADIUS_NM;
+  const finalBohrRadiusNm = nf * nf * GRADE12_CONSTANTS.BOHR_RADIUS_NM;
+
+  let transitionType: QuantumPhysicsOutput['transitionType'] = 'stationary';
+  if (ni > nf) {
+    transitionType = 'emission';
+  } else if (ni < nf) {
+    transitionType = 'absorption';
+  }
+
+  const transitionEnergyEv = Math.abs(initialEnergyEv - finalEnergyEv);
+  const transitionEnergyJoules = transitionEnergyEv * e;
+  const transitionFrequencyHz = transitionEnergyJoules > 0 ? transitionEnergyJoules / h : 0;
+  const transitionWavelengthMeters =
+    transitionEnergyJoules > 0 ? (h * c) / transitionEnergyJoules : 0;
+  const transitionWavelengthNm = transitionWavelengthMeters * 1e9;
+
+  const nLow = Math.min(ni, nf);
+  const nHigh = Math.max(ni, nf);
+  let spectralSeriesNameVi = 'Trạng thái dừng (Không phát xạ / hấp thụ)';
+  if (ni !== nf) {
+    if (nLow === 1) {
+      spectralSeriesNameVi = 'Dãy Lyman (Vùng Tử ngoại — UV)';
+    } else if (nLow === 2) {
+      const balmerLine =
+        nHigh === 3
+          ? ' — Vạch Hα (Đỏ, 656.3 nm)'
+          : nHigh === 4
+            ? ' — Vạch Hβ (Lam, 486.1 nm)'
+            : nHigh === 5
+              ? ' — Vạch Hγ (Chàm, 434.0 nm)'
+              : nHigh === 6
+                ? ' — Vạch Hδ (Tím, 410.2 nm)'
+                : '';
+      spectralSeriesNameVi = `Dãy Balmer (Vùng Khả kiến / Tử ngoại gần)${balmerLine}`;
+    } else if (nLow === 3) {
+      spectralSeriesNameVi = 'Dãy Paschen (Vùng Hồng ngoại — IR)';
+    } else if (nLow === 4) {
+      spectralSeriesNameVi = 'Dãy Brackett (Vùng Hồng ngoại xa)';
+    } else {
+      spectralSeriesNameVi = `Dãy chuyển mức n_thấp = ${nLow} (Hồng ngoại xa)`;
+    }
+  }
+
+  return {
+    isInputValid,
+    photonWavelengthNm,
+    photonFrequencyHz,
+    photonEnergyJoules,
+    photonEnergyEv,
+    photonMomentumKgMps,
+    particlePresetId,
+    particleNameVi,
+    particleMassKg,
+    particleSpeedMps,
+    speedRatioBetaVOverC,
+    isNonRelativisticValid,
+    particleMomentumKgMps,
+    particleKineticEnergyJoules,
+    particleKineticEnergyEv,
+    deBroglieWavelengthMeters,
+    deBroglieWavelengthNm,
+    deBroglieWavelengthPm,
+    initialQuantumNumberN: ni,
+    finalQuantumNumberN: nf,
+    initialEnergyEv,
+    finalEnergyEv,
+    initialBohrRadiusNm,
+    finalBohrRadiusNm,
+    transitionType,
+    transitionEnergyEv,
+    transitionEnergyJoules,
+    transitionFrequencyHz,
+    transitionWavelengthMeters,
+    transitionWavelengthNm,
+    spectralSeriesNameVi,
+  };
+}
+
+
+
+
+
