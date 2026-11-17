@@ -22,7 +22,7 @@ export type PhysicsSubjectId =
   | 'ideal_gases'
   | 'magnetism';
 
-export type PhysicsExperimentId =
+export type CanonicalPhysicsExperimentId =
   | 'exp_1_linear_motion'
   | 'exp_2_inclined_plane'
   | 'exp_3_horizontal_projectile'
@@ -43,15 +43,15 @@ export type PhysicsExperimentId =
   | 'exp_18_bar_magnet'
   | 'exp_19_straight_wire_field'
   | 'exp_20_loop_solenoid_field'
-  // Planned Core Curriculum Experiment IDs (Phase 1-3 roadmap: 14 planned experiments)
+  // Planned Core Curriculum Experiment IDs (Phase 1-3 roadmap: 14 expansion experiments)
   // Note: Gay-Lussac's Law (Isochoric process V = const, p/T = const) is integrated under
   // Option A as an interactive operating mode within exp_17_ideal_gas_equation.
   | 'exp_planned_g10_measurement_uncertainty'
-  | 'exp_planned_g10_forces_equilibrium'
-  | 'exp_planned_g10_work_energy_conservation'
-  | 'exp_planned_g10_momentum_collisions'
-  | 'exp_planned_g10_circular_motion'
-  | 'exp_planned_g10_hooke_elasticity'
+  | 'exp_planned_g10_forces_equilibrium_moments'
+  | 'exp_planned_g10_work_power_mechanical_energy'
+  | 'exp_planned_g10_momentum_impulse_collisions'
+  | 'exp_planned_g10_circular_motion_centripetal'
+  | 'exp_planned_g10_hooke_elastic_hydrostatic'
   | 'exp_planned_g11_harmonic_oscillations'
   | 'exp_planned_g11_sound_waves'
   | 'exp_planned_g11_em_waves_spectrum'
@@ -60,6 +60,40 @@ export type PhysicsExperimentId =
   | 'exp_planned_g12_ac_rlc_circuit'
   | 'exp_planned_g12_nuclear_decay'
   | 'exp_planned_g12_photoelectric_quantum';
+
+export type LegacyPhysicsExperimentAliasId =
+  // Phase 1 shortened Grade 10 IDs (backward-compatible aliases)
+  | 'exp_planned_g10_forces_equilibrium'
+  | 'exp_planned_g10_work_energy_conservation'
+  | 'exp_planned_g10_momentum_collisions'
+  | 'exp_planned_g10_circular_motion'
+  | 'exp_planned_g10_hooke_elasticity'
+  // Historical report / documentation variant IDs
+  | 'exp_18_magnetic_field_wire_coil'
+  | 'exp_19_lorentz_force'
+  | 'exp_20_ampere_force'
+  | 'exp_planned_g10_work_energy_power'
+  | 'exp_planned_g10_moments_equilibrium'
+  | 'exp_planned_g10_hydrostatic_buoyancy_hooke'
+  | 'exp_planned_g12_faraday_lenz_induction'
+  | 'exp_planned_g12_radioactive_decay_half_life'
+  | 'exp_planned_g12_photoelectric_effect';
+
+export type PhysicsExperimentId = CanonicalPhysicsExperimentId;
+export type PhysicsExperimentIdOrAlias =
+  | CanonicalPhysicsExperimentId
+  | LegacyPhysicsExperimentAliasId;
+
+export type CanonicalSpecializedTopicId =
+  | 'spec_10_1_physics_careers'
+  | 'spec_10_2_earth_and_sky'
+  | 'spec_10_3_physics_environment'
+  | 'spec_11_1_gravitational_fields'
+  | 'spec_11_2_radio_wave_transmission'
+  | 'spec_11_3_intro_electronics'
+  | 'spec_12_1_ac_applications'
+  | 'spec_12_2_medical_physics'
+  | 'spec_12_3_intro_quantum';
 
 export type PhysicsGrade = 10 | 11 | 12;
 
@@ -151,9 +185,9 @@ export const LAB_AREAS: LabAreaMeta[] = [
     id: 'free-exploration',
     titleVi: 'Phòng khám phá tự do',
     titleEn: 'Free Exploration Laboratory',
-    subtitleVi: '30 Mô phỏng đã kiểm định · So sánh cấu hình thông số',
+    subtitleVi: '44 Mô phỏng đã kiểm định · So sánh cấu hình thông số',
     description:
-      'Môi trường mở cho phép học sinh tự do mở trực tiếp 30 mô phỏng Vật lý đã kiểm định, tùy biến thông số, ghi nhận快照 (snapshots) để so sánh các lần chạy và kiểm nghiệm công thức.',
+      'Môi trường mở cho phép học sinh tự do mở trực tiếp 44 mô phỏng Vật lý đã kiểm định, tùy biến thông số, ghi nhận bản ghi nhanh (snapshots) để so sánh các lần chạy và kiểm nghiệm công thức.',
   },
 ];
 
@@ -2409,7 +2443,7 @@ export const PHYSICS_EXPERIMENTS: PhysicsExperimentMeta[] = [
     tags: ['Sai số phép đo', 'Mở đầu Vật lý 10', 'Thước kẹp'],
   },
   {
-    id: 'exp_planned_g10_forces_equilibrium',
+    id: 'exp_planned_g10_forces_equilibrium_moments',
     slug: 'tong-hop-luc-moment-luc-va-can-bang-vat-ran',
     number: 22,
     subjectId: 'mechanics',
@@ -2468,7 +2502,7 @@ export const PHYSICS_EXPERIMENTS: PhysicsExperimentMeta[] = [
     tags: ['Moment lực', 'Cân bằng vật rắn', 'Quy tắc hình bình hành', 'Vật lý 10'],
   },
   {
-    id: 'exp_planned_g10_work_energy_conservation',
+    id: 'exp_planned_g10_work_power_mechanical_energy',
     slug: 'cong-nang-luong-va-dinh-luat-bao-toan-co-nang',
     number: 23,
     subjectId: 'mechanics',
@@ -2527,7 +2561,7 @@ export const PHYSICS_EXPERIMENTS: PhysicsExperimentMeta[] = [
     tags: ['Bảo toàn cơ năng', 'Động năng & Thế năng', 'Công suất', 'Vật lý 10'],
   },
   {
-    id: 'exp_planned_g10_momentum_collisions',
+    id: 'exp_planned_g10_momentum_impulse_collisions',
     slug: 'dong-luong-va-va-cham-dan-hoi-va-cham-mem',
     number: 24,
     subjectId: 'mechanics',
@@ -2586,7 +2620,7 @@ export const PHYSICS_EXPERIMENTS: PhysicsExperimentMeta[] = [
     tags: ['Động lượng', 'Va chạm đàn hồi & mềm', 'Vật lý 10'],
   },
   {
-    id: 'exp_planned_g10_circular_motion',
+    id: 'exp_planned_g10_circular_motion_centripetal',
     slug: 'chuyen-dong-tron-deu-va-luc-huong-tam',
     number: 25,
     subjectId: 'mechanics',
@@ -2645,7 +2679,7 @@ export const PHYSICS_EXPERIMENTS: PhysicsExperimentMeta[] = [
     tags: ['Chuyển động tròn đều', 'Lực hướng tâm', 'Vật lý 10'],
   },
   {
-    id: 'exp_planned_g10_hooke_elasticity',
+    id: 'exp_planned_g10_hooke_elastic_hydrostatic',
     slug: 'bien-dang-cua-vat-ran-va-dinh-luat-hooke',
     number: 26,
     subjectId: 'mechanics',
@@ -2895,7 +2929,7 @@ export const PHYSICS_EXPERIMENTS: PhysicsExperimentMeta[] = [
     ],
     assumptions: [
       'Môi trường truyền âm đồng tính, đẳng hướng và không hấp thụ mất mát năng lượng dọc ống.',
-      'Bỏ qua hiệu정 đầu ống (end correction ΔL ≈ 0.6·r) trong mô hình ống cộng hưởng lý tưởng.',
+      'Bỏ qua hiệu chỉnh đầu ống (end correction ΔL ≈ 0.6·r) trong mô hình ống cộng hưởng lý tưởng.',
     ],
     textbookMappings: buildTriSeriesMappings(
       11,
@@ -3531,8 +3565,8 @@ const RAW_SPECIALIZED_LEARNING_TOPICS: SpecializedTopicMeta[] = [
       'exp_1_linear_motion',
       'exp_5_newton_laws',
       'exp_planned_g10_measurement_uncertainty',
-      'exp_planned_g10_forces_equilibrium',
-      'exp_planned_g10_momentum_collisions',
+      'exp_planned_g10_forces_equilibrium_moments',
+      'exp_planned_g10_momentum_impulse_collisions',
     ],
     implementationStatus: 'implemented',
     textbookMappings: buildTriSeriesMappings(
@@ -3563,7 +3597,7 @@ const RAW_SPECIALIZED_LEARNING_TOPICS: SpecializedTopicMeta[] = [
     plannedLearningProjects: [
       'Thực hành chế tạo và sử dụng bản đồ sao quay xác định phương hướng ban đêm',
     ],
-    relatedVerifiedExperimentIds: ['exp_planned_g10_circular_motion', 'exp_3_horizontal_projectile'],
+    relatedVerifiedExperimentIds: ['exp_planned_g10_circular_motion_centripetal', 'exp_3_horizontal_projectile'],
     implementationStatus: 'implemented',
     textbookMappings: buildTriSeriesMappings(
       10,
@@ -3594,7 +3628,7 @@ const RAW_SPECIALIZED_LEARNING_TOPICS: SpecializedTopicMeta[] = [
       'Dự án khảo sát tiêu thụ điện năng và đề xuất giải pháp năng lượng xanh tại trường học',
     ],
     relatedVerifiedExperimentIds: [
-      'exp_planned_g10_work_energy_conservation',
+      'exp_planned_g10_work_power_mechanical_energy',
       'exp_11_thermal_equilibrium',
     ],
     implementationStatus: 'implemented',
@@ -3860,6 +3894,14 @@ export const CATALOG_INVENTORY_SUMMARY = {
       total: ALL_CATALOG_EXPERIMENTS.filter(e => e.grade === 12).length, // 14
     },
   },
+  canonicalGrade10ExpansionIds: [
+    'exp_planned_g10_measurement_uncertainty',
+    'exp_planned_g10_forces_equilibrium_moments',
+    'exp_planned_g10_work_power_mechanical_energy',
+    'exp_planned_g10_momentum_impulse_collisions',
+    'exp_planned_g10_circular_motion_centripetal',
+    'exp_planned_g10_hooke_elastic_hydrostatic',
+  ] as const,
   canonicalGrade11ExpansionIds: [
     'exp_planned_g11_harmonic_oscillations',
     'exp_planned_g11_sound_waves',
@@ -3894,7 +3936,220 @@ export const CATALOG_INVENTORY_SUMMARY = {
     grade12Planned: [] as const,
   },
   gayLussacArchitecture: 'option_a_integrated_mode_in_exp_17' as const,
+  // Phase 3.4 KNTT Curriculum & Target 53-Entry Architecture
+  knttTextbooksCount: 6,
+  knttTotalLessonsCount: 116,
+  knttMainLessonsCount: 85,
+  knttSpecializedLessonsCount: 31,
+  reservedNewExperimentsCount: 10,
+  targetCoreExperimentsCount: 44,
+  targetCanonicalCatalogCount: 53,
+  knttSubjectCategoriesCount: 14,
 };
+
+// ============================================================================
+// AUTHORITATIVE FROZEN CANONICAL ID REGISTRY & BACKWARD-COMPATIBLE ALIAS RESOLVER
+// ============================================================================
+export const AUTHORITATIVE_CANONICAL_EXPERIMENT_IDS: readonly CanonicalPhysicsExperimentId[] = [
+  // Grade 10 Original Core (#1–#5)
+  'exp_1_linear_motion',
+  'exp_2_inclined_plane',
+  'exp_3_horizontal_projectile',
+  'exp_4_oblique_projectile',
+  'exp_5_newton_laws',
+  // Grade 11 Original Core (#6–#10)
+  'exp_6_wave_interference',
+  'exp_7_standing_waves',
+  'exp_8_coulomb_two_charges',
+  'exp_9_multiple_charges',
+  'exp_10_dc_circuit_lab',
+  // Grade 12 Original Core (#11–#20)
+  'exp_11_thermal_equilibrium',
+  'exp_12_thermal_expansion',
+  'exp_13_phase_changes',
+  'exp_14_kinetic_gas_model',
+  'exp_15_boyle_law',
+  'exp_16_charles_law',
+  'exp_17_ideal_gas_equation',
+  'exp_18_bar_magnet',
+  'exp_19_straight_wire_field',
+  'exp_20_loop_solenoid_field',
+  // Grade 10 Expansion (#21–#26)
+  'exp_planned_g10_measurement_uncertainty',
+  'exp_planned_g10_forces_equilibrium_moments',
+  'exp_planned_g10_work_power_mechanical_energy',
+  'exp_planned_g10_momentum_impulse_collisions',
+  'exp_planned_g10_circular_motion_centripetal',
+  'exp_planned_g10_hooke_elastic_hydrostatic',
+  // Grade 11 Expansion (#27–#30)
+  'exp_planned_g11_harmonic_oscillations',
+  'exp_planned_g11_sound_waves',
+  'exp_planned_g11_em_waves_spectrum',
+  'exp_planned_g11_capacitor_charge_discharge',
+  // Grade 12 Expansion (#31–#34)
+  'exp_planned_g12_faraday_induction',
+  'exp_planned_g12_ac_rlc_circuit',
+  'exp_planned_g12_nuclear_decay',
+  'exp_planned_g12_photoelectric_quantum',
+] as const;
+
+export const AUTHORITATIVE_SPECIALIZED_TOPIC_IDS: readonly CanonicalSpecializedTopicId[] = [
+  'spec_10_1_physics_careers',
+  'spec_10_2_earth_and_sky',
+  'spec_10_3_physics_environment',
+  'spec_11_1_gravitational_fields',
+  'spec_11_2_radio_wave_transmission',
+  'spec_11_3_intro_electronics',
+  'spec_12_1_ac_applications',
+  'spec_12_2_medical_physics',
+  'spec_12_3_intro_quantum',
+] as const;
+
+/**
+ * Maps Phase 1 shortened Grade 10 IDs and historical report-typo IDs
+ * to their single authoritative frozen canonical experiment ID (#1–#34).
+ */
+export const EXPERIMENT_ID_COMPATIBILITY_ALIASES: Readonly<
+  Record<LegacyPhysicsExperimentAliasId, CanonicalPhysicsExperimentId>
+> = {
+  // Phase 1 shortened Grade 10 IDs -> Restored frozen canonical IDs (#22–#26)
+  exp_planned_g10_forces_equilibrium: 'exp_planned_g10_forces_equilibrium_moments',
+  exp_planned_g10_work_energy_conservation: 'exp_planned_g10_work_power_mechanical_energy',
+  exp_planned_g10_momentum_collisions: 'exp_planned_g10_momentum_impulse_collisions',
+  exp_planned_g10_circular_motion: 'exp_planned_g10_circular_motion_centripetal',
+  exp_planned_g10_hooke_elasticity: 'exp_planned_g10_hooke_elastic_hydrostatic',
+  // Phase 3.1 report markdown table variant typos -> Authoritative frozen canonical IDs
+  exp_18_magnetic_field_wire_coil: 'exp_18_bar_magnet',
+  exp_19_lorentz_force: 'exp_19_straight_wire_field',
+  exp_20_ampere_force: 'exp_20_loop_solenoid_field',
+  exp_planned_g10_work_energy_power: 'exp_planned_g10_work_power_mechanical_energy',
+  exp_planned_g10_moments_equilibrium: 'exp_planned_g10_forces_equilibrium_moments',
+  exp_planned_g10_hydrostatic_buoyancy_hooke: 'exp_planned_g10_hooke_elastic_hydrostatic',
+  // Phase 1.1 legacy alias variants for Grade 12
+  exp_planned_g12_faraday_lenz_induction: 'exp_planned_g12_faraday_induction',
+  exp_planned_g12_radioactive_decay_half_life: 'exp_planned_g12_nuclear_decay',
+  exp_planned_g12_photoelectric_effect: 'exp_planned_g12_photoelectric_quantum',
+} as const;
+
+const CANONICAL_EXPERIMENT_ID_SET = new Set<string>(AUTHORITATIVE_CANONICAL_EXPERIMENT_IDS);
+
+/**
+ * Resolves either a canonical experiment ID or a legacy/report alias ID
+ * to its single authoritative frozen canonical experiment ID (#1–#34).
+ */
+export function resolveCanonicalExperimentId(
+  idOrAlias: string | null | undefined
+): CanonicalPhysicsExperimentId | null {
+  if (!idOrAlias) return null;
+  if (CANONICAL_EXPERIMENT_ID_SET.has(idOrAlias)) {
+    return idOrAlias as CanonicalPhysicsExperimentId;
+  }
+  if (idOrAlias in EXPERIMENT_ID_COMPATIBILITY_ALIASES) {
+    return EXPERIMENT_ID_COMPATIBILITY_ALIASES[idOrAlias as LegacyPhysicsExperimentAliasId];
+  }
+  return null;
+}
+
+/**
+ * Finds the unique catalog experiment matching either a canonical ID or a compatibility alias (#1–#34).
+ */
+export function findExperimentByIdOrAlias(
+  idOrAlias: string | null | undefined
+): PhysicsExperimentMeta | undefined {
+  const canonicalId = resolveCanonicalExperimentId(idOrAlias);
+  if (!canonicalId) return undefined;
+  return PHYSICS_EXPERIMENTS.find(exp => exp.id === canonicalId);
+}
+
+// ============================================================================
+// PHASE 3.4: KNTT 116-LESSON CURRICULUM ARCHITECTURE & 53-ENTRY TARGET REGISTRY
+// ============================================================================
+import {
+  APPROVED_NEW_EXPERIMENT_IDS,
+  RESERVED_NEW_EXPERIMENTS,
+  CANONICAL_ENTRY_TAXONOMY_MAP,
+  type ReservedNewPhysicsExperimentId,
+  type KNTTSubjectCategoryId,
+} from './knttCurriculumData';
+
+export * from './knttCurriculumData';
+
+export type TargetCorePhysicsExperimentId =
+  | CanonicalPhysicsExperimentId
+  | ReservedNewPhysicsExperimentId;
+
+export type TargetCanonicalCatalogEntryId =
+  | TargetCorePhysicsExperimentId
+  | CanonicalSpecializedTopicId;
+
+/**
+ * Target Canonical Core Experiment Registry: 44 entries (34 existing implemented + 10 approved reserved #35–#44).
+ */
+export const TARGET_44_CORE_EXPERIMENT_IDS: readonly TargetCorePhysicsExperimentId[] = [
+  ...AUTHORITATIVE_CANONICAL_EXPERIMENT_IDS,
+  ...APPROVED_NEW_EXPERIMENT_IDS,
+] as const;
+
+/**
+ * Target Canonical Catalog Entry Registry: 53 entries (44 core experiments + 9 specialized topics).
+ */
+export const TARGET_53_CANONICAL_CATALOG_IDS: readonly TargetCanonicalCatalogEntryId[] = [
+  ...TARGET_44_CORE_EXPERIMENT_IDS,
+  ...AUTHORITATIVE_SPECIALIZED_TOPIC_IDS,
+] as const;
+
+/**
+ * Combined array of all 44 Core Experiment Metadata records (38 implemented + 6 reserved planned after Phase 3.5).
+ */
+export const ALL_44_CORE_EXPERIMENTS: readonly PhysicsExperimentMeta[] = [
+  ...PHYSICS_EXPERIMENTS,
+  ...RESERVED_NEW_EXPERIMENTS,
+];
+
+/**
+ * All currently implemented Core Experiments across #1–#44 (38 experiments: #1–#38).
+ */
+export const IMPLEMENTED_CORE_EXPERIMENTS: readonly PhysicsExperimentMeta[] =
+  ALL_44_CORE_EXPERIMENTS.filter(exp => exp.implementationStatus === 'implemented');
+
+/**
+ * Remaining planned Core Experiments (#39–#44, 6 experiments).
+ */
+export const REMAINING_PLANNED_CORE_EXPERIMENTS: readonly PhysicsExperimentMeta[] =
+  ALL_44_CORE_EXPERIMENTS.filter(exp => exp.implementationStatus === 'planned');
+
+const TARGET_44_EXPERIMENT_ID_SET = new Set<string>(TARGET_44_CORE_EXPERIMENT_IDS);
+const TARGET_53_CATALOG_ID_SET = new Set<string>(TARGET_53_CANONICAL_CATALOG_IDS);
+
+/**
+ * Resolves any canonical ID (#1–#34), reserved new ID (#35–#44), specialized topic ID, or legacy alias
+ * to its authoritative canonical entry ID in the 53-entry target catalog.
+ */
+export function resolveTargetCatalogEntryId(
+  idOrAlias: string | null | undefined
+): TargetCanonicalCatalogEntryId | null {
+  if (!idOrAlias) return null;
+  if (TARGET_53_CATALOG_ID_SET.has(idOrAlias)) {
+    return idOrAlias as TargetCanonicalCatalogEntryId;
+  }
+  if (idOrAlias in EXPERIMENT_ID_COMPATIBILITY_ALIASES) {
+    return EXPERIMENT_ID_COMPATIBILITY_ALIASES[idOrAlias as LegacyPhysicsExperimentAliasId];
+  }
+  return null;
+}
+
+/**
+ * Resolves any core experiment ID (#1–#34), reserved new experiment ID (#35–#44), or compatibility alias
+ * to its PhysicsExperimentMeta record across ALL_44_CORE_EXPERIMENTS.
+ */
+export function findExperimentOrReservedById(
+  idOrAlias: string | null | undefined
+): PhysicsExperimentMeta | undefined {
+  if (!idOrAlias) return undefined;
+  const resolved = resolveCanonicalExperimentId(idOrAlias) ?? (TARGET_44_EXPERIMENT_ID_SET.has(idOrAlias) ? idOrAlias : null);
+  if (!resolved) return undefined;
+  return ALL_44_CORE_EXPERIMENTS.find(exp => exp.id === resolved);
+}
 
 // ============================================================================
 // CENTRALIZED CATALOG DISCOVERY, SEARCH & FILTER ENGINE
@@ -3908,13 +4163,16 @@ export interface CatalogFilterCriteria {
   implementationStatus?: ImplementationStatus | 'all';
   difficulty?: DifficultyLevel | 'all';
   subjectId?: PhysicsSubjectId | 'all';
+  knttCategoryId?: KNTTSubjectCategoryId | 'all';
+  includeSecondaryCategoryMatches?: boolean;
 }
 
 export function filterCatalogExperiments(
-  experiments: PhysicsExperimentMeta[],
+  experiments: readonly PhysicsExperimentMeta[],
   criteria: CatalogFilterCriteria
 ): PhysicsExperimentMeta[] {
   const q = (criteria.query ?? '').trim().toLowerCase();
+  const resolvedQueryCanonicalId = q ? resolveTargetCatalogEntryId(q) : null;
 
   return experiments.filter(exp => {
     if (criteria.area && criteria.area !== 'all') {
@@ -3947,6 +4205,18 @@ export function filterCatalogExperiments(
       return false;
     }
 
+    if (criteria.knttCategoryId && criteria.knttCategoryId !== 'all') {
+      const tax = CANONICAL_ENTRY_TAXONOMY_MAP[exp.id];
+      if (!tax) return false;
+      const isPrimary = tax.primaryCategory === criteria.knttCategoryId;
+      const isSecondary =
+        Boolean(criteria.includeSecondaryCategoryMatches) &&
+        tax.secondaryCategories.includes(criteria.knttCategoryId);
+      if (!isPrimary && !isSecondary) {
+        return false;
+      }
+    }
+
     if (
       criteria.implementationStatus &&
       criteria.implementationStatus !== 'all' &&
@@ -3972,6 +4242,10 @@ export function filterCatalogExperiments(
 
     if (!q) return true;
 
+    const matchesIdOrAlias =
+      exp.id.toLowerCase().includes(q) ||
+      (resolvedQueryCanonicalId !== null && exp.id === resolvedQueryCanonicalId);
+
     const matchesTitle =
       exp.title.toLowerCase().includes(q) ||
       exp.titleVi.toLowerCase().includes(q) ||
@@ -3994,6 +4268,7 @@ export function filterCatalogExperiments(
     );
 
     return (
+      matchesIdOrAlias ||
       matchesTitle ||
       matchesDesc ||
       matchesConcept ||
@@ -4003,3 +4278,4 @@ export function filterCatalogExperiments(
     );
   });
 }
+

@@ -45,6 +45,17 @@ import {
   MEDICAL_TISSUE_PRESETS,
   calculateMedicalPhysicsModels,
   calculateQuantumPhysicsModels,
+  calculatePhotogateSpeedPractical,
+  calculateFreeFallGravityPractical,
+  calculateFluidDragAndArchimedes,
+  calculateDensityAndHydrostaticPressure,
+  FLUID_DRAG_SHAPE_PRESETS,
+  calculateDampedForcedResonance,
+  calculateUniformElectricFieldDeflection,
+  calculateEmfAndInternalResistancePractical,
+  calculateFirstLawThermodynamics,
+  calculateMagneticForceOnConductor,
+  calculateNuclearFissionReactor,
 } from './physicsEngine';
 import {
   LAB_AREAS,
@@ -56,7 +67,35 @@ import {
   SPECIALIZED_LEARNING_TOPICS,
   CATALOG_INVENTORY_SUMMARY,
   filterCatalogExperiments,
+  AUTHORITATIVE_CANONICAL_EXPERIMENT_IDS,
+  AUTHORITATIVE_SPECIALIZED_TOPIC_IDS,
+  EXPERIMENT_ID_COMPATIBILITY_ALIASES,
+  resolveCanonicalExperimentId,
+  findExperimentByIdOrAlias,
+  APPROVED_NEW_EXPERIMENT_IDS,
+  RESERVED_NEW_EXPERIMENTS,
+  ALL_44_CORE_EXPERIMENTS,
+  IMPLEMENTED_CORE_EXPERIMENTS,
+  REMAINING_PLANNED_CORE_EXPERIMENTS,
+  TARGET_44_CORE_EXPERIMENT_IDS,
+  TARGET_53_CANONICAL_CATALOG_IDS,
+  KNTT_TEXTBOOKS,
+  KNTT_CURRICULUM_LESSONS,
+  KNTT_SUBJECT_CATEGORIES,
+  CANONICAL_ENTRY_TAXONOMY_MAP,
+  KNTT_COVERAGE_ACCOUNTING_SUMMARY,
+  resolveTargetCatalogEntryId,
+  findExperimentOrReservedById,
+  getKNTTLessonsForCatalogEntry,
 } from './physicsCatalog';
+import React from 'react';
+import ReactDOMServer from 'react-dom/server';
+import {
+  MathRenderer,
+  normalizeMathExpression,
+  renderMathToHtml,
+} from '../common/MathRenderer';
+import { DensityAndHydrostaticPressureSim } from './Grade10KNTTPracticalSimulations';
 
 export interface ReferenceTestRecord {
   id: string;
@@ -527,11 +566,11 @@ export function runAllPhysicsReferenceTests(): ReferenceTestRecord[] {
     'exp_19_straight_wire_field',
     'exp_20_loop_solenoid_field',
     'exp_planned_g10_measurement_uncertainty',
-    'exp_planned_g10_forces_equilibrium',
-    'exp_planned_g10_work_energy_conservation',
-    'exp_planned_g10_momentum_collisions',
-    'exp_planned_g10_circular_motion',
-    'exp_planned_g10_hooke_elasticity',
+    'exp_planned_g10_forces_equilibrium_moments',
+    'exp_planned_g10_work_power_mechanical_energy',
+    'exp_planned_g10_momentum_impulse_collisions',
+    'exp_planned_g10_circular_motion_centripetal',
+    'exp_planned_g10_hooke_elastic_hydrostatic',
     'exp_planned_g11_harmonic_oscillations',
     'exp_planned_g11_sound_waves',
     'exp_planned_g11_em_waves_spectrum',
@@ -2503,12 +2542,2066 @@ export function runAllPhysicsReferenceTests(): ReferenceTestRecord[] {
     true
   );
 
+  // =========================================================================
+  // 22. PHASE 3.1 SCIENTIFIC ACCEPTANCE AUDIT — BOUNDARY, CONSERVATION & GUARD TESTS
+  // =========================================================================
+
+  // FAR-04: Zero angular velocity ω=0, zero magnetic field B=0, field direction reversal B1>0 -> B2<0, and invalid input guards
+  const farZeroOmega = calculateFaradayInduction({
+    mode: 'ac_generator',
+    turnsN: 100,
+    coilAreaM2: 0.02,
+    initialFieldTesla: 0.5,
+    generatorFrequencyHz: 0,
+    timeSeconds: 0.01,
+  });
+  const farZeroField = calculateFaradayInduction({
+    mode: 'flux_step',
+    turnsN: 100,
+    coilAreaM2: 0.02,
+    initialFieldTesla: 0,
+    finalFieldTesla: 0,
+    deltaTimeSeconds: 0.1,
+  });
+  const farSignReversal = calculateFaradayInduction({
+    mode: 'flux_step',
+    turnsN: 100,
+    coilAreaM2: 0.01,
+    initialFieldTesla: 0.5,
+    finalFieldTesla: -0.5, // Φ1 = +0.005 Wb -> Φ2 = -0.005 Wb => ΔΦ = -0.01 Wb, e_c = +10 V
+    initialAngleDeg: 0,
+    finalAngleDeg: 0,
+    deltaTimeSeconds: 0.1,
+  });
+  const farInvalidGuard = calculateFaradayInduction({
+    mode: 'flux_step',
+    turnsN: 0, // invalid N <= 0
+    coilAreaM2: -0.01, // invalid A <= 0
+    deltaTimeSeconds: 0, // invalid dt <= 0
+    coilResistanceOhms: 0, // invalid R <= 0
+  });
+  checkExact(
+    'FAR-04',
+    'Faraday Induction (#31)',
+    'Phase 3.1 boundary audit: zero ω=0 gives E₀=0, zero B=0 gives Φ=0 and e_c=0, field sign reversal B₁=+0.5T→B₂=-0.5T doubles |ΔΦ| and flags reversal in Lenz explanation, and invalid inputs set isInputValid=false without NaN',
+    'ω=0; B=0; B₁=+0.5T→B₂=-0.5T; N=0, A=-0.01, dt=0',
+    farZeroOmega.generatorPeakEmfVolts === 0 &&
+      farZeroOmega.inducedEmfVolts === 0 &&
+      farZeroField.initialFluxWb === 0 &&
+      farZeroField.inducedEmfVolts === 0 &&
+      Math.abs(farSignReversal.deltaFluxWb - -0.01) < 1e-9 &&
+      Math.abs(farSignReversal.inducedEmfVolts - 10.0) < 1e-9 &&
+      farSignReversal.lenzExplanationVi.includes('Đảo chiều từ trường') &&
+      farInvalidGuard.isInputValid === false &&
+      Number.isFinite(farInvalidGuard.inducedCurrentAmps),
+    true
+  );
+
+  // RLC-03: Phase angle φ = φ_u - φ_i sign convention (inductive lag φ>0 vs capacitive lead φ<0) & invalid zero-input guards
+  const rlcInd45 = calculateSeriesRLC({
+    rmsVoltageV: 200,
+    frequencyHz: 50,
+    resistanceOhms: 100,
+    inductanceHenries: 2 / Math.PI, // Z_L = 200 Ω
+    capacitanceFarads: 1e-4 / Math.PI, // Z_C = 100 Ω -> Z_L - Z_C = +100 Ω => tan(φ) = +1 => φ = +45°
+  });
+  const rlcCap45 = calculateSeriesRLC({
+    rmsVoltageV: 200,
+    frequencyHz: 50,
+    resistanceOhms: 100,
+    inductanceHenries: 1 / Math.PI, // Z_L = 100 Ω
+    capacitanceFarads: 0.5e-4 / Math.PI, // Z_C = 200 Ω -> Z_L - Z_C = -100 Ω => tan(φ) = -1 => φ = -45°
+  });
+  const rlcInvalidGuard = calculateSeriesRLC({
+    rmsVoltageV: -10,
+    frequencyHz: 0,
+    resistanceOhms: 0,
+    inductanceHenries: -1,
+    capacitanceFarads: 0,
+  });
+  checkExact(
+    'RLC-03',
+    'Series RLC (#32)',
+    'Phase 3.1 phase & guard audit: Z_L > Z_C yields φ = φ_u - φ_i = +45° (current lags voltage), Z_L < Z_C yields φ = -45° (current leads voltage), S² = P² + Q², and invalid 0/negative R,f,L,C set isInputValid=false safely',
+    'Z_L=200,Z_C=100,R=100 (φ=+45°) vs Z_L=100,Z_C=200,R=100 (φ=-45°)',
+    Math.abs(rlcInd45.phaseDifferenceDeg - 45.0) < 1e-4 &&
+      rlcInd45.circuitRegime === 'inductive' &&
+      Math.abs(rlcCap45.phaseDifferenceDeg - -45.0) < 1e-4 &&
+      rlcCap45.circuitRegime === 'capacitive' &&
+      Math.abs(
+        rlcInd45.apparentPowerVA * rlcInd45.apparentPowerVA -
+          (rlcInd45.activePowerWatts * rlcInd45.activePowerWatts +
+            rlcInd45.reactivePowerVar * rlcInd45.reactivePowerVar)
+      ) < 1e-4 &&
+      rlcInvalidGuard.isInputValid === false &&
+      Number.isFinite(rlcInvalidGuard.rmsCurrentAmps),
+    true
+  );
+
+  // NUC-04: Electron capture conservation, kg <-> J <-> MeV unit consistency, and Monte Carlo fixed-seed reproducibility
+  const nucElectronCapture = calculateNuclearDecay({
+    presetId: 'Na-22', // Z=11, A=22 + e⁻ (Z=-1, A=0) -> Ne-22 (Z=10, A=22) + ν_e
+    decayMode: 'electron_capture',
+    elapsedTime: 1.5,
+    halfLifeValue: 2.602,
+    statisticalEnsembleSize: 500,
+    randomSeed: 2026,
+  });
+  const nucElectronCaptureRepeat = calculateNuclearDecay({
+    presetId: 'Na-22',
+    decayMode: 'electron_capture',
+    elapsedTime: 1.5,
+    halfLifeValue: 2.602,
+    statisticalEnsembleSize: 500,
+    randomSeed: 2026,
+  });
+  const nucStableLongTime = calculateNuclearDecay({
+    presetId: 'Fe-56', // stable
+    elapsedTime: 1e9,
+  });
+  checkExact(
+    'NUC-04',
+    'Nuclear Physics (#33)',
+    'Phase 3.1 nuclear audit: Electron capture conserves A and Z (Z_daughter = Z-1, A_daughter = A), Monte Carlo realization is 100% reproducible for fixed seed and bounded in [0, M], and stable nuclide keeps N(t)=N₀',
+    'Na-22 (electron_capture, seed=2026), Fe-56 (stable, t=1e9)',
+    nucElectronCapture.daughterAtomicNumberZ === 10 &&
+      nucElectronCapture.daughterMassNumberA === 22 &&
+      nucElectronCapture.isNucleonNumberConserved === true &&
+      nucElectronCapture.isChargeConserved === true &&
+      nucElectronCapture.decayEquationText.includes('⁰₋₁e') &&
+      nucElectronCapture.statisticalRealizedRemaining ===
+        nucElectronCaptureRepeat.statisticalRealizedRemaining &&
+      nucElectronCapture.statisticalRealizedRemaining >= 0 &&
+      nucElectronCapture.statisticalRealizedRemaining <= 500 &&
+      Math.abs(
+        nucElectronCapture.bindingEnergyJoules -
+          nucElectronCapture.bindingEnergyMeV * GRADE12_CONSTANTS.MEV_TO_JOULES
+      ) < 1e-22 &&
+      nucStableLongTime.remainingFraction === 1.0 &&
+      nucStableLongTime.currentActivityBq === 0,
+    true
+  );
+
+  // PHE-03: Exact threshold equality case (f = f_0 <=> λ = λ_0) and invalid input guard
+  const naPreset = calculatePhotoelectricEffect({ cathodeId: 'Na' });
+  const pheExactThreshold = calculatePhotoelectricEffect({
+    cathodeId: 'Na',
+    frequencyHz: naPreset.thresholdFrequencyHz, // exact f = f_0
+    opticalPowerMilliWatts: 25,
+    appliedAnodeVoltageV: 2.0,
+  });
+  const pheInvalidGuard = calculatePhotoelectricEffect({
+    workFunctionEv: -2.0,
+    wavelengthNm: 0,
+    opticalPowerMilliWatts: -5,
+  });
+  checkExact(
+    'PHE-03',
+    'Photoelectric Effect (#34)',
+    'Phase 3.1 threshold boundary audit: at exact threshold f = f₀ (hf = W₀), isAboveThreshold=true, isAtExactThreshold=true, K_max = 0 eV, U_s = 0 V, v_max = 0 m/s; invalid inputs set isInputValid=false safely',
+    'Na at exact f = f₀; invalid W₀=-2, λ=0, P=-5',
+    pheExactThreshold.isAboveThreshold === true &&
+      pheExactThreshold.isAtExactThreshold === true &&
+      Math.abs(pheExactThreshold.maxKineticEnergyEv) < 1e-9 &&
+      Math.abs(pheExactThreshold.stoppingPotentialVolts) < 1e-9 &&
+      pheExactThreshold.maxPhotoelectronSpeedMps === 0 &&
+      pheInvalidGuard.isInputValid === false &&
+      Number.isFinite(pheInvalidGuard.instantaneousPhotocurrentMicroAmps),
+    true
+  );
+
+  // ACA-02: Practical transformer efficiency η < 100% power balance (P_1 = P_2 / η, ΔP_MBA = P_1 - P_2) and invalid guard
+  const acaPractical = calculateTransformerAndTransmission({
+    primaryVoltageV: 200,
+    primaryTurnsN1: 500,
+    secondaryTurnsN2: 1000, // k = 2 -> U2,ideal = 400 V
+    secondaryLoadCurrentAmps: 10, // P2 = 400 * 10 = 4000 W
+    transformerEfficiencyPercent: 80, // η = 0.80 -> P1 = 4000 / 0.80 = 5000 W, loss = 1000 W
+    loadPowerFactorCosPhi: 1.0,
+  });
+  checkExact(
+    'ACA-02',
+    'AC Applications (12.1)',
+    'Phase 3.1 practical transformer audit: at η = 80%, P₂ = 4000 W requires primary input power P₁ = P₂/η = 5000 W, transformer loss ΔP_MBA = 1000 W, and I₁,actual = I₁,ideal / η = 25 A',
+    'U₁=200V, k=2, I₂=10A, η=80%',
+    Math.abs(acaPractical.secondaryOutputPowerWatts - 4000) < 1e-6 &&
+      Math.abs(acaPractical.primaryInputPowerWatts - 5000) < 1e-6 &&
+      Math.abs(acaPractical.transformerPowerLossWatts - 1000) < 1e-6 &&
+      Math.abs(acaPractical.idealPrimaryCurrentAmps - 20) < 1e-6 &&
+      Math.abs(acaPractical.practicalPrimaryCurrentAmps - 25) < 1e-6,
+    true
+  );
+
+  // MED-02: Duane-Hunt X-ray minimum wavelength λ_min = hc/(eU_AK), CT Hounsfield Units (water=0 HU, air≈-998 HU, bone=+2000 HU), Doppler angle dependence, and Larmor ω_0 = 2π*f_0
+  const medWater = calculateMedicalPhysicsModels({
+    tissueId: 'soft_tissue', // μ = 0.20 cm⁻¹ (water reference) -> HU = 0
+    xrayTubeVoltageKv: 100, // λ_min = 12.3984 pm
+    dopplerAngleDeg: 0, // cos(0°) = 1
+    bloodFlowSpeedMps: 0.5,
+    ultrasoundProbeFreqMHz: 5.0,
+    mriFieldTesla: 3.0,
+  });
+  const medAir = calculateMedicalPhysicsModels({
+    tissueId: 'air', // HU ≈ -998 HU
+    dopplerAngleDeg: 60, // cos(60°) = 0.5 -> half the Doppler shift of 0°
+    bloodFlowSpeedMps: 0.5,
+    ultrasoundProbeFreqMHz: 5.0,
+  });
+  checkExact(
+    'MED-02',
+    'Medical Physics (12.2)',
+    'Phase 3.1 medical physics audit: Duane-Hunt λ_min(100kV) ≈ 12.40 pm, CT HU_water = 0 HU and HU_air ≈ -998 HU, Doppler shift at θ=60° is half of θ=0°, and Larmor ω₀ = 2π·f₀',
+    'U_AK=100kV; soft_tissue vs air HU; θ=0° vs 60°; B₀=3.0T',
+    Math.abs(medWater.hounsfieldUnitHU - 0) < 1e-6 &&
+      medAir.hounsfieldUnitHU < -995 &&
+      Math.abs(medWater.xrayMinWavelengthPm - 12.3984) < 0.05 &&
+      Math.abs(medAir.dopplerShiftHz / medWater.dopplerShiftHz - 0.5) < 1e-6 &&
+      Math.abs(
+        medWater.protonLarmorAngularFrequencyRadPerSec -
+          2 * Math.PI * medWater.larmorFrequencyMHz * 1e6
+      ) < 1e-2,
+    true
+  );
+
+  // QNT-02: Bohr stationary state (n_i = n_f -> ΔE = 0, λ = 0), Paschen IR transition (4 -> 3), absorption (1 -> 3), and superluminal speed guard (v >= c)
+  const qntStationary = calculateQuantumPhysicsModels({
+    initialQuantumNumberN: 2,
+    finalQuantumNumberN: 2,
+  });
+  const qntPaschen = calculateQuantumPhysicsModels({
+    initialQuantumNumberN: 4,
+    finalQuantumNumberN: 3, // Paschen IR: ΔE = 13.6*(1/9 - 1/16) ≈ 0.6611 eV, λ ≈ 1875 nm
+  });
+  const qntAbsorption = calculateQuantumPhysicsModels({
+    initialQuantumNumberN: 1,
+    finalQuantumNumberN: 3, // Lyman-beta absorption
+    particleSpeedMps: 4.0e8, // invalid v > c
+  });
+  checkExact(
+    'QNT-02',
+    'Intro Quantum (12.3)',
+    'Phase 3.1 quantum audit: stationary state n_i=n_f gives ΔE=0 and λ=0, n=4→3 belongs to Paschen IR series (λ≈1875nm), n=1→3 is absorption, and v>=c flags isInputValid=false',
+    'n=2→2 (stationary); n=4→3 (Paschen IR); n=1→3 with v=4e8 m/s (>c)',
+    qntStationary.transitionType === 'stationary' &&
+      qntStationary.transitionEnergyEv === 0 &&
+      qntStationary.transitionWavelengthNm === 0 &&
+      qntPaschen.transitionType === 'emission' &&
+      qntPaschen.spectralSeriesNameVi.includes('Paschen') &&
+      Math.abs(qntPaschen.transitionWavelengthNm - 1875.2) < 2.0 &&
+      qntAbsorption.transitionType === 'absorption' &&
+      qntAbsorption.isInputValid === false &&
+      qntPaschen.bohrModelApproximationNoteVi.includes('Schrödinger'),
+    true
+  );
+
+  // =========================================================================
+  // 23. PHASE 3.2 — CANONICAL CATALOG ID INTEGRITY, COMPATIBILITY ALIAS
+  //     RESOLUTION & INTERACTIVE STATE TRANSITION TESTS
+  // =========================================================================
+
+  // CID-01: Authoritative Frozen Canonical Registry (34 Core + 9 Specialized)
+  const frozenCanonical34List = [
+    'exp_1_linear_motion',
+    'exp_2_inclined_plane',
+    'exp_3_horizontal_projectile',
+    'exp_4_oblique_projectile',
+    'exp_5_newton_laws',
+    'exp_6_wave_interference',
+    'exp_7_standing_waves',
+    'exp_8_coulomb_two_charges',
+    'exp_9_multiple_charges',
+    'exp_10_dc_circuit_lab',
+    'exp_11_thermal_equilibrium',
+    'exp_12_thermal_expansion',
+    'exp_13_phase_changes',
+    'exp_14_kinetic_gas_model',
+    'exp_15_boyle_law',
+    'exp_16_charles_law',
+    'exp_17_ideal_gas_equation',
+    'exp_18_bar_magnet',
+    'exp_19_straight_wire_field',
+    'exp_20_loop_solenoid_field',
+    'exp_planned_g10_measurement_uncertainty',
+    'exp_planned_g10_forces_equilibrium_moments',
+    'exp_planned_g10_work_power_mechanical_energy',
+    'exp_planned_g10_momentum_impulse_collisions',
+    'exp_planned_g10_circular_motion_centripetal',
+    'exp_planned_g10_hooke_elastic_hydrostatic',
+    'exp_planned_g11_harmonic_oscillations',
+    'exp_planned_g11_sound_waves',
+    'exp_planned_g11_em_waves_spectrum',
+    'exp_planned_g11_capacitor_charge_discharge',
+    'exp_planned_g12_faraday_induction',
+    'exp_planned_g12_ac_rlc_circuit',
+    'exp_planned_g12_nuclear_decay',
+    'exp_planned_g12_photoelectric_quantum',
+  ];
+  const frozenSpecialized9List = [
+    'spec_10_1_physics_careers',
+    'spec_10_2_earth_and_sky',
+    'spec_10_3_physics_environment',
+    'spec_11_1_gravitational_fields',
+    'spec_11_2_radio_wave_transmission',
+    'spec_11_3_intro_electronics',
+    'spec_12_1_ac_applications',
+    'spec_12_2_medical_physics',
+    'spec_12_3_intro_quantum',
+  ];
+  checkExact(
+    'CID-01',
+    'Phase 3.2 Canonical IDs',
+    'All 34 authoritative frozen canonical experiment IDs (#1–#34) and 9 specialized topic IDs (10.1–12.3) match source catalog in exact sequence with 0 duplicates',
+    '34 Core IDs + 9 Specialized IDs',
+    PHYSICS_EXPERIMENTS.length === 34 &&
+      new Set(PHYSICS_EXPERIMENTS.map(e => e.id)).size === 34 &&
+      PHYSICS_EXPERIMENTS.map(e => e.id).join(',') === frozenCanonical34List.join(',') &&
+      AUTHORITATIVE_CANONICAL_EXPERIMENT_IDS.join(',') === frozenCanonical34List.join(',') &&
+      SPECIALIZED_LEARNING_TOPICS.length === 9 &&
+      new Set(SPECIALIZED_LEARNING_TOPICS.map(t => t.id)).size === 9 &&
+      SPECIALIZED_LEARNING_TOPICS.map(t => t.id).join(',') === frozenSpecialized9List.join(',') &&
+      AUTHORITATIVE_SPECIALIZED_TOPIC_IDS.join(',') === frozenSpecialized9List.join(','),
+    true
+  );
+
+  // CID-02: Grade distribution & Gay-Lussac Option A single-experiment verification
+  const g10CoreIds = PHYSICS_EXPERIMENTS.filter(e => e.grade === 10).map(e => e.id);
+  const g11CoreIds = PHYSICS_EXPERIMENTS.filter(e => e.grade === 11).map(e => e.id);
+  const g12CoreIds = PHYSICS_EXPERIMENTS.filter(e => e.grade === 12).map(e => e.id);
+  const g10SpecIds = SPECIALIZED_LEARNING_TOPICS.filter(t => t.grade === 10).map(t => t.id);
+  const g11SpecIds = SPECIALIZED_LEARNING_TOPICS.filter(t => t.grade === 11).map(t => t.id);
+  const g12SpecIds = SPECIALIZED_LEARNING_TOPICS.filter(t => t.grade === 12).map(t => t.id);
+  checkExact(
+    'CID-02',
+    'Phase 3.2 Canonical IDs',
+    'Grade totals (G10=11, G11=9, G12=14; Spec=3/3/3) and Gay-Lussac Option A inside exp_17_ideal_gas_equation without creating #35',
+    'Grade 10/11/12 counts & Gay-Lussac Option A',
+    g10CoreIds.length === 11 &&
+      g11CoreIds.length === 9 &&
+      g12CoreIds.length === 14 &&
+      g10SpecIds.length === 3 &&
+      g11SpecIds.length === 3 &&
+      g12SpecIds.length === 3 &&
+      PHYSICS_EXPERIMENTS.filter(e => e.id.includes('gay_lussac')).length === 0 &&
+      CATALOG_INVENTORY_SUMMARY.gayLussacArchitecture === 'option_a_integrated_mode_in_exp_17',
+    true
+  );
+
+  // CID-03: Backward-compatible alias resolution for all 8 investigated discrepancies + Grade 12 aliases
+  const discrepancyAliasPairs: Array<[string, string, number]> = [
+    // Phase 1 shortened Grade 10 IDs -> Restored frozen canonical IDs (#22–#26)
+    ['exp_planned_g10_forces_equilibrium', 'exp_planned_g10_forces_equilibrium_moments', 22],
+    ['exp_planned_g10_work_energy_conservation', 'exp_planned_g10_work_power_mechanical_energy', 23],
+    ['exp_planned_g10_momentum_collisions', 'exp_planned_g10_momentum_impulse_collisions', 24],
+    ['exp_planned_g10_circular_motion', 'exp_planned_g10_circular_motion_centripetal', 25],
+    ['exp_planned_g10_hooke_elasticity', 'exp_planned_g10_hooke_elastic_hydrostatic', 26],
+    // Phase 3.1 report markdown table typos -> Authoritative frozen canonical IDs
+    ['exp_18_magnetic_field_wire_coil', 'exp_18_bar_magnet', 18],
+    ['exp_19_lorentz_force', 'exp_19_straight_wire_field', 19],
+    ['exp_20_ampere_force', 'exp_20_loop_solenoid_field', 20],
+    ['exp_planned_g10_work_energy_power', 'exp_planned_g10_work_power_mechanical_energy', 23],
+    ['exp_planned_g10_moments_equilibrium', 'exp_planned_g10_forces_equilibrium_moments', 22],
+    ['exp_planned_g10_hydrostatic_buoyancy_hooke', 'exp_planned_g10_hooke_elastic_hydrostatic', 26],
+    // Phase 1.1 legacy Grade 12 aliases
+    ['exp_planned_g12_faraday_lenz_induction', 'exp_planned_g12_faraday_induction', 31],
+    ['exp_planned_g12_radioactive_decay_half_life', 'exp_planned_g12_nuclear_decay', 33],
+    ['exp_planned_g12_photoelectric_effect', 'exp_planned_g12_photoelectric_quantum', 34],
+  ];
+  const allAliasesResolveCleanly = discrepancyAliasPairs.every(
+    ([aliasId, expectedCanonicalId, expectedNumber]) => {
+      const resolvedId = resolveCanonicalExperimentId(aliasId);
+      const canonicalSelf = resolveCanonicalExperimentId(expectedCanonicalId);
+      const viaAlias = findExperimentByIdOrAlias(aliasId);
+      const viaCanonical = findExperimentByIdOrAlias(expectedCanonicalId);
+      return (
+        resolvedId === expectedCanonicalId &&
+        canonicalSelf === expectedCanonicalId &&
+        viaAlias !== undefined &&
+        viaCanonical !== undefined &&
+        viaAlias.id === expectedCanonicalId &&
+        viaAlias.number === expectedNumber &&
+        viaAlias === viaCanonical
+      );
+    }
+  );
+  checkExact(
+    'CID-03',
+    'Phase 3.2 Alias Compatibility',
+    'All Phase 1 shortened Grade 10 IDs (#22–#26), Phase 3.1 report-typo IDs (#18–#20, #22, #23, #26), and Phase 1.1 Grade 12 aliases resolve to the exact single canonical experiment without duplication',
+    `${discrepancyAliasPairs.length} compatibility alias mappings`,
+    allAliasesResolveCleanly &&
+      resolveCanonicalExperimentId('non_existent_experiment_id') === null &&
+      findExperimentByIdOrAlias('non_existent_experiment_id') === undefined,
+    true
+  );
+
+  // CID-04: Area tabs, Grade filters, Search by canonical ID / alias / keyword, and Specialized topic cross-links
+  const coreAll34 = filterCatalogExperiments(ALL_CATALOG_EXPERIMENTS, { area: 'core', grade: 'all' });
+  const freeAll34 = filterCatalogExperiments(ALL_CATALOG_EXPERIMENTS, {
+    area: 'free-exploration',
+    grade: 'all',
+  });
+  const searchByAlias22 = filterCatalogExperiments(ALL_CATALOG_EXPERIMENTS, {
+    query: 'exp_planned_g10_forces_equilibrium',
+  });
+  const searchByCanonical22 = filterCatalogExperiments(ALL_CATALOG_EXPERIMENTS, {
+    query: 'exp_planned_g10_forces_equilibrium_moments',
+  });
+  const allSpecializedCrossLinksValid = SPECIALIZED_LEARNING_TOPICS.every(topic =>
+    topic.relatedVerifiedExperimentIds.every(
+      relId =>
+        AUTHORITATIVE_CANONICAL_EXPERIMENT_IDS.includes(relId) &&
+        findExperimentByIdOrAlias(relId) !== undefined
+    )
+  );
+  checkExact(
+    'CID-04',
+    'Phase 3.2 Navigation & Search',
+    'Core Lab (34), Free Exploration (34), Search by canonical ID or alias, and all Specialized Topic relatedVerifiedExperimentIds resolve to valid canonical experiments',
+    'Area filter + Search + Specialized cross-links',
+    coreAll34.length === 34 &&
+      freeAll34.length === 34 &&
+      searchByAlias22.length === 1 &&
+      searchByCanonical22.length === 1 &&
+      searchByAlias22[0].id === 'exp_planned_g10_forces_equilibrium_moments' &&
+      searchByCanonical22[0].id === 'exp_planned_g10_forces_equilibrium_moments' &&
+      allSpecializedCrossLinksValid,
+    true
+  );
+
+  // INT-G12-01: Interactive State Transition Verification for Experiment #31 (Faraday-Lenz Induction)
+  const faradayDefaultState = calculateFaradayInduction({
+    mode: 'flux_step',
+    turnsN: 200,
+    coilAreaM2: 0.02,
+    initialFieldTesla: 0.25,
+    finalFieldTesla: 0.25,
+    initialAngleDeg: 0,
+    finalAngleDeg: 0,
+    deltaTimeSeconds: 0.2,
+    coilResistanceOhms: 5,
+  });
+  const faradayParamChangedState = calculateFaradayInduction({
+    mode: 'flux_step',
+    turnsN: 400,
+    coilAreaM2: 0.02,
+    initialFieldTesla: 0.2,
+    finalFieldTesla: 0.5, // ΔB = +0.3 T, ΔΦ = +0.006 Wb -> e_c = -400 * 0.006 / 0.2 = -12 V
+    initialAngleDeg: 0,
+    finalAngleDeg: 0,
+    deltaTimeSeconds: 0.2,
+    coilResistanceOhms: 6, // |I| = 12 / 6 = 2 A
+  });
+  const faradayGeneratorPresetState = calculateFaradayInduction({
+    mode: 'ac_generator',
+    turnsN: 200,
+    coilAreaM2: 0.01,
+    initialFieldTesla: 0.5, // N*B*A = 1.0 Wb
+    generatorFrequencyHz: 50, // ω = 100π rad/s -> E_0 = 100π V
+    timeSeconds: 0.005, // T/4 -> e(t) = E_0
+    initialPhaseRad: 0,
+  });
+  checkExact(
+    'INT-G12-01',
+    'Phase 3.2 Interactive Flow (#31)',
+    'Experiment #31 state transitions: static B (e_c=0) → ΔB step (e_c=-12V, |I|=2A, opposes increase) → AC generator preset (E₀=100π V)',
+    'Default → Param Change → Generator Preset',
+    Math.abs(faradayDefaultState.inducedEmfVolts) < 1e-9 &&
+      faradayDefaultState.lenzOppositionMode === 'zero_change_no_induction' &&
+      Math.abs(faradayParamChangedState.inducedEmfVolts - -12.0) < 1e-6 &&
+      Math.abs(faradayParamChangedState.inducedCurrentMagnitudeAmps - 2.0) < 1e-6 &&
+      faradayParamChangedState.lenzOppositionMode === 'opposes_external_field' &&
+      Math.abs(faradayGeneratorPresetState.generatorPeakEmfVolts - 100 * Math.PI) < 1e-4,
+    true
+  );
+
+  // INT-G12-02: Interactive State Transition Verification for Experiment #32 (AC & Series RLC)
+  const rlcInductiveState = calculateSeriesRLC({
+    rmsVoltageV: 200,
+    frequencyHz: 60,
+    resistanceOhms: 50,
+    inductanceHenries: 1 / Math.PI, // at 50 Hz Z_L=100; at 60 Hz Z_L=120 > Z_C=83.33
+    capacitanceFarads: 1e-4 / Math.PI,
+  });
+  const rlcResonancePresetState = calculateSeriesRLC({
+    rmsVoltageV: 200,
+    frequencyHz: 50, // exact resonance f_0 = 50 Hz -> Z_L = Z_C = 100 Ω
+    resistanceOhms: 50,
+    inductanceHenries: 1 / Math.PI,
+    capacitanceFarads: 1e-4 / Math.PI,
+  });
+  checkExact(
+    'INT-G12-02',
+    'Phase 3.2 Interactive Flow (#32)',
+    'Experiment #32 state transitions: inductive regime at f=60Hz (Z_L>Z_C, φ>0) → resonance preset at f₀=50Hz (Z=R=50Ω, cosφ=1, P_max=800W)',
+    'f=60Hz (Inductive) → f=50Hz (Resonance Preset)',
+    rlcInductiveState.circuitRegime === 'inductive' &&
+      rlcInductiveState.phaseDifferenceRad > 0 &&
+      rlcResonancePresetState.isResonance === true &&
+      rlcResonancePresetState.circuitRegime === 'resonant' &&
+      Math.abs(rlcResonancePresetState.impedanceOhms - 50) < 1e-6 &&
+      Math.abs(rlcResonancePresetState.powerFactorCosPhi - 1) < 1e-6 &&
+      Math.abs(rlcResonancePresetState.activePowerWatts - 800) < 1e-4 &&
+      rlcResonancePresetState.activePowerWatts > rlcInductiveState.activePowerWatts,
+    true
+  );
+
+  // INT-G12-03: Interactive State Transition Verification for Experiment #33 (Nuclear Decay)
+  const decayI131AtT = calculateNuclearDecay({
+    presetId: 'I-131',
+    halfLifeValue: 8.02,
+    initialNucleiCount: 1000,
+    elapsedTime: 8.02,
+  });
+  const decayPo210PresetAt2T = calculateNuclearDecay({
+    presetId: 'Po-210',
+    halfLifeValue: 138.376,
+    initialNucleiCount: 1000,
+    elapsedTime: 276.752, // 2 half-lives -> N = 250, ΔN = 750
+  });
+  const decayResetState = calculateNuclearDecay({
+    presetId: 'I-131',
+    halfLifeValue: 8.02,
+    initialNucleiCount: 1000,
+    elapsedTime: 0,
+  });
+  checkExact(
+    'INT-G12-03',
+    'Phase 3.2 Interactive Flow (#33)',
+    'Experiment #33 state transitions: I-131 at t=T (N=500) → Po-210 preset at t=2T (N=250, ΔN=750) → Reset t=0 (N=1000, ΔN=0)',
+    'I-131 (t=T) → Po-210 (t=2T) → Reset (t=0)',
+    Math.abs(decayI131AtT.remainingNucleiDeterministic - 500) < 1e-6 &&
+      Math.abs(decayPo210PresetAt2T.remainingNucleiDeterministic - 250) < 1e-6 &&
+      Math.abs(decayPo210PresetAt2T.decayedNucleiDeterministic - 750) < 1e-6 &&
+      Math.abs(decayResetState.remainingNucleiDeterministic - 1000) < 1e-6 &&
+      Math.abs(decayResetState.decayedNucleiDeterministic - 0) < 1e-6,
+    true
+  );
+
+  // INT-G12-04: Interactive State Transition Verification for Experiment #34 (Photoelectric Quantum)
+  const peBelowThreshold = calculatePhotoelectricEffect({
+    cathodeId: 'Cs', // λ_0 ≈ 580 nm
+    wavelengthNm: 680, // λ > λ_0 -> no emission
+    opticalPowerMilliWatts: 20,
+    appliedAnodeVoltageV: 0.5,
+  });
+  const peAboveThreshold = calculatePhotoelectricEffect({
+    cathodeId: 'Cs',
+    wavelengthNm: 400, // λ < λ_0 -> emission occurs
+    opticalPowerMilliWatts: 20,
+    appliedAnodeVoltageV: 1.0,
+  });
+  const peStoppedByRetardingBias = calculatePhotoelectricEffect({
+    cathodeId: 'Cs',
+    wavelengthNm: 400,
+    opticalPowerMilliWatts: 20,
+    appliedAnodeVoltageV: -2.0, // U_AK < -U_s -> I = 0
+  });
+  checkExact(
+    'INT-G12-04',
+    'Phase 3.2 Interactive Flow (#34)',
+    'Experiment #34 state transitions: Cs at λ=680nm (no emission, I=0) → λ=400nm (emission, I>0) → U_AK=-2.0V < -U_s (photocurrent cut off to I=0)',
+    'λ=680nm → λ=400nm (U_AK=+1V) → U_AK=-2V',
+    peBelowThreshold.isAboveThreshold === false &&
+      peBelowThreshold.instantaneousPhotocurrentMicroAmps === 0 &&
+      peAboveThreshold.isAboveThreshold === true &&
+      peAboveThreshold.instantaneousPhotocurrentMicroAmps > 0 &&
+      peStoppedByRetardingBias.isAboveThreshold === true &&
+      peStoppedByRetardingBias.instantaneousPhotocurrentMicroAmps === 0,
+    true
+  );
+
+  // INT-SPEC-12: Interactive State Transition Verification for Specialized Topics 12.1, 12.2, 12.3
+  const spec12_1_22kV = calculateTransformerAndTransmission({
+    primaryVoltageV: 220,
+    primaryTurnsN1: 500,
+    secondaryTurnsN2: 5000,
+    transmittedPowerKw: 10_000, // 10 MW
+    transmissionVoltageKv: 22, // 22 kV
+    comparisonStepUpFactorM: 10,
+    lineResistanceOhms: 20,
+    loadPowerFactorCosPhi: 0.9,
+  });
+  const spec12_2_SoftVsBone =
+    calculateMedicalPhysicsModels({ tissueId: 'soft_tissue', thicknessCm: 4 })
+      .transmittedXrayIntensityPercent >
+    calculateMedicalPhysicsModels({ tissueId: 'bone', thicknessCm: 4 })
+      .transmittedXrayIntensityPercent;
+  const spec12_3_BalmerAlpha = calculateQuantumPhysicsModels({
+    initialQuantumNumberN: 3,
+    finalQuantumNumberN: 2,
+    particlePresetId: 'electron',
+    particleSpeedMps: 1.0e6,
+  });
+  checkExact(
+    'INT-SPEC-12',
+    'Phase 3.2 Specialized Topics (12.1–12.3)',
+    'Topics 12.1 (10x voltage step-up cuts ΔP_dây by 100x), 12.2 (bone attenuates X-rays more than soft tissue), and 12.3 (Bohr H-alpha 3→2 at ~656nm & non-relativistic electron de Broglie)',
+    '12.1 (22kV→220kV) + 12.2 (Soft vs Bone) + 12.3 (n=3→2)',
+    Math.abs(spec12_1_22kV.linePowerLossWatts / spec12_1_22kV.steppedUpLineLossWatts - 100) < 1e-4 &&
+      spec12_2_SoftVsBone === true &&
+      Math.abs(spec12_3_BalmerAlpha.transitionWavelengthNm - 656.11) < 1.5 &&
+      spec12_3_BalmerAlpha.isNonRelativisticValid === true,
+    true
+  );
+
+  // INT-ORIG-01: Representative Regression Verification across Original Experiments (#1, #6, #8, #11, #15, #18, #19, #20)
+  const origExp1 = calculateLinearMotion({ x0: 0, v0: 2, a: 3, t: 4 }); // x = 0 + 2*4 + 0.5*3*16 = 32 m, v = 2 + 3*4 = 14 m/s
+  const origExp6 = calculateWaveInterference({
+    sourceDistance: 6,
+    frequency: 5,
+    waveSpeed: 10,
+    amplitude: 3,
+    pointX: 0,
+    pointY: 4,
+    t: 0,
+  });
+  const origExp8 = calculateTwoPointCharges({
+    q1MicroC: 4,
+    q2MicroC: -6,
+    distanceMeters: 0.3,
+    dielectricEpsilon: 2,
+  });
+  const origExp11 = calculateThermalEquilibrium({
+    m1: 1,
+    c1: 4200,
+    T1: 20,
+    m2: 1,
+    c2: 4200,
+    T2: 80,
+    t: 0,
+  });
+  const origExp15 = calculateIdealGasState({
+    solveFor: 'P',
+    n_mol: 1,
+    T_K: 300,
+    V_L: 10,
+    molarMassKgPerMol: 0.028,
+  });
+  const origExp18 = calculateBarMagnetField({
+    magnetX: 0,
+    magnetY: 0,
+    magnetAngleRad: 0,
+    dipoleMoment: 5,
+    halfLength: 0.1,
+    probeX: 0,
+    probeY: 0,
+  });
+  const origExp19 = calculateStraightWireField({
+    currentAmps: 10,
+    directionOutOfPage: true,
+    distanceMeters: 0.05,
+  });
+  const origExp20 = calculateLoopOrSolenoidField({
+    mode: 'solenoid',
+    currentAmps: 5,
+    turnsN: 500,
+    lengthMeters: 0.5,
+    radiusMeters: 0.05,
+    axialX: 0,
+  });
+  checkExact(
+    'INT-ORIG-01',
+    'Phase 3.2 Original Regression (#1–#20)',
+    'Original experiments #1 (Linear Motion), #6 (Wave Interference), #8 (Coulomb), #11 (Thermal Equilibrium), #15 (Boyle), #18 (Bar Magnet), #19 (Straight Wire), and #20 (Solenoid) remain intact',
+    'Representative Original Experiments #1, #6, #8, #11, #15, #18, #19, #20',
+    Math.abs(origExp1.x - 32) < 1e-6 &&
+      Math.abs(origExp1.v - 14) < 1e-6 &&
+      origExp6.interferenceType === 'constructive' &&
+      origExp8.interactionType === 'attractive' &&
+      Math.abs(origExp11.equilibriumTemp - 50) < 1e-6 &&
+      origExp15.P_atm > 2.4 &&
+      origExp18.isInsideMagnet === true &&
+      Math.abs(origExp19.B_microTesla - 40) < 1e-5 &&
+      origExp20.B_milliTesla > 6.0,
+    true
+  );
+
+  // =========================================================================
+  // 24. PHASE 3.4: KNTT 116-LESSON CURRICULUM & 53-ENTRY NAVIGATION SUITE
+  // =========================================================================
+
+  // KNTT-01: All 6 KNTT textbooks appear in the correct grade (10, 11, 12) and textbookType (MAIN vs SPECIALIZED) hierarchy
+  const expectedBooksSpec = [
+    { id: 'kntt_g10_main', grade: 10, type: 'MAIN', lessons: 34, units: 7 },
+    { id: 'kntt_g10_spec', grade: 10, type: 'SPECIALIZED', lessons: 10, units: 3 },
+    { id: 'kntt_g11_main', grade: 11, type: 'MAIN', lessons: 26, units: 4 },
+    { id: 'kntt_g11_spec', grade: 11, type: 'SPECIALIZED', lessons: 9, units: 3 },
+    { id: 'kntt_g12_main', grade: 12, type: 'MAIN', lessons: 25, units: 4 },
+    { id: 'kntt_g12_spec', grade: 12, type: 'SPECIALIZED', lessons: 12, units: 3 },
+  ];
+  const kntt01Passed =
+    KNTT_TEXTBOOKS.length === 6 &&
+    expectedBooksSpec.every((spec, idx) => {
+      const book = KNTT_TEXTBOOKS[idx];
+      const actualLessonsInBook = KNTT_CURRICULUM_LESSONS.filter(
+        l => l.textbookId === spec.id
+      ).length;
+      const sumUnitLessons = book.chaptersOrTopics.reduce((s, u) => s + u.lessonCount, 0);
+      return (
+        book.id === spec.id &&
+        book.grade === spec.grade &&
+        book.textbookType === spec.type &&
+        book.totalLessons === spec.lessons &&
+        actualLessonsInBook === spec.lessons &&
+        sumUnitLessons === spec.lessons &&
+        book.chaptersOrTopics.length === spec.units
+      );
+    });
+  checkExact(
+    'KNTT-01',
+    'Phase 3.4 KNTT 6-Textbook Hierarchy',
+    'All 6 official KNTT textbooks (G10 Main=34, G10 Spec=10, G11 Main=26, G11 Spec=9, G12 Main=25, G12 Spec=12) match exact grade, type, unit count (24), and lesson counts',
+    'KNTT_TEXTBOOKS (6 books)',
+    kntt01Passed,
+    true
+  );
+
+  // KNTT-02: All 116 lessons are present with unique IDs and exact sequenceOrder 1..116 (85 MAIN + 31 SPECIALIZED)
+  const uniqueLessonIds = new Set(KNTT_CURRICULUM_LESSONS.map(l => l.id));
+  const mainLessonsCount = KNTT_CURRICULUM_LESSONS.filter(l => l.textbookType === 'MAIN').length;
+  const specLessonsCount = KNTT_CURRICULUM_LESSONS.filter(
+    l => l.textbookType === 'SPECIALIZED'
+  ).length;
+  const sequenceOrdersMatch = KNTT_CURRICULUM_LESSONS.every(
+    (l, idx) => l.sequenceOrder === idx + 1
+  );
+  checkExact(
+    'KNTT-02',
+    'Phase 3.4 116-Lesson Inventory & Sequence',
+    'All 116 KNTT lessons are present with unique IDs, contiguous sequenceOrder 1..116, 85 MAIN lessons, and 31 SPECIALIZED lessons',
+    'KNTT_CURRICULUM_LESSONS (116 lessons)',
+    KNTT_CURRICULUM_LESSONS.length === 116 &&
+      uniqueLessonIds.size === 116 &&
+      mainLessonsCount === 85 &&
+      specLessonsCount === 31 &&
+      sequenceOrdersMatch,
+    true
+  );
+
+  // KNTT-03: Lesson ordering and chapter/topic numbering match the approved KNTT curriculum inventory
+  const g10MainNumbers = KNTT_CURRICULUM_LESSONS.filter(
+    l => l.textbookId === 'kntt_g10_main'
+  ).map(l => l.lessonNumber);
+  const g11MainNumbers = KNTT_CURRICULUM_LESSONS.filter(
+    l => l.textbookId === 'kntt_g11_main'
+  ).map(l => l.lessonNumber);
+  const g12MainNumbers = KNTT_CURRICULUM_LESSONS.filter(
+    l => l.textbookId === 'kntt_g12_main'
+  ).map(l => l.lessonNumber);
+  const g10Ordered = g10MainNumbers.every((n, i) => n === i + 1) && g10MainNumbers.length === 34;
+  const g11Ordered = g11MainNumbers.every((n, i) => n === i + 1) && g11MainNumbers.length === 26;
+  const g12Ordered = g12MainNumbers.every((n, i) => n === i + 1) && g12MainNumbers.length === 25;
+  checkExact(
+    'KNTT-03',
+    'Phase 3.4 Main Textbook Lesson Numbering',
+    'Grade 10 Main (Bài 1..34), Grade 11 Main (Bài 1..26), and Grade 12 Main (Bài 1..25) are in exact ascending textbook lesson order',
+    'G10(1..34), G11(1..26), G12(1..25)',
+    g10Ordered && g11Ordered && g12Ordered,
+    true
+  );
+
+  // KNTT-04: Every linkedExperimentIds reference resolves to a valid canonical entry in TARGET_53_CANONICAL_CATALOG_IDS
+  const target53Set = new Set<string>(TARGET_53_CANONICAL_CATALOG_IDS);
+  const allLinkedIdsValid = KNTT_CURRICULUM_LESSONS.every(
+    lesson =>
+      lesson.linkedExperimentIds.length > 0 &&
+      lesson.linkedExperimentIds.every(
+        id => target53Set.has(id) && resolveTargetCatalogEntryId(id) === id
+      )
+  );
+  checkExact(
+    'KNTT-04',
+    'Phase 3.4 Lesson-to-Catalog Referential Integrity',
+    'Every linkedExperimentIds entry across all 116 KNTT lessons is non-empty and resolves to a valid entry in TARGET_53_CANONICAL_CATALOG_IDS',
+    '116 lessons linkedExperimentIds',
+    allLinkedIdsValid,
+    true
+  );
+
+  // KNTT-05: Many-to-many linking reuses canonical simulations without duplicating experiment records
+  const exp1Lessons = getKNTTLessonsForCatalogEntry('exp_1_linear_motion');
+  const exp10Lessons = getKNTTLessonsForCatalogEntry('exp_10_dc_circuit_lab');
+  const uniqueCore44Ids = new Set(ALL_44_CORE_EXPERIMENTS.map(e => e.id));
+  checkExact(
+    'KNTT-05',
+    'Phase 3.4 Shared Simulation Many-to-Many Linking',
+    'Multiple KNTT lessons link to shared canonical simulations (e.g., exp_1_linear_motion and exp_10_dc_circuit_lab) while ALL_44_CORE_EXPERIMENTS contains 44 unique records and PHYSICS_EXPERIMENTS contains 34 unique records',
+    'Many-to-many lesson links vs unique catalog entries',
+    exp1Lessons.length >= 4 &&
+      exp10Lessons.length >= 4 &&
+      PHYSICS_EXPERIMENTS.length === 34 &&
+      RESERVED_NEW_EXPERIMENTS.length === 10 &&
+      ALL_44_CORE_EXPERIMENTS.length === 44 &&
+      uniqueCore44Ids.size === 44,
+    true
+  );
+
+  // KNTT-06: All 34 existing core IDs, 9 specialized IDs, 14 aliases, and 10 reserved new IDs (#35–#44, all 10 implemented by Phase 3.7) remain intact and resolve cleanly
+  const all10ReservedResolve = APPROVED_NEW_EXPERIMENT_IDS.every((id, idx) => {
+    const found = findExperimentOrReservedById(id);
+    return (
+      found !== undefined &&
+      String(found.id) === id &&
+      found.number === 35 + idx &&
+      found.implementationStatus === 'implemented'
+    );
+  });
+  checkExact(
+    'KNTT-06',
+    'Phase 3.4–3.7 53-Entry Registry & 10 Reserved IDs (#35–#44)',
+    'All 34 original core IDs, 10 new core IDs (#35–#44 all implemented), 9 specialized topic IDs (total 53), and 14 compatibility aliases resolve cleanly',
+    '44 implemented core + 0 planned + 9 specialized + 14 aliases',
+    AUTHORITATIVE_CANONICAL_EXPERIMENT_IDS.length === 34 &&
+      APPROVED_NEW_EXPERIMENT_IDS.length === 10 &&
+      TARGET_44_CORE_EXPERIMENT_IDS.length === 44 &&
+      AUTHORITATIVE_SPECIALIZED_TOPIC_IDS.length === 9 &&
+      TARGET_53_CANONICAL_CATALOG_IDS.length === 53 &&
+      Object.keys(EXPERIMENT_ID_COMPATIBILITY_ALIASES).length === 14 &&
+      all10ReservedResolve,
+    true
+  );
+
+  // KNTT-07: 14-Category KNTTSubjectCategoryId primary entry counts sum to 53 with zero duplicates
+  const expectedPrimaryCounts: Record<string, number> = {
+    measurement_methodology: 2,
+    mechanics_gravitation: 12,
+    solids_fluids_mechanics: 3,
+    oscillations_waves_telecom: 7,
+    electric_fields_capacitors: 4,
+    circuits_electronics_ac: 5,
+    thermal_thermodynamics: 4,
+    ideal_gases_kinetic: 4,
+    magnetism_em_induction: 5,
+    quantum_solid_state: 2,
+    nuclear_physics: 2,
+    medical_biomedical_physics: 1,
+    astronomy_space_physics: 1,
+    environmental_renewable_physics: 1,
+  };
+  const taxonomyEntries = Object.values(CANONICAL_ENTRY_TAXONOMY_MAP);
+  const taxonomyKeysSet = new Set(Object.keys(CANONICAL_ENTRY_TAXONOMY_MAP));
+  const every53HasSinglePrimary =
+    taxonomyEntries.length === 53 &&
+    TARGET_53_CANONICAL_CATALOG_IDS.every(id => taxonomyKeysSet.has(id));
+  const categoryCountsMatch =
+    KNTT_SUBJECT_CATEGORIES.length === 14 &&
+    KNTT_SUBJECT_CATEGORIES.every(cat => {
+      const actualPrimaryCount = taxonomyEntries.filter(
+        t => t.primaryCategoryId === cat.id
+      ).length;
+      return (
+        cat.primaryEntryCount === expectedPrimaryCounts[cat.id] &&
+        actualPrimaryCount === expectedPrimaryCounts[cat.id]
+      );
+    });
+  const totalPrimarySum = KNTT_SUBJECT_CATEGORIES.reduce(
+    (sum, cat) => sum + cat.primaryEntryCount,
+    0
+  );
+  checkExact(
+    'KNTT-07',
+    'Phase 3.4 14-Category Subject Taxonomy',
+    'All 14 KNTTSubjectCategoryId categories match approved primary counts (2,12,3,7,4,5,4,4,5,2,2,1,1,1) summing to 53 with zero duplicate primary assignments',
+    '14 categories -> 53 canonical entries',
+    every53HasSinglePrimary && categoryCountsMatch && totalPrimarySum === 53,
+    true
+  );
+
+  // KNTT-08: 116-lesson coverage accounting after Phase 3.7 equals FULL=67, PARTIAL=36, MISSING=2, NO_SEPARATE_LAB_REQUIRED=11
+  const countFULL = KNTT_CURRICULUM_LESSONS.filter(l => l.coverageStatus === 'FULL').length;
+  const countPARTIAL = KNTT_CURRICULUM_LESSONS.filter(l => l.coverageStatus === 'PARTIAL').length;
+  const countMISSING = KNTT_CURRICULUM_LESSONS.filter(l => l.coverageStatus === 'MISSING').length;
+  const countNO_LAB = KNTT_CURRICULUM_LESSONS.filter(
+    l => l.coverageStatus === 'NO_SEPARATE_LAB_REQUIRED'
+  ).length;
+  const plannedOnlySet = new Set<string>(
+    REMAINING_PLANNED_CORE_EXPERIMENTS.map(e => String(e.id))
+  );
+  const noFullLessonDependsOnlyOnPlanned = KNTT_CURRICULUM_LESSONS.filter(
+    l => l.coverageStatus === 'FULL'
+  ).every(l => l.linkedExperimentIds.some(id => !plannedOnlySet.has(id)));
+  checkExact(
+    'KNTT-08',
+    'Phase 3.7 116-Lesson Coverage Accounting',
+    'Coverage counts equal FULL=67, PARTIAL=36, MISSING=2, NO_SEPARATE_LAB_REQUIRED=11 (sum=116), and no FULL lesson relies solely on an unimplemented planned experiment',
+    `FULL=${countFULL}, PARTIAL=${countPARTIAL}, MISSING=${countMISSING}, NO_LAB=${countNO_LAB}`,
+    countFULL === 67 &&
+      countPARTIAL === 36 &&
+      countMISSING === 2 &&
+      countNO_LAB === 11 &&
+      countFULL + countPARTIAL + countMISSING + countNO_LAB === 116 &&
+      noFullLessonDependsOnlyOnPlanned &&
+      KNTT_COVERAGE_ACCOUNTING_SUMMARY.totalLessons === 116,
+    true
+  );
+
+  // KNTT-09: Honest textbook reference status (zero fabricated page numbers)
+  const allLessonsHonestPageRef = KNTT_CURRICULUM_LESSONS.every(
+    l =>
+      l.curriculumMappingStatus === 'verified' &&
+      l.textbookReferenceStatus === 'pending_page_verification'
+  );
+  const allReservedHonestPageRef = RESERVED_NEW_EXPERIMENTS.every(exp =>
+    exp.textbookMappings.every(
+      m => m.textbookReferenceStatus === 'pending_page_verification'
+    )
+  );
+  checkExact(
+    'KNTT-09',
+    'Phase 3.4 Honest Textbook Reference Status',
+    'All 116 KNTT lessons and 10 reserved experiment mappings maintain textbookReferenceStatus = pending_page_verification with zero fabricated page numbers',
+    '116 lessons + 10 reserved experiments',
+    allLessonsHonestPageRef && allReservedHonestPageRef,
+    true
+  );
+
+  // KNTT-10: Filter engine supports knttCategoryId across ALL_44_CORE_EXPERIMENTS
+  const mechanicsCoreMatches = filterCatalogExperiments(ALL_44_CORE_EXPERIMENTS, {
+    knttCategoryId: 'mechanics_gravitation',
+  });
+  const measurementCoreMatches = filterCatalogExperiments(ALL_44_CORE_EXPERIMENTS, {
+    knttCategoryId: 'measurement_methodology',
+  });
+  checkExact(
+    'KNTT-10',
+    'Phase 3.4 KNTT Category Filter Engine',
+    'filterCatalogExperiments accurately filters ALL_44_CORE_EXPERIMENTS by primary KNTTSubjectCategoryId (mechanics_gravitation=11 core + 1 spec = 12, measurement_methodology=1 core + 1 spec = 2)',
+    'knttCategoryId filter on ALL_44_CORE_EXPERIMENTS',
+    mechanicsCoreMatches.length === 11 && measurementCoreMatches.length === 1,
+    true
+  );
+
+  // =========================================================================
+  // SECTION 25: PHASE 3.5 — FOUR GRADE 10 KNTT EXPERIMENTS (#35–#38)
+  // =========================================================================
+
+  // P35-01: Experiment #35 (exp_g10_photogate_speed_practical) — Photogate speed kinematics
+  const pgUniform = calculatePhotogateSpeedPractical({
+    flagWidthM: 0.05,
+    motionMode: 'constant_speed',
+    timerMode: 'gate_a',
+    initialSpeedMps: 0.80,
+    gateAPositionM: 0.25,
+    gateBPositionM: 0.85,
+  });
+  const pgInclined = calculatePhotogateSpeedPractical({
+    flagWidthM: 0.04,
+    motionMode: 'inclined_track',
+    timerMode: 'gate_a_to_b',
+    initialSpeedMps: 0.20,
+    inclineAngleDeg: 10,
+    gateAPositionM: 0.20,
+    gateBPositionM: 0.80,
+    gravityMps2: 9.8,
+  });
+  checkExact(
+    'P35-01',
+    'Experiment #35 Photogate Speed (exp_g10_photogate_speed_practical)',
+    'Constant-speed photogate yields v_A = v_B = v_AB = 0.80 m/s (Δt = L/v = 0.0625 s) and inclined track yields v_B > v_A with v_AB = s_AB / Δt_AB',
+    'L=0.05m, v0=0.8m/s (uniform) & θ=10° (inclined)',
+    Math.abs(pgUniform.instantaneousSpeedGateAMps - 0.8) < 1e-4 &&
+      Math.abs(pgUniform.instantaneousSpeedGateBMps - 0.8) < 1e-4 &&
+      Math.abs(pgUniform.deltaTGateAS - 0.0625) < 1e-4 &&
+      Math.abs(pgUniform.averageSpeedABMps - 0.8) < 1e-4 &&
+      pgInclined.instantaneousSpeedGateBMps > pgInclined.instantaneousSpeedGateAMps &&
+      Math.abs(
+        pgInclined.averageSpeedABMps -
+          pgInclined.distanceABM / pgInclined.deltaTABIntervalS
+      ) < 1e-3,
+    true
+  );
+
+  // P35-02: Experiment #35 — Repeated trials, uncertainty propagation, and boundary input clamping
+  const pgCustomTrials = calculatePhotogateSpeedPractical({
+    flagWidthM: 0.05,
+    motionMode: 'constant_speed',
+    timerMode: 'gate_a',
+    initialSpeedMps: 1.0,
+    gateAPositionM: 0.8,
+    gateBPositionM: 0.3, // inverted gates should auto-clamp so gateB > gateA
+    trialTimesS: [0.050, 0.051, 0.049, 0.050, 0.050],
+  });
+  checkExact(
+    'P35-02',
+    'Experiment #35 Photogate Trials & Uncertainty',
+    'Custom 5-trial photogate timing computes exact mean Δt = 0.050s, mean v = 1.00 m/s, positive propagated uncertainty Δv, and clamps inverted gate positions',
+    'trialTimesS=[0.050, 0.051, 0.049, 0.050, 0.050], L=0.05m',
+    Math.abs(pgCustomTrials.meanTimeS - 0.05) < 1e-5 &&
+      Math.abs(pgCustomTrials.meanSpeedMps - 1.0) < 1e-4 &&
+      pgCustomTrials.speedUncertaintyMps > 0 &&
+      pgCustomTrials.gateBPositionM > pgCustomTrials.gateAPositionM &&
+      pgCustomTrials.trials.length === 5,
+    true
+  );
+
+  // P35-03: Experiment #36 (exp_g10_free_fall_gravity_practical) — Ideal free-fall kinematics & g = 2h/t^2
+  const ffIdeal = calculateFreeFallGravityPractical({
+    dropHeightM: 0.98,
+    trueGravityMps2: 9.8,
+    enableAirResistance: false,
+    trialTimesS: [0.4472, 0.4472, 0.4472, 0.4472, 0.4472],
+  });
+  const expectedT = Math.sqrt((2 * 0.98) / 9.8); // sqrt(0.2) ≈ 0.4472136 s
+  checkExact(
+    'P35-03',
+    'Experiment #36 Free Fall Gravity (exp_g10_free_fall_gravity_practical)',
+    'Ideal free-fall at h=0.98m, g=9.8m/s² yields t = √(2h/g) ≈ 0.4472s, v = √(2gh) ≈ 4.3818 m/s, measured g = 2h/t̄² ≈ 9.80 m/s², and linear h-vs-t² curve',
+    'h=0.98m, g=9.8m/s², ideal vacuum mode',
+    Math.abs(ffIdeal.idealFallTimeS - expectedT) < 1e-4 &&
+      Math.abs(ffIdeal.measuredGravityMps2 - 9.8) < 0.02 &&
+      Math.abs(ffIdeal.impactSpeedMps - Math.sqrt(2 * 9.8 * 0.98)) < 1e-3 &&
+      ffIdeal.heightVsTimeSquaredCurve.length >= 10,
+    true
+  );
+
+  // P35-04: Experiment #36 — Non-ideal air resistance model vs ideal free-fall
+  const ffAirDrag = calculateFreeFallGravityPractical({
+    dropHeightM: 1.80,
+    trueGravityMps2: 9.8,
+    enableAirResistance: true,
+    dragCoefficient: 0.8,
+    objectMassKg: 0.008, // light sphere so drag is noticeable
+    objectDiameterM: 0.06,
+  });
+  checkExact(
+    'P35-04',
+    'Experiment #36 Air Resistance Comparison',
+    'When air resistance is enabled on a low-mass large-area body, fall time t_air > t_ideal and apparent g = 2h/t_air² < g_true',
+    'h=1.80m, m=8g, D=6cm, C_d=0.8',
+    ffAirDrag.airDragFallTimeS > ffAirDrag.idealFallTimeS &&
+      ffAirDrag.measuredGravityMps2 < ffAirDrag.trueGravityMps2 &&
+      ffAirDrag.terminalVelocityMps > 0,
+    true
+  );
+
+  // P35-05: Experiment #37 (exp_g10_fluid_drag_lift_archimedes) — Archimedes buoyant force & apparent weight
+  const archSink = calculateFluidDragAndArchimedes({
+    fluidDensityKgPerM3: 1000,
+    objectVolumeM3: 0.0005, // 500 cm^3
+    objectDensityKgPerM3: 2700, // Aluminum -> m = 1.35 kg, P = 13.23 N, F_A = 4.90 N
+    immersedFraction: 1.0,
+    gravityMps2: 9.8,
+  });
+  const archFloat = calculateFluidDragAndArchimedes({
+    fluidDensityKgPerM3: 1000,
+    objectVolumeM3: 0.0005,
+    objectDensityKgPerM3: 700, // Wood -> floats
+    immersedFraction: 1.0,
+    gravityMps2: 9.8,
+  });
+  checkExact(
+    'P35-05',
+    'Experiment #37 Archimedes Buoyancy (exp_g10_fluid_drag_lift_archimedes)',
+    'Archimedes buoyant force F_A = ρ_f·g·V_disp = 4.90N, apparent weight P_app = P - F_A = 8.33N for aluminum (sinking), and P_app = 0N with floating state for wood',
+    'V=500cm³, ρ_water=1000kg/m³, ρ_Al=2700 vs ρ_wood=700',
+    Math.abs(archSink.buoyantForceN - 4.9) < 1e-4 &&
+      Math.abs(archSink.weightInAirN - 13.23) < 1e-4 &&
+      Math.abs(archSink.apparentWeightN - 8.33) < 1e-4 &&
+      archSink.buoyancyState === 'sinking' &&
+      archFloat.buoyancyState === 'floating' &&
+      archFloat.apparentWeightN === 0,
+    true
+  );
+
+  // P35-06: Experiment #37 — Reynolds-number regime selection (Stokes Re < 1 vs Quadratic Re >= 1) & shape dependency
+  const dragStokes = calculateFluidDragAndArchimedes({
+    fluidDensityKgPerM3: 1260, // Glycerin
+    fluidDynamicViscosityPaS: 1.41, // high viscosity
+    characteristicDiameterM: 0.002, // 2 mm bead
+    flowSpeedMps: 0.01, // Re = 1260 * 0.01 * 0.002 / 1.41 ≈ 0.01787 < 1
+    shapePreset: 'sphere',
+  });
+  const dragTeardrop = calculateFluidDragAndArchimedes({
+    fluidDensityKgPerM3: 1000,
+    fluidDynamicViscosityPaS: 0.001,
+    characteristicDiameterM: 0.08,
+    flowSpeedMps: 2.0, // Re = 160,000 >= 1
+    shapePreset: 'streamlined_teardrop',
+  });
+  const dragFlatDisk = calculateFluidDragAndArchimedes({
+    fluidDensityKgPerM3: 1000,
+    fluidDynamicViscosityPaS: 0.001,
+    characteristicDiameterM: 0.08,
+    flowSpeedMps: 2.0,
+    shapePreset: 'flat_disk',
+  });
+  checkExact(
+    'P35-06',
+    'Experiment #37 Stokes vs Quadratic Drag & Shape Dependency',
+    'Selects stokes_laminar regime (F_c = 3π·η·D·v) when Re < 1 and quadratic_newton regime (F_c = ½·C_d·ρ·A·v²) when Re ≥ 1, with F_drag(teardrop) << F_drag(flat_disk)',
+    'Glycerin micro-bead (Re<1) vs Water flow (Re=1.6e5) teardrop & disk',
+    dragStokes.reynoldsNumber < 1 &&
+      dragStokes.dragRegime === 'stokes_laminar' &&
+      Math.abs(dragStokes.activeDragForceN - dragStokes.stokesDragForceN) < 1e-6 &&
+      dragTeardrop.reynoldsNumber >= 1 &&
+      dragTeardrop.dragRegime === 'quadratic_newton' &&
+      dragTeardrop.activeDragForceN < dragFlatDisk.activeDragForceN &&
+      FLUID_DRAG_SHAPE_PRESETS.streamlined_teardrop.dragCoefficient <
+        FLUID_DRAG_SHAPE_PRESETS.flat_disk.dragCoefficient,
+    true
+  );
+
+  // P35-07: Experiment #38 (exp_g10_density_hydrostatic_pressure) — Solid density ρ = m/V & specific weight d = ρg
+  const densHydro = calculateDensityAndHydrostaticPressure({
+    solidMassKg: 0.54,
+    solidVolumeM3: 0.0002, // 200 cm^3 -> 2700 kg/m^3 = 2.70 g/cm^3
+    liquidDensityKgPerM3: 1000,
+    containerDepthM: 1.5,
+    sensorDepthM: 0.8,
+    referenceDepthM: 0.3,
+    atmosphericPressurePa: 101325,
+    gravityMps2: 9.8,
+  });
+  checkExact(
+    'P35-07',
+    'Experiment #38 Density Calculation (exp_g10_density_hydrostatic_pressure)',
+    'Solid sample m=0.54kg, V=200cm³ yields ρ = 2700 kg/m³ (2.70 g/cm³) and specific weight d = ρg = 26460 N/m³',
+    'm=0.54kg, V=0.0002m³, g=9.8m/s²',
+    Math.abs(densHydro.solidDensityKgPerM3 - 2700) < 1e-4 &&
+      Math.abs(densHydro.solidDensityGPerCm3 - 2.7) < 1e-4 &&
+      Math.abs(densHydro.specificWeightNPerM3 - 26460) < 1e-2,
+    true
+  );
+
+  // P35-08: Experiment #38 — Hydrostatic gauge pressure p = ρgh vs absolute pressure p_abs = p_atm + ρgh
+  checkExact(
+    'P35-08',
+    'Experiment #38 Hydrostatic Gauge vs Absolute Pressure',
+    'At h=0.80m in water (ρ=1000, g=9.8), gauge pressure p_gauge = 7840 Pa, absolute pressure p_abs = 109165 Pa, and Δp(0.3m→0.8m) = 4900 Pa',
+    'ρ=1000kg/m³, h=0.8m, h_ref=0.3m, p_atm=101325Pa',
+    Math.abs(densHydro.hydrostaticGaugePressurePa - 7840) < 1e-2 &&
+      Math.abs(densHydro.absolutePressurePa - 109165) < 1e-2 &&
+      Math.abs(densHydro.pressureDifferenceFromRefPa - 4900) < 1e-2 &&
+      Math.abs(densHydro.manometerWaterColumnCm - 80) < 1e-2 &&
+      densHydro.depthProfileCurve.length >= 10,
+    true
+  );
+
+  // P35-09: Phase 3.5 Grade 10 Catalog Registration & Implementation Status (#35–#38 implemented)
+  const phase35Ids = [
+    'exp_g10_photogate_speed_practical',
+    'exp_g10_free_fall_gravity_practical',
+    'exp_g10_fluid_drag_lift_archimedes',
+    'exp_g10_density_hydrostatic_pressure',
+  ] as const;
+  const all4Phase35Implemented = phase35Ids.every(id => {
+    const exp = findExperimentOrReservedById(id);
+    return (
+      exp !== undefined &&
+      exp.grade === 10 &&
+      exp.implementationStatus === 'implemented' &&
+      exp.simulationComponent === 'Grade10ExpansionSimulations' &&
+      exp.supportedAreas.includes('core') &&
+      exp.supportedAreas.includes('free-exploration')
+    );
+  });
+  checkExact(
+    'P35-09',
+    'Phase 3.5 Grade 10 Catalog Verification',
+    'All 4 Grade 10 experiments (#35–#38) are implemented and active in Core Lab & Free Exploration',
+    'Grade 10 experiments #35–#38 implemented',
+    all4Phase35Implemented,
+    true
+  );
+
+  // P35-10: Phase 3.5 KNTT Lesson Mapping Verification (Bài 6, 10, 11, 19, 34 of Grade 10 Main Textbook)
+  const g10UpdatedLessonIds = [
+    'kntt_g10_main_b06',
+    'kntt_g10_main_b10',
+    'kntt_g10_main_b11',
+    'kntt_g10_main_b19',
+    'kntt_g10_main_b34',
+  ];
+  const all5G10LessonsFull = g10UpdatedLessonIds.every(lessonId => {
+    const lesson = KNTT_CURRICULUM_LESSONS.find(l => l.id === lessonId);
+    return lesson !== undefined && lesson.coverageStatus === 'FULL';
+  });
+  checkExact(
+    'P35-10',
+    'Phase 3.5 Grade 10 KNTT Lesson Mapping',
+    'All 5 Grade 10 KNTT lessons linked to #35–#38 (Bài 6, Bài 10, Bài 11, Bài 19, Bài 34) are now FULL and link directly to their canonical experiment IDs',
+    'kntt_g10_main_b06, b10, b11, b19, b34 -> FULL',
+    all5G10LessonsFull &&
+      getKNTTLessonsForCatalogEntry('exp_g10_photogate_speed_practical').some(
+        l => l.id === 'kntt_g10_main_b06'
+      ) &&
+      getKNTTLessonsForCatalogEntry('exp_g10_free_fall_gravity_practical').length === 2 &&
+      getKNTTLessonsForCatalogEntry('exp_g10_fluid_drag_lift_archimedes').some(
+        l => l.id === 'kntt_g10_main_b19'
+      ) &&
+      getKNTTLessonsForCatalogEntry('exp_g10_density_hydrostatic_pressure').some(
+        l => l.id === 'kntt_g10_main_b34'
+      ),
+    true
+  );
+
+  // =========================================================================
+  // SECTION 26: PHASE 3.6 — THREE GRADE 11 KNTT EXPERIMENTS (#39–#41)
+  // =========================================================================
+
+  // P36-01: Experiment #39 (exp_g11_damped_forced_resonance) — Mode A (Free) & Mode B (Underdamped, Critically Damped, Overdamped)
+  const oscFree = calculateDampedForcedResonance({
+    mode: 'free',
+    massKg: 0.5,
+    springConstantNPerM: 32, // omega0 = sqrt(64) = 8 rad/s
+    dampingCoeffNsPerM: 1.5, // ignored in 'free' mode -> effective b = 0
+    initialDisplacementM: 0.1,
+    initialVelocityMps: 0,
+    elapsedTimeS: Math.PI / 4, // cos(8 * pi/4) = cos(2pi) = 1.0 -> x = 0.1 m
+  });
+  const oscUnder = calculateDampedForcedResonance({
+    mode: 'damped',
+    massKg: 0.5,
+    springConstantNPerM: 32, // b_crit = 2*sqrt(16) = 8 N.s/m
+    dampingCoeffNsPerM: 1.0, // beta = 1.0 s^-1 < 8 -> underdamped
+    initialDisplacementM: 0.1,
+    elapsedTimeS: 2.0,
+  });
+  const oscCrit = calculateDampedForcedResonance({
+    mode: 'damped',
+    massKg: 0.5,
+    springConstantNPerM: 32,
+    dampingCoeffNsPerM: 8.0, // zeta = 1.0 -> critically_damped
+    initialDisplacementM: 0.1,
+    elapsedTimeS: 1.0,
+  });
+  const oscOver = calculateDampedForcedResonance({
+    mode: 'damped',
+    massKg: 0.5,
+    springConstantNPerM: 32,
+    dampingCoeffNsPerM: 12.0, // zeta = 1.5 -> overdamped
+    initialDisplacementM: 0.1,
+    elapsedTimeS: 1.0,
+  });
+  checkExact(
+    'P36-01',
+    'Experiment #39 Free & Damped Regimes (exp_g11_damped_forced_resonance)',
+    'Correctly computes ω0 = √(k/m) = 8 rad/s, conserves mechanical energy in free mode, and classifies undamped, underdamped (β < ω0), critically damped (β = ω0), and overdamped (β > ω0) regimes',
+    'm=0.5kg, k=32N/m -> ω0=8 rad/s, b_crit=8 N·s/m',
+    Math.abs(oscFree.naturalAngularFrequencyRadPerS - 8) < 1e-5 &&
+      oscFree.dampingRegime === 'undamped' &&
+      Math.abs(oscFree.currentDisplacementM - 0.1) < 1e-4 &&
+      Math.abs(oscFree.currentMechanicalEnergyJ - oscFree.initialMechanicalEnergyJ) < 1e-4 &&
+      oscUnder.dampingRegime === 'underdamped' &&
+      oscUnder.currentMechanicalEnergyJ < oscUnder.initialMechanicalEnergyJ &&
+      oscCrit.dampingRegime === 'critically_damped' &&
+      oscOver.dampingRegime === 'overdamped',
+    true
+  );
+
+  // P36-02: Experiment #39 — Mode C (Forced Oscillation & True Displacement Resonance Peak ω_res = √(ω0^2 - 2β^2))
+  // m = 1 kg, k = 100 N/m -> omega0 = 10 rad/s. Let b = 4 N.s/m -> beta = 2 s^-1.
+  // True displacement resonance peak: omega_res = sqrt(100 - 2*4) = sqrt(92) ≈ 9.591663 rad/s (< 10 rad/s!)
+  const oscForcedRes = calculateDampedForcedResonance({
+    mode: 'forced_resonance',
+    massKg: 1.0,
+    springConstantNPerM: 100,
+    dampingCoeffNsPerM: 4.0,
+    drivingForceAmplitudeN: 10.0,
+    drivingAngularFrequencyRadPerS: Math.sqrt(92),
+  });
+  const oscHeavyNoPeak = calculateDampedForcedResonance({
+    mode: 'forced_resonance',
+    massKg: 1.0,
+    springConstantNPerM: 100,
+    dampingCoeffNsPerM: 16.0, // beta = 8 -> 2*beta^2 = 128 > omega0^2 (100) -> peak at 0
+    drivingForceAmplitudeN: 10.0,
+    drivingAngularFrequencyRadPerS: 10.0,
+  });
+  checkExact(
+    'P36-02',
+    'Experiment #39 Forced Resonance & Exact Displacement Peak',
+    'Identifies true displacement-resonance peak at ω_res = √(ω0² - 2β²) = √92 ≈ 9.5917 rad/s with A(ω_res) > A(ω0), and returns ω_res = 0 when ω0² ≤ 2β²',
+    'm=1kg, k=100N/m, b=4N·s/m (β=2) vs b=16N·s/m (β=8)',
+    oscForcedRes.hasDisplacementResonancePeak === true &&
+      Math.abs(oscForcedRes.displacementResonanceOmegaRadPerS - Math.sqrt(92)) < 1e-4 &&
+      oscForcedRes.peakDisplacementAmplitudeM > oscForcedRes.amplitudeAtNaturalFrequencyM &&
+      oscHeavyNoPeak.hasDisplacementResonancePeak === false &&
+      oscHeavyNoPeak.displacementResonanceOmegaRadPerS === 0 &&
+      oscForcedRes.resonanceSweepData.length >= 50,
+    true
+  );
+
+  // P36-03: Experiment #40 (exp_g11_uniform_electric_field_deflection) — Opposite deflection for +q vs -q and zero deflection for neutral q=0
+  const efNeg = calculateUniformElectricFieldDeflection({
+    plateVoltageVolts: 400,
+    plateSeparationMeters: 0.04, // E = 10,000 V/m
+    plateLengthMeters: 0.08,
+    screenDistanceAfterPlatesMeters: 0.06,
+    fieldDirection: 'downward', // E_y = -10,000 V/m
+    chargeSign: 'negative',
+    chargeMagnitudeCoulombs: 1.6e-19,
+    particleMassKg: 9.11e-31,
+    initialSpeedMps: 2.0e7,
+    entryAngleDeg: 0,
+    entryY0Meters: 0,
+  });
+  const efPos = calculateUniformElectricFieldDeflection({
+    plateVoltageVolts: 400,
+    plateSeparationMeters: 0.04,
+    plateLengthMeters: 0.08,
+    screenDistanceAfterPlatesMeters: 0.06,
+    fieldDirection: 'downward',
+    chargeSign: 'positive',
+    chargeMagnitudeCoulombs: 1.6e-19,
+    particleMassKg: 9.11e-31,
+    initialSpeedMps: 2.0e7,
+    entryAngleDeg: 0,
+    entryY0Meters: 0,
+  });
+  const efNeutral = calculateUniformElectricFieldDeflection({
+    plateVoltageVolts: 400,
+    plateSeparationMeters: 0.04,
+    plateLengthMeters: 0.08,
+    screenDistanceAfterPlatesMeters: 0.06,
+    fieldDirection: 'downward',
+    chargeSign: 'neutral',
+    chargeMagnitudeCoulombs: 1.6e-19,
+    particleMassKg: 9.11e-31,
+    initialSpeedMps: 2.0e7,
+    entryAngleDeg: 0,
+    entryY0Meters: 0,
+  });
+  checkExact(
+    'P36-03',
+    'Experiment #40 Charge Sign & Neutral Particle Behavior (exp_g11_uniform_electric_field_deflection)',
+    'Computes E = U/d = 10,000 V/m; negative charge deflects upward (+y) and positive charge deflects symmetrically downward (-y) in a downward E-field, while neutral particle (q=0) has F=0, a=0, and y=0',
+    'U=400V, d=0.04m, L=0.08m, v0=2e7 m/s (+q, -q, neutral)',
+    Math.abs(efNeg.electricFieldMagnitudeVPerM - 10000) < 1e-4 &&
+      efNeg.exitYMeters > 0 &&
+      efPos.exitYMeters < 0 &&
+      Math.abs(efNeg.exitYMeters + efPos.exitYMeters) < 1e-7 &&
+      efNeutral.signedChargeCoulombs === 0 &&
+      efNeutral.electricForceYNewtons === 0 &&
+      efNeutral.verticalAccelerationInFieldMps2 === 0 &&
+      efNeutral.exitYMeters === 0 &&
+      efNeutral.screenImpactYMeters === 0,
+    true
+  );
+
+  // P36-04: Experiment #40 — Parabolic acceleration inside plates (0 <= x <= L) vs zero-acceleration straight-line drift outside plates (x > L) & plate collision
+  const driftPointsOutside = efNeg.trajectorySeries.filter(
+    pt => pt.xMeters > efNeg.plateLengthMeters + 1e-5
+  );
+  const allOutsideHaveZeroAccel =
+    driftPointsOutside.length > 5 &&
+    driftPointsOutside.every(
+      pt => pt.region === 'after_plates_drift' && pt.ayMps2 === 0
+    );
+  const efHitPlate = calculateUniformElectricFieldDeflection({
+    plateVoltageVolts: 2500, // high voltage -> hits plate before x = L
+    plateSeparationMeters: 0.02,
+    plateLengthMeters: 0.12,
+    fieldDirection: 'downward',
+    chargeSign: 'negative',
+    chargeMagnitudeCoulombs: 1.6e-19,
+    particleMassKg: 9.11e-31,
+    initialSpeedMps: 1.2e7,
+  });
+  checkExact(
+    'P36-04',
+    'Experiment #40 Zero Acceleration Outside Plates & Plate Collision Detection',
+    'Enforces a_y = 0 and straight-line tangent drift for x > L outside the parallel plates, verifies work-energy theorem A_elec = ΔW_d, and detects plate collision when |y| reaches d/2',
+    'Trajectory points for x > L & high-voltage collision test',
+    efNeg.verticalAccelerationOutsideFieldMps2 === 0 &&
+      allOutsideHaveZeroAccel &&
+      Math.abs(
+        efNeg.electricForceWorkJoules -
+          (efNeg.kineticEnergyExitJoules - efNeg.kineticEnergyInitialJoules)
+      ) < 1e-20 &&
+      efHitPlate.hitsPlate === true &&
+      efHitPlate.hitPlateSide === 'top' &&
+      efHitPlate.exitXMeters < efHitPlate.plateLengthMeters &&
+      efHitPlate.screenImpactYMeters === null,
+    true
+  );
+
+  // P36-05: Experiment #41 (exp_g11_measure_emf_internal_resistance) — Closed vs open circuit & exact linear regression U = E - I*r
+  const emfIdealClosed = calculateEmfAndInternalResistancePractical({
+    trueEmfVolts: 9.0,
+    trueInternalResistanceOhm: 1.5,
+    externalLoadResistanceOhm: 4.5, // I = 9 / (4.5 + 1.5) = 1.5 A, U = 9 - 1.5*1.5 = 6.75 V
+    isCircuitClosed: true,
+    enableMeasurementNoise: false,
+    trialLoadResistancesOhm: [1.5, 3.0, 4.5, 6.0, 9.0, 13.5],
+  });
+  const emfOpenSwitch = calculateEmfAndInternalResistancePractical({
+    trueEmfVolts: 9.0,
+    trueInternalResistanceOhm: 1.5,
+    externalLoadResistanceOhm: 4.5,
+    isCircuitClosed: false,
+  });
+  checkExact(
+    'P36-05',
+    'Experiment #41 Ohm Law & Linear Regression (exp_g11_measure_emf_internal_resistance)',
+    'Computes exact I = E/(R+r) = 1.50A, U = E - Ir = 6.75V when switch is closed, I = 0A & U = E = 9.00V when switch is open, and recovers E_fit = 9.00V, r_fit = 1.50Ω (R² = 1.0)',
+    'E=9.0V, r=1.5Ω, R=4.5Ω (closed vs open switch & 6-point OLS fit)',
+    Math.abs(emfIdealClosed.idealCurrentA - 1.5) < 1e-4 &&
+      Math.abs(emfIdealClosed.idealTerminalVoltageV - 6.75) < 1e-4 &&
+      emfIdealClosed.isRegressionValid === true &&
+      emfIdealClosed.fittedEmfVolts !== null &&
+      emfIdealClosed.fittedInternalResistanceOhm !== null &&
+      Math.abs(emfIdealClosed.fittedEmfVolts - 9.0) < 1e-3 &&
+      Math.abs(emfIdealClosed.fittedInternalResistanceOhm - 1.5) < 1e-3 &&
+      emfIdealClosed.rSquared === 1 &&
+      emfOpenSwitch.idealCurrentA === 0 &&
+      Math.abs(emfOpenSwitch.idealTerminalVoltageV - 9.0) < 1e-4,
+    true
+  );
+
+  // P36-06: Experiment #41 — Transparent handling of measurement noise and insufficient/degenerate trial data
+  const emfNoisy = calculateEmfAndInternalResistancePractical({
+    trueEmfVolts: 6.0,
+    trueInternalResistanceOhm: 1.0,
+    externalLoadResistanceOhm: 5.0,
+    enableMeasurementNoise: true,
+    noiseAmplitudeFraction: 0.02,
+    trialLoadResistancesOhm: [1.0, 2.0, 3.5, 5.0, 8.0, 12.0],
+  });
+  const emfInsufficientSinglePoint = calculateEmfAndInternalResistancePractical({
+    trueEmfVolts: 6.0,
+    trueInternalResistanceOhm: 1.0,
+    externalLoadResistanceOhm: 5.0,
+    trialLoadResistancesOhm: [5.0], // Only 1 trial -> cannot fit a line
+  });
+  const emfDegenerateSameCurrent = calculateEmfAndInternalResistancePractical({
+    trueEmfVolts: 6.0,
+    trueInternalResistanceOhm: 1.0,
+    externalLoadResistanceOhm: 5.0,
+    customTrials: [
+      { loadResistanceOhm: 5.0, currentA: 1.0, terminalVoltageV: 5.0 },
+      { loadResistanceOhm: 5.0, currentA: 1.0, terminalVoltageV: 5.0 },
+    ],
+  });
+  checkExact(
+    'P36-06',
+    'Experiment #41 Noise & Insufficient Data Handling',
+    'Produces bounded realistic errors under noisy measurements and transparently flags isRegressionValid=false (with null fitted values) when N < 2 or current variance is zero',
+    'Noisy 6-trial dataset vs 1-trial dataset vs zero-variance dataset',
+    emfNoisy.isRegressionValid === true &&
+      emfNoisy.fittedEmfVolts !== null &&
+      Math.abs(emfNoisy.fittedEmfVolts - 6.0) < 0.5 &&
+      emfInsufficientSinglePoint.isRegressionValid === false &&
+      emfInsufficientSinglePoint.fittedEmfVolts === null &&
+      emfInsufficientSinglePoint.fittedInternalResistanceOhm === null &&
+      emfDegenerateSameCurrent.isRegressionValid === false &&
+      emfDegenerateSameCurrent.fittedEmfVolts === null,
+    true
+  );
+
+  // P36-07: Phase 3.6 Grade 11 Catalog Registration & Implementation Status (#39–#41 implemented)
+  const phase36Ids = [
+    'exp_g11_damped_forced_resonance',
+    'exp_g11_uniform_electric_field_deflection',
+    'exp_g11_measure_emf_internal_resistance',
+  ] as const;
+  const all3Phase36Implemented = phase36Ids.every(id => {
+    const exp = findExperimentOrReservedById(id);
+    return (
+      exp !== undefined &&
+      exp.grade === 11 &&
+      exp.implementationStatus === 'implemented' &&
+      exp.simulationComponent === 'Grade11ExpansionSimulations' &&
+      exp.supportedAreas.includes('core') &&
+      exp.supportedAreas.includes('free-exploration')
+    );
+  });
+  checkExact(
+    'P36-07',
+    'Phase 3.6 Grade 11 Catalog & Status Verification',
+    'All 3 Grade 11 KNTT experiments (#39–#41) are implemented and active in Core Lab & Free Exploration',
+    'Grade 11 #39–#41 implemented',
+    all3Phase36Implemented,
+    true
+  );
+
+  // P36-08: Phase 3.6 Grade 11 KNTT Lesson Mapping Verification (Bài 6, Bài 18, Bài 26 FULL; Bài 19 remains PARTIAL)
+  const g11LessonB06 = KNTT_CURRICULUM_LESSONS.find(l => l.id === 'kntt_g11_main_b06');
+  const g11LessonB18 = KNTT_CURRICULUM_LESSONS.find(l => l.id === 'kntt_g11_main_b18');
+  const g11LessonB19 = KNTT_CURRICULUM_LESSONS.find(l => l.id === 'kntt_g11_main_b19');
+  const g11LessonB26 = KNTT_CURRICULUM_LESSONS.find(l => l.id === 'kntt_g11_main_b26');
+  checkExact(
+    'P36-08',
+    'Phase 3.6 Grade 11 KNTT Lesson Mapping & Status',
+    'Grade 11 Main Textbook Bài 6, Bài 18, and Bài 26 are now FULL while Bài 19 remains PARTIAL, and all link directly to #39, #40, and #41',
+    'kntt_g11_main_b06, b18, b26 -> FULL; b19 -> PARTIAL',
+    g11LessonB06?.coverageStatus === 'FULL' &&
+      g11LessonB18?.coverageStatus === 'FULL' &&
+      g11LessonB26?.coverageStatus === 'FULL' &&
+      g11LessonB19?.coverageStatus === 'PARTIAL' &&
+      getKNTTLessonsForCatalogEntry('exp_g11_damped_forced_resonance').some(
+        l => l.id === 'kntt_g11_main_b06'
+      ) &&
+      getKNTTLessonsForCatalogEntry('exp_g11_uniform_electric_field_deflection').some(
+        l => l.id === 'kntt_g11_main_b18'
+      ) &&
+      getKNTTLessonsForCatalogEntry('exp_g11_measure_emf_internal_resistance').some(
+        l => l.id === 'kntt_g11_main_b26'
+      ),
+    true
+  );
+
+  // P36-09: Grade 11 Core Experiments Are 100% Implemented
+  const grade11CoreExps = ALL_44_CORE_EXPERIMENTS.filter(e => e.grade === 11);
+  checkExact(
+    'P36-09',
+    'Grade 11 Core Experiments 100% Implemented',
+    'All Grade 11 core experiments in ALL_44_CORE_EXPERIMENTS are implemented',
+    `count=${grade11CoreExps.length}`,
+    grade11CoreExps.length > 0 &&
+      grade11CoreExps.every(e => e.implementationStatus === 'implemented'),
+    true
+  );
+
+  // P36-10: Grade 11 Experiments #39–#41 Discoverable in Free Exploration
+  const freeExplorationExperiments = filterCatalogExperiments(IMPLEMENTED_CORE_EXPERIMENTS, {
+    area: 'free-exploration',
+    implementationStatus: 'implemented',
+  });
+  checkExact(
+    'P36-10',
+    'Free Exploration Grade 11 #39–#41 Availability',
+    'Grade 11 experiments #39–#41 are discoverable in Free Exploration',
+    `count=${freeExplorationExperiments.length}`,
+    phase36Ids.every(id => freeExplorationExperiments.some(e => String(e.id) === id)),
+    true
+  );
+
+  // =========================================================================
+  // SECTION 27: PHASE 3.7 — THREE GRADE 12 KNTT EXPERIMENTS (#42–#44)
+  // =========================================================================
+
+  // P37-01: Experiment #42 (exp_g12_first_law_thermodynamics) — Mode A (Isochoric) & Mode B (Isobaric) + Monatomic vs Diatomic
+  const thIsochoricMono = calculateFirstLawThermodynamics({
+    processMode: 'isochoric',
+    gasType: 'monatomic', // Cv = 1.5 R
+    moles: 1.0,
+    initialTemperatureK: 300,
+    initialVolumeM3: 0.01,
+    heatInputJoules: 1500,
+  });
+  const thIsobaricDia = calculateFirstLawThermodynamics({
+    processMode: 'isobaric',
+    gasType: 'diatomic', // Cv = 2.5 R, Cp = 3.5 R => ΔU/Q = 5/7, W/Q = 2/7
+    moles: 1.0,
+    initialTemperatureK: 300,
+    initialVolumeM3: 0.01,
+    heatInputJoules: 3500,
+  });
+  checkExact(
+    'P37-01',
+    'Experiment #42 Isochoric & Isobaric First Law (exp_g12_first_law_thermodynamics)',
+    'Mode A (isochoric) enforces W=0 and ΔU=Q=1500J; Mode B (isobaric diatomic, Q=3500J) yields W=PΔV=1000J, ΔU=2500J, and exact ΔU = Q - W conservation',
+    'Isochoric (Q=1500J, monatomic) & Isobaric (Q=3500J, diatomic)',
+    thIsochoricMono.workByGasWJoules === 0 &&
+      Math.abs(thIsochoricMono.deltaUJoules - 1500) < 1e-6 &&
+      thIsochoricMono.isEnergyConserved &&
+      Math.abs(thIsobaricDia.workByGasWJoules - 1000) < 1e-4 &&
+      Math.abs(thIsobaricDia.deltaUJoules - 2500) < 1e-4 &&
+      Math.abs(thIsobaricDia.finalPressurePa - thIsobaricDia.initialPressurePa) < 1e-6 &&
+      thIsobaricDia.isEnergyConserved,
+    true
+  );
+
+  // P37-02: Experiment #42 — Mode C (Isothermal) & Mode D (Adiabatic) + Work Sign Convention & Boundary Clamping
+  const thIsothermalExp = calculateFirstLawThermodynamics({
+    processMode: 'isothermal',
+    gasType: 'monatomic',
+    moles: 1.0,
+    initialTemperatureK: 300,
+    initialVolumeM3: 0.01,
+    targetFinalVolumeM3: 0.02, // Expansion V2 = 2 V1 => W > 0, Q = W, ΔU = 0
+  });
+  const thAdiabaticExp = calculateFirstLawThermodynamics({
+    processMode: 'adiabatic',
+    gasType: 'monatomic', // gamma = 5/3
+    moles: 1.0,
+    initialTemperatureK: 300,
+    initialVolumeM3: 0.01,
+    targetFinalVolumeM3: 0.02, // Adiabatic expansion => Q = 0, W > 0, ΔU = -W < 0, T2 < T1
+  });
+  const thAdiabaticComp = calculateFirstLawThermodynamics({
+    processMode: 'adiabatic',
+    gasType: 'monatomic',
+    moles: 1.0,
+    initialTemperatureK: 300,
+    initialVolumeM3: 0.01,
+    targetFinalVolumeM3: 0.005, // Adiabatic compression => Q = 0, W < 0, ΔU = -W > 0, T2 > T1
+  });
+  checkExact(
+    'P37-02',
+    'Experiment #42 Isothermal vs Adiabatic & Work Sign Convention',
+    'Isothermal expansion gives ΔU=0 and Q=W=nRT·ln(2)>0; adiabatic expansion gives Q=0, W>0, ΔU=-W<0, and P2(adiabatic) < P2(isothermal); adiabatic compression gives W<0 and ΔU>0',
+    'V1=0.01m³ -> V2=0.02m³ (expansion) & V2=0.005m³ (compression)',
+    Math.abs(thIsothermalExp.deltaUJoules) < 1e-9 &&
+      thIsothermalExp.workByGasWJoules > 0 &&
+      Math.abs(thIsothermalExp.heatQJoules - thIsothermalExp.workByGasWJoules) < 1e-6 &&
+      thAdiabaticExp.heatQJoules === 0 &&
+      thAdiabaticExp.workByGasWJoules > 0 &&
+      Math.abs(thAdiabaticExp.deltaUJoules + thAdiabaticExp.workByGasWJoules) < 1e-6 &&
+      thAdiabaticExp.finalTemperatureK < thAdiabaticExp.initialTemperatureK &&
+      thAdiabaticExp.finalPressurePa < thIsothermalExp.finalPressurePa &&
+      thAdiabaticComp.workByGasWJoules < 0 &&
+      thAdiabaticComp.deltaUJoules > 0,
+    true
+  );
+
+  // P37-03: Experiment #43 (exp_g12_magnetic_force_current_balance) — Force Magnitude F = B*I*L*sin(θ) & Zero-Force Cases
+  const magPerp = calculateMagneticForceOnConductor({
+    magneticFluxDensityTesla: 0.5,
+    currentAmperes: 4.0,
+    conductorLengthMeters: 0.1,
+    angleThetaDeg: 90, // F = 0.5 * 4 * 0.1 * 1 = 0.20 N
+  });
+  const mag30Deg = calculateMagneticForceOnConductor({
+    magneticFluxDensityTesla: 0.5,
+    currentAmperes: 4.0,
+    conductorLengthMeters: 0.1,
+    angleThetaDeg: 30, // sin(30°) = 0.5 -> F = 0.10 N
+  });
+  const magZeroParallel = calculateMagneticForceOnConductor({
+    magneticFluxDensityTesla: 0.5,
+    currentAmperes: 4.0,
+    conductorLengthMeters: 0.1,
+    angleThetaDeg: 180, // sin(180°) = 0 -> F = 0
+  });
+  const magZeroCurrent = calculateMagneticForceOnConductor({
+    magneticFluxDensityTesla: 0.5,
+    currentAmperes: 0,
+    conductorLengthMeters: 0.1,
+    angleThetaDeg: 90,
+  });
+  checkExact(
+    'P37-03',
+    'Experiment #43 Magnetic Force Magnitude & Zero-Force Boundaries (exp_g12_magnetic_force_current_balance)',
+    'Computes F = BIL·sin(θ) = 0.20N at 90° and 0.10N at 30°, reconstructs B = F/(IL·sinθ) = 0.50T, and returns F = 0 with forceDirection=zero when I=0 or θ=0°/180°',
+    'B=0.5T, I=4A, L=0.1m at θ=90°, 30°, 180°, and I=0A',
+    Math.abs(magPerp.forceMagnitudeNewtons - 0.2) < 1e-6 &&
+      Math.abs(mag30Deg.forceMagnitudeNewtons - 0.1) < 1e-6 &&
+      magPerp.reconstructedMagneticFieldTesla !== null &&
+      Math.abs(magPerp.reconstructedMagneticFieldTesla - 0.5) < 1e-6 &&
+      magZeroParallel.forceMagnitudeNewtons === 0 &&
+      magZeroParallel.forceDirection === 'zero' &&
+      magZeroCurrent.forceMagnitudeNewtons === 0 &&
+      magZeroCurrent.forceDirection === 'zero',
+    true
+  );
+
+  // P37-04: Experiment #43 — Vector Cross Product Direction Reversal (Current & Magnetic Field Polarity)
+  const magFwdNtoS = calculateMagneticForceOnConductor({
+    magneticFluxDensityTesla: 0.4,
+    currentAmperes: 3.0,
+    conductorLengthMeters: 0.1,
+    angleThetaDeg: 90,
+    currentDirection: 'forward',
+    fieldDirection: 'N_to_S',
+  });
+  const magRevCurrent = calculateMagneticForceOnConductor({
+    magneticFluxDensityTesla: 0.4,
+    currentAmperes: 3.0,
+    conductorLengthMeters: 0.1,
+    angleThetaDeg: 90,
+    currentDirection: 'reverse',
+    fieldDirection: 'N_to_S',
+  });
+  const magRevField = calculateMagneticForceOnConductor({
+    magneticFluxDensityTesla: 0.4,
+    currentAmperes: 3.0,
+    conductorLengthMeters: 0.1,
+    angleThetaDeg: 90,
+    currentDirection: 'forward',
+    fieldDirection: 'S_to_N',
+  });
+  const magRevBoth = calculateMagneticForceOnConductor({
+    magneticFluxDensityTesla: 0.4,
+    currentAmperes: 3.0,
+    conductorLengthMeters: 0.1,
+    angleThetaDeg: 90,
+    currentDirection: 'reverse',
+    fieldDirection: 'S_to_N',
+  });
+  checkExact(
+    'P37-04',
+    'Experiment #43 Force Direction Reversal (F = I L × B)',
+    'Reversing either current I or magnetic field B reverses the force direction (upward ↔ downward), while reversing both preserves the original force direction',
+    'forward/N_to_S vs reverse/N_to_S vs forward/S_to_N vs reverse/S_to_N',
+    magFwdNtoS.forceDirection === 'upward' &&
+      magRevCurrent.forceDirection === 'downward' &&
+      magRevField.forceDirection === 'downward' &&
+      magRevBoth.forceDirection === 'upward' &&
+      magFwdNtoS.signedForceNewtons === -magRevCurrent.signedForceNewtons,
+    true
+  );
+
+  // P37-05: Experiment #44 (exp_g12_nuclear_fission_reactor) — Mass-Energy E = Δm*c^2 & Exact eV-to-Joule Conversion
+  const fisCritical = calculateNuclearFissionReactor({
+    initialNeutrons: 5,
+    directKEffOverride: 1.0,
+    massDefectAtomicUnits: 0.215, // ~200.27 MeV
+    maxGenerations: 8,
+  });
+  const expectedRatioEvToJ =
+    fisCritical.energyPerFissionJoules / fisCritical.energyPerFissionEV;
+  checkExact(
+    'P37-05',
+    'Experiment #44 Mass-Energy Equivalence & eV-to-Joule Conversion (exp_g12_nuclear_fission_reactor)',
+    'Computes E = Δm·c² ≈ 200.27 MeV for Δm = 0.215 u, enforces exact 1 eV = 1.602176634×10⁻¹⁹ J conversion, and provides multiple representative U-235 fission product channels',
+    'Δm=0.215 u, c=299792458 m/s, 1 eV = 1.602176634e-19 J',
+    Math.abs(fisCritical.energyPerFissionMeV - 200.27) < 0.1 &&
+      Math.abs(expectedRatioEvToJ - 1.602176634e-19) < 1e-28 &&
+      fisCritical.representativeFissionChannels.length >= 3,
+    true
+  );
+
+  // P37-06: Experiment #44 — Subcritical (k<1), Critical (k=1), and Supercritical (k>1) Regimes + Population Safeguard Cap
+  const fisSub = calculateNuclearFissionReactor({
+    initialNeutrons: 10,
+    directKEffOverride: 0.7,
+    maxGenerations: 10,
+  });
+  const fisSuperCapped = calculateNuclearFissionReactor({
+    initialNeutrons: 10,
+    directKEffOverride: 2.0,
+    maxGenerations: 15, // 10 * 2^15 = 327,680 > populationCap (2000)
+    populationCap: 2000,
+    visualParticleCap: 60,
+  });
+  checkExact(
+    'P37-06',
+    'Experiment #44 Criticality Classification & Population Cap Safeguard',
+    'Classifies subcritical (k<1, decaying N_g), critical (k=1, constant N_g), and supercritical (k>1, growing N_g) regimes, and enforces populationCap=2000 and visualParticleCap=60',
+    'k=0.7 (subcritical), k=1.0 (critical), k=2.0 (supercritical capped at 2000)',
+    fisSub.criticalityRegime === 'subcritical' &&
+      fisSub.generations[10].simulatedNeutronCount < fisSub.generations[0].simulatedNeutronCount &&
+      fisCritical.criticalityRegime === 'critical' &&
+      fisCritical.generations.every(g => Math.abs(g.simulatedNeutronCount - 5) < 1e-6) &&
+      fisSuperCapped.criticalityRegime === 'supercritical' &&
+      fisSuperCapped.isPopulationCapped === true &&
+      fisSuperCapped.generations.every(
+        g =>
+          g.simulatedNeutronCount <= 2000 &&
+          g.visualRenderedNeutronCount <= 60
+      ),
+    true
+  );
+
+  // P37-07: Phase 3.7 Catalog Completion — 44 Implemented Core Experiments (#1–#44) & 0 Remaining Planned
+  const phase37Ids = [
+    'exp_g12_first_law_thermodynamics',
+    'exp_g12_magnetic_force_current_balance',
+    'exp_g12_nuclear_fission_reactor',
+  ] as const;
+  const all3Phase37Implemented = phase37Ids.every(id => {
+    const exp = findExperimentOrReservedById(id);
+    return (
+      exp !== undefined &&
+      exp.grade === 12 &&
+      exp.implementationStatus === 'implemented' &&
+      exp.simulationComponent === 'Grade12ExpansionSimulations' &&
+      exp.supportedAreas.includes('core') &&
+      exp.supportedAreas.includes('free-exploration')
+    );
+  });
+  checkExact(
+    'P37-07',
+    'Phase 3.7 Complete 44-Core-Experiment Catalog Verification',
+    'IMPLEMENTED_CORE_EXPERIMENTS has 44 entries (#1–#44), REMAINING_PLANNED_CORE_EXPERIMENTS has 0 entries, and all 53 canonical catalog entries are implemented',
+    '44 implemented core + 0 planned + 9 specialized = 53 canonical entries',
+    IMPLEMENTED_CORE_EXPERIMENTS.length === 44 &&
+      REMAINING_PLANNED_CORE_EXPERIMENTS.length === 0 &&
+      ALL_44_CORE_EXPERIMENTS.length === 44 &&
+      SPECIALIZED_LEARNING_TOPICS.length === 9 &&
+      TARGET_53_CANONICAL_CATALOG_IDS.length === 53 &&
+      all3Phase37Implemented,
+    true
+  );
+
+  // P37-08: Phase 3.7 Grade 12 KNTT Lesson Mapping Verification (Bài 2, Bài 15, Bài 24 of Grade 12 Main Textbook are FULL)
+  const g12LessonB02 = KNTT_CURRICULUM_LESSONS.find(l => l.id === 'kntt_g12_main_b02');
+  const g12LessonB15 = KNTT_CURRICULUM_LESSONS.find(l => l.id === 'kntt_g12_main_b15');
+  const g12LessonB24 = KNTT_CURRICULUM_LESSONS.find(l => l.id === 'kntt_g12_main_b24');
+  checkExact(
+    'P37-08',
+    'Phase 3.7 Grade 12 KNTT Lesson Mapping & Status',
+    'Grade 12 Main Textbook Bài 2, Bài 15, and Bài 24 are now FULL and link directly to #42, #43, and #44',
+    'kntt_g12_main_b02, b15, b24 -> FULL',
+    g12LessonB02?.coverageStatus === 'FULL' &&
+      g12LessonB15?.coverageStatus === 'FULL' &&
+      g12LessonB24?.coverageStatus === 'FULL' &&
+      getKNTTLessonsForCatalogEntry('exp_g12_first_law_thermodynamics').some(
+        l => l.id === 'kntt_g12_main_b02'
+      ) &&
+      getKNTTLessonsForCatalogEntry('exp_g12_magnetic_force_current_balance').some(
+        l => l.id === 'kntt_g12_main_b15'
+      ) &&
+      getKNTTLessonsForCatalogEntry('exp_g12_nuclear_fission_reactor').some(
+        l => l.id === 'kntt_g12_main_b24'
+      ),
+    true
+  );
+
+  // P37-09: Zero MISSING Lessons Across All 3 Main KNTT Textbooks (Grades 10, 11, and 12)
+  const mainTextbookMissingCount = KNTT_CURRICULUM_LESSONS.filter(
+    l => l.textbookType === 'MAIN' && l.coverageStatus === 'MISSING'
+  ).length;
+  checkExact(
+    'P37-09',
+    'Zero Missing Main Textbook Lessons Across Grades 10–12',
+    'All 85 lessons across the 3 Main KNTT Physics Textbooks (Grades 10, 11, 12) have 0 MISSING lessons',
+    `mainTextbookMissingCount=${mainTextbookMissingCount}`,
+    mainTextbookMissingCount === 0,
+    true
+  );
+
+  // P37-10: Free Exploration Filter Engine Includes All 44 Implemented Core Experiments (#1–#44)
+  const freeExpAll44 = filterCatalogExperiments(IMPLEMENTED_CORE_EXPERIMENTS, {
+    area: 'free-exploration',
+    implementationStatus: 'implemented',
+  });
+  checkExact(
+    'P37-10',
+    'Free Exploration Complete 44-Experiment Availability',
+    'All 44 implemented core experiments (#1–#44), including Grade 12 #42–#44, are discoverable in Free Exploration',
+    `count=${freeExpAll44.length}`,
+    freeExpAll44.length === 44 &&
+      phase37Ids.every(id => freeExpAll44.some(e => String(e.id) === id)),
+    true
+  );
+
+  // =========================================================================
+  // 28. GLOBAL LATEX & MATHEMATICAL NOTATION RENDERING TESTS (LTX-01..LTX-13)
+  // =========================================================================
+  function stripKatexMathMl(html: string): string {
+    return html
+      .replace(/<span class="katex-mathml">[\s\S]*?<\/span><span class="katex-html"/g, '<span class="katex-html"')
+      .replace(/<[^>]+>/g, '')
+      .replace(/\u200b/g, '')
+      .replace(/&nbsp;|\u00a0/g, ' ');
+  }
+
+  // LTX-01: Case 1 — `p_{abs}` renders subscript `abs`
+  const htmlCase1 = renderMathToHtml('p_{abs}');
+  const textCase1 = stripKatexMathMl(htmlCase1);
+  checkExact(
+    'LTX-01',
+    'MathRenderer Case 1: Braced Subscript p_{abs}',
+    'Renders p_{abs} via KaTeX with subscript abs and no literal underscore or braces',
+    'p_{abs}',
+    htmlCase1.includes('katex') &&
+      htmlCase1.includes('msupsub') &&
+      textCase1.includes('pabs') &&
+      !textCase1.includes('p_abs') &&
+      !textCase1.includes('p_{abs}'),
+    true
+  );
+
+  // LTX-02: Case 2 — `p_abs` is normalized and rendered as p_{abs}, not raw `p_abs`
+  const normCase2 = normalizeMathExpression('p_abs');
+  const htmlCase2 = renderMathToHtml('p_abs');
+  const textCase2 = stripKatexMathMl(htmlCase2);
+  checkExact(
+    'LTX-02',
+    'MathRenderer Case 2: Unbraced Multi-Character Subscript p_abs',
+    'Normalizes p_abs to p_{abs} and renders via KaTeX without literal p_abs',
+    'p_abs',
+    normCase2 === 'p_{abs}' &&
+      htmlCase2.includes('katex') &&
+      htmlCase2.includes('msupsub') &&
+      textCase2.includes('pabs') &&
+      !textCase2.includes('p_abs'),
+    true
+  );
+
+  // LTX-03: Case 3 — `h_l` is rendered as h_l with subscript `l`, not raw `h_l`
+  const normCase3 = normalizeMathExpression('h_l');
+  const htmlCase3 = renderMathToHtml('h_l');
+  const textCase3 = stripKatexMathMl(htmlCase3);
+  checkExact(
+    'LTX-03',
+    'MathRenderer Case 3: Single-Character Subscript h_l',
+    'Normalizes h_l to h_{l} and renders via KaTeX without literal h_l',
+    'h_l',
+    normCase3 === 'h_{l}' &&
+      htmlCase3.includes('katex') &&
+      htmlCase3.includes('msupsub') &&
+      textCase3.includes('hl') &&
+      !textCase3.includes('h_l'),
+    true
+  );
+
+  // LTX-04: Case 4 — `v_0^2` renders both subscript `0` and superscript `2`
+  const normCase4 = normalizeMathExpression('v_0^2');
+  const htmlCase4 = renderMathToHtml('v_0^2');
+  const textCase4 = stripKatexMathMl(htmlCase4);
+  checkExact(
+    'LTX-04',
+    'MathRenderer Case 4: Combined Subscript & Superscript v_0^2',
+    'Normalizes v_0^2 to v_{0}^{2} and renders both subscript 0 and superscript 2 in KaTeX',
+    'v_0^2',
+    normCase4 === 'v_{0}^{2}' &&
+      htmlCase4.includes('katex') &&
+      htmlCase4.includes('msupsub') &&
+      textCase4.includes('v02') &&
+      !textCase4.includes('v_0') &&
+      !textCase4.includes('^2'),
+    true
+  );
+
+  // LTX-05: Case 5 — `\sqrt{2gh}` renders square-root radical
+  const htmlCase5 = renderMathToHtml('\\sqrt{2gh}');
+  const textCase5 = stripKatexMathMl(htmlCase5);
+  checkExact(
+    'LTX-05',
+    'MathRenderer Case 5: Radical \\sqrt{2gh}',
+    'Renders \\sqrt{2gh} with KaTeX sqrt radical markup and no raw \\sqrt',
+    '\\sqrt{2gh}',
+    htmlCase5.includes('katex') &&
+      htmlCase5.includes('sqrt') &&
+      textCase5.includes('2gh') &&
+      !textCase5.includes('\\sqrt'),
+    true
+  );
+
+  // LTX-06: Case 6 — `\frac{1}{2}mv^2` renders fraction and superscript
+  const htmlCase6 = renderMathToHtml('\\frac{1}{2}mv^2');
+  const textCase6 = stripKatexMathMl(htmlCase6);
+  checkExact(
+    'LTX-06',
+    'MathRenderer Case 6: Fraction & Superscript \\frac{1}{2}mv^2',
+    'Renders \\frac{1}{2}mv^2 with KaTeX mfrac and msupsub without raw \\frac or ^2',
+    '\\frac{1}{2}mv^2',
+    htmlCase6.includes('katex') &&
+      htmlCase6.includes('mfrac') &&
+      htmlCase6.includes('msupsub') &&
+      !textCase6.includes('\\frac') &&
+      !textCase6.includes('v^2'),
+    true
+  );
+
+  // LTX-07: Case 7 — `\Delta p` renders Greek capital Delta
+  const htmlCase7 = renderMathToHtml('\\Delta p');
+  const textCase7 = stripKatexMathMl(htmlCase7);
+  checkExact(
+    'LTX-07',
+    'MathRenderer Case 7: Greek Symbol \\Delta p',
+    'Renders \\Delta p as Δp via KaTeX without raw \\Delta',
+    '\\Delta p',
+    htmlCase7.includes('katex') &&
+      textCase7.includes('Δp') &&
+      !textCase7.includes('\\Delta'),
+    true
+  );
+
+  // LTX-08: Case 8 — `10^{-3}` renders negative exponent
+  const htmlCase8 = renderMathToHtml('10^{-3}');
+  const textCase8 = stripKatexMathMl(htmlCase8);
+  checkExact(
+    'LTX-08',
+    'MathRenderer Case 8: Negative Exponent 10^{-3}',
+    'Renders 10^{-3} with KaTeX superscript −3 and no raw ^ or braces',
+    '10^{-3}',
+    htmlCase8.includes('katex') &&
+      htmlCase8.includes('msupsub') &&
+      !textCase8.includes('10^{-3}') &&
+      !textCase8.includes('10^-3'),
+    true
+  );
+
+  // LTX-09: Case 9 — `\text{Áp suất} = p_{abs}` renders mixed Vietnamese text and subscript
+  const htmlCase9 = renderMathToHtml('\\text{Áp suất} = p_{abs}');
+  const textCase9 = stripKatexMathMl(htmlCase9);
+  checkExact(
+    'LTX-09',
+    'MathRenderer Case 9: Mixed Vietnamese Text & Subscript \\text{Áp suất} = p_{abs}',
+    'Renders Vietnamese diacritics inside \\text{Áp suất} alongside subscript p_{abs}',
+    '\\text{Áp suất} = p_{abs}',
+    htmlCase9.includes('katex') &&
+      htmlCase9.includes('mord text') &&
+      htmlCase9.includes('msupsub') &&
+      textCase9.includes('p su') &&
+      textCase9.includes('pabs') &&
+      !textCase9.includes('\\text') &&
+      !textCase9.includes('p_{abs}'),
+    true
+  );
+
+  // LTX-10: Case 10 — `65.0\ \text{cmH}_2\text{O}` renders chemical/unit subscript
+  const htmlCase10 = renderMathToHtml('65.0\\ \\text{cmH}_2\\text{O}');
+  const textCase10 = stripKatexMathMl(htmlCase10);
+  checkExact(
+    'LTX-10',
+    'MathRenderer Case 10: Chemical/Unit Subscript 65.0\\ \\text{cmH}_2\\text{O}',
+    'Renders 65.0 cmH₂O with subscript 2 and upright unit text via KaTeX',
+    '65.0\\ \\text{cmH}_2\\text{O}',
+    htmlCase10.includes('katex') &&
+      htmlCase10.includes('msupsub') &&
+      textCase10.includes('65.0') &&
+      textCase10.includes('cmH2O') &&
+      !textCase10.includes('\\text') &&
+      !textCase10.includes('_2'),
+    true
+  );
+
+  // LTX-11: Ordinary identifiers with underscores are NOT falsely converted into math subscripts
+  const plainIdentifiers = [
+    'exp_g10_density_hydrostatic_pressure',
+    'user_name',
+    'file_path',
+    'VERNIER_005',
+    'GATE_A',
+  ];
+  const allIdentifiersPreserved = plainIdentifiers.every(id => {
+    const rendered = renderMathToHtml(id);
+    return !rendered.includes('katex') && rendered === id;
+  });
+  checkExact(
+    'LTX-11',
+    'Identifier Preservation Safeguard',
+    'Preserves exp_g10_density_hydrostatic_pressure, user_name, file_path, VERNIER_005, and GATE_A as plain text without false math conversion',
+    plainIdentifiers.join(', '),
+    allIdentifiersPreserved,
+    true
+  );
+
+  // LTX-12: Malformed LaTeX fails gracefully without crashing React component rendering
+  const malformedHtml = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(MathRenderer, { content: '$\\frac{1}{$' })
+  );
+  checkExact(
+    'LTX-12',
+    'Malformed LaTeX Graceful Fallback',
+    'Malformed LaTeX expression renders fallback span without throwing an unhandled exception',
+    '$\\frac{1}{$',
+    malformedHtml.includes('\\frac{1}{') && !malformedHtml.includes('undefined'),
+    true
+  );
+
+  // LTX-13: Hydrostatic Pressure Simulation (#38) DOM Readout Card Verification
+  const hydroDomHtml = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(DensityAndHydrostaticPressureSim)
+  );
+  const hydroVisibleText = stripKatexMathMl(hydroDomHtml);
+  checkExact(
+    'LTX-13',
+    'Experiment #38 Hydrostatic Pressure Readout DOM Verification',
+    'All 3 hydrostatic pressure sections render with KaTeX subscripts/Greek symbols and zero literal p_abs, h_l, or cmH_2O',
+    'DensityAndHydrostaticPressureSim default state (water ρ=1000, h=0.65m, h₁=0.20m)',
+    hydroDomHtml.includes('1. ÁP SUẤT THỦY TĨNH (DƯ)') &&
+      hydroDomHtml.includes('2. ÁP SUẤT TUYỆT ĐỐI') &&
+      hydroDomHtml.includes('3. ĐỘ CHÊNH ÁP SUẤT') &&
+      hydroDomHtml.includes('katex') &&
+      !hydroVisibleText.includes('p_abs') &&
+      !hydroVisibleText.includes('h_l') &&
+      !hydroVisibleText.includes('cmH_2O'),
+    true
+  );
+
   return results;
 }
 
 if (typeof process !== 'undefined' && process.argv?.[1]?.includes('physicsEngine.test')) {
   const records = runAllPhysicsReferenceTests();
-  console.log(`ALL ${records.length} REFERENCE PHYSICS & PHASE 3 CATALOG TESTS PASSED.`);
+  console.log(`ALL ${records.length} REFERENCE PHYSICS & PHASE 3.7 KNTT CURRICULUM TESTS PASSED.`);
   for (const r of records) {
     console.log(
       `${r.id} | ${r.domain} | ${r.scenario} | Inputs: [${r.inputs}] | Expected: ${r.expected} | Actual: ${r.actual} | Tol: ${r.tolerance} | ${r.passed ? 'PASS' : 'FAIL'}`

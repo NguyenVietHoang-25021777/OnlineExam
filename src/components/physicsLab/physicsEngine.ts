@@ -4487,21 +4487,30 @@ export function calculateFaradayInduction(input: FaradayInductionInput): Faraday
   if (Math.abs(fluxRateOfChangeWbPerSec) > 1e-9) {
     const absPhi1 = Math.abs(initialFluxWb);
     const absPhi2 = Math.abs(finalFluxWb);
+    const isFieldSignReversed =
+      mode !== 'ac_generator' && initialFluxWb * finalFluxWb < -1e-12;
     const isFluxMagnitudeIncreasing =
       mode === 'ac_generator'
         ? generatorInstantaneousFluxWb * fluxRateOfChangeWbPerSec > 0
         : absPhi2 > absPhi1 + 1e-12 || (absPhi1 < 1e-12 && absPhi2 > 1e-12);
 
-    if (isFluxMagnitudeIncreasing) {
+    if (isFieldSignReversed) {
+      lenzOppositionMode =
+        absPhi2 >= absPhi1 ? 'opposes_external_field' : 'reinforces_external_field';
+      lenzInducedFieldRelativeToExternal =
+        absPhi2 >= absPhi1 ? 'antiparallel' : 'parallel';
+      lenzExplanationVi =
+        'Định luật Lenz (Đảo chiều từ trường): Từ thông Φ đổi dấu qua 0 (từ Φ₁ sang Φ₂ ngược chiều) ⇒ Từ trường cảm ứng B⃗_c luôn ngược chiều với độ biến thiên từ thông ΔΦ⃗ (cùng chiều Φ₁ ban đầu và ngược chiều Φ₂ lúc sau).';
+    } else if (isFluxMagnitudeIncreasing) {
       lenzOppositionMode = 'opposes_external_field';
       lenzInducedFieldRelativeToExternal = 'antiparallel';
       lenzExplanationVi =
-        'Định luật Lenz: Từ thông |Φ| qua mạch ĐANG TĂNG ⇒ Từ trường cảm ứng B⃗_c ngược chiều với từ trường ngoài B⃗ để chống lại sự tăng từ thông.';
+        'Định luật Lenz: Độ lớn từ thông |Φ| qua mạch ĐANG TĂNG ⇒ Từ trường cảm ứng B⃗_c ngược chiều với từ trường ngoài B⃗ để chống lại sự tăng từ thông.';
     } else {
       lenzOppositionMode = 'reinforces_external_field';
       lenzInducedFieldRelativeToExternal = 'parallel';
       lenzExplanationVi =
-        'Định luật Lenz: Từ thông |Φ| qua mạch ĐANG GIẢM ⇒ Từ trường cảm ứng B⃗_c cùng chiều với từ trường ngoài B⃗ để chống lại sự giảm từ thông.';
+        'Định luật Lenz: Độ lớn từ thông |Φ| qua mạch ĐANG GIẢM ⇒ Từ trường cảm ứng B⃗_c cùng chiều với từ trường ngoài B⃗ để chống lại sự giảm từ thông.';
     }
 
     // Conventional viewer sense (looking along +n̂): if e_c > 0 -> counter-clockwise, if e_c < 0 -> clockwise
@@ -4778,9 +4787,16 @@ export function calculateSeriesRLC(input: SeriesRLCInput): SeriesRLCOutput {
  *   + Alpha (α = ⁴₂He):  ᴬ_Z X -> ᴬ⁻⁴_{Z-2} Y + ⁴₂He
  *   + Beta minus (β⁻ = ⁰_{-1}e):  ᴬ_Z X -> ᴬ_{Z+1} Y + ⁰_{-1}e + ν̄_e
  *   + Beta plus (β⁺ = ⁰_{+1}e):  ᴬ_Z X -> ᴬ_{Z-1} Y + ⁰_{+1}e + ν_e
+ *   + Electron capture (EC):  ᴬ_Z X + ⁰_{-1}e -> ᴬ_{Z-1} Y + ν_e
  *   + Gamma (γ = ⁰₀γ):  ᴬ_Z X* -> ᴬ_Z X + γ
  */
-export type NuclearDecayMode = 'alpha' | 'beta_minus' | 'beta_plus' | 'gamma' | 'stable';
+export type NuclearDecayMode =
+  | 'alpha'
+  | 'beta_minus'
+  | 'beta_plus'
+  | 'electron_capture'
+  | 'gamma'
+  | 'stable';
 export type NuclidePresetId =
   | 'C-14'
   | 'I-131'
@@ -4997,6 +5013,7 @@ export interface NuclearDecayOutput {
   statisticalExpectedRemaining: number; // M * 2^(-t / T_1/2)
   statisticalRealizedRemaining: number; // integer count from binomial realization with survival prob p = 2^(-t / T_1/2)
   statisticalRelativeDeviationPercent: number;
+  massConventionNoteVi: string;
 }
 
 export function calculateNuclearDecay(input: NuclearDecayInput): NuclearDecayOutput {
@@ -5048,10 +5065,10 @@ export function calculateNuclearDecay(input: NuclearDecayInput): NuclearDecayOut
   const bindingEnergyPerNucleonMeV = A > 0 ? bindingEnergyMeV / A : 0;
 
   let decayMode: NuclearDecayMode = input.decayMode ?? basePreset.decayMode;
-  // Physical guard: alpha decay requires Z >= 3 and A >= 5; beta_plus requires Z >= 2
+  // Physical guard: alpha decay requires Z >= 3 and A >= 5; beta_plus and electron_capture require Z >= 2
   if (decayMode === 'alpha' && (Z < 3 || A < 5)) {
     decayMode = 'stable';
-  } else if (decayMode === 'beta_plus' && Z < 2) {
+  } else if ((decayMode === 'beta_plus' || decayMode === 'electron_capture') && Z < 2) {
     decayMode = 'stable';
   }
 
@@ -5061,7 +5078,8 @@ export function calculateNuclearDecay(input: NuclearDecayInput): NuclearDecayOut
   let emittedZ = 0;
   let emittedA = 0;
   const parentSym = presetId !== 'custom' ? basePreset.symbol : `^${A}_${Z}X`;
-  const daughterSym = presetId !== 'custom' ? basePreset.daughterSymbol : '';
+  const daughterSym =
+    presetId !== 'custom' && decayMode === basePreset.decayMode ? basePreset.daughterSymbol : '';
 
   if (decayMode === 'alpha') {
     daughterZ = Z - 2;
@@ -5081,6 +5099,14 @@ export function calculateNuclearDecay(input: NuclearDecayInput): NuclearDecayOut
     emittedZ = 1;
     emittedA = 0;
     emittedParticleSymbol = '⁰₊₁e (β⁺) + νₑ';
+  } else if (decayMode === 'electron_capture') {
+    // Orbital electron capture: ^A_Z X + ^0_-1 e -> ^A_{Z-1} Y + ν_e
+    // Net nuclear charge decreases by 1 (absorbed electron Z_e = -1 <=> ΔZ_parent_to_daughter = +1)
+    daughterZ = Z - 1;
+    daughterA = A;
+    emittedZ = 1; // Z_parent (Z) = Z_daughter (Z - 1) - Z_absorbed (-1) = (Z - 1) + 1
+    emittedA = 0;
+    emittedParticleSymbol = 'νₑ (Bắt electron quỹ đạo ⁰₋₁e)';
   } else if (decayMode === 'gamma') {
     daughterZ = Z;
     daughterA = A;
@@ -5097,7 +5123,9 @@ export function calculateNuclearDecay(input: NuclearDecayInput): NuclearDecayOut
   const decayEquationText =
     decayMode === 'stable'
       ? `${parentSym} (Hạt nhân bền, không tự phân rã)`
-      : `${parentSym} → ${formattedDaughter} + ${emittedParticleSymbol}`;
+      : decayMode === 'electron_capture'
+        ? `${parentSym} + ⁰₋₁e → ${formattedDaughter} + νₑ`
+        : `${parentSym} → ${formattedDaughter} + ${emittedParticleSymbol}`;
 
   const halfLifeValue = isT12Valid
     ? rawT12 === Number.POSITIVE_INFINITY
@@ -5209,6 +5237,8 @@ export function calculateNuclearDecay(input: NuclearDecayInput): NuclearDecayOut
     statisticalExpectedRemaining: expectedM,
     statisticalRealizedRemaining: survivedCount,
     statisticalRelativeDeviationPercent,
+    massConventionNoteVi:
+      'Quy ước khối lượng hạt nhân chuẩn SGK: Độ hụt khối Δm = [Z·m_p + (A - Z)·m_n] - m_X sử dụng khối lượng hạt nhân trần m_X (đã trừ Z·m_e của lớp vỏ electron nguyên tử trung hòa, bỏ qua năng lượng liên kết electron nguyên tử cỡ eV rất nhỏ so với MeV hạt nhân).',
   };
 }
 
@@ -5331,6 +5361,7 @@ export interface PhotoelectricEffectOutput {
   photonEnergyEv: number; // ε (eV)
   photonMomentumKgMps: number; // p = h / λ (kg·m/s)
   isAboveThreshold: boolean; // f >= f_0 (λ <= λ_0)
+  isAtExactThreshold: boolean; // |f - f_0| / f_0 <= 1e-6 (hf = W_0 => K_max = 0, U_s = 0)
   maxKineticEnergyEv: number; // K_max = max(0, ε - W_0) (eV)
   maxKineticEnergyJoules: number; // K_max (J)
   stoppingPotentialVolts: number; // U_s = K_max(eV) (V, >= 0)
@@ -5409,8 +5440,11 @@ export function calculatePhotoelectricEffect(
   const photonMomentumKgMps = h / incidentWavelengthMeters;
 
   // Threshold check with tiny floating-point tolerance
-  const isAboveThreshold = photonEnergyEv >= workFunctionEv - 1e-9;
-  const maxKineticEnergyEv = isAboveThreshold ? Math.max(0, photonEnergyEv - workFunctionEv) : 0;
+  const isAboveThreshold = photonEnergyEv >= workFunctionEv - 1e-6;
+  const maxKineticEnergyEv = isAboveThreshold
+    ? Math.max(0, photonEnergyEv - workFunctionEv)
+    : 0;
+  const isAtExactThreshold = isAboveThreshold && maxKineticEnergyEv <= 1e-5;
   const maxKineticEnergyJoules = maxKineticEnergyEv * e;
   const stoppingPotentialVolts = maxKineticEnergyEv; // since e * U_s = K_max(J) => U_s(V) = K_max(eV)
   const maxPhotoelectronSpeedMps =
@@ -5473,6 +5507,7 @@ export function calculatePhotoelectricEffect(
     photonEnergyEv,
     photonMomentumKgMps,
     isAboveThreshold,
+    isAtExactThreshold,
     maxKineticEnergyEv,
     maxKineticEnergyJoules,
     stoppingPotentialVolts,
@@ -5796,7 +5831,8 @@ export interface MedicalPhysicsOutput {
   dopplerShiftHz: number; // Δf = 2 * f_0 * v_blood * cos(θ) / c (Hz)
   // MRI outputs
   mriFieldTesla: number; // B_0 (T)
-  larmorFrequencyMHz: number; // f_0 = 42.577478 * B_0 (MHz)
+  larmorFrequencyMHz: number; // f_0 = (γ / 2π) * B_0 = 42.577478 * B_0 (MHz)
+  protonLarmorAngularFrequencyRadPerSec: number; // ω_0 = γ * B_0 = 2π * f_0 (rad/s)
   mriEvolutionTimeMs: number; // t (ms)
   mriLongitudinalRecoveryRatioMz: number; // M_z(t) / M_0 = 1 - e^(-t / T_1)
   mriTransverseDecayRatioMxy: number; // M_xy(t) / M_0 = e^(-t / T_2)
@@ -5907,6 +5943,7 @@ export function calculateMedicalPhysicsModels(
       ? clampValue(input.mriFieldTesla, 0.1, 15.0)
       : 1.5;
   const larmorFrequencyMHz = GRADE12_CONSTANTS.PROTON_GYROMAGNETIC_MHZ_PER_T * mriFieldTesla;
+  const protonLarmorAngularFrequencyRadPerSec = 2 * Math.PI * larmorFrequencyMHz * 1e6;
   const mriEvolutionTimeMs = clampValue(input.mriEvolutionTimeMs ?? 400, 0, 5000);
   const mriLongitudinalRecoveryRatioMz = 1 - Math.exp(-mriEvolutionTimeMs / spec.mriT1Ms);
   const mriTransverseDecayRatioMxy = Math.exp(-mriEvolutionTimeMs / spec.mriT2Ms);
@@ -5941,6 +5978,7 @@ export function calculateMedicalPhysicsModels(
     dopplerShiftHz,
     mriFieldTesla,
     larmorFrequencyMHz,
+    protonLarmorAngularFrequencyRadPerSec,
     mriEvolutionTimeMs,
     mriLongitudinalRecoveryRatioMz,
     mriTransverseDecayRatioMxy,
@@ -6018,6 +6056,7 @@ export interface QuantumPhysicsOutput {
   transitionWavelengthMeters: number; // λ = hc / ΔE (m, or 0 if stationary)
   transitionWavelengthNm: number; // λ (nm, or 0 if stationary)
   spectralSeriesNameVi: string; // Lyman (UV), Balmer (Khả kiến/UV gần), Paschen (Hồng ngoại), ...
+  bohrModelApproximationNoteVi: string;
 }
 
 export function calculateQuantumPhysicsModels(
@@ -6184,8 +6223,2998 @@ export function calculateQuantumPhysicsModels(
     transitionWavelengthMeters,
     transitionWavelengthNm,
     spectralSeriesNameVi,
+    bohrModelApproximationNoteVi:
+      'Lưu ý khoa học: Mẫu nguyên tử Bohr (1913) là mô hình bán cổ điển mở đầu (coi electron chuyển động trên quỹ đạo tròn phẳng xác định r_n = n²·r_0), giải thích chính xác phổ vạch của nguyên tử Hydrogen và ion giống Hydrogen (1 electron). Trong Cơ học lượng tử hiện đại (phương trình Schrödinger và nguyên lý bất định Heisenberg), electron không chuyển động theo quỹ đạo cổ điển xác định mà được mô tả bằng hàm sóng xác suất 3 chiều ψ_{n,l,m_l} (các đám mây orbital nguyên tử s, p, d, f).',
   };
 }
+
+// ============================================================================
+// PHASE 3.5: GRADE 10 KNTT CORE PRACTICAL & FLUID/HYDROSTATIC SIMULATIONS (#35–#38)
+// ============================================================================
+
+/**
+ * Experiment #35 (exp_g10_photogate_speed_practical):
+ * Practical Measurement of Speed Using Photogates and Digital Timer
+ * (SGK Vật lí 10 Kết nối tri thức — Chương II, Bài 6: Thực hành: Đo tốc độ của vật chuyển động)
+ *
+ * Physical Models:
+ * 1) Instantaneous speed at Photogate A or B from interrupting flag length L and interruption time Δt:
+ *      v = L / Δt
+ * 2) Average speed between Photogate A (x_A) and Photogate B (x_B):
+ *      v_AB = s_AB / Δt_AB ,  where s_AB = x_B - x_A > 0
+ * 3) Motion Modes:
+ *    - 'constant_speed': Cart moves at uniform speed v_0 > 0:
+ *        Δt_A = L / v_0 ,  Δt_B = L / v_0 ,  Δt_AB = s_AB / v_0
+ *    - 'inclined_track': Cart accelerates down incline angle θ with acceleration a = g*(sin(θ) - μ*cos(θ)):
+ *        v_true(x) = sqrt(v_0² + 2*a*x)
+ *        Δt_gate(x) = (sqrt(v_true(x)² + 2*a*L) - v_true(x)) / a  (when a > 0; or L / v_true(x) when a = 0)
+ *        v_meas(x) = L / Δt_gate(x)
+ * 4) Measurement Uncertainty & Repeated-Trial Aggregation:
+ *    - Relative uncertainty: δv = ΔL / L + Δ(Δt) / Δt
+ *    - Absolute uncertainty: Δv = v_mean * δv
+ */
+export type PhotogateMotionMode = 'constant_speed' | 'inclined_track';
+export type DigitalTimerOperatingMode = 'gate_a' | 'gate_b' | 'gate_a_to_b';
+export type PhotogateTimerMode = DigitalTimerOperatingMode;
+
+export interface PhotogateTrialRecord {
+  trialIndex: number;
+  deltaTS: number;
+  speedMps: number;
+  absDeviationTimeS: number;
+}
+
+export interface PhotogateSpeedInput {
+  motionMode?: PhotogateMotionMode;
+  timerMode?: DigitalTimerOperatingMode;
+  flagLengthMeters?: number; // L (m, > 0, e.g. 0.01 to 0.20 m)
+  flagWidthM?: number; // alias for flagLengthMeters
+  constantSpeedMps?: number; // v_0 (m/s, > 0)
+  initialSpeedMps?: number; // alias for constantSpeedMps
+  inclineAngleDeg?: number; // θ (deg, 0 to 45°) for 'inclined_track' mode
+  frictionCoefficient?: number; // μ (>= 0, default 0.02)
+  gravityMps2?: number; // g (m/s², default 9.8)
+  gateAPositionMeters?: number; // x_A (m, > 0)
+  gateAPositionM?: number; // alias for gateAPositionMeters
+  gateBPositionMeters?: number; // x_B (m, > x_A)
+  gateBPositionM?: number; // alias for gateBPositionMeters
+  elapsedTimeSeconds?: number; // t (s, >= 0) for real-time cart animation
+  rulerResolutionMeters?: number; // ΔL_inst (m, default 0.001 m = 1 mm)
+  timerResolutionSeconds?: number; // Δt_inst (s, default 0.001 s = 1 ms)
+  trialDeltaTimesSeconds?: number[]; // Optional array of repeated timing measurements Δt_i (s)
+  trialTimesS?: number[]; // alias for trialDeltaTimesSeconds
+}
+
+export interface PhotogateSpeedOutput {
+  isInputValid: boolean;
+  motionMode: PhotogateMotionMode;
+  timerMode: DigitalTimerOperatingMode;
+  flagLengthMeters: number; // L (m)
+  flagWidthM: number; // alias
+  flagLengthCm: number; // L (cm)
+  flagLengthMm: number; // L (mm)
+  gateAPositionMeters: number; // x_A (m)
+  gateAPositionM: number; // alias
+  gateBPositionMeters: number; // x_B (m)
+  gateBPositionM: number; // alias
+  gateDistanceABMeters: number; // s_AB = x_B - x_A (m)
+  distanceABM: number; // alias
+  accelerationMps2: number; // a (m/s²)
+  trackAccelerationMps2: number; // alias
+  // Instantaneous & gate measurements
+  trueSpeedAtGateAMps: number; // v_true(x_A) (m/s)
+  trueSpeedAtGateBMps: number; // v_true(x_B) (m/s)
+  gateAInterruptionTimeSeconds: number; // Δt_A (s)
+  deltaTGateAS: number; // alias
+  gateAInterruptionTimeMs: number; // Δt_A (ms)
+  gateBInterruptionTimeSeconds: number; // Δt_B (s)
+  deltaTGateBS: number; // alias
+  gateBInterruptionTimeMs: number; // Δt_B (ms)
+  transitTimeABSeconds: number; // Δt_AB (s)
+  deltaTABIntervalS: number; // alias
+  measuredSpeedAtGateAMps: number; // v_A = L / Δt_A (m/s)
+  instantaneousSpeedGateAMps: number; // alias
+  measuredSpeedAtGateBMps: number; // v_B = L / Δt_B (m/s)
+  instantaneousSpeedGateBMps: number; // alias
+  measuredAverageSpeedABMps: number; // v_AB = s_AB / Δt_AB (m/s)
+  averageSpeedABMps: number; // alias
+  activeDisplayedTimeSeconds: number; // Timer display reading for selected timerMode (s)
+  activeCalculatedSpeedMps: number; // Speed corresponding to selected timerMode (m/s)
+  // Real-time cart kinematics at elapsedTimeSeconds
+  elapsedTimeSeconds: number;
+  cartPositionMeters: number;
+  cartInstantaneousSpeedMps: number;
+  isFlagBlockingGateA: boolean;
+  isFlagBlockingGateB: boolean;
+  // Uncertainty & Repeated-Trial Statistics
+  trialCount: number;
+  trials: PhotogateTrialRecord[];
+  meanDeltaTimeSeconds: number;
+  meanTimeS: number; // alias
+  meanAbsoluteTimeDeviationSeconds: number;
+  totalTimeUncertaintySeconds: number;
+  timeUncertaintyS: number; // alias
+  lengthUncertaintyMeters: number;
+  meanMeasuredSpeedMps: number;
+  meanSpeedMps: number; // alias
+  relativeUncertaintyPercent: number;
+  relativeSpeedUncertaintyPercent: number; // alias
+  absoluteSpeedUncertaintyMps: number;
+  speedUncertaintyMps: number; // alias
+  positionTimeSeries: { positionM: number; timeS: number; speedMps: number }[];
+}
+
+export function calculatePhotogateSpeedPractical(
+  input: PhotogateSpeedInput
+): PhotogateSpeedOutput {
+  const rawFlag = input.flagLengthMeters ?? input.flagWidthM ?? 0.05;
+  const rawXA = input.gateAPositionMeters ?? input.gateAPositionM ?? 0.3;
+  const rawXB = input.gateBPositionMeters ?? input.gateBPositionM ?? 0.85;
+  const rawV0 = input.constantSpeedMps ?? input.initialSpeedMps;
+  const rawTrials = input.trialDeltaTimesSeconds ?? input.trialTimesS;
+
+  const isFlagValid = Number.isFinite(rawFlag) && rawFlag > 0;
+  const isGatesValid =
+    Number.isFinite(rawXA) &&
+    Number.isFinite(rawXB) &&
+    rawXA >= 0.05 &&
+    rawXB > rawXA;
+  const isSpeedValid =
+    rawV0 === undefined || (Number.isFinite(rawV0) && rawV0 > 0);
+  const isInputValid = isFlagValid && isGatesValid && isSpeedValid;
+
+  const motionMode: PhotogateMotionMode = input.motionMode ?? 'constant_speed';
+  const timerMode: DigitalTimerOperatingMode = input.timerMode ?? 'gate_a';
+  const L = clampValue(isFlagValid ? rawFlag : 0.05, 0.005, 0.5);
+  const xA = clampValue(Number.isFinite(rawXA) ? rawXA : 0.3, 0.05, 5.0);
+  const xB = clampValue(
+    Number.isFinite(rawXB) && rawXB > xA + 0.05 ? rawXB : xA + 0.5,
+    xA + 0.05,
+    6.0
+  );
+  const sAB = xB - xA;
+  const g = clampValue(input.gravityMps2 ?? PHYSICS_CONSTANTS.G_DEFAULT, 0.1, 100);
+  const thetaDeg = clampValue(input.inclineAngleDeg ?? 8, 1, 45);
+  const mu = clampValue(input.frictionCoefficient ?? 0.02, 0, 0.5);
+  const v0 = clampValue(
+    rawV0 !== undefined && isSpeedValid ? rawV0 : 0.8,
+    0.05,
+    20
+  );
+
+  const accelerationMps2 =
+    motionMode === 'inclined_track'
+      ? Math.max(0.05, g * (Math.sin(degToRad(thetaDeg)) - mu * Math.cos(degToRad(thetaDeg))))
+      : 0;
+
+  const initialTrackSpeed =
+    motionMode === 'inclined_track'
+      ? rawV0 !== undefined && isSpeedValid
+        ? v0
+        : 0
+      : v0;
+
+  const trueSpeedAtGateAMps =
+    motionMode === 'inclined_track'
+      ? Math.sqrt(initialTrackSpeed * initialTrackSpeed + 2 * accelerationMps2 * xA)
+      : v0;
+
+  const trueSpeedAtGateBMps =
+    motionMode === 'inclined_track'
+      ? Math.sqrt(initialTrackSpeed * initialTrackSpeed + 2 * accelerationMps2 * xB)
+      : v0;
+
+  const gateAInterruptionTimeSeconds =
+    accelerationMps2 > 1e-8
+      ? (Math.sqrt(trueSpeedAtGateAMps * trueSpeedAtGateAMps + 2 * accelerationMps2 * L) -
+          trueSpeedAtGateAMps) /
+        accelerationMps2
+      : L / trueSpeedAtGateAMps;
+
+  const gateBInterruptionTimeSeconds =
+    accelerationMps2 > 1e-8
+      ? (Math.sqrt(trueSpeedAtGateBMps * trueSpeedAtGateBMps + 2 * accelerationMps2 * L) -
+          trueSpeedAtGateBMps) /
+        accelerationMps2
+      : L / trueSpeedAtGateBMps;
+
+  const transitTimeABSeconds =
+    accelerationMps2 > 1e-8
+      ? (trueSpeedAtGateBMps - trueSpeedAtGateAMps) / accelerationMps2
+      : sAB / v0;
+
+  const measuredSpeedAtGateAMps = L / gateAInterruptionTimeSeconds;
+  const measuredSpeedAtGateBMps = L / gateBInterruptionTimeSeconds;
+  const measuredAverageSpeedABMps = sAB / transitTimeABSeconds;
+
+  let activeDisplayedTimeSeconds = gateAInterruptionTimeSeconds;
+  let activeCalculatedSpeedMps = measuredSpeedAtGateAMps;
+  let activeCharacteristicDistanceMeters = L;
+  if (timerMode === 'gate_b') {
+    activeDisplayedTimeSeconds = gateBInterruptionTimeSeconds;
+    activeCalculatedSpeedMps = measuredSpeedAtGateBMps;
+    activeCharacteristicDistanceMeters = L;
+  } else if (timerMode === 'gate_a_to_b') {
+    activeDisplayedTimeSeconds = transitTimeABSeconds;
+    activeCalculatedSpeedMps = measuredAverageSpeedABMps;
+    activeCharacteristicDistanceMeters = sAB;
+  }
+
+  // Real-time cart position at elapsedTimeSeconds
+  const t = clampValue(input.elapsedTimeSeconds ?? 0, 0, 100);
+  const rawPos = initialTrackSpeed * t + 0.5 * accelerationMps2 * t * t;
+  const maxTrackLength = xB + 0.35;
+  const cartPositionMeters = Math.min(maxTrackLength, rawPos);
+  const cartInstantaneousSpeedMps =
+    cartPositionMeters >= maxTrackLength
+      ? 0
+      : initialTrackSpeed + accelerationMps2 * t;
+
+  const isFlagBlockingGateA =
+    cartPositionMeters >= xA && cartPositionMeters <= xA + L;
+  const isFlagBlockingGateB =
+    cartPositionMeters >= xB && cartPositionMeters <= xB + L;
+
+  // Uncertainty & Repeated-Trial Analysis
+  const rulerRes = clampValue(input.rulerResolutionMeters ?? 0.001, 1e-5, 0.05);
+  const timerRes = clampValue(input.timerResolutionSeconds ?? 0.001, 1e-5, 0.1);
+  const validUserTrials = (rawTrials ?? []).filter(
+    val => Number.isFinite(val) && val > 0
+  );
+  const effectiveTrialsList =
+    validUserTrials.length > 0
+      ? validUserTrials
+      : [
+          activeDisplayedTimeSeconds * 0.996,
+          activeDisplayedTimeSeconds * 1.003,
+          activeDisplayedTimeSeconds * 1.0,
+          activeDisplayedTimeSeconds * 0.998,
+          activeDisplayedTimeSeconds * 1.003,
+        ];
+
+  const trialCount = effectiveTrialsList.length;
+  const meanDeltaTimeSeconds =
+    effectiveTrialsList.reduce((sum, val) => sum + val, 0) / trialCount;
+
+  const meanAbsoluteTimeDeviationSeconds =
+    effectiveTrialsList.reduce(
+      (sum, val) => sum + Math.abs(val - meanDeltaTimeSeconds),
+      0
+    ) / trialCount;
+
+  const trials: PhotogateTrialRecord[] = effectiveTrialsList.map((dt, idx) => ({
+    trialIndex: idx + 1,
+    deltaTS: Number(dt.toFixed(6)),
+    speedMps: Number((activeCharacteristicDistanceMeters / dt).toFixed(5)),
+    absDeviationTimeS: Number(Math.abs(dt - meanDeltaTimeSeconds).toFixed(6)),
+  }));
+
+  const totalTimeUncertaintySeconds =
+    meanAbsoluteTimeDeviationSeconds + timerRes * 0.5;
+  const lengthUncertaintyMeters = rulerRes * 0.5;
+
+  const meanMeasuredSpeedMps =
+    activeCharacteristicDistanceMeters / meanDeltaTimeSeconds;
+  const relativeUncertaintyFraction =
+    lengthUncertaintyMeters / activeCharacteristicDistanceMeters +
+    totalTimeUncertaintySeconds / meanDeltaTimeSeconds;
+  const relativeUncertaintyPercent = relativeUncertaintyFraction * 100;
+  const absoluteSpeedUncertaintyMps =
+    meanMeasuredSpeedMps * relativeUncertaintyFraction;
+
+  // Generate position-speed curve along track (0 to 1.2 m)
+  const positionTimeSeries: { positionM: number; timeS: number; speedMps: number }[] = [];
+  for (let i = 0; i <= 24; i++) {
+    const pos = Number(((i / 24) * 1.2).toFixed(3));
+    const spd =
+      motionMode === 'inclined_track'
+        ? Math.sqrt(initialTrackSpeed * initialTrackSpeed + 2 * accelerationMps2 * pos)
+        : v0;
+    const tAtPos =
+      accelerationMps2 > 1e-8
+        ? (spd - initialTrackSpeed) / accelerationMps2
+        : pos / v0;
+    positionTimeSeries.push({
+      positionM: pos,
+      timeS: Number(tAtPos.toFixed(4)),
+      speedMps: Number(spd.toFixed(4)),
+    });
+  }
+
+  return {
+    isInputValid,
+    motionMode,
+    timerMode,
+    flagLengthMeters: L,
+    flagWidthM: L,
+    flagLengthCm: L * 100,
+    flagLengthMm: L * 1000,
+    gateAPositionMeters: xA,
+    gateAPositionM: xA,
+    gateBPositionMeters: xB,
+    gateBPositionM: xB,
+    gateDistanceABMeters: sAB,
+    distanceABM: sAB,
+    accelerationMps2,
+    trackAccelerationMps2: accelerationMps2,
+    trueSpeedAtGateAMps,
+    trueSpeedAtGateBMps,
+    gateAInterruptionTimeSeconds,
+    deltaTGateAS: gateAInterruptionTimeSeconds,
+    gateAInterruptionTimeMs: gateAInterruptionTimeSeconds * 1000,
+    gateBInterruptionTimeSeconds,
+    deltaTGateBS: gateBInterruptionTimeSeconds,
+    gateBInterruptionTimeMs: gateBInterruptionTimeSeconds * 1000,
+    transitTimeABSeconds,
+    deltaTABIntervalS: transitTimeABSeconds,
+    measuredSpeedAtGateAMps,
+    instantaneousSpeedGateAMps: measuredSpeedAtGateAMps,
+    measuredSpeedAtGateBMps,
+    instantaneousSpeedGateBMps: measuredSpeedAtGateBMps,
+    measuredAverageSpeedABMps,
+    averageSpeedABMps: measuredAverageSpeedABMps,
+    activeDisplayedTimeSeconds,
+    activeCalculatedSpeedMps,
+    elapsedTimeSeconds: t,
+    cartPositionMeters,
+    cartInstantaneousSpeedMps,
+    isFlagBlockingGateA,
+    isFlagBlockingGateB,
+    trialCount,
+    trials,
+    meanDeltaTimeSeconds,
+    meanTimeS: meanDeltaTimeSeconds,
+    meanAbsoluteTimeDeviationSeconds,
+    totalTimeUncertaintySeconds,
+    timeUncertaintyS: totalTimeUncertaintySeconds,
+    lengthUncertaintyMeters,
+    meanMeasuredSpeedMps,
+    meanSpeedMps: meanMeasuredSpeedMps,
+    relativeUncertaintyPercent,
+    relativeSpeedUncertaintyPercent: relativeUncertaintyPercent,
+    absoluteSpeedUncertaintyMps,
+    speedUncertaintyMps: absoluteSpeedUncertaintyMps,
+    positionTimeSeries,
+  };
+}
+
+export interface FreeFallTrialRecord {
+  trialIndex: number;
+  fallTimeS: number;
+  fallTimeSquaredS2: number;
+  calculatedGravityMps2: number;
+}
+
+export interface FreeFallGravityInput {
+  releaseHeightMeters?: number; // h (m, > 0, e.g. 0.20 to 2.00 m)
+  dropHeightM?: number; // alias for releaseHeightMeters
+  referenceGravityMps2?: number; // g_ref (m/s², default 9.80 m/s²)
+  trueGravityMps2?: number; // alias for referenceGravityMps2
+  measuredTimeSeconds?: number; // Optional explicit measured time t (s, > 0)
+  elapsedTimeSeconds?: number; // t_anim (s, >= 0) for animated falling object
+  enableAirResistance?: boolean; // Optional advanced non-ideal setting
+  objectMassKg?: number; // m (kg, default 0.05 kg for steel cylinder)
+  dragCoefficientCd?: number; // C_d (default 0.47)
+  dragCoefficient?: number; // alias for dragCoefficientCd
+  objectDiameterM?: number; // D (m) to compute crossSectionAreaM2 if provided
+  crossSectionAreaM2?: number; // A (m², default 3.14e-4 m²)
+  airDensityKgPerM3?: number; // ρ_air (kg/m³, default 1.225 kg/m³)
+  heightInstrumentResolutionMeters?: number; // Δh_inst (m, default 0.001 m = 1 mm)
+  timerInstrumentResolutionSeconds?: number; // Δt_inst (s, default 0.001 s = 1 ms)
+  trialTimesSeconds?: number[]; // Repeated time measurements t_1, t_2, ...
+  trialTimesS?: number[]; // alias for trialTimesSeconds
+}
+
+export interface FreeFallGravityOutput {
+  isInputValid: boolean;
+  releaseHeightMeters: number; // h (m)
+  dropHeightM: number; // alias
+  releaseHeightCm: number; // h (cm)
+  referenceGravityMps2: number; // g_ref (m/s²)
+  trueGravityMps2: number; // alias
+  enableAirResistance: boolean;
+  modelTypeLabelVi: string;
+  // Theoretical ideal free-fall values
+  idealFallTimeSeconds: number; // t_ideal = sqrt(2h / g_ref) (s)
+  idealFallTimeS: number; // alias
+  idealFallTimeMs: number; // t_ideal (ms)
+  idealFallTimeSquaredSeconds2: number; // t_ideal² (s²)
+  idealImpactSpeedMps: number; // v_ideal = sqrt(2*g_ref*h) (m/s)
+  // Non-ideal air-resistance values
+  airDragFallTimeS: number;
+  terminalVelocityMps: number;
+  effectiveFallTimeSeconds: number; // t_ideal or t_non_ideal (s)
+  effectiveFallTimeS: number; // alias
+  effectiveImpactSpeedMps: number;
+  impactSpeedMps: number; // alias
+  // Single measurement calculation g = 2h / t²
+  activeMeasuredTimeSeconds: number;
+  calculatedGravityMps2: number; // g_calc = 2h / t² (m/s²)
+  measuredGravityMps2: number; // alias
+  absoluteErrorVsReferenceMps2: number; // |g_calc - g_ref| (m/s²)
+  relativeDiscrepancyPercent: number; // |g_calc - g_ref| / g_ref * 100 (%)
+  relativeErrorVsReferencePercent: number; // alias
+  // Real-time animation state at elapsedTimeSeconds
+  elapsedTimeSeconds: number;
+  fallenDistanceMeters: number; // s(t) (m)
+  currentHeightAboveGateMeters: number; // h - s(t) (m)
+  currentSpeedMps: number; // v(t) (m/s)
+  hasReachedPhotogate: boolean;
+  // Repeated-trial & uncertainty results
+  trialCount: number;
+  trials: FreeFallTrialRecord[];
+  meanTimeSeconds: number;
+  meanTimeS: number; // alias
+  meanTimeSquaredS2: number;
+  meanAbsoluteTimeDeviationSeconds: number;
+  totalTimeUncertaintySeconds: number;
+  timeUncertaintyS: number; // alias
+  heightUncertaintyMeters: number;
+  meanCalculatedGravityMps2: number; // g_bar = 2h / t_bar² (m/s²)
+  relativeGravityUncertaintyPercent: number; // δg (%)
+  absoluteGravityUncertaintyMps2: number; // Δg (m/s²)
+  gravityUncertaintyMps2: number; // alias
+  heightVsTimeSquaredCurve: { heightM: number; timeS: number; timeSquaredS2: number }[];
+}
+
+export function calculateFreeFallGravityPractical(
+  input: FreeFallGravityInput
+): FreeFallGravityOutput {
+  const rawH = input.releaseHeightMeters ?? input.dropHeightM ?? 0.8;
+  const rawG = input.referenceGravityMps2 ?? input.trueGravityMps2;
+  const rawTrials = input.trialTimesSeconds ?? input.trialTimesS;
+
+  const isHeightValid = Number.isFinite(rawH) && rawH > 0;
+  const isGravityValid =
+    rawG === undefined || (Number.isFinite(rawG) && rawG > 0);
+  const isMeasTimeValid =
+    input.measuredTimeSeconds === undefined ||
+    (Number.isFinite(input.measuredTimeSeconds) && input.measuredTimeSeconds > 0);
+  const isInputValid = isHeightValid && isGravityValid && isMeasTimeValid;
+
+  const h = clampValue(isHeightValid ? rawH : 0.8, 0.05, 50);
+  const gRef = clampValue(
+    rawG !== undefined && isGravityValid ? rawG : PHYSICS_CONSTANTS.G_DEFAULT,
+    0.5,
+    100
+  );
+  const enableAirResistance = Boolean(input.enableAirResistance);
+
+  const idealFallTimeSeconds = Math.sqrt((2 * h) / gRef);
+  const idealFallTimeSquaredSeconds2 = idealFallTimeSeconds * idealFallTimeSeconds;
+  const idealImpactSpeedMps = gRef * idealFallTimeSeconds;
+
+  const m = clampValue(input.objectMassKg ?? 0.05, 1e-4, 100);
+  const cd = clampValue(input.dragCoefficientCd ?? input.dragCoefficient ?? 0.47, 0.01, 5);
+  const diam = clampValue(input.objectDiameterM ?? 0.02, 0.002, 1.0);
+  const area = clampValue(
+    input.crossSectionAreaM2 ?? Math.PI * 0.25 * diam * diam,
+    1e-6,
+    10
+  );
+  const rhoAir = clampValue(input.airDensityKgPerM3 ?? 1.225, 0.01, 20);
+  const kDrag = 0.5 * cd * rhoAir * area;
+  const vt = Math.sqrt((m * gRef) / kDrag);
+  const expArg = Math.min(50, (gRef * h) / (vt * vt));
+  const coshVal = Math.exp(expArg);
+  const arcoshVal = Math.log(coshVal + Math.sqrt(Math.max(0, coshVal * coshVal - 1)));
+  const airDragFallTimeS = (vt / gRef) * arcoshVal;
+  const airDragImpactSpeedMps = vt * Math.tanh((gRef * airDragFallTimeS) / vt);
+
+  const terminalVelocityMps = vt;
+  const effectiveFallTimeSeconds = enableAirResistance
+    ? airDragFallTimeS
+    : idealFallTimeSeconds;
+  const effectiveImpactSpeedMps = enableAirResistance
+    ? airDragImpactSpeedMps
+    : idealImpactSpeedMps;
+
+  const activeMeasuredTimeSeconds =
+    input.measuredTimeSeconds !== undefined && isMeasTimeValid
+      ? clampValue(input.measuredTimeSeconds, 1e-4, 1000)
+      : effectiveFallTimeSeconds;
+
+  // Repeated-trial aggregation & uncertainty propagation
+  const hRes = clampValue(input.heightInstrumentResolutionMeters ?? 0.001, 1e-5, 0.05);
+  const tRes = clampValue(input.timerInstrumentResolutionSeconds ?? 0.001, 1e-5, 0.1);
+  const validUserTrials = (rawTrials ?? []).filter(
+    val => Number.isFinite(val) && val > 0
+  );
+  const effectiveTrials =
+    validUserTrials.length > 0
+      ? validUserTrials
+      : [
+          activeMeasuredTimeSeconds * 0.998,
+          activeMeasuredTimeSeconds * 1.002,
+          activeMeasuredTimeSeconds * 1.0,
+          activeMeasuredTimeSeconds * 0.999,
+          activeMeasuredTimeSeconds * 1.001,
+        ];
+
+  const trialCount = effectiveTrials.length;
+  const meanTimeSeconds =
+    effectiveTrials.reduce((sum, val) => sum + val, 0) / trialCount;
+  const meanTimeSquaredS2 = meanTimeSeconds * meanTimeSeconds;
+
+  const meanAbsoluteTimeDeviationSeconds =
+    effectiveTrials.reduce((sum, val) => sum + Math.abs(val - meanTimeSeconds), 0) /
+    trialCount;
+
+  const trials: FreeFallTrialRecord[] = effectiveTrials.map((ti, idx) => ({
+    trialIndex: idx + 1,
+    fallTimeS: Number(ti.toFixed(5)),
+    fallTimeSquaredS2: Number((ti * ti).toFixed(5)),
+    calculatedGravityMps2: Number(((2 * h) / (ti * ti)).toFixed(4)),
+  }));
+
+  const totalTimeUncertaintySeconds = meanAbsoluteTimeDeviationSeconds + tRes * 0.5;
+  const heightUncertaintyMeters = hRes * 0.5;
+
+  const meanCalculatedGravityMps2 = (2 * h) / (meanTimeSeconds * meanTimeSeconds);
+  const calculatedGravityMps2 = meanCalculatedGravityMps2;
+  const absoluteErrorVsReferenceMps2 = Math.abs(meanCalculatedGravityMps2 - gRef);
+  const relativeDiscrepancyPercent = (absoluteErrorVsReferenceMps2 / gRef) * 100;
+
+  const relativeGravityUncertaintyFraction =
+    heightUncertaintyMeters / h + (2 * totalTimeUncertaintySeconds) / meanTimeSeconds;
+  const relativeGravityUncertaintyPercent = relativeGravityUncertaintyFraction * 100;
+  const absoluteGravityUncertaintyMps2 =
+    meanCalculatedGravityMps2 * relativeGravityUncertaintyFraction;
+
+  // Real-time falling state at elapsedTimeSeconds
+  const tRaw = clampValue(input.elapsedTimeSeconds ?? 0, 0, 1000);
+  const tClamped = Math.min(tRaw, effectiveFallTimeSeconds);
+  const hasReachedPhotogate = tRaw >= effectiveFallTimeSeconds - 1e-6;
+
+  let fallenDistanceMeters = 0.5 * gRef * tClamped * tClamped;
+  let currentSpeedMps = gRef * tClamped;
+
+  if (enableAirResistance) {
+    const u = (gRef * tClamped) / vt;
+    fallenDistanceMeters = ((vt * vt) / gRef) * Math.log(Math.cosh(u));
+    currentSpeedMps = vt * Math.tanh(u);
+  }
+  fallenDistanceMeters = Math.min(h, fallenDistanceMeters);
+  const currentHeightAboveGateMeters = Math.max(0, h - fallenDistanceMeters);
+
+  // Linearized curve h vs t^2
+  const heightVsTimeSquaredCurve: {
+    heightM: number;
+    timeS: number;
+    timeSquaredS2: number;
+  }[] = [];
+  for (let i = 0; i <= 12; i++) {
+    const hStep = Number(((i / 12) * 2.0).toFixed(3));
+    const t2Step = (2 * hStep) / meanCalculatedGravityMps2;
+    heightVsTimeSquaredCurve.push({
+      heightM: hStep,
+      timeS: Number(Math.sqrt(t2Step).toFixed(4)),
+      timeSquaredS2: Number(t2Step.toFixed(4)),
+    });
+  }
+
+  return {
+    isInputValid,
+    releaseHeightMeters: h,
+    dropHeightM: h,
+    releaseHeightCm: h * 100,
+    referenceGravityMps2: gRef,
+    trueGravityMps2: gRef,
+    enableAirResistance,
+    modelTypeLabelVi: enableAirResistance
+      ? 'Mô hình mở rộng có sức cản không khí (F_c = ½·C_d·ρ·A·v²)'
+      : 'Mô hình rơi tự do chuẩn SGK (Bỏ qua sức cản không khí: h = ½·g·t²)',
+    idealFallTimeSeconds,
+    idealFallTimeS: idealFallTimeSeconds,
+    idealFallTimeMs: idealFallTimeSeconds * 1000,
+    idealFallTimeSquaredSeconds2,
+    idealImpactSpeedMps,
+    airDragFallTimeS,
+    terminalVelocityMps,
+    effectiveFallTimeSeconds,
+    effectiveFallTimeS: effectiveFallTimeSeconds,
+    effectiveImpactSpeedMps,
+    impactSpeedMps: effectiveImpactSpeedMps,
+    activeMeasuredTimeSeconds,
+    calculatedGravityMps2,
+    measuredGravityMps2: meanCalculatedGravityMps2,
+    absoluteErrorVsReferenceMps2,
+    relativeDiscrepancyPercent,
+    relativeErrorVsReferencePercent: relativeDiscrepancyPercent,
+    elapsedTimeSeconds: tRaw,
+    fallenDistanceMeters,
+    currentHeightAboveGateMeters,
+    currentSpeedMps,
+    hasReachedPhotogate,
+    trialCount,
+    trials,
+    meanTimeSeconds,
+    meanTimeS: meanTimeSeconds,
+    meanTimeSquaredS2,
+    meanAbsoluteTimeDeviationSeconds,
+    totalTimeUncertaintySeconds,
+    timeUncertaintyS: totalTimeUncertaintySeconds,
+    heightUncertaintyMeters,
+    meanCalculatedGravityMps2,
+    relativeGravityUncertaintyPercent,
+    absoluteGravityUncertaintyMps2,
+    gravityUncertaintyMps2: absoluteGravityUncertaintyMps2,
+    heightVsTimeSquaredCurve,
+  };
+}
+
+export type FluidDragShapePresetId =
+  | 'sphere'
+  | 'streamlined_teardrop'
+  | 'streamlined_body'
+  | 'flat_disk'
+  | 'cylinder'
+  | 'hemisphere_cup'
+  | 'cube'
+  | 'parachute';
+
+export type FluidBodyShapePreset = FluidDragShapePresetId;
+
+export type FluidRegimeClassification =
+  | 'stationary'
+  | 'stokes_laminar'
+  | 'stokes_laminar_low_re'
+  | 'quadratic_newton'
+  | 'transitional_intermediate_re'
+  | 'quadratic_newton_high_re';
+
+export interface FluidDragAndArchimedesInput {
+  // Part A: Archimedes buoyancy inputs
+  objectVolumeM3?: number; // V_object (m³, > 0)
+  objectDensityKgPerM3?: number; // ρ_object (kg/m³, > 0)
+  fluidDensityKgPerM3?: number; // ρ_fluid (kg/m³, > 0)
+  fluidViscosityPaS?: number; // η (Pa·s, > 0)
+  fluidDynamicViscosityPaS?: number; // alias for fluidViscosityPaS
+  immersionFraction?: number; // f_imm ∈ [0, 1]
+  immersedFraction?: number; // alias for immersionFraction
+  gravityMps2?: number; // g (m/s², default 9.8)
+  // Part B: Fluid drag inputs
+  shapePresetId?: FluidDragShapePresetId;
+  shapePreset?: FluidDragShapePresetId; // alias
+  customDragCoefficientCd?: number; // C_d (> 0)
+  characteristicDiameterMeters?: number; // D (m, > 0)
+  characteristicDiameterM?: number; // alias
+  crossSectionAreaM2?: number; // A (m², > 0)
+  motionSpeedMps?: number; // v (m/s, >= 0)
+  flowSpeedMps?: number; // alias for motionSpeedMps
+}
+
+export interface FluidDragAndArchimedesOutput {
+  isInputValid: boolean;
+  // Part A: Archimedes outputs
+  objectVolumeM3: number;
+  objectVolumeCm3: number;
+  objectDensityKgPerM3: number;
+  fluidDensityKgPerM3: number;
+  fluidViscosityPaS: number;
+  gravityMps2: number;
+  immersionFraction: number;
+  freeEquilibriumImmersionFraction: number;
+  displacedVolumeM3: number;
+  displacedVolumeCm3: number;
+  objectMassKg: number;
+  actualWeightN: number;
+  weightInAirN: number; // alias for actualWeightN
+  buoyantForceN: number;
+  fullImmersionBuoyantForceN: number;
+  apparentWeightN: number;
+  signedWeightMinusBuoyancyN: number;
+  buoyancyState: 'floating' | 'neutral' | 'sinking';
+  // Part B: Fluid drag outputs
+  shapePresetId: FluidDragShapePresetId;
+  shapeNameVi: string;
+  dragCoefficientCd: number;
+  dragCoefficient: number; // alias
+  characteristicDiameterMeters: number;
+  characteristicDiameterM: number; // alias
+  crossSectionAreaM2: number;
+  motionSpeedMps: number;
+  flowSpeedMps: number; // alias
+  reynoldsNumber: number;
+  dragRegime: 'stokes_laminar' | 'quadratic_newton';
+  activeDragLawNameVi: string;
+  regimeAssumptionsVi: string;
+  stokesDragForceN: number;
+  quadraticDragForceN: number;
+  activeDragForceN: number;
+  netForceWhenMovingDownwardN: number;
+  terminalVelocityMps: number;
+  buoyancyVsDragDistinctionVi: string;
+  speedSweepCurve: {
+    speedMps: number;
+    stokesDragN: number;
+    quadraticDragN: number;
+    activeDragN: number;
+  }[];
+}
+
+export const FLUID_DRAG_SHAPE_PRESETS: Record<
+  FluidDragShapePresetId,
+  { nameVi: string; labelVi: string; cd: number; dragCoefficient: number }
+> = {
+  sphere: {
+    nameVi: 'Hình cầu nhẵn (Sphere — C_d = 0.47)',
+    labelVi: 'Hình cầu nhẵn',
+    cd: 0.47,
+    dragCoefficient: 0.47,
+  },
+  streamlined_teardrop: {
+    nameVi: 'Hình giọt nước khí động học (Streamlined — C_d = 0.04)',
+    labelVi: 'Hình giọt nước khí động học',
+    cd: 0.04,
+    dragCoefficient: 0.04,
+  },
+  streamlined_body: {
+    nameVi: 'Hình giọt nước khí động học (Streamlined — C_d = 0.04)',
+    labelVi: 'Hình giọt nước khí động học',
+    cd: 0.04,
+    dragCoefficient: 0.04,
+  },
+  cylinder: {
+    nameVi: 'Hình trụ tròn đặt ngang (Cylinder — C_d = 0.82)',
+    labelVi: 'Hình trụ tròn',
+    cd: 0.82,
+    dragCoefficient: 0.82,
+  },
+  cube: {
+    nameVi: 'Khối lập phương (Cube — C_d = 1.05)',
+    labelVi: 'Khối lập phương',
+    cd: 1.05,
+    dragCoefficient: 1.05,
+  },
+  flat_disk: {
+    nameVi: 'Đĩa phẳng vuông góc dòng chảy (Flat Disk — C_d = 1.17)',
+    labelVi: 'Đĩa phẳng vuông góc',
+    cd: 1.17,
+    dragCoefficient: 1.17,
+  },
+  hemisphere_cup: {
+    nameVi: 'Bán cầu lõm (Dù nhảy / Hemisphere Cup — C_d = 1.42)',
+    labelVi: 'Bán cầu lõm (Dù)',
+    cd: 1.42,
+    dragCoefficient: 1.42,
+  },
+  parachute: {
+    nameVi: 'Vòm dù nhảy (Parachute — C_d = 1.40)',
+    labelVi: 'Vòm dù nhảy',
+    cd: 1.4,
+    dragCoefficient: 1.4,
+  },
+};
+
+export function calculateFluidDragAndArchimedes(
+  input: FluidDragAndArchimedesInput
+): FluidDragAndArchimedesOutput {
+  const rawVol = input.objectVolumeM3 ?? 0.0005;
+  const rawObjDens = input.objectDensityKgPerM3 ?? 2700;
+  const rawFluidDens = input.fluidDensityKgPerM3 ?? 1000;
+  const rawSpeed = input.motionSpeedMps ?? input.flowSpeedMps ?? 1.0;
+  const rawImm = input.immersionFraction ?? input.immersedFraction ?? 1.0;
+  const rawEta = input.fluidViscosityPaS ?? input.fluidDynamicViscosityPaS ?? 1.0e-3;
+
+  const isVolValid = Number.isFinite(rawVol) && rawVol > 0;
+  const isObjDensValid = Number.isFinite(rawObjDens) && rawObjDens > 0;
+  const isFluidDensValid = Number.isFinite(rawFluidDens) && rawFluidDens > 0;
+  const isSpeedValid = Number.isFinite(rawSpeed) && rawSpeed >= 0;
+  const isImmValid =
+    Number.isFinite(rawImm) && rawImm >= 0 && rawImm <= 1;
+  const isInputValid =
+    isVolValid && isObjDensValid && isFluidDensValid && isSpeedValid && isImmValid;
+
+  const V = clampValue(isVolValid ? rawVol : 0.0005, 1e-9, 100);
+  const rhoObj = clampValue(isObjDensValid ? rawObjDens : 2700, 1, 25000);
+  const rhoFluid = clampValue(isFluidDensValid ? rawFluidDens : 1000, 0.1, 20000);
+  const eta = clampValue(rawEta, 1e-6, 100);
+  const g = clampValue(input.gravityMps2 ?? PHYSICS_CONSTANTS.G_DEFAULT, 0.1, 100);
+  const fImm = clampValue(isImmValid ? rawImm : 1.0, 0, 1);
+
+  const freeEquilibriumImmersionFraction = Math.min(1, rhoObj / rhoFluid);
+  const displacedVolumeM3 = fImm * V;
+  const objectMassKg = rhoObj * V;
+  const actualWeightN = objectMassKg * g;
+  const buoyantForceN = rhoFluid * g * displacedVolumeM3;
+  const fullImmersionBuoyantForceN = rhoFluid * g * V;
+  const signedWeightMinusBuoyancyN = actualWeightN - buoyantForceN;
+  const apparentWeightN = Math.max(0, signedWeightMinusBuoyancyN);
+
+  let buoyancyState: 'floating' | 'neutral' | 'sinking' = 'sinking';
+  if (Math.abs(rhoObj - rhoFluid) <= 1.0) {
+    buoyancyState = 'neutral';
+  } else if (rhoObj < rhoFluid) {
+    buoyancyState = 'floating';
+  }
+
+  const shapePresetId: FluidDragShapePresetId =
+    input.shapePresetId ?? input.shapePreset ?? 'sphere';
+  const presetMeta =
+    FLUID_DRAG_SHAPE_PRESETS[shapePresetId] ?? FLUID_DRAG_SHAPE_PRESETS.sphere;
+  const dragCoefficientCd =
+    input.customDragCoefficientCd !== undefined &&
+    Number.isFinite(input.customDragCoefficientCd) &&
+    input.customDragCoefficientCd > 0
+      ? clampValue(input.customDragCoefficientCd, 0.01, 5.0)
+      : presetMeta.cd;
+
+  const equivalentSphereDiameter = Math.cbrt((6 * V) / Math.PI);
+  const rawD = input.characteristicDiameterMeters ?? input.characteristicDiameterM;
+  const D =
+    rawD !== undefined && Number.isFinite(rawD) && rawD > 0
+      ? clampValue(rawD, 1e-5, 20)
+      : equivalentSphereDiameter;
+
+  const A =
+    input.crossSectionAreaM2 !== undefined &&
+    Number.isFinite(input.crossSectionAreaM2) &&
+    input.crossSectionAreaM2 > 0
+      ? clampValue(input.crossSectionAreaM2, 1e-8, 200)
+      : 0.25 * Math.PI * D * D;
+
+  const v = clampValue(isSpeedValid ? rawSpeed : 0, 0, 500);
+  const reynoldsNumber = (rhoFluid * v * D) / eta;
+
+  const stokesDragForceN = 3 * Math.PI * eta * D * v;
+  const quadraticDragForceN = 0.5 * dragCoefficientCd * rhoFluid * A * v * v;
+
+  const isStokes = reynoldsNumber < 1.0;
+  const dragRegime: 'stokes_laminar' | 'quadratic_newton' = isStokes
+    ? 'stokes_laminar'
+    : 'quadratic_newton';
+  const activeDragForceN = isStokes ? stokesDragForceN : quadraticDragForceN;
+  const activeDragLawNameVi = isStokes
+    ? 'Định luật nhớt Stokes (Miền dòng chảy tầng Re < 1): F_c = 3π·η·D·v'
+    : 'Định luật cản bậc hai Newton (Re ≥ 1): F_c = ½·C_d·ρ_fluid·A·v²';
+  const regimeAssumptionsVi = isStokes
+    ? 'Miền số Reynolds rất nhỏ (Re < 1): Dòng chảy tầng hoàn toàn quanh vật kích thước nhỏ chuyển động chậm trong chất lưu có độ nhớt η; lực cản tỉ lệ bậc nhất với tốc độ v.'
+    : 'Miền số Reynolds lớn (Re ≥ 1): Lực quán tính chất lưu chiếm ưu thế so với lực nhớt; lực cản tỉ lệ với diện tích mặt cản A và bình phương tốc độ v². Không áp dụng công thức Stokes ở miền này.';
+
+  const netForceWhenMovingDownwardN = actualWeightN - buoyantForceN - activeDragForceN;
+
+  let terminalVelocityMps = 0;
+  if (actualWeightN > fullImmersionBuoyantForceN) {
+    const netBuoyantWeight = actualWeightN - fullImmersionBuoyantForceN;
+    const vtQuad = Math.sqrt(
+      (2 * netBuoyantWeight) / (dragCoefficientCd * rhoFluid * A)
+    );
+    const reAtVtQuad = (rhoFluid * vtQuad * D) / eta;
+    if (reAtVtQuad < 1.0) {
+      terminalVelocityMps = netBuoyantWeight / (3 * Math.PI * eta * D);
+    } else {
+      terminalVelocityMps = vtQuad;
+    }
+  }
+
+  const speedSweepCurve: {
+    speedMps: number;
+    stokesDragN: number;
+    quadraticDragN: number;
+    activeDragN: number;
+  }[] = [];
+  for (let i = 0; i <= 20; i++) {
+    const sv = Number(((i / 20) * 4.0).toFixed(2));
+    const stDrag = 3 * Math.PI * eta * D * sv;
+    const qDrag = 0.5 * dragCoefficientCd * rhoFluid * A * sv * sv;
+    const reStep = (rhoFluid * sv * D) / eta;
+    speedSweepCurve.push({
+      speedMps: sv,
+      stokesDragN: Number(stDrag.toFixed(4)),
+      quadraticDragN: Number(qDrag.toFixed(4)),
+      activeDragN: Number((reStep < 1 ? stDrag : qDrag).toFixed(4)),
+    });
+  }
+
+  return {
+    isInputValid,
+    objectVolumeM3: V,
+    objectVolumeCm3: V * 1e6,
+    objectDensityKgPerM3: rhoObj,
+    fluidDensityKgPerM3: rhoFluid,
+    fluidViscosityPaS: eta,
+    gravityMps2: g,
+    immersionFraction: fImm,
+    freeEquilibriumImmersionFraction,
+    displacedVolumeM3,
+    displacedVolumeCm3: displacedVolumeM3 * 1e6,
+    objectMassKg,
+    actualWeightN,
+    weightInAirN: actualWeightN,
+    buoyantForceN,
+    fullImmersionBuoyantForceN,
+    apparentWeightN,
+    signedWeightMinusBuoyancyN,
+    buoyancyState,
+    shapePresetId,
+    shapeNameVi: presetMeta.nameVi,
+    dragCoefficientCd,
+    dragCoefficient: dragCoefficientCd,
+    characteristicDiameterMeters: D,
+    characteristicDiameterM: D,
+    crossSectionAreaM2: A,
+    motionSpeedMps: v,
+    flowSpeedMps: v,
+    reynoldsNumber,
+    dragRegime,
+    activeDragLawNameVi,
+    regimeAssumptionsVi,
+    stokesDragForceN,
+    quadraticDragForceN,
+    activeDragForceN,
+    netForceWhenMovingDownwardN,
+    terminalVelocityMps,
+    buoyancyVsDragDistinctionVi:
+      'Phân biệt bản chất vật lý: Lực đẩy Archimedes F_A = ρ_fluid·g·V_chìm luôn hướng thẳng đứng từ dưới lên và chỉ phụ thuộc thể tích phần chất lưu bị chiếm chỗ. Ngược lại, lực cản chất lưu F_c luôn ngược chiều vận tốc chuyển động tương đối của vật và bằng 0 khi v = 0.',
+    speedSweepCurve,
+  };
+}
+
+export interface DensityAndHydrostaticInput {
+  // Part A: Density measurement inputs
+  objectMassKg?: number; // m (kg, > 0)
+  solidMassKg?: number; // alias for objectMassKg
+  objectVolumeM3?: number; // V (m³, > 0)
+  solidVolumeM3?: number; // alias for objectVolumeM3
+  contactAreaM2?: number; // S (m², > 0)
+  // Part B: Hydrostatic pressure inputs
+  fluidDensityKgPerM3?: number; // ρ_fluid (kg/m³, > 0)
+  liquidDensityKgPerM3?: number; // alias for fluidDensityKgPerM3
+  sensorDepthMeters?: number; // h (m, >= 0)
+  sensorDepthM?: number; // alias
+  secondarySensorDepthMeters?: number; // h_2 (m, >= 0)
+  referenceDepthM?: number; // alias for secondarySensorDepthMeters
+  containerLiquidDepthMeters?: number; // H_max (m, > 0)
+  containerDepthM?: number; // alias
+  atmosphericPressurePa?: number; // p_atm (Pa, >= 0, default 101325 Pa)
+  gravityMps2?: number; // g (m/s², default 9.8 m/s²)
+}
+
+export interface DensityAndHydrostaticOutput {
+  isInputValid: boolean;
+  // Part A: Density outputs
+  objectMassKg: number;
+  solidMassKg: number; // alias
+  objectMassGrams: number;
+  objectVolumeM3: number;
+  solidVolumeM3: number; // alias
+  objectVolumeCm3: number;
+  objectVolumeLiters: number;
+  calculatedDensityKgPerM3: number;
+  solidDensityKgPerM3: number; // alias
+  calculatedDensityGPerCm3: number;
+  solidDensityGPerCm3: number; // alias
+  specificWeightNPerM3: number; // d = ρ * g
+  contactAreaM2: number;
+  normalForceN: number;
+  surfacePressurePa: number;
+  willFloatInCurrentFluid: boolean;
+  // Part B: Hydrostatic pressure outputs
+  fluidDensityKgPerM3: number;
+  liquidDensityKgPerM3: number; // alias
+  gravityMps2: number;
+  containerLiquidDepthMeters: number;
+  containerDepthM: number; // alias
+  sensorDepthMeters: number;
+  sensorDepthM: number; // alias
+  sensorDepthCm: number;
+  secondarySensorDepthMeters: number;
+  referenceDepthM: number; // alias
+  atmosphericPressurePa: number;
+  atmosphericPressureKPa: number;
+  gaugePressurePa: number;
+  hydrostaticGaugePressurePa: number; // alias
+  gaugePressureKPa: number;
+  absolutePressurePa: number;
+  absolutePressureKPa: number;
+  pressureDifferencePa: number;
+  pressureDifferenceFromRefPa: number; // alias
+  pressureDifferenceKPa: number;
+  waterManometerHeadDifferenceMeters: number;
+  manometerWaterColumnCm: number; // alias in cmH2O
+  depthProfileCurve: {
+    depthM: number;
+    gaugePressurePa: number;
+    gaugePressureKPa: number;
+    absolutePressurePa: number;
+    absolutePressureKPa: number;
+  }[];
+}
+
+export function calculateDensityAndHydrostaticPressure(
+  input: DensityAndHydrostaticInput
+): DensityAndHydrostaticOutput {
+  const rawMass = input.objectMassKg ?? input.solidMassKg ?? 0.54;
+  const rawVol = input.objectVolumeM3 ?? input.solidVolumeM3 ?? 0.0002;
+  const rawFluid = input.fluidDensityKgPerM3 ?? input.liquidDensityKgPerM3 ?? 1000;
+  const rawDepth = input.sensorDepthMeters ?? input.sensorDepthM ?? 0.8;
+  const rawRefDepth =
+    input.secondarySensorDepthMeters ?? input.referenceDepthM ?? 0.2;
+  const rawHMax =
+    input.containerLiquidDepthMeters ?? input.containerDepthM ?? 1.5;
+
+  const isMassValid = Number.isFinite(rawMass) && rawMass > 0;
+  const isVolValid = Number.isFinite(rawVol) && rawVol > 0;
+  const isFluidValid = Number.isFinite(rawFluid) && rawFluid > 0;
+  const isDepthValid = Number.isFinite(rawDepth) && rawDepth >= 0;
+  const isAtmValid =
+    input.atmosphericPressurePa === undefined ||
+    (Number.isFinite(input.atmosphericPressurePa) && input.atmosphericPressurePa >= 0);
+
+  const isInputValid =
+    isMassValid && isVolValid && isFluidValid && isDepthValid && isAtmValid;
+
+  const m = clampValue(isMassValid ? rawMass : 0.54, 1e-6, 1e6);
+  const V = clampValue(isVolValid ? rawVol : 0.0002, 1e-9, 1e4);
+  const rhoFluid = clampValue(isFluidValid ? rawFluid : 1000, 1, 25000);
+  const g = clampValue(input.gravityMps2 ?? PHYSICS_CONSTANTS.G_DEFAULT, 0.1, 100);
+  const pAtm = clampValue(
+    input.atmosphericPressurePa !== undefined && isAtmValid
+      ? input.atmosphericPressurePa
+      : 101325,
+    0,
+    1e7
+  );
+  const hMax = clampValue(rawHMax, 0.1, 100);
+  const h = clampValue(isDepthValid ? rawDepth : 0.8, 0, hMax);
+  const h2 = clampValue(
+    Number.isFinite(rawRefDepth) && rawRefDepth >= 0 ? rawRefDepth : 0,
+    0,
+    hMax
+  );
+  const contactAreaM2 = clampValue(input.contactAreaM2 ?? 0.01, 1e-6, 100);
+
+  const calculatedDensityKgPerM3 = m / V;
+  const calculatedDensityGPerCm3 = calculatedDensityKgPerM3 / 1000;
+  const specificWeightNPerM3 = calculatedDensityKgPerM3 * g;
+  const normalForceN = m * g;
+  const surfacePressurePa = normalForceN / contactAreaM2;
+  const willFloatInCurrentFluid = calculatedDensityKgPerM3 < rhoFluid;
+
+  const gaugePressurePa = rhoFluid * g * h;
+  const absolutePressurePa = pAtm + gaugePressurePa;
+  const pressureDifferencePa = rhoFluid * g * Math.abs(h - h2);
+  const waterManometerHeadDifferenceMeters = gaugePressurePa / (1000 * g);
+  const manometerWaterColumnCm = waterManometerHeadDifferenceMeters * 100;
+
+  const depthProfileCurve: {
+    depthM: number;
+    gaugePressurePa: number;
+    gaugePressureKPa: number;
+    absolutePressurePa: number;
+    absolutePressureKPa: number;
+  }[] = [];
+  for (let i = 0; i <= 12; i++) {
+    const dStep = Number(((i / 12) * hMax).toFixed(3));
+    const gPa = rhoFluid * g * dStep;
+    const aPa = pAtm + gPa;
+    depthProfileCurve.push({
+      depthM: dStep,
+      gaugePressurePa: Number(gPa.toFixed(1)),
+      gaugePressureKPa: Number((gPa / 1000).toFixed(2)),
+      absolutePressurePa: Number(aPa.toFixed(1)),
+      absolutePressureKPa: Number((aPa / 1000).toFixed(2)),
+    });
+  }
+
+  return {
+    isInputValid,
+    objectMassKg: m,
+    solidMassKg: m,
+    objectMassGrams: m * 1000,
+    objectVolumeM3: V,
+    solidVolumeM3: V,
+    objectVolumeCm3: V * 1e6,
+    objectVolumeLiters: V * 1000,
+    calculatedDensityKgPerM3,
+    solidDensityKgPerM3: calculatedDensityKgPerM3,
+    calculatedDensityGPerCm3,
+    solidDensityGPerCm3: calculatedDensityGPerCm3,
+    specificWeightNPerM3,
+    contactAreaM2,
+    normalForceN,
+    surfacePressurePa,
+    willFloatInCurrentFluid,
+    fluidDensityKgPerM3: rhoFluid,
+    liquidDensityKgPerM3: rhoFluid,
+    gravityMps2: g,
+    containerLiquidDepthMeters: hMax,
+    containerDepthM: hMax,
+    sensorDepthMeters: h,
+    sensorDepthM: h,
+    sensorDepthCm: h * 100,
+    secondarySensorDepthMeters: h2,
+    referenceDepthM: h2,
+    atmosphericPressurePa: pAtm,
+    atmosphericPressureKPa: pAtm / 1000,
+    gaugePressurePa,
+    hydrostaticGaugePressurePa: gaugePressurePa,
+    gaugePressureKPa: gaugePressurePa / 1000,
+    absolutePressurePa,
+    absolutePressureKPa: absolutePressurePa / 1000,
+    pressureDifferencePa,
+    pressureDifferenceFromRefPa: pressureDifferencePa,
+    pressureDifferenceKPa: pressureDifferencePa / 1000,
+    waterManometerHeadDifferenceMeters,
+    manometerWaterColumnCm,
+    depthProfileCurve,
+  };
+}
+
+// ============================================================================
+// PHASE 3.6 — GRADE 11 KNTT CORE EXPERIMENTS (#39–#41)
+// ============================================================================
+
+// ----------------------------------------------------------------------------
+// 39. Damped, Forced Oscillations & Mechanical Resonance (exp_g11_damped_forced_resonance)
+// ----------------------------------------------------------------------------
+
+export type OscillationStudyMode = 'free' | 'damped' | 'forced_resonance';
+export type DampingRegimeType = 'undamped' | 'underdamped' | 'critically_damped' | 'overdamped';
+
+export interface DampedForcedResonanceInput {
+  mode?: OscillationStudyMode;
+  massKg: number;
+  springConstantNPerM: number;
+  dampingCoeffNsPerM: number;
+  comparisonDampingCoeffNsPerM?: number;
+  initialDisplacementM?: number;
+  initialVelocityMps?: number;
+  drivingForceAmplitudeN?: number;
+  drivingAngularFrequencyRadPerS?: number;
+  elapsedTimeS?: number;
+  simulationDurationS?: number;
+}
+
+export interface DampedForcedTimePoint {
+  timeS: number;
+  displacementM: number;
+  velocityMps: number;
+  accelerationMps2: number;
+  undampedFreeDisplacementM: number;
+  comparisonDampedDisplacementM: number;
+  underdampedRefM: number;
+  criticallyDampedRefM: number;
+  overdampedRefM: number;
+  upperEnvelopeM: number;
+  lowerEnvelopeM: number;
+  mechanicalEnergyJ: number;
+}
+
+export interface ResonanceSweepPoint {
+  omegaRadPerS: number;
+  frequencyHz: number;
+  frequencyRatio: number;
+  amplitudeCurrentM: number;
+  amplitudeLightDampingM: number;
+  amplitudeHeavyDampingM: number;
+  phaseLagRad: number;
+  phaseLagDeg: number;
+}
+
+export interface DampedForcedResonanceOutput {
+  mode: OscillationStudyMode;
+  massKg: number;
+  springConstantNPerM: number;
+  dampingCoeffNsPerM: number;
+  effectiveDampingCoeffNsPerM: number;
+  naturalAngularFrequencyRadPerS: number;
+  naturalFrequencyHz: number;
+  naturalPeriodS: number;
+  dampingFactorBetaPerS: number;
+  criticalDampingCoeffNsPerM: number;
+  dampingRatioZeta: number;
+  dampingRegime: DampingRegimeType;
+  dampedAngularFrequencyRadPerS: number;
+  dampedQuasiPeriodS: number | null;
+  logarithmicDecrement: number;
+  qualityFactorQ: number;
+  drivingForceAmplitudeN: number;
+  drivingAngularFrequencyRadPerS: number;
+  drivingFrequencyHz: number;
+  frequencyRatioOmegaToOmega0: number;
+  steadyStateAmplitudeM: number;
+  steadyStatePhaseLagRad: number;
+  steadyStatePhaseLagDeg: number;
+  hasDisplacementResonancePeak: boolean;
+  displacementResonanceOmegaRadPerS: number;
+  displacementResonanceFrequencyHz: number;
+  peakDisplacementAmplitudeM: number;
+  amplitudeAtNaturalFrequencyM: number;
+  velocityResonanceOmegaRadPerS: number;
+  currentDisplacementM: number;
+  currentVelocityMps: number;
+  currentAccelerationMps2: number;
+  currentMechanicalEnergyJ: number;
+  initialMechanicalEnergyJ: number;
+  timeSeriesData: DampedForcedTimePoint[];
+  resonanceSweepData: ResonanceSweepPoint[];
+}
+
+function evaluateTransientOscillatorState(
+  m: number,
+  k: number,
+  b: number,
+  x0: number,
+  v0: number,
+  t: number
+): { x: number; v: number; a: number; envelope: number } {
+  const omega0 = Math.sqrt(k / m);
+  const beta = b / (2 * m);
+  const time = Math.max(0, t);
+
+  if (beta <= 1e-9) {
+    // Undamped simple harmonic oscillation
+    const cosWt = Math.cos(omega0 * time);
+    const sinWt = Math.sin(omega0 * time);
+    const c1 = x0;
+    const c2 = omega0 > 1e-9 ? v0 / omega0 : 0;
+    const x = c1 * cosWt + c2 * sinWt;
+    const v = -c1 * omega0 * sinWt + c2 * omega0 * cosWt;
+    const a = -omega0 * omega0 * x;
+    const amp = Math.hypot(c1, c2);
+    return { x, v, a, envelope: amp };
+  }
+
+  const tol = 1e-6 * omega0;
+  if (beta < omega0 - tol) {
+    // Underdamped (beta < omega0)
+    const omegaD = Math.sqrt(Math.max(1e-12, omega0 * omega0 - beta * beta));
+    const c1 = x0;
+    const c2 = (v0 + beta * x0) / omegaD;
+    const expTerm = Math.exp(-beta * time);
+    const cosWd = Math.cos(omegaD * time);
+    const sinWd = Math.sin(omegaD * time);
+    const x = expTerm * (c1 * cosWd + c2 * sinWd);
+    const v =
+      expTerm *
+      ((-beta * c1 + omegaD * c2) * cosWd + (-beta * c2 - omegaD * c1) * sinWd);
+    const a = -(b / m) * v - (k / m) * x;
+    const amp0 = Math.hypot(c1, c2);
+    return { x, v, a, envelope: amp0 * expTerm };
+  }
+
+  if (Math.abs(beta - omega0) <= tol) {
+    // Critically damped (beta == omega0)
+    const c1 = x0;
+    const c2 = v0 + beta * x0;
+    const expTerm = Math.exp(-beta * time);
+    const x = expTerm * (c1 + c2 * time);
+    const v = expTerm * (c2 - beta * (c1 + c2 * time));
+    const a = -(b / m) * v - (k / m) * x;
+    return { x, v, a, envelope: Math.abs(x) };
+  }
+
+  // Overdamped (beta > omega0)
+  const gamma = Math.sqrt(Math.max(1e-12, beta * beta - omega0 * omega0));
+  const r1 = -beta + gamma;
+  const r2 = -beta - gamma;
+  const c1 = (v0 - r2 * x0) / (2 * gamma);
+  const c2 = (r1 * x0 - v0) / (2 * gamma);
+  const e1 = Math.exp(r1 * time);
+  const e2 = Math.exp(r2 * time);
+  const x = c1 * e1 + c2 * e2;
+  const v = c1 * r1 * e1 + c2 * r2 * e2;
+  const a = -(b / m) * v - (k / m) * x;
+  return { x, v, a, envelope: Math.abs(x) };
+}
+
+function evaluateForcedSteadyAmplitudeAndPhase(
+  m: number,
+  k: number,
+  b: number,
+  f0: number,
+  omega: number
+): { amplitudeM: number; phaseLagRad: number } {
+  const realPart = k - m * omega * omega;
+  const imagPart = b * omega;
+  const denom = Math.hypot(realPart, imagPart);
+  const amplitudeM = denom > 1e-9 ? f0 / denom : f0 / 1e-9;
+  const phaseLagRad = Math.atan2(imagPart, realPart);
+  return { amplitudeM, phaseLagRad };
+}
+
+export function calculateDampedForcedResonance(
+  input: DampedForcedResonanceInput
+): DampedForcedResonanceOutput {
+  const mode: OscillationStudyMode = input.mode ?? 'damped';
+  const massKg = Math.max(0.05, input.massKg);
+  const springConstantNPerM = Math.max(0.5, input.springConstantNPerM);
+  const rawDamping = Math.max(0, input.dampingCoeffNsPerM);
+  const effectiveDampingCoeffNsPerM = mode === 'free' ? 0 : rawDamping;
+  const comparisonDamping = Math.max(
+    0,
+    input.comparisonDampingCoeffNsPerM ?? (rawDamping > 0 ? rawDamping * 2.2 : 0.6)
+  );
+  const x0 = input.initialDisplacementM ?? 0.08;
+  const v0 = input.initialVelocityMps ?? 0;
+  const drivingForceAmplitudeN =
+    mode === 'forced_resonance' ? Math.max(0, input.drivingForceAmplitudeN ?? 1.2) : Math.max(0, input.drivingForceAmplitudeN ?? 1.2);
+  const naturalAngularFrequencyRadPerS = Math.sqrt(springConstantNPerM / massKg);
+  const naturalFrequencyHz = naturalAngularFrequencyRadPerS / (2 * Math.PI);
+  const naturalPeriodS = (2 * Math.PI) / naturalAngularFrequencyRadPerS;
+
+  const drivingAngularFrequencyRadPerS = Math.max(
+    0.1,
+    input.drivingAngularFrequencyRadPerS ?? naturalAngularFrequencyRadPerS
+  );
+  const drivingFrequencyHz = drivingAngularFrequencyRadPerS / (2 * Math.PI);
+  const frequencyRatioOmegaToOmega0 =
+    drivingAngularFrequencyRadPerS / naturalAngularFrequencyRadPerS;
+
+  const criticalDampingCoeffNsPerM = 2 * Math.sqrt(springConstantNPerM * massKg);
+  const dampingFactorBetaPerS = effectiveDampingCoeffNsPerM / (2 * massKg);
+  const dampingRatioZeta = effectiveDampingCoeffNsPerM / criticalDampingCoeffNsPerM;
+
+  let dampingRegime: DampingRegimeType = 'undamped';
+  if (effectiveDampingCoeffNsPerM <= 1e-7) {
+    dampingRegime = 'undamped';
+  } else if (Math.abs(dampingRatioZeta - 1) <= 1e-3) {
+    dampingRegime = 'critically_damped';
+  } else if (dampingRatioZeta < 1) {
+    dampingRegime = 'underdamped';
+  } else {
+    dampingRegime = 'overdamped';
+  }
+
+  const dampedAngularFrequencyRadPerS =
+    dampingFactorBetaPerS < naturalAngularFrequencyRadPerS
+      ? Math.sqrt(
+          naturalAngularFrequencyRadPerS * naturalAngularFrequencyRadPerS -
+            dampingFactorBetaPerS * dampingFactorBetaPerS
+        )
+      : 0;
+  const dampedQuasiPeriodS =
+    dampedAngularFrequencyRadPerS > 1e-6
+      ? (2 * Math.PI) / dampedAngularFrequencyRadPerS
+      : null;
+  const logarithmicDecrement =
+    dampedQuasiPeriodS !== null ? dampingFactorBetaPerS * dampedQuasiPeriodS : 0;
+  const qualityFactorQ =
+    effectiveDampingCoeffNsPerM > 1e-6
+      ? Math.sqrt(massKg * springConstantNPerM) / effectiveDampingCoeffNsPerM
+      : 999;
+
+  // Forced oscillation & true displacement-resonance peak calculation
+  // For m x'' + b x' + k x = F0 cos(omega t):
+  // A(omega) = F0 / sqrt((k - m omega^2)^2 + (b omega)^2)
+  // Peak occurs where d/d(omega)[(omega0^2 - omega^2)^2 + 4 beta^2 omega^2] = 0
+  // => omega_res,disp = sqrt(omega0^2 - 2 beta^2) when omega0^2 > 2 beta^2, else 0.
+  const bForForced = Math.max(0.02, rawDamping);
+  const betaForced = bForForced / (2 * massKg);
+  const steady = evaluateForcedSteadyAmplitudeAndPhase(
+    massKg,
+    springConstantNPerM,
+    bForForced,
+    drivingForceAmplitudeN,
+    drivingAngularFrequencyRadPerS
+  );
+
+  const omega0Sq = naturalAngularFrequencyRadPerS * naturalAngularFrequencyRadPerS;
+  const twoBetaSq = 2 * betaForced * betaForced;
+  const hasDisplacementResonancePeak = omega0Sq > twoBetaSq;
+  const displacementResonanceOmegaRadPerS = hasDisplacementResonancePeak
+    ? Math.sqrt(omega0Sq - twoBetaSq)
+    : 0;
+  const displacementResonanceFrequencyHz =
+    displacementResonanceOmegaRadPerS / (2 * Math.PI);
+  const peakDisplacementAmplitudeM = evaluateForcedSteadyAmplitudeAndPhase(
+    massKg,
+    springConstantNPerM,
+    bForForced,
+    drivingForceAmplitudeN,
+    displacementResonanceOmegaRadPerS
+  ).amplitudeM;
+  const amplitudeAtNaturalFrequencyM = evaluateForcedSteadyAmplitudeAndPhase(
+    massKg,
+    springConstantNPerM,
+    bForForced,
+    drivingForceAmplitudeN,
+    naturalAngularFrequencyRadPerS
+  ).amplitudeM;
+
+  const elapsedTimeS = Math.max(0, input.elapsedTimeS ?? 0);
+  const initialMechanicalEnergyJ =
+    0.5 * springConstantNPerM * x0 * x0 + 0.5 * massKg * v0 * v0;
+
+  // Current state at elapsedTimeS
+  let currentDisplacementM = 0;
+  let currentVelocityMps = 0;
+  let currentAccelerationMps2 = 0;
+
+  if (mode === 'forced_resonance') {
+    const phase =
+      drivingAngularFrequencyRadPerS * elapsedTimeS - steady.phaseLagRad;
+    currentDisplacementM = steady.amplitudeM * Math.cos(phase);
+    currentVelocityMps =
+      -steady.amplitudeM * drivingAngularFrequencyRadPerS * Math.sin(phase);
+    currentAccelerationMps2 =
+      -steady.amplitudeM *
+      drivingAngularFrequencyRadPerS *
+      drivingAngularFrequencyRadPerS *
+      Math.cos(phase);
+  } else {
+    const state = evaluateTransientOscillatorState(
+      massKg,
+      springConstantNPerM,
+      effectiveDampingCoeffNsPerM,
+      x0,
+      v0,
+      elapsedTimeS
+    );
+    currentDisplacementM = state.x;
+    currentVelocityMps = state.v;
+    currentAccelerationMps2 = state.a;
+  }
+
+  const currentMechanicalEnergyJ =
+    0.5 * springConstantNPerM * currentDisplacementM * currentDisplacementM +
+    0.5 * massKg * currentVelocityMps * currentVelocityMps;
+
+  // Generate time-series data
+  const durationS = Math.max(2, input.simulationDurationS ?? Math.min(12, Math.max(5, 4 * naturalPeriodS)));
+  const numSteps = 120;
+  const timeSeriesData: DampedForcedTimePoint[] = [];
+  const bUnderRef = 0.15 * criticalDampingCoeffNsPerM;
+  const bCritRef = 1.0 * criticalDampingCoeffNsPerM;
+  const bOverRef = 1.8 * criticalDampingCoeffNsPerM;
+
+  for (let i = 0; i <= numSteps; i++) {
+    const t = Number(((i / numSteps) * durationS).toFixed(4));
+    const undampedState = evaluateTransientOscillatorState(
+      massKg,
+      springConstantNPerM,
+      0,
+      x0,
+      v0,
+      t
+    );
+    const compState = evaluateTransientOscillatorState(
+      massKg,
+      springConstantNPerM,
+      comparisonDamping,
+      x0,
+      v0,
+      t
+    );
+    const underRef = evaluateTransientOscillatorState(
+      massKg,
+      springConstantNPerM,
+      bUnderRef,
+      x0,
+      v0,
+      t
+    );
+    const critRef = evaluateTransientOscillatorState(
+      massKg,
+      springConstantNPerM,
+      bCritRef,
+      x0,
+      v0,
+      t
+    );
+    const overRef = evaluateTransientOscillatorState(
+      massKg,
+      springConstantNPerM,
+      bOverRef,
+      x0,
+      v0,
+      t
+    );
+
+    if (mode === 'forced_resonance') {
+      const ph = drivingAngularFrequencyRadPerS * t - steady.phaseLagRad;
+      const disp = steady.amplitudeM * Math.cos(ph);
+      const vel = -steady.amplitudeM * drivingAngularFrequencyRadPerS * Math.sin(ph);
+      const acc =
+        -steady.amplitudeM *
+        drivingAngularFrequencyRadPerS *
+        drivingAngularFrequencyRadPerS *
+        Math.cos(ph);
+      const energy =
+        0.5 * springConstantNPerM * disp * disp + 0.5 * massKg * vel * vel;
+      timeSeriesData.push({
+        timeS: Number(t.toFixed(3)),
+        displacementM: Number(disp.toFixed(5)),
+        velocityMps: Number(vel.toFixed(5)),
+        accelerationMps2: Number(acc.toFixed(5)),
+        undampedFreeDisplacementM: Number(undampedState.x.toFixed(5)),
+        comparisonDampedDisplacementM: Number(compState.x.toFixed(5)),
+        underdampedRefM: Number(underRef.x.toFixed(5)),
+        criticallyDampedRefM: Number(critRef.x.toFixed(5)),
+        overdampedRefM: Number(overRef.x.toFixed(5)),
+        upperEnvelopeM: Number(steady.amplitudeM.toFixed(5)),
+        lowerEnvelopeM: Number((-steady.amplitudeM).toFixed(5)),
+        mechanicalEnergyJ: Number(energy.toFixed(5)),
+      });
+    } else {
+      const curState = evaluateTransientOscillatorState(
+        massKg,
+        springConstantNPerM,
+        effectiveDampingCoeffNsPerM,
+        x0,
+        v0,
+        t
+      );
+      const energy =
+        0.5 * springConstantNPerM * curState.x * curState.x +
+        0.5 * massKg * curState.v * curState.v;
+      timeSeriesData.push({
+        timeS: Number(t.toFixed(3)),
+        displacementM: Number(curState.x.toFixed(5)),
+        velocityMps: Number(curState.v.toFixed(5)),
+        accelerationMps2: Number(curState.a.toFixed(5)),
+        undampedFreeDisplacementM: Number(undampedState.x.toFixed(5)),
+        comparisonDampedDisplacementM: Number(compState.x.toFixed(5)),
+        underdampedRefM: Number(underRef.x.toFixed(5)),
+        criticallyDampedRefM: Number(critRef.x.toFixed(5)),
+        overdampedRefM: Number(overRef.x.toFixed(5)),
+        upperEnvelopeM: Number(curState.envelope.toFixed(5)),
+        lowerEnvelopeM: Number((-curState.envelope).toFixed(5)),
+        mechanicalEnergyJ: Number(energy.toFixed(5)),
+      });
+    }
+  }
+
+  // Generate resonance sweep curve A(omega) for omega in [0.05*omega0, 2.2*omega0]
+  const resonanceSweepData: ResonanceSweepPoint[] = [];
+  const sweepSteps = 80;
+  const bLight = Math.max(0.02, bForForced * 0.5);
+  const bHeavy = Math.max(0.05, bForForced * 2.0);
+  for (let i = 0; i <= sweepSteps; i++) {
+    const ratio = 0.05 + (i / sweepSteps) * 2.15;
+    const omega = ratio * naturalAngularFrequencyRadPerS;
+    const curSweep = evaluateForcedSteadyAmplitudeAndPhase(
+      massKg,
+      springConstantNPerM,
+      bForForced,
+      drivingForceAmplitudeN,
+      omega
+    );
+    const lightSweep = evaluateForcedSteadyAmplitudeAndPhase(
+      massKg,
+      springConstantNPerM,
+      bLight,
+      drivingForceAmplitudeN,
+      omega
+    );
+    const heavySweep = evaluateForcedSteadyAmplitudeAndPhase(
+      massKg,
+      springConstantNPerM,
+      bHeavy,
+      drivingForceAmplitudeN,
+      omega
+    );
+    resonanceSweepData.push({
+      omegaRadPerS: Number(omega.toFixed(3)),
+      frequencyHz: Number((omega / (2 * Math.PI)).toFixed(3)),
+      frequencyRatio: Number(ratio.toFixed(3)),
+      amplitudeCurrentM: Number(curSweep.amplitudeM.toFixed(5)),
+      amplitudeLightDampingM: Number(lightSweep.amplitudeM.toFixed(5)),
+      amplitudeHeavyDampingM: Number(heavySweep.amplitudeM.toFixed(5)),
+      phaseLagRad: Number(curSweep.phaseLagRad.toFixed(4)),
+      phaseLagDeg: Number(((curSweep.phaseLagRad * 180) / Math.PI).toFixed(2)),
+    });
+  }
+
+  return {
+    mode,
+    massKg,
+    springConstantNPerM,
+    dampingCoeffNsPerM: rawDamping,
+    effectiveDampingCoeffNsPerM,
+    naturalAngularFrequencyRadPerS,
+    naturalFrequencyHz,
+    naturalPeriodS,
+    dampingFactorBetaPerS,
+    criticalDampingCoeffNsPerM,
+    dampingRatioZeta,
+    dampingRegime,
+    dampedAngularFrequencyRadPerS,
+    dampedQuasiPeriodS,
+    logarithmicDecrement,
+    qualityFactorQ,
+    drivingForceAmplitudeN,
+    drivingAngularFrequencyRadPerS,
+    drivingFrequencyHz,
+    frequencyRatioOmegaToOmega0,
+    steadyStateAmplitudeM: steady.amplitudeM,
+    steadyStatePhaseLagRad: steady.phaseLagRad,
+    steadyStatePhaseLagDeg: (steady.phaseLagRad * 180) / Math.PI,
+    hasDisplacementResonancePeak,
+    displacementResonanceOmegaRadPerS,
+    displacementResonanceFrequencyHz,
+    peakDisplacementAmplitudeM,
+    amplitudeAtNaturalFrequencyM,
+    velocityResonanceOmegaRadPerS: naturalAngularFrequencyRadPerS,
+    currentDisplacementM,
+    currentVelocityMps,
+    currentAccelerationMps2,
+    currentMechanicalEnergyJ,
+    initialMechanicalEnergyJ,
+    timeSeriesData,
+    resonanceSweepData,
+  };
+}
+
+// ----------------------------------------------------------------------------
+// 40. Uniform Electric Field & Charged Particle Deflection (exp_g11_uniform_electric_field_deflection)
+// ----------------------------------------------------------------------------
+
+export type ElectricFieldDirection = 'downward' | 'upward';
+export type ParticleChargeSign = 'positive' | 'negative' | 'neutral';
+
+export interface UniformElectricFieldDeflectionInput {
+  plateVoltageVolts: number;
+  plateSeparationMeters: number;
+  plateLengthMeters: number;
+  screenDistanceAfterPlatesMeters?: number;
+  fieldDirection?: ElectricFieldDirection;
+  chargeSign: ParticleChargeSign;
+  chargeMagnitudeCoulombs: number;
+  particleMassKg: number;
+  initialSpeedMps: number;
+  entryAngleDeg?: number;
+  entryY0Meters?: number;
+  elapsedTimeS?: number;
+}
+
+export interface ElectricFieldTrajectoryPoint {
+  xMeters: number;
+  yMeters: number;
+  yPositiveChargeMeters: number;
+  yNegativeChargeMeters: number;
+  yNeutralParticleMeters: number;
+  vxMps: number;
+  vyMps: number;
+  ayMps2: number;
+  region: 'in_field' | 'after_plates_drift' | 'hit_plate';
+}
+
+export interface UniformElectricFieldDeflectionOutput {
+  plateVoltageVolts: number;
+  plateSeparationMeters: number;
+  plateLengthMeters: number;
+  screenDistanceAfterPlatesMeters: number;
+  fieldDirection: ElectricFieldDirection;
+  chargeSign: ParticleChargeSign;
+  signedChargeCoulombs: number;
+  particleMassKg: number;
+  electricFieldMagnitudeVPerM: number;
+  signedElectricFieldY_VPerM: number;
+  electricForceYNewtons: number;
+  verticalAccelerationInFieldMps2: number;
+  verticalAccelerationOutsideFieldMps2: number;
+  initialSpeedMps: number;
+  entryAngleDeg: number;
+  entryY0Meters: number;
+  v0xMps: number;
+  v0yMps: number;
+  hitsPlate: boolean;
+  hitPlateSide: 'top' | 'bottom' | null;
+  timeInFieldS: number;
+  exitXMeters: number;
+  exitYMeters: number;
+  verticalDeflectionInPlatesMeters: number;
+  exitVxMps: number;
+  exitVyMps: number;
+  exitSpeedMps: number;
+  exitDeflectionAngleDeg: number;
+  screenImpactYMeters: number | null;
+  totalTimeToScreenS: number;
+  electricForceWorkJoules: number;
+  kineticEnergyInitialJoules: number;
+  kineticEnergyExitJoules: number;
+  currentTimeS: number;
+  currentXMeters: number;
+  currentYMeters: number;
+  currentVxMps: number;
+  currentVyMps: number;
+  currentAyMps2: number;
+  currentRegion: 'in_field' | 'after_plates_drift' | 'hit_plate';
+  trajectorySeries: ElectricFieldTrajectoryPoint[];
+}
+
+function evaluateSingleParticlePathAtX(
+  x: number,
+  L: number,
+  halfGap: number,
+  y0: number,
+  v0x: number,
+  v0y: number,
+  ayInField: number
+): {
+  y: number;
+  vx: number;
+  vy: number;
+  ay: number;
+  region: 'in_field' | 'after_plates_drift' | 'hit_plate';
+  hitX: number | null;
+  hitY: number | null;
+} {
+  // Find whether particle hits plate inside [0, L]
+  let hitTime: number | null = null;
+  let hitYVal: number | null = null;
+
+  for (const boundY of [halfGap, -halfGap]) {
+    if (Math.abs(ayInField) < 1e-12) {
+      if (Math.abs(v0y) > 1e-12) {
+        const t = (boundY - y0) / v0y;
+        if (t >= 0 && v0x * t <= L && (hitTime === null || t < hitTime)) {
+          hitTime = t;
+          hitYVal = boundY;
+        }
+      }
+    } else {
+      // 0.5 * ay * t^2 + v0y * t + (y0 - boundY) = 0
+      const A = 0.5 * ayInField;
+      const B = v0y;
+      const C = y0 - boundY;
+      const disc = B * B - 4 * A * C;
+      if (disc >= 0) {
+        const sqrtDisc = Math.sqrt(disc);
+        const roots = [(-B - sqrtDisc) / (2 * A), (-B + sqrtDisc) / (2 * A)];
+        for (const r of roots) {
+          if (r >= 0 && v0x * r <= L && (hitTime === null || r < hitTime)) {
+            hitTime = r;
+            hitYVal = boundY;
+          }
+        }
+      }
+    }
+  }
+
+  const hitXVal = hitTime !== null ? v0x * hitTime : null;
+
+  if (hitXVal !== null && hitYVal !== null && x >= hitXVal) {
+    const vyAtHit = v0y + ayInField * (hitTime as number);
+    return {
+      y: hitYVal,
+      vx: 0,
+      vy: vyAtHit,
+      ay: 0,
+      region: 'hit_plate',
+      hitX: hitXVal,
+      hitY: hitYVal,
+    };
+  }
+
+  if (x <= L) {
+    const t = x / v0x;
+    const y = y0 + v0y * t + 0.5 * ayInField * t * t;
+    const vy = v0y + ayInField * t;
+    return {
+      y,
+      vx: v0x,
+      vy,
+      ay: ayInField,
+      region: 'in_field',
+      hitX: hitXVal,
+      hitY: hitYVal,
+    };
+  }
+
+  // Outside plates (x > L): uniform straight-line motion with zero acceleration!
+  const tExit = L / v0x;
+  const yExit = y0 + v0y * tExit + 0.5 * ayInField * tExit * tExit;
+  const vyExit = v0y + ayInField * tExit;
+  const tAfter = (x - L) / v0x;
+  const y = yExit + vyExit * tAfter;
+  return {
+    y,
+    vx: v0x,
+    vy: vyExit,
+    ay: 0,
+    region: 'after_plates_drift',
+    hitX: null,
+    hitY: null,
+  };
+}
+
+export function calculateUniformElectricFieldDeflection(
+  input: UniformElectricFieldDeflectionInput
+): UniformElectricFieldDeflectionOutput {
+  const plateVoltageVolts = Math.max(0, input.plateVoltageVolts);
+  const plateSeparationMeters = Math.max(0.005, input.plateSeparationMeters);
+  const plateLengthMeters = Math.max(0.01, input.plateLengthMeters);
+  const screenDistanceAfterPlatesMeters = Math.max(
+    0,
+    input.screenDistanceAfterPlatesMeters ?? plateLengthMeters * 0.6
+  );
+  const fieldDirection: ElectricFieldDirection = input.fieldDirection ?? 'downward';
+  const chargeSign: ParticleChargeSign = input.chargeSign;
+  const rawChargeMag = Math.max(0, input.chargeMagnitudeCoulombs);
+  const signedChargeCoulombs =
+    chargeSign === 'neutral'
+      ? 0
+      : chargeSign === 'positive'
+      ? rawChargeMag
+      : -rawChargeMag;
+  const particleMassKg = Math.max(1e-31, input.particleMassKg);
+  const initialSpeedMps = Math.max(1, input.initialSpeedMps);
+  const entryAngleDeg = Math.max(-45, Math.min(45, input.entryAngleDeg ?? 0));
+  const entryAngleRad = (entryAngleDeg * Math.PI) / 180;
+  const halfGap = plateSeparationMeters / 2;
+  const entryY0Meters = Math.max(
+    -halfGap * 0.9,
+    Math.min(halfGap * 0.9, input.entryY0Meters ?? 0)
+  );
+
+  const electricFieldMagnitudeVPerM = plateVoltageVolts / plateSeparationMeters;
+  // 'downward' means top plate is (+) and bottom plate is (-), so E_y = -E
+  const signedElectricFieldY_VPerM =
+    fieldDirection === 'downward'
+      ? -electricFieldMagnitudeVPerM
+      : electricFieldMagnitudeVPerM;
+  const electricForceYNewtons = signedChargeCoulombs * signedElectricFieldY_VPerM;
+  const verticalAccelerationInFieldMps2 =
+    chargeSign === 'neutral' ? 0 : electricForceYNewtons / particleMassKg;
+  const verticalAccelerationOutsideFieldMps2 = 0;
+
+  const v0xMps = Math.max(1e-3, initialSpeedMps * Math.cos(entryAngleRad));
+  const v0yMps = initialSpeedMps * Math.sin(entryAngleRad);
+
+  // Evaluate exit or plate collision
+  const totalX = plateLengthMeters + screenDistanceAfterPlatesMeters;
+  const endEval = evaluateSingleParticlePathAtX(
+    totalX,
+    plateLengthMeters,
+    halfGap,
+    entryY0Meters,
+    v0xMps,
+    v0yMps,
+    verticalAccelerationInFieldMps2
+  );
+
+  const hitsPlate = endEval.hitX !== null && endEval.hitY !== null;
+  const hitPlateSide: 'top' | 'bottom' | null =
+    hitsPlate && endEval.hitY !== null
+      ? endEval.hitY > 0
+        ? 'top'
+        : 'bottom'
+      : null;
+
+  const exitXMeters = hitsPlate ? (endEval.hitX as number) : plateLengthMeters;
+  const timeInFieldS = exitXMeters / v0xMps;
+  const exitYMeters = hitsPlate
+    ? (endEval.hitY as number)
+    : entryY0Meters +
+      v0yMps * timeInFieldS +
+      0.5 * verticalAccelerationInFieldMps2 * timeInFieldS * timeInFieldS;
+  const verticalDeflectionInPlatesMeters = exitYMeters - entryY0Meters;
+
+  const exitVxMps = hitsPlate ? 0 : v0xMps;
+  const exitVyMps = v0yMps + verticalAccelerationInFieldMps2 * timeInFieldS;
+  const exitSpeedMps = Math.hypot(v0xMps, exitVyMps);
+  const exitDeflectionAngleDeg =
+    (Math.atan2(exitVyMps, v0xMps) * 180) / Math.PI;
+
+  const screenImpactYMeters = hitsPlate
+    ? null
+    : exitYMeters +
+      exitVyMps * (screenDistanceAfterPlatesMeters / v0xMps);
+  const totalTimeToScreenS = hitsPlate
+    ? timeInFieldS
+    : totalX / v0xMps;
+
+  // Work-energy theorem: A_elec = q * E_y * (y_exit - y_0) = Delta W_d
+  const electricForceWorkJoules =
+    electricForceYNewtons * (exitYMeters - entryY0Meters);
+  const kineticEnergyInitialJoules =
+    0.5 * particleMassKg * initialSpeedMps * initialSpeedMps;
+  const kineticEnergyExitJoules =
+    0.5 * particleMassKg * exitSpeedMps * exitSpeedMps;
+
+  // Animated particle state at elapsedTimeS
+  const currentTimeS = Math.max(
+    0,
+    Math.min(totalTimeToScreenS, input.elapsedTimeS ?? totalTimeToScreenS)
+  );
+  const currentXMeters = Math.min(totalX, v0xMps * currentTimeS);
+  const curEval = evaluateSingleParticlePathAtX(
+    currentXMeters,
+    plateLengthMeters,
+    halfGap,
+    entryY0Meters,
+    v0xMps,
+    v0yMps,
+    verticalAccelerationInFieldMps2
+  );
+
+  // Comparison accelerations for (+q), (-q), and neutral (0) particles
+  const ayPos = (rawChargeMag * signedElectricFieldY_VPerM) / particleMassKg;
+  const ayNeg = (-rawChargeMag * signedElectricFieldY_VPerM) / particleMassKg;
+  const ayNeu = 0;
+
+  const trajectorySeries: ElectricFieldTrajectoryPoint[] = [];
+  const numPts = 80;
+  for (let i = 0; i <= numPts; i++) {
+    const x = (i / numPts) * totalX;
+    const mainPt = evaluateSingleParticlePathAtX(
+      x,
+      plateLengthMeters,
+      halfGap,
+      entryY0Meters,
+      v0xMps,
+      v0yMps,
+      verticalAccelerationInFieldMps2
+    );
+    const posPt = evaluateSingleParticlePathAtX(
+      x,
+      plateLengthMeters,
+      halfGap,
+      entryY0Meters,
+      v0xMps,
+      v0yMps,
+      ayPos
+    );
+    const negPt = evaluateSingleParticlePathAtX(
+      x,
+      plateLengthMeters,
+      halfGap,
+      entryY0Meters,
+      v0xMps,
+      v0yMps,
+      ayNeg
+    );
+    const neuPt = evaluateSingleParticlePathAtX(
+      x,
+      plateLengthMeters,
+      halfGap,
+      entryY0Meters,
+      v0xMps,
+      v0yMps,
+      ayNeu
+    );
+    trajectorySeries.push({
+      xMeters: Number(x.toFixed(5)),
+      yMeters: Number(mainPt.y.toFixed(6)),
+      yPositiveChargeMeters: Number(posPt.y.toFixed(6)),
+      yNegativeChargeMeters: Number(negPt.y.toFixed(6)),
+      yNeutralParticleMeters: Number(neuPt.y.toFixed(6)),
+      vxMps: Number(mainPt.vx.toFixed(4)),
+      vyMps: Number(mainPt.vy.toFixed(4)),
+      ayMps2: Number(mainPt.ay.toFixed(4)),
+      region: mainPt.region,
+    });
+  }
+
+  return {
+    plateVoltageVolts,
+    plateSeparationMeters,
+    plateLengthMeters,
+    screenDistanceAfterPlatesMeters,
+    fieldDirection,
+    chargeSign,
+    signedChargeCoulombs,
+    particleMassKg,
+    electricFieldMagnitudeVPerM,
+    signedElectricFieldY_VPerM,
+    electricForceYNewtons,
+    verticalAccelerationInFieldMps2,
+    verticalAccelerationOutsideFieldMps2,
+    initialSpeedMps,
+    entryAngleDeg,
+    entryY0Meters,
+    v0xMps,
+    v0yMps,
+    hitsPlate,
+    hitPlateSide,
+    timeInFieldS,
+    exitXMeters,
+    exitYMeters,
+    verticalDeflectionInPlatesMeters,
+    exitVxMps,
+    exitVyMps,
+    exitSpeedMps,
+    exitDeflectionAngleDeg,
+    screenImpactYMeters,
+    totalTimeToScreenS,
+    electricForceWorkJoules,
+    kineticEnergyInitialJoules,
+    kineticEnergyExitJoules,
+    currentTimeS,
+    currentXMeters: curEval.region === 'hit_plate' && curEval.hitX !== null ? curEval.hitX : currentXMeters,
+    currentYMeters: curEval.y,
+    currentVxMps: curEval.vx,
+    currentVyMps: curEval.vy,
+    currentAyMps2: curEval.ay,
+    currentRegion: curEval.region,
+    trajectorySeries,
+  };
+}
+
+// ----------------------------------------------------------------------------
+// 41. Practical Measurement of EMF & Internal Resistance (exp_g11_measure_emf_internal_resistance)
+// ----------------------------------------------------------------------------
+
+export interface EmfResistanceTrialPoint {
+  trialNumber: number;
+  loadResistanceOhm: number;
+  idealCurrentA: number;
+  idealTerminalVoltageV: number;
+  measuredCurrentA: number;
+  measuredTerminalVoltageV: number;
+  fittedTerminalVoltageV: number | null;
+  sourcePowerW: number;
+  externalPowerW: number;
+  efficiencyPercent: number;
+}
+
+export interface EmfInternalResistanceInput {
+  trueEmfVolts: number;
+  trueInternalResistanceOhm: number;
+  externalLoadResistanceOhm: number;
+  protectiveResistanceOhm?: number;
+  isCircuitClosed?: boolean;
+  enableMeasurementNoise?: boolean;
+  noiseAmplitudeFraction?: number;
+  voltmeterResolutionV?: number;
+  ammeterResolutionA?: number;
+  trialLoadResistancesOhm?: number[];
+  customTrials?: Array<{
+    loadResistanceOhm?: number;
+    currentA: number;
+    terminalVoltageV: number;
+  }>;
+}
+
+export interface EmfInternalResistanceOutput {
+  trueEmfVolts: number;
+  trueInternalResistanceOhm: number;
+  externalLoadResistanceOhm: number;
+  protectiveResistanceOhm: number;
+  isCircuitClosed: boolean;
+  idealCurrentA: number;
+  idealTerminalVoltageV: number;
+  measuredCurrentA: number;
+  measuredTerminalVoltageV: number;
+  shortCircuitCurrentA: number;
+  sourceTotalPowerW: number;
+  externalLoadPowerW: number;
+  efficiencyPercent: number;
+  trials: EmfResistanceTrialPoint[];
+  isRegressionValid: boolean;
+  regressionStatusMessageVi: string;
+  fittedEmfVolts: number | null;
+  fittedInternalResistanceOhm: number | null;
+  regressionSlopeOhm: number | null;
+  regressionInterceptVolts: number | null;
+  rSquared: number | null;
+  emfAbsoluteErrorV: number | null;
+  emfRelativeErrorPercent: number | null;
+  internalResistanceAbsoluteErrorOhm: number | null;
+  internalResistanceRelativeErrorPercent: number | null;
+  uiCharacteristicCurve: Array<{
+    currentA: number;
+    trueVoltageV: number;
+    fittedVoltageV: number | null;
+  }>;
+}
+
+function quantizeToResolution(value: number, resolution: number): number {
+  if (resolution <= 0) return value;
+  return Math.round(value / resolution) * resolution;
+}
+
+export function calculateEmfAndInternalResistancePractical(
+  input: EmfInternalResistanceInput
+): EmfInternalResistanceOutput {
+  const trueEmfVolts = Math.max(0.1, input.trueEmfVolts);
+  const trueInternalResistanceOhm = Math.max(0.05, input.trueInternalResistanceOhm);
+  const externalLoadResistanceOhm = Math.max(0.1, input.externalLoadResistanceOhm);
+  const protectiveResistanceOhm = Math.max(0, input.protectiveResistanceOhm ?? 0);
+  const isCircuitClosed = input.isCircuitClosed ?? true;
+  const enableMeasurementNoise = input.enableMeasurementNoise ?? false;
+  const noiseFraction = Math.max(0, Math.min(0.08, input.noiseAmplitudeFraction ?? 0.01));
+  const voltmeterRes = Math.max(0, input.voltmeterResolutionV ?? 0.001);
+  const ammeterRes = Math.max(0, input.ammeterResolutionA ?? 0.001);
+
+  const totalInternalPlusProtective = trueInternalResistanceOhm + protectiveResistanceOhm;
+  const totalCircuitResistance = externalLoadResistanceOhm + totalInternalPlusProtective;
+
+  const idealCurrentA = isCircuitClosed ? trueEmfVolts / totalCircuitResistance : 0;
+  // Terminal voltage across the battery terminals: U = E - I * r
+  const idealTerminalVoltageV = trueEmfVolts - idealCurrentA * trueInternalResistanceOhm;
+
+  const currentNoiseOffset = enableMeasurementNoise ? idealCurrentA * noiseFraction * 0.4 : 0;
+  const voltageNoiseOffset = enableMeasurementNoise ? -idealTerminalVoltageV * noiseFraction * 0.3 : 0;
+
+  const measuredCurrentA = isCircuitClosed
+    ? Number(quantizeToResolution(Math.max(0, idealCurrentA + currentNoiseOffset), ammeterRes).toFixed(4))
+    : 0;
+  const measuredTerminalVoltageV = Number(
+    quantizeToResolution(Math.max(0, idealTerminalVoltageV + voltageNoiseOffset), voltmeterRes).toFixed(4)
+  );
+
+  const shortCircuitCurrentA = trueEmfVolts / trueInternalResistanceOhm;
+  const sourceTotalPowerW = trueEmfVolts * idealCurrentA;
+  const externalLoadPowerW = idealTerminalVoltageV * idealCurrentA;
+  const efficiencyPercent = isCircuitClosed
+    ? (idealTerminalVoltageV / trueEmfVolts) * 100
+    : 100;
+
+  // Build trial dataset from customTrials if provided, or from trialLoadResistancesOhm
+  const rawTrials: Omit<EmfResistanceTrialPoint, 'fittedTerminalVoltageV'>[] = [];
+  if (input.customTrials !== undefined) {
+    input.customTrials.forEach((ct, idx) => {
+      const rLoad = Math.max(0.1, ct.loadResistanceOhm ?? externalLoadResistanceOhm);
+      const iIdeal = trueEmfVolts / (rLoad + totalInternalPlusProtective);
+      const uIdeal = trueEmfVolts - iIdeal * trueInternalResistanceOhm;
+      rawTrials.push({
+        trialNumber: idx + 1,
+        loadResistanceOhm: rLoad,
+        idealCurrentA: Number(iIdeal.toFixed(4)),
+        idealTerminalVoltageV: Number(uIdeal.toFixed(4)),
+        measuredCurrentA: Number(ct.currentA.toFixed(4)),
+        measuredTerminalVoltageV: Number(ct.terminalVoltageV.toFixed(4)),
+        sourcePowerW: Number((trueEmfVolts * ct.currentA).toFixed(4)),
+        externalPowerW: Number((ct.terminalVoltageV * ct.currentA).toFixed(4)),
+        efficiencyPercent: Number(((ct.terminalVoltageV / trueEmfVolts) * 100).toFixed(2)),
+      });
+    });
+  } else {
+    const loadList =
+      input.trialLoadResistancesOhm ?? [1.5, 2.5, 4.0, 6.0, 9.0, 14.0];
+    // Deterministic pseudo-random offsets per trial index when noise is enabled
+    const noisePattern = [-0.65, 0.45, -0.3, 0.7, -0.5, 0.35, -0.4, 0.55];
+    loadList.forEach((rVal, idx) => {
+      const rLoad = Math.max(0.1, rVal);
+      const iIdeal = trueEmfVolts / (rLoad + totalInternalPlusProtective);
+      const uIdeal = trueEmfVolts - iIdeal * trueInternalResistanceOhm;
+      const pat = noisePattern[idx % noisePattern.length];
+      const iNoisy = enableMeasurementNoise
+        ? iIdeal * (1 + pat * noiseFraction)
+        : iIdeal;
+      const uNoisy = enableMeasurementNoise
+        ? uIdeal * (1 - pat * 0.8 * noiseFraction)
+        : uIdeal;
+      const iMeas = enableMeasurementNoise
+        ? Number(quantizeToResolution(Math.max(0, iNoisy), ammeterRes).toFixed(4))
+        : Number(iIdeal.toFixed(4));
+      const uMeas = enableMeasurementNoise
+        ? Number(quantizeToResolution(Math.max(0, uNoisy), voltmeterRes).toFixed(4))
+        : Number(uIdeal.toFixed(4));
+      rawTrials.push({
+        trialNumber: idx + 1,
+        loadResistanceOhm: rLoad,
+        idealCurrentA: Number(iIdeal.toFixed(4)),
+        idealTerminalVoltageV: Number(uIdeal.toFixed(4)),
+        measuredCurrentA: iMeas,
+        measuredTerminalVoltageV: uMeas,
+        sourcePowerW: Number((trueEmfVolts * iMeas).toFixed(4)),
+        externalPowerW: Number((uMeas * iMeas).toFixed(4)),
+        efficiencyPercent: Number(((uMeas / trueEmfVolts) * 100).toFixed(2)),
+      });
+    });
+  }
+
+  // Ordinary Least Squares linear regression: U = a + b * I => E_fit = a, r_fit = -b
+  const n = rawTrials.length;
+  let isRegressionValid = false;
+  let regressionStatusMessageVi = '';
+  let fittedEmfVolts: number | null = null;
+  let fittedInternalResistanceOhm: number | null = null;
+  let regressionSlopeOhm: number | null = null;
+  let regressionInterceptVolts: number | null = null;
+  let rSquared: number | null = null;
+  let emfAbsoluteErrorV: number | null = null;
+  let emfRelativeErrorPercent: number | null = null;
+  let internalResistanceAbsoluteErrorOhm: number | null = null;
+  let internalResistanceRelativeErrorPercent: number | null = null;
+
+  if (n < 2) {
+    regressionStatusMessageVi =
+      'Cần ít nhất 2 lần đo ở các giá trị biến trở R khác nhau để hồi quy tuyến tính U = E - I·r.';
+  } else {
+    const meanI =
+      rawTrials.reduce((sum, pt) => sum + pt.measuredCurrentA, 0) / n;
+    const meanU =
+      rawTrials.reduce((sum, pt) => sum + pt.measuredTerminalVoltageV, 0) / n;
+    let sII = 0;
+    let sIU = 0;
+    let sUU = 0;
+    for (const pt of rawTrials) {
+      const dI = pt.measuredCurrentA - meanI;
+      const dU = pt.measuredTerminalVoltageV - meanU;
+      sII += dI * dI;
+      sIU += dI * dU;
+      sUU += dU * dU;
+    }
+
+    if (sII <= 1e-8) {
+      regressionStatusMessageVi =
+        'Các giá trị cường độ dòng điện I trùng nhau (phương sai bằng 0); hãy thay đổi biến trở R để có ít nhất 2 điểm đo phân biệt.';
+    } else {
+      isRegressionValid = true;
+      const slope = sIU / sII;
+      const intercept = meanU - slope * meanI;
+      regressionSlopeOhm = Number(slope.toFixed(4));
+      regressionInterceptVolts = Number(intercept.toFixed(4));
+      fittedEmfVolts = Number(intercept.toFixed(4));
+      fittedInternalResistanceOhm = Number(Math.max(0, -slope).toFixed(4));
+
+      let ssRes = 0;
+      for (const pt of rawTrials) {
+        const uHat = intercept + slope * pt.measuredCurrentA;
+        ssRes += (pt.measuredTerminalVoltageV - uHat) ** 2;
+      }
+      rSquared =
+        sUU > 1e-10
+          ? Number(Math.max(0, Math.min(1, 1 - ssRes / sUU)).toFixed(5))
+          : 1;
+
+      emfAbsoluteErrorV = Number(
+        Math.abs(fittedEmfVolts - trueEmfVolts).toFixed(4)
+      );
+      emfRelativeErrorPercent = Number(
+        ((emfAbsoluteErrorV / trueEmfVolts) * 100).toFixed(2)
+      );
+      internalResistanceAbsoluteErrorOhm = Number(
+        Math.abs(
+          fittedInternalResistanceOhm - trueInternalResistanceOhm
+        ).toFixed(4)
+      );
+      internalResistanceRelativeErrorPercent = Number(
+        (
+          (internalResistanceAbsoluteErrorOhm / trueInternalResistanceOhm) *
+          100
+        ).toFixed(2)
+      );
+      regressionStatusMessageVi = `Hồi quy tuyến tính hợp lệ trên ${n} lần đo (R² = ${rSquared.toFixed(4)}).`;
+    }
+  }
+
+  const trials: EmfResistanceTrialPoint[] = rawTrials.map((pt) => ({
+    ...pt,
+    fittedTerminalVoltageV:
+      isRegressionValid &&
+      regressionInterceptVolts !== null &&
+      regressionSlopeOhm !== null
+        ? Number(
+            (
+              regressionInterceptVolts +
+              regressionSlopeOhm * pt.measuredCurrentA
+            ).toFixed(4)
+          )
+        : null,
+  }));
+
+  const uiCharacteristicCurve: Array<{
+    currentA: number;
+    trueVoltageV: number;
+    fittedVoltageV: number | null;
+  }> = [];
+  const curveSteps = 30;
+  for (let i = 0; i <= curveSteps; i++) {
+    const curI = (i / curveSteps) * shortCircuitCurrentA;
+    const trueU = Math.max(0, trueEmfVolts - curI * trueInternalResistanceOhm);
+    const fitU =
+      isRegressionValid &&
+      regressionInterceptVolts !== null &&
+      regressionSlopeOhm !== null
+        ? Math.max(0, regressionInterceptVolts + regressionSlopeOhm * curI)
+        : null;
+    uiCharacteristicCurve.push({
+      currentA: Number(curI.toFixed(4)),
+      trueVoltageV: Number(trueU.toFixed(4)),
+      fittedVoltageV: fitU !== null ? Number(fitU.toFixed(4)) : null,
+    });
+  }
+
+  return {
+    trueEmfVolts,
+    trueInternalResistanceOhm,
+    externalLoadResistanceOhm,
+    protectiveResistanceOhm,
+    isCircuitClosed,
+    idealCurrentA,
+    idealTerminalVoltageV,
+    measuredCurrentA,
+    measuredTerminalVoltageV,
+    shortCircuitCurrentA,
+    sourceTotalPowerW,
+    externalLoadPowerW,
+    efficiencyPercent,
+    trials,
+    isRegressionValid,
+    regressionStatusMessageVi,
+    fittedEmfVolts,
+    fittedInternalResistanceOhm,
+    regressionSlopeOhm,
+    regressionInterceptVolts,
+    rSquared,
+    emfAbsoluteErrorV,
+    emfRelativeErrorPercent,
+    internalResistanceAbsoluteErrorOhm,
+    internalResistanceRelativeErrorPercent,
+    uiCharacteristicCurve,
+  };
+}
+
+// ============================================================================
+// PHASE 3.7 — GRADE 12 KNTT CORE EXPERIMENTS (#42–#44)
+// ============================================================================
+
+// ----------------------------------------------------------------------------
+// 42. The First Law of Thermodynamics (exp_g12_first_law_thermodynamics)
+// ----------------------------------------------------------------------------
+
+export type ThermodynamicProcessMode =
+  | 'isochoric'
+  | 'isobaric'
+  | 'isothermal'
+  | 'adiabatic';
+
+export type IdealGasAtomicity = 'monatomic' | 'diatomic';
+
+export interface FirstLawThermodynamicsInput {
+  processMode: ThermodynamicProcessMode;
+  gasType?: IdealGasAtomicity;
+  moles?: number;
+  initialTemperatureK?: number;
+  initialVolumeM3?: number;
+  heatInputJoules?: number; // Used in isochoric (Mode A) & isobaric (Mode B)
+  targetFinalVolumeM3?: number; // Used in isothermal (Mode C) & adiabatic (Mode D)
+}
+
+export interface PVDiagramPoint {
+  volumeM3: number;
+  volumeLiters: number;
+  pressurePa: number;
+  pressureKPa: number;
+  isothermalRefKPa: number;
+  adiabaticRefKPa: number;
+  temperatureK: number;
+}
+
+export interface FirstLawThermodynamicsOutput {
+  processMode: ThermodynamicProcessMode;
+  gasType: IdealGasAtomicity;
+  degreesOfFreedom: number;
+  adiabaticIndexGamma: number;
+  molarHeatCapacityCv: number;
+  molarHeatCapacityCp: number;
+  moles: number;
+  initialPressurePa: number;
+  initialVolumeM3: number;
+  initialTemperatureK: number;
+  finalPressurePa: number;
+  finalVolumeM3: number;
+  finalTemperatureK: number;
+  deltaVolumeM3: number;
+  deltaTemperatureK: number;
+  initialInternalEnergyJoules: number;
+  finalInternalEnergyJoules: number;
+  heatQJoules: number; // Q > 0: heat into gas; Q < 0: heat out of gas
+  workByGasWJoules: number; // W > 0: work done BY gas; W < 0: work done ON gas
+  workOnGasAJoules: number; // A = -W (work done ON gas, textbook ΔU = A + Q)
+  deltaUJoules: number; // ΔU = Q - W = Q + A
+  energyBalanceResidualJoules: number; // |ΔU - (Q - W)|
+  isEnergyConserved: boolean;
+  pvCurve: PVDiagramPoint[];
+}
+
+const UNIVERSAL_GAS_CONSTANT_R = 8.314462618; // J/(mol·K)
+
+export function calculateFirstLawThermodynamics(
+  input: FirstLawThermodynamicsInput
+): FirstLawThermodynamicsOutput {
+  const processMode: ThermodynamicProcessMode = input.processMode ?? 'isobaric';
+  const gasType: IdealGasAtomicity = input.gasType ?? 'monatomic';
+  const degreesOfFreedom = gasType === 'monatomic' ? 3 : 5;
+  const molarHeatCapacityCv = 0.5 * degreesOfFreedom * UNIVERSAL_GAS_CONSTANT_R;
+  const molarHeatCapacityCp =
+    molarHeatCapacityCv + UNIVERSAL_GAS_CONSTANT_R;
+  const adiabaticIndexGamma = molarHeatCapacityCp / molarHeatCapacityCv;
+
+  const moles = Math.max(0.05, Math.min(20, input.moles ?? 1.0));
+  const initialTemperatureK = Math.max(
+    50,
+    Math.min(2000, input.initialTemperatureK ?? 300)
+  );
+  const initialVolumeM3 = Math.max(
+    0.001,
+    Math.min(0.2, input.initialVolumeM3 ?? 0.01) // 0.01 m³ = 10 L
+  );
+  const initialPressurePa =
+    (moles * UNIVERSAL_GAS_CONSTANT_R * initialTemperatureK) / initialVolumeM3;
+  const initialInternalEnergyJoules =
+    moles * molarHeatCapacityCv * initialTemperatureK;
+
+  let finalVolumeM3 = initialVolumeM3;
+  let finalTemperatureK = initialTemperatureK;
+  let finalPressurePa = initialPressurePa;
+  let heatQJoules = 0;
+  let workByGasWJoules = 0;
+  let deltaUJoules = 0;
+
+  if (processMode === 'isochoric') {
+    // Mode A — Constant-volume process (V2 = V1, W = 0, ΔU = Q)
+    const minQ = -moles * molarHeatCapacityCv * (initialTemperatureK - 40);
+    const maxQ = moles * molarHeatCapacityCv * 1500;
+    heatQJoules = Math.max(minQ, Math.min(maxQ, input.heatInputJoules ?? 1500));
+    workByGasWJoules = 0;
+    deltaUJoules = heatQJoules;
+    finalVolumeM3 = initialVolumeM3;
+    finalTemperatureK =
+      initialTemperatureK + deltaUJoules / (moles * molarHeatCapacityCv);
+    finalPressurePa =
+      (moles * UNIVERSAL_GAS_CONSTANT_R * finalTemperatureK) / finalVolumeM3;
+  } else if (processMode === 'isobaric') {
+    // Mode B — Constant-pressure process (P2 = P1, W = P ΔV, Q = n Cp ΔT, ΔU = Q - W)
+    const minQ = -moles * molarHeatCapacityCp * (initialTemperatureK - 40);
+    const maxQ = moles * molarHeatCapacityCp * 1500;
+    heatQJoules = Math.max(minQ, Math.min(maxQ, input.heatInputJoules ?? 2000));
+    finalPressurePa = initialPressurePa;
+    const deltaT = heatQJoules / (moles * molarHeatCapacityCp);
+    finalTemperatureK = initialTemperatureK + deltaT;
+    finalVolumeM3 =
+      (moles * UNIVERSAL_GAS_CONSTANT_R * finalTemperatureK) / finalPressurePa;
+    workByGasWJoules = finalPressurePa * (finalVolumeM3 - initialVolumeM3);
+    deltaUJoules = heatQJoules - workByGasWJoules;
+  } else if (processMode === 'isothermal') {
+    // Mode C — Isothermal process (T2 = T1, ΔU = 0, Q = W = n R T ln(V2/V1))
+    finalVolumeM3 = Math.max(
+      0.001,
+      Math.min(0.2, input.targetFinalVolumeM3 ?? initialVolumeM3 * 1.8)
+    );
+    finalTemperatureK = initialTemperatureK;
+    finalPressurePa =
+      (moles * UNIVERSAL_GAS_CONSTANT_R * finalTemperatureK) / finalVolumeM3;
+    deltaUJoules = 0;
+    workByGasWJoules =
+      moles *
+      UNIVERSAL_GAS_CONSTANT_R *
+      initialTemperatureK *
+      Math.log(finalVolumeM3 / initialVolumeM3);
+    heatQJoules = workByGasWJoules;
+  } else {
+    // Mode D — Adiabatic process (Q = 0, P V^γ = const, ΔU = -W = n Cv ΔT)
+    finalVolumeM3 = Math.max(
+      0.001,
+      Math.min(0.2, input.targetFinalVolumeM3 ?? initialVolumeM3 * 1.8)
+    );
+    heatQJoules = 0;
+    finalTemperatureK =
+      initialTemperatureK *
+      Math.pow(initialVolumeM3 / finalVolumeM3, adiabaticIndexGamma - 1);
+    finalPressurePa =
+      (moles * UNIVERSAL_GAS_CONSTANT_R * finalTemperatureK) / finalVolumeM3;
+    deltaUJoules =
+      moles * molarHeatCapacityCv * (finalTemperatureK - initialTemperatureK);
+    workByGasWJoules = -deltaUJoules;
+  }
+
+  const finalInternalEnergyJoules = initialInternalEnergyJoules + deltaUJoules;
+  const workOnGasAJoules = -workByGasWJoules;
+  const energyBalanceResidualJoules = Math.abs(
+    deltaUJoules - (heatQJoules - workByGasWJoules)
+  );
+  const isEnergyConserved = energyBalanceResidualJoules < 1e-6;
+
+  // Generate P-V diagram curve comparing active path with isothermal & adiabatic references
+  const pvCurve: PVDiagramPoint[] = [];
+  const steps = 40;
+  const vMin = Math.min(initialVolumeM3, finalVolumeM3);
+  const vMax = Math.max(initialVolumeM3, finalVolumeM3);
+  const spanV = Math.max(0.004, vMax - vMin);
+  const plotVStart = Math.max(0.001, vMin - 0.1 * spanV);
+  const plotVEnd = Math.min(0.22, vMax + 0.1 * spanV);
+
+  for (let i = 0; i <= steps; i++) {
+    const frac = i / steps;
+    const vRef =
+      processMode === 'isochoric'
+        ? plotVStart + frac * (plotVEnd - plotVStart)
+        : initialVolumeM3 + frac * (finalVolumeM3 - initialVolumeM3);
+
+    let pActive = initialPressurePa;
+    let tActive = initialTemperatureK;
+
+    if (processMode === 'isochoric') {
+      pActive = initialPressurePa + frac * (finalPressurePa - initialPressurePa);
+      tActive =
+        initialTemperatureK +
+        frac * (finalTemperatureK - initialTemperatureK);
+    } else if (processMode === 'isobaric') {
+      pActive = initialPressurePa;
+      tActive = (pActive * vRef) / (moles * UNIVERSAL_GAS_CONSTANT_R);
+    } else if (processMode === 'isothermal') {
+      pActive =
+        (moles * UNIVERSAL_GAS_CONSTANT_R * initialTemperatureK) / vRef;
+      tActive = initialTemperatureK;
+    } else {
+      pActive =
+        initialPressurePa *
+        Math.pow(initialVolumeM3 / vRef, adiabaticIndexGamma);
+      tActive = (pActive * vRef) / (moles * UNIVERSAL_GAS_CONSTANT_R);
+    }
+
+    const pIsoRef =
+      (moles * UNIVERSAL_GAS_CONSTANT_R * initialTemperatureK) / vRef;
+    const pAdiaRef =
+      initialPressurePa *
+      Math.pow(initialVolumeM3 / vRef, adiabaticIndexGamma);
+
+    pvCurve.push({
+      volumeM3: Number(
+        (processMode === 'isochoric' ? initialVolumeM3 : vRef).toFixed(6)
+      ),
+      volumeLiters: Number(
+        ((processMode === 'isochoric' ? initialVolumeM3 : vRef) * 1000).toFixed(
+          3
+        )
+      ),
+      pressurePa: Number(pActive.toFixed(2)),
+      pressureKPa: Number((pActive / 1000).toFixed(3)),
+      isothermalRefKPa: Number((pIsoRef / 1000).toFixed(3)),
+      adiabaticRefKPa: Number((pAdiaRef / 1000).toFixed(3)),
+      temperatureK: Number(tActive.toFixed(2)),
+    });
+  }
+
+  return {
+    processMode,
+    gasType,
+    degreesOfFreedom,
+    adiabaticIndexGamma,
+    molarHeatCapacityCv,
+    molarHeatCapacityCp,
+    moles,
+    initialPressurePa,
+    initialVolumeM3,
+    initialTemperatureK,
+    finalPressurePa,
+    finalVolumeM3,
+    finalTemperatureK,
+    deltaVolumeM3: finalVolumeM3 - initialVolumeM3,
+    deltaTemperatureK: finalTemperatureK - initialTemperatureK,
+    initialInternalEnergyJoules,
+    finalInternalEnergyJoules,
+    heatQJoules,
+    workByGasWJoules,
+    workOnGasAJoules,
+    deltaUJoules,
+    energyBalanceResidualJoules,
+    isEnergyConserved,
+    pvCurve,
+  };
+}
+
+// ----------------------------------------------------------------------------
+// 43. Magnetic Force on a Current-Carrying Conductor (exp_g12_magnetic_force_current_balance)
+// ----------------------------------------------------------------------------
+
+export type ConductorCurrentDirection = 'forward' | 'reverse';
+export type UniformMagneticFieldDirection = 'N_to_S' | 'S_to_N';
+export type MagneticForceDirection = 'upward' | 'downward' | 'zero';
+
+export interface MagneticForceConductorInput {
+  magneticFluxDensityTesla: number;
+  currentAmperes: number;
+  conductorLengthMeters: number;
+  angleThetaDeg: number;
+  currentDirection?: ConductorCurrentDirection;
+  fieldDirection?: UniformMagneticFieldDirection;
+  gravityMps2?: number;
+}
+
+export interface MagneticForceConductorOutput {
+  magneticFluxDensityTesla: number;
+  currentAmperes: number;
+  conductorLengthMeters: number;
+  angleThetaDeg: number;
+  angleThetaRad: number;
+  sinTheta: number;
+  currentDirection: ConductorCurrentDirection;
+  fieldDirection: UniformMagneticFieldDirection;
+  forceMagnitudeNewtons: number;
+  forceMagnitudeMillinewtons: number;
+  perpendicularMaxForceNewtons: number;
+  signedForceNewtons: number;
+  forceDirection: MagneticForceDirection;
+  forceDirectionLabelVi: string;
+  balanceApparentMassDeltaGrams: number;
+  reconstructedMagneticFieldTesla: number | null;
+  forceVsCurrentSeries: Array<{ currentA: number; forceN: number; forceMN: number }>;
+  forceVsFieldSeries: Array<{ fieldT: number; forceN: number; forceMN: number }>;
+  forceVsLengthSeries: Array<{ lengthM: number; lengthCm: number; forceN: number; forceMN: number }>;
+  forceVsSinThetaSeries: Array<{
+    angleDeg: number;
+    sinTheta: number;
+    forceN: number;
+    forceMN: number;
+  }>;
+}
+
+export function calculateMagneticForceOnConductor(
+  input: MagneticForceConductorInput
+): MagneticForceConductorOutput {
+  const magneticFluxDensityTesla = Math.max(0, input.magneticFluxDensityTesla);
+  const currentAmperes = Math.max(0, input.currentAmperes);
+  const conductorLengthMeters = Math.max(0, input.conductorLengthMeters);
+  const angleThetaDeg = Math.max(0, Math.min(180, input.angleThetaDeg));
+  const angleThetaRad = (angleThetaDeg * Math.PI) / 180;
+  const rawSin = Math.sin(angleThetaRad);
+  const sinTheta = Math.abs(rawSin) < 1e-12 ? 0 : rawSin;
+
+  const currentDirection: ConductorCurrentDirection =
+    input.currentDirection ?? 'forward';
+  const fieldDirection: UniformMagneticFieldDirection =
+    input.fieldDirection ?? 'N_to_S';
+  const gravityMps2 = Math.max(1, input.gravityMps2 ?? 9.8);
+
+  const perpendicularMaxForceNewtons =
+    magneticFluxDensityTesla * currentAmperes * conductorLengthMeters;
+  const forceMagnitudeNewtons = perpendicularMaxForceNewtons * sinTheta;
+  const forceMagnitudeMillinewtons = forceMagnitudeNewtons * 1000;
+
+  const currentSign = currentDirection === 'forward' ? 1 : -1;
+  const fieldSign = fieldDirection === 'N_to_S' ? 1 : -1;
+  const crossSign = forceMagnitudeNewtons > 1e-12 ? currentSign * fieldSign : 0;
+  const signedForceNewtons = crossSign * forceMagnitudeNewtons;
+
+  let forceDirection: MagneticForceDirection = 'zero';
+  let forceDirectionLabelVi = 'Bằng 0 (Không có lực từ)';
+  if (crossSign > 0) {
+    forceDirection = 'upward';
+    forceDirectionLabelVi = 'Hướng thẳng đứng lên trên (+Oz)';
+  } else if (crossSign < 0) {
+    forceDirection = 'downward';
+    forceDirectionLabelVi = 'Hướng thẳng đứng xuống dưới (-Oz)';
+  }
+
+  // Apparent mass change on digital current balance: Δm (g) = (F_signed / g) * 1000
+  const balanceApparentMassDeltaGrams =
+    (signedForceNewtons / gravityMps2) * 1000;
+
+  const denom = currentAmperes * conductorLengthMeters * sinTheta;
+  const reconstructedMagneticFieldTesla =
+    denom > 1e-9 ? forceMagnitudeNewtons / denom : null;
+
+  // 1. Force vs Current (0 to 10 A)
+  const forceVsCurrentSeries: Array<{
+    currentA: number;
+    forceN: number;
+    forceMN: number;
+  }> = [];
+  for (let i = 0; i <= 10; i++) {
+    const curI = i;
+    const f =
+      magneticFluxDensityTesla * curI * conductorLengthMeters * sinTheta;
+    forceVsCurrentSeries.push({
+      currentA: curI,
+      forceN: Number(f.toFixed(6)),
+      forceMN: Number((f * 1000).toFixed(3)),
+    });
+  }
+
+  // 2. Force vs Magnetic Flux Density B (0 to 1.0 T)
+  const forceVsFieldSeries: Array<{
+    fieldT: number;
+    forceN: number;
+    forceMN: number;
+  }> = [];
+  for (let i = 0; i <= 10; i++) {
+    const bVal = Number((i * 0.1).toFixed(2));
+    const f = bVal * currentAmperes * conductorLengthMeters * sinTheta;
+    forceVsFieldSeries.push({
+      fieldT: bVal,
+      forceN: Number(f.toFixed(6)),
+      forceMN: Number((f * 1000).toFixed(3)),
+    });
+  }
+
+  // 3. Force vs Conductor Length L (0.02 to 0.20 m)
+  const forceVsLengthSeries: Array<{
+    lengthM: number;
+    lengthCm: number;
+    forceN: number;
+    forceMN: number;
+  }> = [];
+  for (let i = 1; i <= 10; i++) {
+    const lVal = Number((i * 0.02).toFixed(3));
+    const f = magneticFluxDensityTesla * currentAmperes * lVal * sinTheta;
+    forceVsLengthSeries.push({
+      lengthM: lVal,
+      lengthCm: Number((lVal * 100).toFixed(1)),
+      forceN: Number(f.toFixed(6)),
+      forceMN: Number((f * 1000).toFixed(3)),
+    });
+  }
+
+  // 4. Force vs sin(theta) (0° to 180°)
+  const forceVsSinThetaSeries: Array<{
+    angleDeg: number;
+    sinTheta: number;
+    forceN: number;
+    forceMN: number;
+  }> = [];
+  for (let deg = 0; deg <= 180; deg += 15) {
+    const s = Math.sin((deg * Math.PI) / 180);
+    const cleanS = Math.abs(s) < 1e-12 ? 0 : s;
+    const f = perpendicularMaxForceNewtons * cleanS;
+    forceVsSinThetaSeries.push({
+      angleDeg: deg,
+      sinTheta: Number(cleanS.toFixed(4)),
+      forceN: Number(f.toFixed(6)),
+      forceMN: Number((f * 1000).toFixed(3)),
+    });
+  }
+
+  return {
+    magneticFluxDensityTesla,
+    currentAmperes,
+    conductorLengthMeters,
+    angleThetaDeg,
+    angleThetaRad,
+    sinTheta,
+    currentDirection,
+    fieldDirection,
+    forceMagnitudeNewtons,
+    forceMagnitudeMillinewtons,
+    perpendicularMaxForceNewtons,
+    signedForceNewtons,
+    forceDirection,
+    forceDirectionLabelVi,
+    balanceApparentMassDeltaGrams,
+    reconstructedMagneticFieldTesla,
+    forceVsCurrentSeries,
+    forceVsFieldSeries,
+    forceVsLengthSeries,
+    forceVsSinThetaSeries,
+  };
+}
+
+// ----------------------------------------------------------------------------
+// 44. Nuclear Fission & Nuclear Reactor Simulation (exp_g12_nuclear_fission_reactor)
+// ----------------------------------------------------------------------------
+
+export type ReactorCriticalityRegime =
+  | 'subcritical'
+  | 'critical'
+  | 'supercritical';
+
+export interface FissionChannelExample {
+  id: string;
+  equationLatex: string;
+  productsLabelVi: string;
+  neutronsReleasedNu: number;
+  massDefectAtomicUnits: number;
+  energyReleasedMeV: number;
+}
+
+export const REPRESENTATIVE_U235_FISSION_CHANNELS: readonly FissionChannelExample[] = [
+  {
+    id: 'kr_ba_channel',
+    equationLatex:
+      '{}^{235}_{92}\\mathrm{U} + {}^{1}_{0}n \\rightarrow {}^{141}_{56}\\mathrm{Ba} + {}^{92}_{36}\\mathrm{Kr} + 3\\,{}^{1}_{0}n',
+    productsLabelVi: 'Bari-141 + Krypton-92 + 3 neutron',
+    neutronsReleasedNu: 3,
+    massDefectAtomicUnits: 0.215,
+    energyReleasedMeV: 200.27,
+  },
+  {
+    id: 'xe_sr_channel',
+    equationLatex:
+      '{}^{235}_{92}\\mathrm{U} + {}^{1}_{0}n \\rightarrow {}^{140}_{54}\\mathrm{Xe} + {}^{94}_{38}\\mathrm{Sr} + 2\\,{}^{1}_{0}n',
+    productsLabelVi: 'Xenon-140 + Stronti-94 + 2 neutron',
+    neutronsReleasedNu: 2,
+    massDefectAtomicUnits: 0.213,
+    energyReleasedMeV: 198.41,
+  },
+  {
+    id: 'cs_rb_channel',
+    equationLatex:
+      '{}^{235}_{92}\\mathrm{U} + {}^{1}_{0}n \\rightarrow {}^{137}_{55}\\mathrm{Cs} + {}^{96}_{37}\\mathrm{Rb} + 3\\,{}^{1}_{0}n',
+    productsLabelVi: 'Cesi-137 + Rubidi-96 + 3 neutron',
+    neutronsReleasedNu: 3,
+    massDefectAtomicUnits: 0.216,
+    energyReleasedMeV: 201.2,
+  },
+] as const;
+
+export interface NuclearFissionGenerationRecord {
+  generationIndex: number;
+  theoreticalNeutronCount: number;
+  simulatedNeutronCount: number;
+  visualRenderedNeutronCount: number;
+  fissionEventsInGeneration: number;
+  energyReleasedInGenerationMeV: number;
+  energyReleasedInGenerationJoules: number;
+  cumulativeEnergyMeV: number;
+  cumulativeEnergyJoules: number;
+  isCapped: boolean;
+}
+
+export interface NuclearFissionReactorInput {
+  initialNeutrons?: number;
+  controlRodInsertionPercent?: number; // 0% to 100%
+  moderatorEffectiveness?: number; // 0.5 to 1.0
+  directKEffOverride?: number; // optional direct k_eff input
+  averageNeutronsPerFissionNu?: number; // default 2.43 for U-235
+  massDefectAtomicUnits?: number; // default 0.215 u (~200.27 MeV)
+  maxGenerations?: number;
+  populationCap?: number;
+  visualParticleCap?: number;
+  thermalEfficiencyPercent?: number;
+}
+
+export interface NuclearFissionReactorOutput {
+  initialNeutrons: number;
+  controlRodInsertionPercent: number;
+  moderatorEffectiveness: number;
+  averageNeutronsPerFissionNu: number;
+  effectiveMultiplicationFactorK: number;
+  criticalityRegime: ReactorCriticalityRegime;
+  criticalityLabelVi: string;
+  massDefectAtomicUnits: number;
+  massDefectKg: number;
+  energyPerFissionMeV: number;
+  energyPerFissionEV: number;
+  energyPerFissionJoules: number;
+  maxGenerations: number;
+  populationCap: number;
+  visualParticleCap: number;
+  isPopulationCapped: boolean;
+  totalFissionEventsSimulated: number;
+  totalEnergyReleasedMeV: number;
+  totalEnergyReleasedJoules: number;
+  thermalEfficiencyPercent: number;
+  representativeFissionChannels: readonly FissionChannelExample[];
+  generations: NuclearFissionGenerationRecord[];
+}
+
+const ELEMENTARY_CHARGE_EV_TO_J = 1.602176634e-19; // Exact SI definition: 1 eV = 1.602176634e-19 J
+const SPEED_OF_LIGHT_MPS = 299792458; // Exact SI definition
+const ATOMIC_MASS_UNIT_KG = 1.6605390666e-27; // kg
+
+export function calculateNuclearFissionReactor(
+  input: NuclearFissionReactorInput
+): NuclearFissionReactorOutput {
+  const initialNeutrons = Math.max(
+    1,
+    Math.min(100, Math.round(input.initialNeutrons ?? 4))
+  );
+  const controlRodInsertionPercent = Math.max(
+    0,
+    Math.min(100, input.controlRodInsertionPercent ?? 50)
+  );
+  const moderatorEffectiveness = Math.max(
+    0.4,
+    Math.min(1.0, input.moderatorEffectiveness ?? 0.92)
+  );
+  const averageNeutronsPerFissionNu = Math.max(
+    2.0,
+    Math.min(3.0, input.averageNeutronsPerFissionNu ?? 2.43)
+  );
+
+  // Compute k_eff either from direct override or from control-rod insertion & moderator effectiveness
+  // Calibrated so that at moderator=0.92 and controlRodInsertionPercent=50%, k_eff = 1.000 (critical)
+  let effectiveMultiplicationFactorK: number;
+  if (input.directKEffOverride !== undefined) {
+    effectiveMultiplicationFactorK = Math.max(
+      0,
+      Math.min(2.5, input.directKEffOverride)
+    );
+  } else {
+    const rawK =
+      averageNeutronsPerFissionNu *
+      moderatorEffectiveness *
+      (0.8473 - 0.008 * controlRodInsertionPercent);
+    effectiveMultiplicationFactorK = Number(
+      Math.max(0.1, Math.min(2.2, rawK)).toFixed(4)
+    );
+  }
+
+  let criticalityRegime: ReactorCriticalityRegime = 'critical';
+  let criticalityLabelVi = 'Tới hạn ổn định (k_eff = 1)';
+  if (effectiveMultiplicationFactorK < 0.999) {
+    criticalityRegime = 'subcritical';
+    criticalityLabelVi = 'Dưới tới hạn (k_eff < 1 — Phản ứng tắt dần)';
+  } else if (effectiveMultiplicationFactorK > 1.001) {
+    criticalityRegime = 'supercritical';
+    criticalityLabelVi = 'Vượt tới hạn (k_eff > 1 — Phản ứng tăng trưởng)';
+  }
+
+  // Mass-energy calculation E = Δm * c^2
+  const massDefectAtomicUnits = Math.max(
+    0.05,
+    Math.min(0.5, input.massDefectAtomicUnits ?? 0.215)
+  );
+  const massDefectKg = massDefectAtomicUnits * ATOMIC_MASS_UNIT_KG;
+  const energyPerFissionJoules =
+    massDefectKg * SPEED_OF_LIGHT_MPS * SPEED_OF_LIGHT_MPS;
+  const energyPerFissionEV =
+    energyPerFissionJoules / ELEMENTARY_CHARGE_EV_TO_J;
+  const energyPerFissionMeV = energyPerFissionEV / 1e6;
+
+  const maxGenerations = Math.max(
+    1,
+    Math.min(25, Math.round(input.maxGenerations ?? 12))
+  );
+  const populationCap = Math.max(
+    100,
+    Math.min(100000, Math.round(input.populationCap ?? 5000))
+  );
+  const visualParticleCap = Math.max(
+    20,
+    Math.min(200, Math.round(input.visualParticleCap ?? 80))
+  );
+  const thermalEfficiencyPercent = Math.max(
+    20,
+    Math.min(45, input.thermalEfficiencyPercent ?? 33)
+  );
+
+  const generations: NuclearFissionGenerationRecord[] = [];
+  let cumulativeEnergyMeV = 0;
+  let cumulativeEnergyJoules = 0;
+  let totalFissionEventsSimulated = 0;
+  let isPopulationCapped = false;
+
+  for (let g = 0; g <= maxGenerations; g++) {
+    const theoCount =
+      initialNeutrons * Math.pow(effectiveMultiplicationFactorK, g);
+    const capped = theoCount > populationCap;
+    if (capped) {
+      isPopulationCapped = true;
+    }
+    const simCount = Math.min(populationCap, theoCount);
+    const visualCount = Math.min(visualParticleCap, Math.round(simCount));
+    const fissionEvents = Number(simCount.toFixed(2));
+    const genEnergyMeV = fissionEvents * energyPerFissionMeV;
+    const genEnergyJoules = fissionEvents * energyPerFissionJoules;
+
+    totalFissionEventsSimulated += fissionEvents;
+    cumulativeEnergyMeV += genEnergyMeV;
+    cumulativeEnergyJoules += genEnergyJoules;
+
+    generations.push({
+      generationIndex: g,
+      theoreticalNeutronCount: Number(theoCount.toFixed(3)),
+      simulatedNeutronCount: Number(simCount.toFixed(3)),
+      visualRenderedNeutronCount: visualCount,
+      fissionEventsInGeneration: fissionEvents,
+      energyReleasedInGenerationMeV: Number(genEnergyMeV.toFixed(2)),
+      energyReleasedInGenerationJoules: genEnergyJoules,
+      cumulativeEnergyMeV: Number(cumulativeEnergyMeV.toFixed(2)),
+      cumulativeEnergyJoules,
+      isCapped: capped,
+    });
+  }
+
+  return {
+    initialNeutrons,
+    controlRodInsertionPercent,
+    moderatorEffectiveness,
+    averageNeutronsPerFissionNu,
+    effectiveMultiplicationFactorK,
+    criticalityRegime,
+    criticalityLabelVi,
+    massDefectAtomicUnits,
+    massDefectKg,
+    energyPerFissionMeV,
+    energyPerFissionEV,
+    energyPerFissionJoules,
+    maxGenerations,
+    populationCap,
+    visualParticleCap,
+    isPopulationCapped,
+    totalFissionEventsSimulated: Number(
+      totalFissionEventsSimulated.toFixed(2)
+    ),
+    totalEnergyReleasedMeV: Number(cumulativeEnergyMeV.toFixed(2)),
+    totalEnergyReleasedJoules: cumulativeEnergyJoules,
+    thermalEfficiencyPercent,
+    representativeFissionChannels: REPRESENTATIVE_U235_FISSION_CHANNELS,
+    generations,
+  };
+}
+
+
+
 
 
 

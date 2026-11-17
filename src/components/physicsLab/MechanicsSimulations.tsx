@@ -26,6 +26,7 @@ import {
   calculateNewtonDynamics,
 } from './physicsEngine';
 import { PhysicsExperimentId } from './physicsCatalog';
+import { MathRenderer, renderSvgMathText } from '../common/MathRenderer';
 
 interface MechanicsSimProps {
   experimentId: PhysicsExperimentId;
@@ -73,7 +74,7 @@ const SvgArrow: React.FC<{
           fontWeight="700"
           textAnchor="middle"
         >
-          {label}
+          {renderSvgMathText(label)}
         </text>
       )}
     </g>
@@ -685,9 +686,13 @@ const InclinedPlaneSim: React.FC = () => {
                 Phân tích lực trên mặt phẳng nghiêng (Chiều dài dốc L = 10 m)
               </span>
               <h4 className="text-sm font-semibold text-white">
-                {result.isSliding
-                  ? `▲ Vật đang trượt xuống dốc (θ = ${angleDeg}° > θ_gh = ${result.criticalAngleDeg.toFixed(1)}°, a = ${result.acceleration.toFixed(2)} m/s²)`
-                  : `■ Vật đứng yên cân bằng (P_∥ = ${result.pParallel.toFixed(1)}N ≤ F_ms_max = ${result.maxStaticFriction.toFixed(1)}N, góc giới hạn θ_gh = ${result.criticalAngleDeg.toFixed(1)}°)`}
+                <MathRenderer
+                  content={
+                    result.isSliding
+                      ? `▲ Vật đang trượt xuống dốc (θ = ${angleDeg}° > θ_gh = ${result.criticalAngleDeg.toFixed(1)}°, a = ${result.acceleration.toFixed(2)} m/s²)`
+                      : `■ Vật đứng yên cân bằng (P_∥ = ${result.pParallel.toFixed(1)}N ≤ F_ms_max = ${result.maxStaticFriction.toFixed(1)}N, góc giới hạn θ_gh = ${result.criticalAngleDeg.toFixed(1)}°)`
+                  }
+                />
               </h4>
             </div>
             <div className="flex items-center gap-2">
@@ -719,9 +724,9 @@ const InclinedPlaneSim: React.FC = () => {
               <g transform="translate(16, 18)">
                 <rect x="0" y="-12" width="440" height="22" rx="6" fill="#0f172a" stroke="#334155" />
                 <text x="12" y="3" fill="#f59e0b" fontSize="10" fontWeight="700">● P⃗: Trọng lực</text>
-                <text x="105" y="3" fill="#38bdf8" fontSize="10" fontWeight="700">● P⃗_∥: Thành phần kéo</text>
+                <text x="105" y="3" fill="#38bdf8" fontSize="10" fontWeight="700">{renderSvgMathText('● P⃗_∥: Thành phần kéo')}</text>
                 <text x="235" y="3" fill="#10b981" fontSize="10" fontWeight="700">● N⃗: Phản lực</text>
-                <text x="325" y="3" fill="#f43f5e" fontSize="10" fontWeight="700">● F⃗_ms: Lực ma sát</text>
+                <text x="325" y="3" fill="#f43f5e" fontSize="10" fontWeight="700">{renderSvgMathText('● F⃗_ms: Lực ma sát')}</text>
               </g>
 
               <line x1="60" y1={baseY} x2="620" y2={baseY} stroke="#475569" strokeWidth="2.5" />
@@ -794,13 +799,17 @@ const InclinedPlaneSim: React.FC = () => {
 
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 mt-4">
             <div className="bg-slate-800/90 rounded-xl p-2.5 border border-slate-700">
-              <div className="text-[11px] text-slate-400">Thành phần kéo (P_∥)</div>
+              <div className="text-[11px] text-slate-400">
+                <MathRenderer content="Thành phần kéo (P_∥)" />
+              </div>
               <div className="text-sm font-bold text-sky-400 font-mono">
                 {result.pParallel.toFixed(2)} N
               </div>
             </div>
             <div className="bg-slate-800/90 rounded-xl p-2.5 border border-slate-700">
-              <div className="text-[11px] text-slate-400">Phản lực (N = P_⊥)</div>
+              <div className="text-[11px] text-slate-400">
+                <MathRenderer content="Phản lực (N = P_⊥)" />
+              </div>
               <div className="text-sm font-bold text-emerald-400 font-mono">
                 {result.normalForce.toFixed(2)} N
               </div>
@@ -836,7 +845,7 @@ const InclinedPlaneSim: React.FC = () => {
             <div className="flex justify-between text-xs font-semibold text-slate-700 mb-1">
               <span>Góc nghiêng θ (°)</span>
               <span className="font-mono text-sky-700">
-                {angleDeg}° (θ_gh = {result.criticalAngleDeg.toFixed(1)}°)
+                <MathRenderer content={`${angleDeg}° (θ_gh = ${result.criticalAngleDeg.toFixed(1)}°)`} />
               </span>
             </div>
             <input
@@ -887,7 +896,7 @@ const InclinedPlaneSim: React.FC = () => {
             <>
               <div>
                 <div className="flex justify-between text-xs font-semibold text-slate-700 mb-1">
-                  <span>Hệ số ma sát nghỉ (μ_s)</span>
+                  <span><MathRenderer content="Hệ số ma sát nghỉ (μ_s)" /></span>
                   <span className="font-mono text-rose-600">{muStatic.toFixed(2)}</span>
                 </div>
                 <input
@@ -907,7 +916,7 @@ const InclinedPlaneSim: React.FC = () => {
 
               <div>
                 <div className="flex justify-between text-xs font-semibold text-slate-700 mb-1">
-                  <span>Hệ số ma sát trượt (μ_k ≤ μ_s)</span>
+                  <span><MathRenderer content="Hệ số ma sát trượt (μ_k ≤ μ_s)" /></span>
                   <span className="font-mono text-rose-600">{muKinetic.toFixed(2)}</span>
                 </div>
                 <input
@@ -948,7 +957,7 @@ const InclinedPlaneSim: React.FC = () => {
               }}
               className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold cursor-pointer"
             >
-              Góc đứng yên (&lt; θ_gh)
+              <MathRenderer content="Góc đứng yên (< θ_gh)" />
             </button>
             <button
               onClick={() => {
@@ -958,7 +967,7 @@ const InclinedPlaneSim: React.FC = () => {
               }}
               className="px-2.5 py-1.5 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-700 text-xs font-semibold cursor-pointer"
             >
-              Góc bắt đầu trượt (&gt; θ_gh)
+              <MathRenderer content="Góc bắt đầu trượt (> θ_gh)" />
             </button>
           </div>
         </div>
@@ -1405,7 +1414,9 @@ const ObliqueProjectileSim: React.FC = () => {
                 Mô phỏng Ném xiên & So sánh góc bắn (α = {angleDeg}°, v₀ = {v0} m/s)
               </span>
               <h4 className="text-sm font-semibold text-white">
-                Độ cao cực đại H_max = {res.maxHeight.toFixed(2)} m | Tầm xa L = {res.range.toFixed(2)} m | Thời gian bay T = {res.flightTime.toFixed(2)} s
+                <MathRenderer
+                  content={`Độ cao cực đại H_max = ${res.maxHeight.toFixed(2)} m | Tầm xa L = ${res.range.toFixed(2)} m | Thời gian bay T = ${res.flightTime.toFixed(2)} s`}
+                />
               </h4>
             </div>
             <div className="flex items-center gap-2">
@@ -1438,7 +1449,7 @@ const ObliqueProjectileSim: React.FC = () => {
                 <g transform="translate(20, 18)">
                   <rect x="0" y="-12" width="380" height="22" rx="6" fill="#0f172a" stroke="#334155" />
                   <text x="12" y="3" fill="#a855f7" fontSize="10" fontWeight="700">--- Góc 30°</text>
-                  <text x="95" y="3" fill="#10b981" fontSize="10" fontWeight="700">--- Góc 45° (L_max)</text>
+                  <text x="95" y="3" fill="#10b981" fontSize="10" fontWeight="700">{renderSvgMathText('--- Góc 45° (L_max)')}</text>
                   <text x="215" y="3" fill="#f97316" fontSize="10" fontWeight="700">--- Góc 60°</text>
                   <text x="300" y="3" fill="#38bdf8" fontSize="10" fontWeight="700">── Góc {angleDeg}°</text>
                 </g>
@@ -1474,7 +1485,7 @@ const ObliqueProjectileSim: React.FC = () => {
                 fontWeight="700"
                 textAnchor="middle"
               >
-                H_max = {res.maxHeight.toFixed(1)}m
+                {renderSvgMathText(`H_max = ${res.maxHeight.toFixed(1)}m`)}
               </text>
 
               <circle cx={mapX(res.range)} cy={240} r="4.5" fill="#10b981" />
@@ -1531,7 +1542,9 @@ const ObliqueProjectileSim: React.FC = () => {
               </div>
             </div>
             <div className="bg-slate-800/90 rounded-xl p-2.5 border border-slate-700">
-              <div className="text-[11px] text-slate-400">Độ cao cực đại (H_max)</div>
+              <div className="text-[11px] text-slate-400">
+                <MathRenderer content="Độ cao cực đại (H_max)" />
+              </div>
               <div className="text-sm font-bold text-amber-400 font-mono">
                 {res.maxHeight.toFixed(2)} m
               </div>
@@ -1651,7 +1664,7 @@ const ObliqueProjectileSim: React.FC = () => {
               <thead>
                 <tr className="border-b border-slate-200 text-slate-500">
                   <th className="py-1 text-left">Góc α</th>
-                  <th className="py-1 text-right">H_max (m)</th>
+                  <th className="py-1 text-right"><MathRenderer content="H_max (m)" /></th>
                   <th className="py-1 text-right">T (s)</th>
                   <th className="py-1 text-right">Tầm xa L (m)</th>
                 </tr>
@@ -1779,7 +1792,7 @@ const NewtonLawsSim: React.FC = () => {
                 : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-50'
             }`}
           >
-            {tab.label}
+            <MathRenderer content={tab.label} />
           </button>
         ))}
       </div>
@@ -1789,13 +1802,17 @@ const NewtonLawsSim: React.FC = () => {
           <div className="flex items-center justify-between mb-3">
             <div>
               <span className="text-xs font-bold uppercase tracking-wider text-sky-400">
-                {lawTab === 'law1'
-                  ? law1Balanced
-                    ? `Định luật I: Hợp lực ∑F⃗ = 0⃗ ⇒ Vật giữ nguyên vận tốc v(t) = v₀ = ${law1InitialV0} m/s`
-                    : `Có ma sát cản (μ = ${mu}): Hợp lực ngược chiều vận tốc làm vật chậm dần đến khi dừng lại`
-                  : lawTab === 'law2'
-                  ? `Định luật II: Hợp lực ngang F_hl = ${dyn.netForceX.toFixed(2)} N ⇒ Gia tốc a = ${dyn.acceleration.toFixed(2)} m/s²`
-                  : `Định luật III: F⃗_AB = -F⃗_BA (${dyn.actionForce.toFixed(1)} N) ⇒ a_A = ${dyn.accelerationA_Law3.toFixed(2)} m/s², a_B = +${dyn.accelerationB_Law3.toFixed(2)} m/s²`}
+                <MathRenderer
+                  content={
+                    lawTab === 'law1'
+                      ? law1Balanced
+                        ? `Định luật I: Hợp lực ∑F⃗ = 0⃗ ⇒ Vật giữ nguyên vận tốc v(t) = v₀ = ${law1InitialV0} m/s`
+                        : `Có ma sát cản (μ = ${mu}): Hợp lực ngược chiều vận tốc làm vật chậm dần đến khi dừng lại`
+                      : lawTab === 'law2'
+                      ? `Định luật II: Hợp lực ngang F_hl = ${dyn.netForceX.toFixed(2)} N ⇒ Gia tốc a = ${dyn.acceleration.toFixed(2)} m/s²`
+                      : `Định luật III: F⃗_AB = -F⃗_BA (${dyn.actionForce.toFixed(1)} N) ⇒ a_A = ${dyn.accelerationA_Law3.toFixed(2)} m/s², a_B = +${dyn.accelerationB_Law3.toFixed(2)} m/s²`
+                  }
+                />
               </span>
             </div>
             <div className="flex items-center gap-2">
@@ -1855,7 +1872,7 @@ const NewtonLawsSim: React.FC = () => {
                     fontSize="10"
                     textAnchor="middle"
                   >
-                    a_A = {dyn.accelerationA_Law3.toFixed(1)}m/s²
+                    {renderSvgMathText(`a_A = ${dyn.accelerationA_Law3.toFixed(1)}m/s²`)}
                   </text>
 
                   <rect
@@ -1885,7 +1902,7 @@ const NewtonLawsSim: React.FC = () => {
                     fontSize="10"
                     textAnchor="middle"
                   >
-                    a_B = +{dyn.accelerationB_Law3.toFixed(1)}m/s²
+                    {renderSvgMathText(`a_B = +${dyn.accelerationB_Law3.toFixed(1)}m/s²`)}
                   </text>
 
                   <SvgArrow
@@ -1971,7 +1988,7 @@ const NewtonLawsSim: React.FC = () => {
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 mt-4">
             <div className="bg-slate-800/90 rounded-xl p-2.5 border border-slate-700">
-              <div className="text-[11px] text-slate-400">Hợp lực ngang (F_hl)</div>
+              <div className="text-[11px] text-slate-400"><MathRenderer content="Hợp lực ngang (F_hl)" /></div>
               <div className="text-sm font-bold text-amber-400 font-mono">
                 {dyn.netForceX.toFixed(2)} N
               </div>
@@ -1989,7 +2006,7 @@ const NewtonLawsSim: React.FC = () => {
               </div>
             </div>
             <div className="bg-slate-800/90 rounded-xl p-2.5 border border-slate-700">
-              <div className="text-[11px] text-slate-400">Gia tốc (a = F_hl/m)</div>
+              <div className="text-[11px] text-slate-400"><MathRenderer content="Gia tốc (a = F_hl/m)" /></div>
               <div className="text-sm font-bold text-rose-400 font-mono">
                 {dyn.acceleration.toFixed(2)} m/s²
               </div>

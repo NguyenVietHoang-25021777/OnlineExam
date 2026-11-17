@@ -39,6 +39,7 @@ import {
   UltrasoundInterfaceId,
   MatterParticlePresetId,
 } from './physicsEngine';
+import { enhanceMathTree } from '../common/MathRenderer';
 
 interface Grade12SpecializedTopicsViewProps {
   topic: SpecializedTopicMeta;
@@ -121,7 +122,7 @@ const ACApplicationsModule: React.FC = () => {
     powerFactorCosPhi,
   ]);
 
-  return (
+  return enhanceMathTree(
     <div className="space-y-6">
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Left 7 Cols: Transformer & High-Voltage Grid Schematic */}
@@ -290,6 +291,25 @@ const ACApplicationsModule: React.FC = () => {
               </div>
             </div>
           </div>
+
+          <div className="p-3 rounded-xl bg-amber-50/90 border border-amber-200 text-xs text-amber-950 space-y-1">
+            <div className="font-bold text-amber-900">
+              Điều kiện áp dụng quy luật giảm hao phí M² lần & Phân biệt Máy biến áp Lý tưởng vs. Thực tế:
+            </div>
+            <p>
+              • <strong>Máy biến áp lý tưởng (η = 100%):</strong> U₂/U₁ = N₂/N₁, I₁/I₂ = N₂/N₁ và công suất bảo
+              toàn P₁ = P₂. Trong <strong>máy biến áp thực tế (η &lt; 100%)</strong> có tổn hao dòng Foucault &
+              trễ từ trong lõi thép cộng tỏa nhiệt Joule cuộn dây nên P₁ = P₂/η và I₁,thực = I₁,lý tưởng / η (
+              hiện tại I₁,thực = {state.practicalPrimaryCurrentAmps.toFixed(2)} A so với I₁,lý tưởng ={' '}
+              {state.idealPrimaryCurrentAmps.toFixed(2)} A).
+            </p>
+            <p>
+              • <strong>Giả thiết quy luật giảm hao phí M² lần:</strong> Khi giữ nguyên công suất phát P, điện
+              trở đường dây R và hệ số công suất cosφ, tăng điện áp truyền tải U lên M = {stepUpFactorM} lần làm
+              dòng điện I = P/(U·cosφ) giảm M lần ⇒ công suất tỏa nhiệt ΔP = I²R = P²R/(U²·cos²φ) giảm chính xác{' '}
+              <strong>M² = {state.lossReductionFactorM2} lần</strong>.
+            </p>
+          </div>
         </div>
 
         {/* Right 5 Cols: Sliders */}
@@ -351,23 +371,75 @@ const ACApplicationsModule: React.FC = () => {
               </div>
             </div>
 
-            <div>
-              <div className="flex justify-between text-xs font-semibold text-slate-700 mb-1">
-                <span>Hiệu suất máy biến áp thực tế η (%)</span>
-                <span className="font-mono font-bold text-indigo-700">{transformerEfficiencyPct}%</span>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <div className="flex justify-between text-xs font-semibold text-slate-700 mb-1">
+                  <span>Điện áp sơ cấp U₁ (V)</span>
+                  <span className="font-mono font-bold text-sky-700">{primaryVoltageV} V</span>
+                </div>
+                <input
+                  type="range"
+                  min={110}
+                  max={500}
+                  step={10}
+                  value={primaryVoltageV}
+                  onChange={e => setPrimaryVoltageV(Number(e.target.value))}
+                  className="w-full accent-sky-600"
+                />
               </div>
-              <input
-                type="range"
-                min={80}
-                max={100}
-                step={1}
-                value={transformerEfficiencyPct}
-                onChange={e => setTransformerEfficiencyPct(Number(e.target.value))}
-                className="w-full accent-indigo-600"
-              />
+              <div>
+                <div className="flex justify-between text-xs font-semibold text-slate-700 mb-1">
+                  <span>Hiệu suất MBA thực tế η (%)</span>
+                  <span className="font-mono font-bold text-indigo-700">{transformerEfficiencyPct}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={80}
+                  max={100}
+                  step={1}
+                  value={transformerEfficiencyPct}
+                  onChange={e => setTransformerEfficiencyPct(Number(e.target.value))}
+                  className="w-full accent-indigo-600"
+                />
+              </div>
             </div>
 
             <div className="border-t border-slate-200 pt-3 space-y-3">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <div className="flex justify-between text-xs font-semibold text-slate-700 mb-1">
+                    <span>Công suất phát P (kW)</span>
+                    <span className="font-mono font-bold text-sky-700">{transmittedPowerKw} kW</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={500}
+                    max={5000}
+                    step={250}
+                    value={transmittedPowerKw}
+                    onChange={e => setTransmittedPowerKw(Number(e.target.value))}
+                    className="w-full accent-sky-600"
+                  />
+                </div>
+                <div>
+                  <div className="flex justify-between text-xs font-semibold text-slate-700 mb-1">
+                    <span>Hệ số nâng áp so sánh M</span>
+                    <span className="font-mono font-bold text-emerald-700">
+                      M = {stepUpFactorM}× (ΔP ↓ {stepUpFactorM * stepUpFactorM}×)
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={2}
+                    max={20}
+                    step={1}
+                    value={stepUpFactorM}
+                    onChange={e => setStepUpFactorM(Number(e.target.value))}
+                    className="w-full accent-emerald-600"
+                  />
+                </div>
+              </div>
+
               <div>
                 <div className="flex justify-between text-xs font-semibold text-slate-700 mb-1">
                   <span>Điện áp truyền tải U_phát (kV)</span>
@@ -509,7 +581,7 @@ const ACApplicationsModule: React.FC = () => {
         )}
       </div>
     </div>
-  );
+  ) as React.ReactElement;
 };
 
 // ============================================================================
@@ -559,21 +631,40 @@ const MedicalPhysicsModule: React.FC = () => {
     return pts;
   }, [tissueId]);
 
-  return (
+  return enhanceMathTree(
     <div className="space-y-6">
-      {/* Mandatory Non-Clinical Educational & Radiation Safety Disclaimer */}
-      <div className="flex items-start gap-3 p-4 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-950">
-        <ShieldAlert className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
-        <div>
-          <div className="font-bold text-amber-900">
-            Tuyên bố Miễn trừ Y khoa & Nguyên tắc An toàn Bức xạ (ALARA):
+      {/* Separated Safety Warnings: Ionizing Radiation (X-ray/CT) vs Non-Ionizing Strong Magnetic/RF Fields (MRI) */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="flex items-start gap-3 p-4 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-950">
+          <ShieldAlert className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+          <div>
+            <div className="font-bold text-amber-900">
+              1. An toàn Bức xạ Ion hóa (Chỉ áp dụng cho X-quang & CT — Nguyên tắc ALARA):
+            </div>
+            <p className="leading-relaxed">
+              Tia X trong chụp X-quang và CT là sóng điện từ năng lượng cao (bước sóng λ_min = hc/(eU_AK) cỡ pm)
+              có khả năng ion hóa tế bào sống. Cần tuân thủ nguyên tắc ALARA: tối ưu thời gian phát tia, che
+              chắn các mô nhạy cảm bằng tạp dề chì (Pb, μ lớn) và không sử dụng các chỉ số giáo dục này cho
+              mục đích chẩn đoán lâm sàng.
+            </p>
           </div>
-          <p className="leading-relaxed">
-            Mô phỏng này chỉ trình bày <strong>nguyên lý vật lý giáo dục</strong> của X-quang, CT, Siêu âm và
-            MRI theo chương trình Chuyên đề học tập Vật lí 12; hoàn toàn không dùng để chẩn đoán hay tư vấn
-            lâm sàng. Chụp X-quang và CT sử dụng bức xạ ion hóa nên cần tuân thủ nguyên tắc ALARA (liều thấp
-            nhất hợp lý có thể đạt được), trong khi Siêu âm và MRI không sử dụng bức xạ ion hóa.
-          </p>
+        </div>
+
+        <div className="flex items-start gap-3 p-4 rounded-2xl bg-violet-50 border border-violet-200 text-xs text-violet-950">
+          <AlertTriangle className="w-5 h-5 text-violet-600 shrink-0 mt-0.5" />
+          <div>
+            <div className="font-bold text-violet-900">
+              2. An toàn Từ trường mạnh & Sóng RF trong MRI (KHÔNG phải bức xạ ion hóa):
+            </div>
+            <p className="leading-relaxed">
+              Chụp cộng hưởng từ MRI và Siêu âm hoàn toàn <strong>không phát bức xạ ion hóa</strong>. Tuy nhiên,
+              từ trường tĩnh rất mạnh B₀ (1.5 T – 7.0 T) và xung tần số vô tuyến (RF) của MRI có các nguy cơ vật
+              lý riêng biệt: <strong>(a) hiệu ứng hút phóng vật kim loại sắt từ</strong> (bình oxy, dụng cụ y
+              tế), <strong>(b) gây nhiễu/dịch chuyển máy tạo nhịp tim & cấy ghép kim loại</strong>,{' '}
+              <strong>(c) làm nóng mô do hấp thụ năng lượng sóng RF (chỉ số SAR)</strong>, và{' '}
+              <strong>(d) tiếng ồn âm thanh lớn</strong> từ cuộn dây biến thiên từ trường (gradient).
+            </p>
+          </div>
         </div>
       </div>
 
@@ -644,7 +735,8 @@ const MedicalPhysicsModule: React.FC = () => {
               <div className="font-mono text-xs space-y-1">
                 <div>Từ trường B₀ = {state.mriFieldTesla.toFixed(1)} T</div>
                 <div className="text-violet-300 font-bold">
-                  f_Larmor = {state.larmorFrequencyMHz.toFixed(2)} MHz
+                  f₀ = {state.larmorFrequencyMHz.toFixed(2)} MHz (ω₀ ={' '}
+                  {(state.protonLarmorAngularFrequencyRadPerSec / 1e8).toFixed(2)}×10⁸ rad/s)
                 </div>
                 <div className="text-emerald-400">
                   Hồi phục dọc M_z/M₀ = {(state.mriLongitudinalRecoveryRatioMz * 100).toFixed(1)}%
@@ -653,7 +745,7 @@ const MedicalPhysicsModule: React.FC = () => {
                   Suy giảm ngang M_xy/M₀ = {(state.mriTransverseDecayRatioMxy * 100).toFixed(1)}%
                 </div>
                 <div className="text-slate-400 text-[10px]">
-                  Không dùng bức xạ ion hóa
+                  Từ trường tĩnh B₀ & sóng RF (Không ion hóa)
                 </div>
               </div>
             </div>
@@ -706,15 +798,32 @@ const MedicalPhysicsModule: React.FC = () => {
 
         {/* Right 5 Cols: Controls */}
         <div className="lg:col-span-5 bg-white rounded-2xl border border-slate-200/80 shadow-sm p-5 space-y-4">
-          <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-            <Sliders className="w-4 h-4 text-sky-600" />
-            Điều chỉnh Thông số X-quang, Siêu âm & MRI
-          </h3>
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+              <Sliders className="w-4 h-4 text-sky-600" />
+              Điều chỉnh Thông số X-quang, Siêu âm & MRI
+            </h3>
+            <button
+              onClick={() => {
+                setTissueId('bone');
+                setThicknessCm(3.0);
+                setXrayTubeKv(80);
+                setUltrasoundInterface('air_to_skin_no_gel');
+                setEchoTimeUs(65);
+                setMriFieldTesla(1.5);
+                setMriTimeMs(400);
+              }}
+              className="inline-flex items-center gap-1 text-xs text-slate-600 hover:text-slate-900 font-semibold"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              Đặt lại
+            </button>
+          </div>
 
           <div className="space-y-3">
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1">
-                1. Chọn Mô sinh học (Khảo sát suy giảm tia X):
+                1. Chọn Mô sinh học (Khảo sát suy giảm tia X & chỉ số CT):
               </label>
               <div className="grid grid-cols-2 gap-1.5">
                 {(Object.keys(MEDICAL_TISSUE_PRESETS) as MedicalTissueId[]).map(id => (
@@ -733,20 +842,39 @@ const MedicalPhysicsModule: React.FC = () => {
               </div>
             </div>
 
-            <div>
-              <div className="flex justify-between text-xs font-semibold text-slate-700 mb-1">
-                <span>Bề dày lớp mô x (cm)</span>
-                <span className="font-mono font-bold text-sky-700">{thicknessCm.toFixed(1)} cm</span>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <div className="flex justify-between text-xs font-semibold text-slate-700 mb-1">
+                  <span>Bề dày mô x (cm)</span>
+                  <span className="font-mono font-bold text-sky-700">{thicknessCm.toFixed(1)} cm</span>
+                </div>
+                <input
+                  type="range"
+                  min={0.5}
+                  max={10.0}
+                  step={0.5}
+                  value={thicknessCm}
+                  onChange={e => setThicknessCm(Number(e.target.value))}
+                  className="w-full accent-sky-600"
+                />
               </div>
-              <input
-                type="range"
-                min={0.5}
-                max={10.0}
-                step={0.5}
-                value={thicknessCm}
-                onChange={e => setThicknessCm(Number(e.target.value))}
-                className="w-full accent-sky-600"
-              />
+              <div>
+                <div className="flex justify-between text-xs font-semibold text-slate-700 mb-1">
+                  <span>Điện áp ống X (kVp)</span>
+                  <span className="font-mono font-bold text-sky-700">
+                    {xrayTubeKv} kV (λ_min={state.xrayMinWavelengthPm.toFixed(1)} pm)
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={40}
+                  max={150}
+                  step={10}
+                  value={xrayTubeKv}
+                  onChange={e => setXrayTubeKv(Number(e.target.value))}
+                  className="w-full accent-sky-600"
+                />
+              </div>
             </div>
 
             <div className="border-t border-slate-200 pt-3 space-y-2.5">
@@ -805,22 +933,39 @@ const MedicalPhysicsModule: React.FC = () => {
               </div>
             </div>
 
-            <div className="border-t border-slate-200 pt-3">
-              <div className="flex justify-between text-xs font-semibold text-slate-700 mb-1">
-                <span>3. Từ trường tĩnh máy chụp MRI B₀ (Tesla)</span>
-                <span className="font-mono font-bold text-violet-700">
-                  {mriFieldTesla.toFixed(1)} T (f₀ = {state.larmorFrequencyMHz.toFixed(2)} MHz)
-                </span>
+            <div className="border-t border-slate-200 pt-3 grid grid-cols-2 gap-3">
+              <div>
+                <div className="flex justify-between text-xs font-semibold text-slate-700 mb-1">
+                  <span>3. Từ trường MRI B₀ (T)</span>
+                  <span className="font-mono font-bold text-violet-700">
+                    {mriFieldTesla.toFixed(1)} T ({state.larmorFrequencyMHz.toFixed(1)} MHz)
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0.5}
+                  max={7.0}
+                  step={0.5}
+                  value={mriFieldTesla}
+                  onChange={e => setMriFieldTesla(Number(e.target.value))}
+                  className="w-full accent-violet-600"
+                />
               </div>
-              <input
-                type="range"
-                min={0.5}
-                max={7.0}
-                step={0.5}
-                value={mriFieldTesla}
-                onChange={e => setMriFieldTesla(Number(e.target.value))}
-                className="w-full accent-violet-600"
-              />
+              <div>
+                <div className="flex justify-between text-xs font-semibold text-slate-700 mb-1">
+                  <span>Thời gian hồi phục t (ms)</span>
+                  <span className="font-mono font-bold text-violet-700">{mriTimeMs} ms</span>
+                </div>
+                <input
+                  type="range"
+                  min={50}
+                  max={1500}
+                  step={50}
+                  value={mriTimeMs}
+                  onChange={e => setMriTimeMs(Number(e.target.value))}
+                  className="w-full accent-violet-600"
+                />
+              </div>
             </div>
           </div>
         </div>
@@ -867,7 +1012,7 @@ const MedicalPhysicsModule: React.FC = () => {
         )}
       </div>
     </div>
-  );
+  ) as React.ReactElement;
 };
 
 // ============================================================================
@@ -900,7 +1045,7 @@ const IntroQuantumPhysicsModule: React.FC = () => {
     energyEv: -13.6 / (n * n),
   }));
 
-  return (
+  return enhanceMathTree(
     <div className="space-y-6">
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Left 7 Cols: Bohr Energy Level Diagram & de Broglie Wave */}
@@ -1024,14 +1169,34 @@ const IntroQuantumPhysicsModule: React.FC = () => {
                 : 'Cảnh báo miền tương đối tính (v/c > 0.10): khi vận tốc hạt tiến gần tốc độ ánh sáng c, cần hiệu chỉnh động lượng tương đối tính p = γmv.'}
             </p>
           </div>
+
+          {/* Explicit Scientific Scope Notice: Bohr Semi-Classical Approximation vs Modern Quantum Mechanics */}
+          <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700 leading-relaxed">
+            {state.bohrModelApproximationNoteVi}
+          </div>
         </div>
 
         {/* Right 5 Cols: Controls */}
         <div className="lg:col-span-5 bg-white rounded-2xl border border-slate-200/80 shadow-sm p-5 space-y-4">
-          <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-            <Sliders className="w-4 h-4 text-violet-600" />
-            Điều khiển Lượng tử Photon, Hạt de Broglie & Mức Năng lượng Bohr
-          </h3>
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+              <Sliders className="w-4 h-4 text-violet-600" />
+              Điều khiển Lượng tử Photon, Hạt de Broglie & Mức Năng lượng Bohr
+            </h3>
+            <button
+              onClick={() => {
+                setPhotonWavelengthNm(500);
+                setParticlePresetId('electron');
+                setParticleSpeedExponent(6.3);
+                setInitialN(3);
+                setFinalN(2);
+              }}
+              className="inline-flex items-center gap-1 text-xs text-slate-600 hover:text-slate-900 font-semibold"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              Đặt lại
+            </button>
+          </div>
 
           <div className="space-y-3.5">
             <div>
@@ -1190,7 +1355,7 @@ const IntroQuantumPhysicsModule: React.FC = () => {
         )}
       </div>
     </div>
-  );
+  ) as React.ReactElement;
 };
 
 // ============================================================================
@@ -1206,7 +1371,7 @@ export const Grade12SpecializedTopicsView: React.FC<Grade12SpecializedTopicsView
     [topic.relatedVerifiedExperimentIds]
   );
 
-  return (
+  return enhanceMathTree(
     <div className="space-y-6">
       {/* Header Banner */}
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-5">
@@ -1283,5 +1448,5 @@ export const Grade12SpecializedTopicsView: React.FC<Grade12SpecializedTopicsView
         </div>
       )}
     </div>
-  );
+  ) as React.ReactElement;
 };

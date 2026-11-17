@@ -16,6 +16,7 @@ import {
   calculateLoopOrSolenoidField,
 } from './physicsEngine';
 import { PhysicsExperimentId } from './physicsCatalog';
+import { MathRenderer } from '../common/MathRenderer';
 
 interface MagnetismSimProps {
   experimentId: PhysicsExperimentId;
@@ -539,7 +540,7 @@ const LoopSolenoidSim: React.FC = () => {
               : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-50'
           }`}
         >
-          Khung dây tròn (B_tâm = 2π·10⁻⁷ · NI / R)
+          <MathRenderer content="Khung dây tròn (B_tâm = 2π·10⁻⁷ · NI / R)" />
         </button>
         <button
           onClick={() => {
@@ -552,7 +553,7 @@ const LoopSolenoidSim: React.FC = () => {
               : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-50'
           }`}
         >
-          Ống dây hình trụ Solenoid (B = 4π·10⁻⁷ · (N/l) · I)
+          <MathRenderer content="Ống dây hình trụ Solenoid (B = 4π·10⁻⁷ · (N/l) · I)" />
         </button>
       </div>
 

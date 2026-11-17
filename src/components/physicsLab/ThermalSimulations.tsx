@@ -20,6 +20,7 @@ import {
   SubstanceThermalSpec,
 } from './physicsEngine';
 import { PhysicsExperimentId } from './physicsCatalog';
+import { MathRenderer } from '../common/MathRenderer';
 
 interface ThermalSimProps {
   experimentId: PhysicsExperimentId;
@@ -99,10 +100,10 @@ const ThermalEquilibriumSim: React.FC = () => {
           <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
             <div>
               <span className="text-xs font-bold uppercase tracking-wider text-rose-400">
-                Bình nhiệt lượng kế cô lập — Phương trình cân bằng nhiệt Q_tỏa = Q_thu
+                <MathRenderer content="Bình nhiệt lượng kế cô lập — Phương trình cân bằng nhiệt Q_tỏa = Q_thu" />
               </span>
               <h4 className="text-sm font-semibold text-white">
-                Nhiệt độ cân bằng lý thuyết: T_cb = {eq.equilibriumTemp.toFixed(2)} °C | Nhiệt lượng trao đổi Q = {eq.heatTransferredKJ.toFixed(2)} kJ
+                <MathRenderer content={`Nhiệt độ cân bằng lý thuyết: T_cb = ${eq.equilibriumTemp.toFixed(2)} °C | Nhiệt lượng trao đổi Q = ${eq.heatTransferredKJ.toFixed(2)} kJ`} />
               </h4>
             </div>
             <div className="flex items-center gap-2">
@@ -221,7 +222,7 @@ const ThermalEquilibriumSim: React.FC = () => {
 
           <div className="bg-slate-950 rounded-xl p-3 border border-slate-800 mt-4">
             <h5 className="text-xs font-bold text-slate-300 mb-2">
-              Đồ thị hội tụ nhiệt độ theo thời gian T₁(t) và T₂(t) → T_cb = {eq.equilibriumTemp.toFixed(2)} °C
+              <MathRenderer content={`Đồ thị hội tụ nhiệt độ theo thời gian T₁(t) và T₂(t) → T_cb = ${eq.equilibriumTemp.toFixed(2)} °C`} />
             </h5>
             <div className="h-44">
               <ResponsiveContainer width="100%" height="100%">
@@ -703,7 +704,7 @@ const PhaseChangesSim: React.FC = () => {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <span className="text-xs font-bold uppercase tracking-wider text-rose-400">
-              Mô phỏng Chuyển thể của {sub.nameVi} (T_nc = {sub.meltingTempC}°C | T_s = {sub.boilingTempC}°C)
+              <MathRenderer content={`Mô phỏng Chuyển thể của ${sub.nameVi} (T_nc = ${sub.meltingTempC}°C | T_s = ${sub.boilingTempC}°C)`} />
             </span>
             <h4 className="text-sm font-semibold text-white">{state.processLabelVi}</h4>
           </div>
@@ -815,13 +816,17 @@ const PhaseChangesSim: React.FC = () => {
             </div>
           </div>
           <div className="bg-slate-800/90 rounded-xl p-2.5 border border-slate-700">
-            <div className="text-[11px] text-slate-400">Q_nc = m·λ (ở {sub.meltingTempC}°C)</div>
+            <div className="text-[11px] text-slate-400">
+              <MathRenderer content={`Q_nc = m·λ (ở ${sub.meltingTempC}°C)`} />
+            </div>
             <div className="text-sm font-bold text-sky-400 font-mono">
               {(state.qMeltingLatentJ / 1000).toFixed(1)} kJ
             </div>
           </div>
           <div className="bg-slate-800/90 rounded-xl p-2.5 border border-slate-700">
-            <div className="text-[11px] text-slate-400">Q_hh = m·L (ở {sub.boilingTempC}°C)</div>
+            <div className="text-[11px] text-slate-400">
+              <MathRenderer content={`Q_hh = m·L (ở ${sub.boilingTempC}°C)`} />
+            </div>
             <div className="text-sm font-bold text-emerald-400 font-mono">
               {(state.qBoilingLatentJ / 1000).toFixed(1)} kJ
             </div>
@@ -850,7 +855,7 @@ const PhaseChangesSim: React.FC = () => {
           >
             {Object.values(PHASE_CHANGE_SUBSTANCES).map(s => (
               <option key={s.id} value={s.id}>
-                {s.nameVi} (T_nc={s.meltingTempC}°C, T_s={s.boilingTempC}°C)
+                {s.nameVi} (nóng chảy {s.meltingTempC}°C, sôi {s.boilingTempC}°C)
               </option>
             ))}
           </select>
@@ -948,8 +953,8 @@ const PhaseChangesSim: React.FC = () => {
 
         <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-[11px] text-slate-600 space-y-1">
           <div className="font-bold text-slate-800">Thông số chuẩn của {sub.nameVi}:</div>
-          <div>• Nhiệt độ nóng chảy T_nc = {sub.meltingTempC}°C (λ = {(sub.latentMeltJPerKg / 1000).toFixed(1)} kJ/kg)</div>
-          <div>• Nhiệt độ sôi T_s = {sub.boilingTempC}°C (L = {(sub.latentBoilJPerKg / 1000).toFixed(0)} kJ/kg)</div>
+          <div><MathRenderer content={`• Nhiệt độ nóng chảy T_nc = ${sub.meltingTempC}°C (λ = ${(sub.latentMeltJPerKg / 1000).toFixed(1)} kJ/kg)`} /></div>
+          <div><MathRenderer content={`• Nhiệt độ sôi T_s = ${sub.boilingTempC}°C (L = ${(sub.latentBoilJPerKg / 1000).toFixed(0)} kJ/kg)`} /></div>
         </div>
       </div>
     </div>

@@ -12,6 +12,7 @@ import {
 } from 'recharts';
 import { calculateIdealGasState } from './physicsEngine';
 import { PhysicsExperimentId } from './physicsCatalog';
+import { MathRenderer } from '../common/MathRenderer';
 
 interface IdealGasSimProps {
   experimentId: PhysicsExperimentId;
@@ -388,13 +389,17 @@ export const IdealGasSimulations: React.FC<IdealGasSimProps> = ({ experimentId }
               </div>
             </div>
             <div className="bg-slate-800/90 rounded-xl p-2.5 border border-slate-700">
-              <div className="text-[11px] text-slate-400">Tốc độ căn quân phương (v_rms)</div>
+              <div className="text-[11px] text-slate-400">
+                <MathRenderer content="Tốc độ căn quân phương (v_rms)" />
+              </div>
               <div className="text-sm font-bold text-emerald-400 font-mono tabular-nums">
                 {gasState.vRms.toFixed(1)} m/s
               </div>
             </div>
             <div className="bg-slate-800/90 rounded-xl p-2.5 border border-slate-700">
-              <div className="text-[11px] text-slate-400">Động năng TB (Ē_đ = 3/2 k_B T)</div>
+              <div className="text-[11px] text-slate-400">
+                <MathRenderer content="Động năng TB ($\bar{E}_{\text{đ}} = \frac{3}{2} k_B T$)" />
+              </div>
               <div className="text-sm font-bold text-amber-400 font-mono tabular-nums">
                 {(gasState.avgKineticEnergyJ * 1e21).toFixed(2)}×10⁻²¹ J
               </div>

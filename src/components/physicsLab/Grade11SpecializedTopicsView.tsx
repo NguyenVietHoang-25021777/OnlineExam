@@ -38,6 +38,7 @@ import {
   DIODE_THRESHOLD_SPECS,
   DiodeComponentType,
 } from './physicsEngine';
+import { enhanceMathTree } from '../common/MathRenderer';
 
 interface Grade11SpecializedTopicsViewProps {
   topic: SpecializedTopicMeta;
@@ -94,7 +95,7 @@ const GravitationalFieldsModule: React.FC = () => {
   const effectiveRatio = state.effectiveRadialDistanceKm / state.bodyRadiusKm;
   const orbitRadiusPx = Math.min(108, 42 * effectiveRatio);
 
-  return (
+  return enhanceMathTree(
     <div className="space-y-6">
       {/* Planet Presets Bar */}
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-4 flex flex-wrap items-center justify-between gap-3">
@@ -445,7 +446,7 @@ const GravitationalFieldsModule: React.FC = () => {
         )}
       </div>
     </div>
-  );
+  ) as React.ReactElement;
 };
 
 // ============================================================================
@@ -536,7 +537,7 @@ const RadioWaveTransmissionModule: React.FC = () => {
     setDistanceKm(12);
   };
 
-  return (
+  return enhanceMathTree(
     <div className="space-y-6">
       {/* Top Mode Selector */}
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-4 flex flex-wrap items-center justify-between gap-3">
@@ -848,7 +849,7 @@ const RadioWaveTransmissionModule: React.FC = () => {
         </div>
       </div>
     </div>
-  );
+  ) as React.ReactElement;
 };
 
 // ============================================================================
@@ -945,7 +946,7 @@ const IntroElectronicsModule: React.FC = () => {
 
   const spec = DIODE_THRESHOLD_SPECS[diodeType];
 
-  return (
+  return enhanceMathTree(
     <div className="space-y-6">
       {/* Component Selector Bar */}
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-4 flex flex-wrap items-center justify-between gap-3">
@@ -1337,7 +1338,7 @@ const IntroElectronicsModule: React.FC = () => {
         </div>
       </div>
     </div>
-  );
+  ) as React.ReactElement;
 };
 
 // ============================================================================
@@ -1356,7 +1357,7 @@ export const Grade11SpecializedTopicsView: React.FC<Grade11SpecializedTopicsView
     [topic.relatedVerifiedExperimentIds]
   );
 
-  return (
+  return enhanceMathTree(
     <div className="space-y-6">
       {/* Header Card */}
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-5">
@@ -1438,5 +1439,5 @@ export const Grade11SpecializedTopicsView: React.FC<Grade11SpecializedTopicsView
       {topic.id === 'spec_11_2_radio_wave_transmission' && <RadioWaveTransmissionModule />}
       {topic.id === 'spec_11_3_intro_electronics' && <IntroElectronicsModule />}
     </div>
-  );
+  ) as React.ReactElement;
 };

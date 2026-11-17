@@ -36,6 +36,7 @@ import {
   calculateGreenhouseRadiativeForcing,
   EARTH_AND_SKY_GEOGRAPHIC_PRESETS,
 } from './physicsEngine';
+import { enhanceMathTree } from '../common/MathRenderer';
 
 interface Grade10SpecializedTopicsViewProps {
   topic: SpecializedTopicMeta;
@@ -174,7 +175,7 @@ const PhysicsCareersModule: React.FC<{
       strands: 'Động học, Động lực học Newton, Công - Năng lượng & Động lượng',
       summary:
         'Tính toán quãng đường phanh s = v₀²/(2μg), thiết kế vùng hấp thụ xung lực (crumple zone) và túi khí kéo dài Δt để giảm lực va chạm F_tb = Δp/Δt.',
-      linkedExp: 'exp_planned_g10_momentum_collisions' as PhysicsExperimentId,
+      linkedExp: 'exp_planned_g10_momentum_impulse_collisions' as PhysicsExperimentId,
     },
     {
       id: 'civil_bridge' as const,
@@ -182,7 +183,7 @@ const PhysicsCareersModule: React.FC<{
       strands: 'Tổng hợp lực, Moment lực, Cân bằng vật rắn & Định luật Hooke',
       summary:
         'Cân bằng moment cần trục tháp (M_tải = M_đối_trọng), kiểm soát ứng suất kéo cáp thép σ = F/S và biến dạng đàn hồi theo Định luật Hooke.',
-      linkedExp: 'exp_planned_g10_forces_equilibrium' as PhysicsExperimentId,
+      linkedExp: 'exp_planned_g10_forces_equilibrium_moments' as PhysicsExperimentId,
     },
     {
       id: 'aerospace_radar' as const,
@@ -190,7 +191,7 @@ const PhysicsCareersModule: React.FC<{
       strands: 'Chuyển động ném, Chuyển động tròn đều & Lực hướng tâm',
       summary:
         'Tính vận tốc vũ trụ cấp I v = √(GM/(R+h)), gia tốc hướng tâm a_ht = v²/r và chu kỳ quỹ đạo vệ tinh viễn thám quanh Trái Đất.',
-      linkedExp: 'exp_planned_g10_circular_motion' as PhysicsExperimentId,
+      linkedExp: 'exp_planned_g10_circular_motion_centripetal' as PhysicsExperimentId,
     },
     {
       id: 'medical_semiconductor' as const,
@@ -202,7 +203,7 @@ const PhysicsCareersModule: React.FC<{
     },
   ];
 
-  return (
+  return enhanceMathTree(
     <div className="space-y-6">
       {/* Career Domain Explorer Cards */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3.5">
@@ -644,7 +645,7 @@ const PhysicsCareersModule: React.FC<{
         </div>
       </div>
     </div>
-  );
+  ) as React.ReactElement;
 };
 
 // ============================================================================
@@ -698,7 +699,7 @@ const EarthAndSkyModule: React.FC = () => {
   const moonX = earthX - 95 * Math.cos(moonRad);
   const moonY = earthY - 68 * Math.sin(moonRad);
 
-  return (
+  return enhanceMathTree(
     <div className="space-y-6">
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Left: Interactive Sun-Earth-Moon & Axial Tilt Canvas */}
@@ -1010,7 +1011,7 @@ const EarthAndSkyModule: React.FC = () => {
         </div>
       </div>
     </div>
-  );
+  ) as React.ReactElement;
 };
 
 // ============================================================================
@@ -1100,7 +1101,7 @@ const PhysicsEnvironmentModule: React.FC = () => {
     }));
   }, [envCalc.annualCo2SavedTons]);
 
-  return (
+  return enhanceMathTree(
     <div className="space-y-6">
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         <div className="lg:col-span-8 bg-slate-900 rounded-2xl p-5 border border-slate-800 text-white space-y-4">
@@ -1377,7 +1378,7 @@ const PhysicsEnvironmentModule: React.FC = () => {
         </div>
       </div>
     </div>
-  );
+  ) as React.ReactElement;
 };
 
 export const Grade10SpecializedTopicsView: React.FC<Grade10SpecializedTopicsViewProps> = ({
@@ -1389,7 +1390,7 @@ export const Grade10SpecializedTopicsView: React.FC<Grade10SpecializedTopicsView
     topic.relatedVerifiedExperimentIds.includes(e.id)
   );
 
-  return (
+  return enhanceMathTree(
     <div className="space-y-6">
       {/* Header */}
       <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-xs space-y-4">
@@ -1500,5 +1501,5 @@ export const Grade10SpecializedTopicsView: React.FC<Grade10SpecializedTopicsView
         </div>
       </div>
     </div>
-  );
+  ) as React.ReactElement;
 };

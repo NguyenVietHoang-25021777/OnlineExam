@@ -41,10 +41,25 @@ import {
   PHOTOELECTRIC_CATHODE_PRESETS,
   PhotoelectricCathodeId,
 } from './physicsEngine';
-import { PhysicsExperimentId } from './physicsCatalog';
+import {
+  PhysicsExperimentId,
+  PhysicsExperimentIdOrAlias,
+  TargetCorePhysicsExperimentId,
+  resolveCanonicalExperimentId,
+} from './physicsCatalog';
+import {
+  FirstLawThermodynamicsLab,
+  MagneticForceCurrentBalanceLab,
+  NuclearFissionReactorLab,
+} from './Grade12KNTTPracticalSimulations';
+import { renderSvgMathText, enhanceMathTree } from '../common/MathRenderer';
 
 interface Grade12ExpansionSimProps {
-  experimentId: PhysicsExperimentId;
+  experimentId:
+    | TargetCorePhysicsExperimentId
+    | PhysicsExperimentId
+    | PhysicsExperimentIdOrAlias
+    | string;
 }
 
 const SvgArrow: React.FC<{
@@ -89,7 +104,7 @@ const SvgArrow: React.FC<{
           fontWeight="700"
           textAnchor="middle"
         >
-          {label}
+          {renderSvgMathText(label)}
         </text>
       )}
     </g>
@@ -294,7 +309,7 @@ export const FaradayInductionLab: React.FC = () => {
     },
   ];
 
-  return (
+  return enhanceMathTree(
     <div className="space-y-6">
       {/* Top Mode Selector & Quick Actions */}
       <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-900 text-white p-4 rounded-2xl shadow-sm">
@@ -841,7 +856,7 @@ export const FaradayInductionLab: React.FC = () => {
                     </div>
                     <input
                       type="range"
-                      min={0}
+                      min={-2.0}
                       max={2.0}
                       step={0.05}
                       value={initialB}
@@ -856,7 +871,7 @@ export const FaradayInductionLab: React.FC = () => {
                     </div>
                     <input
                       type="range"
-                      min={0}
+                      min={-2.0}
                       max={2.0}
                       step={0.05}
                       value={finalB}
@@ -865,10 +880,25 @@ export const FaradayInductionLab: React.FC = () => {
                     />
                   </div>
                 </div>
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-3 gap-2.5">
                   <div>
                     <div className="flex justify-between text-xs font-semibold text-slate-700 mb-1">
-                      <span>Góc pháp tuyến θ₂ (°)</span>
+                      <span>Góc đầu θ₁ (°)</span>
+                      <span className="font-mono font-bold">{initialAngleDeg}°</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={180}
+                      step={15}
+                      value={initialAngleDeg}
+                      onChange={e => setInitialAngleDeg(Number(e.target.value))}
+                      className="w-full accent-indigo-600"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex justify-between text-xs font-semibold text-slate-700 mb-1">
+                      <span>Góc sau θ₂ (°)</span>
                       <span className="font-mono font-bold">{finalAngleDeg}°</span>
                     </div>
                     <input
@@ -1125,7 +1155,7 @@ export const FaradayInductionLab: React.FC = () => {
         </div>
       </div>
     </div>
-  );
+  ) as React.ReactElement;
 };
 
 // ============================================================================
@@ -1277,7 +1307,7 @@ export const AlternatingCurrentRLCLab: React.FC = () => {
     },
   ];
 
-  return (
+  return enhanceMathTree(
     <div className="space-y-6">
       {/* Top Action Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-900 text-white p-4 rounded-2xl shadow-sm">
@@ -1831,7 +1861,7 @@ export const AlternatingCurrentRLCLab: React.FC = () => {
         </div>
       </div>
     </div>
-  );
+  ) as React.ReactElement;
 };
 
 // ============================================================================
@@ -1839,6 +1869,9 @@ export const AlternatingCurrentRLCLab: React.FC = () => {
 // ============================================================================
 export const NuclearDecayLab: React.FC = () => {
   const [presetId, setPresetId] = useState<Exclude<NuclidePresetId, 'custom'>>('Po-210');
+  const [overrideDecayMode, setOverrideDecayMode] = useState<NuclearDecayMode | 'preset_default'>(
+    'preset_default'
+  );
   const [elapsedHalfLives, setElapsedHalfLives] = useState<number>(1.0); // t / T_1/2 in [0..5]
   const [initialMassGrams, setInitialMassGrams] = useState<number>(100);
   const [ensembleSizeM, setEnsembleSizeM] = useState<number>(400);
@@ -1870,13 +1903,14 @@ export const NuclearDecayLab: React.FC = () => {
     () =>
       calculateNuclearDecay({
         presetId,
+        decayMode: overrideDecayMode === 'preset_default' ? undefined : overrideDecayMode,
         elapsedTime,
         initialMassGrams,
         initialNucleiCount: 1e15,
         statisticalEnsembleSize: ensembleSizeM,
         randomSeed,
       }),
-    [presetId, elapsedTime, initialMassGrams, ensembleSizeM, randomSeed]
+    [presetId, overrideDecayMode, elapsedTime, initialMassGrams, ensembleSizeM, randomSeed]
   );
 
   // Decay Curve across 0..5 half-lives
@@ -1946,7 +1980,7 @@ export const NuclearDecayLab: React.FC = () => {
     },
   ];
 
-  return (
+  return enhanceMathTree(
     <div className="space-y-6">
       {/* Radiation Safety & Educational Disclaimer Banner */}
       <div className="flex items-start gap-3 p-4 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-950">
@@ -1989,8 +2023,10 @@ export const NuclearDecayLab: React.FC = () => {
             <button
               onClick={() => {
                 setIsPlaying(false);
+                setOverrideDecayMode('preset_default');
                 setElapsedHalfLives(1.0);
                 setInitialMassGrams(100);
+                setEnsembleSizeM(400);
               }}
               className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold"
             >
@@ -2009,6 +2045,7 @@ export const NuclearDecayLab: React.FC = () => {
                 onClick={() => {
                   setIsPlaying(false);
                   setPresetId(id);
+                  setOverrideDecayMode('preset_default');
                 }}
                 className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
                   presetId === id
@@ -2020,6 +2057,35 @@ export const NuclearDecayLab: React.FC = () => {
               </button>
             );
           })}
+        </div>
+
+        {/* Decay Mode Conservation Inspector */}
+        <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-800">
+          <span className="text-[11px] font-semibold text-slate-400 mr-1">
+            Kiểm chứng Bảo toàn A & Z theo Cơ chế Phân rã:
+          </span>
+          {(
+            [
+              { id: 'preset_default', label: `Mặc định đồng vị (${presetSpec.decayMode})` },
+              { id: 'alpha', label: 'Phân rã α (⁴₂He)' },
+              { id: 'beta_minus', label: 'Phân rã β⁻ (⁰₋₁e)' },
+              { id: 'beta_plus', label: 'Phân rã β⁺ (⁰₊₁e)' },
+              { id: 'electron_capture', label: 'Bắt electron (EC)' },
+              { id: 'gamma', label: 'Phát tia γ (⁰₀γ)' },
+            ] as const
+          ).map(m => (
+            <button
+              key={m.id}
+              onClick={() => setOverrideDecayMode(m.id)}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all ${
+                overrideDecayMode === m.id
+                  ? 'bg-amber-500 text-slate-950 font-bold'
+                  : 'bg-slate-800/90 text-slate-300 hover:bg-slate-700'
+              }`}
+            >
+              {m.label}
+            </button>
+          ))}
         </div>
       </div>
 
@@ -2170,6 +2236,9 @@ export const NuclearDecayLab: React.FC = () => {
                 <span>Năng lượng liên kết riêng W_lk / A:</span>
                 <strong>{nucState.bindingEnergyPerNucleonMeV.toFixed(3)} MeV/nucleon</strong>
               </div>
+            </div>
+            <div className="text-[10px] text-slate-500 leading-relaxed pt-1 border-t border-slate-200/80">
+              {nucState.massConventionNoteVi}
             </div>
           </div>
 
@@ -2359,7 +2428,7 @@ export const NuclearDecayLab: React.FC = () => {
         </div>
       </div>
     </div>
-  );
+  ) as React.ReactElement;
 };
 
 // ============================================================================
@@ -2485,7 +2554,7 @@ export const PhotoelectricQuantumLab: React.FC = () => {
     },
   ];
 
-  return (
+  return enhanceMathTree(
     <div className="space-y-6">
       {/* Cathode Material Selector Bar */}
       <div className="bg-slate-900 text-white p-4 rounded-2xl shadow-sm space-y-3">
@@ -2495,10 +2564,12 @@ export const PhotoelectricQuantumLab: React.FC = () => {
           </span>
           <div className="flex flex-wrap items-center gap-2">
             <button
-              onClick={() => setWavelengthNm(Math.floor(peState.thresholdWavelengthNm))}
+              onClick={() =>
+                setWavelengthNm(Number(peState.thresholdWavelengthNm.toFixed(2)))
+              }
               className="px-3 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-xs font-bold"
             >
-              Đặt tại Ngưỡng λ₀ = {peState.thresholdWavelengthNm.toFixed(0)} nm
+              Đặt đúng Ngưỡng λ₀ = {peState.thresholdWavelengthNm.toFixed(2)} nm (f = f₀)
             </button>
             {peState.isAboveThreshold && (
               <button
@@ -2510,6 +2581,18 @@ export const PhotoelectricQuantumLab: React.FC = () => {
                 Đặt Thế hãm U_AK = -U_s = -{peState.stoppingPotentialVolts.toFixed(2)} V
               </button>
             )}
+            <button
+              onClick={() => {
+                setCathodeId('Na');
+                setWavelengthNm(400);
+                setOpticalPowerMw(20);
+                setAnodeVoltageV(3.0);
+              }}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              Đặt lại
+            </button>
           </div>
         </div>
 
@@ -2556,16 +2639,20 @@ export const PhotoelectricQuantumLab: React.FC = () => {
               className={`px-3 py-1 rounded-md text-xs font-bold ${
                 !peState.isAboveThreshold
                   ? 'bg-rose-50 text-rose-700 border border-rose-200'
-                  : peState.isStoppedByRetardingPotential
-                    ? 'bg-amber-50 text-amber-800 border border-amber-200'
-                    : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                  : peState.isAtExactThreshold
+                    ? 'bg-amber-50 text-amber-900 border border-amber-300'
+                    : peState.isStoppedByRetardingPotential
+                      ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                      : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
               }`}
             >
               {!peState.isAboveThreshold
                 ? 'KHÔNG QUANG ĐIỆN (f < f₀, λ > λ₀)'
-                : peState.isStoppedByRetardingPotential
-                  ? 'BỊ HÃM BỞI ĐIỆN TRƯỜNG CẢN (U_AK ≤ -U_s)'
-                  : 'ĐANG PHÁT XẠ QUANG ELECTRON (f ≥ f₀)'}
+                : peState.isAtExactThreshold
+                  ? 'TẠI NGƯỠNG QUANG ĐIỆN (f = f₀, λ = λ₀: K_max = 0 eV, U_s = 0 V)'
+                  : peState.isStoppedByRetardingPotential
+                    ? 'BỊ HÃM BỞI ĐIỆN TRƯỜNG CẢN (U_AK ≤ -U_s)'
+                    : 'ĐANG PHÁT XẠ QUANG ELECTRON (f > f₀, λ < λ₀)'}
             </span>
           </div>
 
@@ -2750,14 +2837,14 @@ export const PhotoelectricQuantumLab: React.FC = () => {
               <div className="flex justify-between text-xs font-semibold text-slate-700 mb-1">
                 <span>Bước sóng ánh sáng kích thích λ (nm)</span>
                 <span className="font-mono font-bold" style={{ color: beamColorHex }}>
-                  {wavelengthNm} nm (f = {(peState.incidentFrequencyHz / 1e12).toFixed(0)} THz)
+                  {wavelengthNm.toFixed(1)} nm (f = {(peState.incidentFrequencyHz / 1e12).toFixed(1)} THz)
                 </span>
               </div>
               <input
                 type="range"
                 min={180}
                 max={750}
-                step={5}
+                step={1}
                 value={wavelengthNm}
                 onChange={e => setWavelengthNm(Number(e.target.value))}
                 className="w-full accent-teal-600"
@@ -2971,16 +3058,17 @@ export const PhotoelectricQuantumLab: React.FC = () => {
         </div>
       </div>
     </div>
-  );
+  ) as React.ReactElement;
 };
 
 // ============================================================================
-// MAIN ROUTER COMPONENT FOR GRADE 12 EXPANSION SIMULATIONS (#31–#34)
+// MAIN ROUTER COMPONENT FOR GRADE 12 EXPANSION SIMULATIONS (#31–#34 & #42–#44)
 // ============================================================================
 export const Grade12ExpansionSimulations: React.FC<Grade12ExpansionSimProps> = ({
   experimentId,
 }) => {
-  switch (experimentId) {
+  const canonicalId = resolveCanonicalExperimentId(experimentId) ?? experimentId;
+  switch (canonicalId) {
     case 'exp_planned_g12_faraday_induction':
       return <FaradayInductionLab />;
     case 'exp_planned_g12_ac_rlc_circuit':
@@ -2989,6 +3077,12 @@ export const Grade12ExpansionSimulations: React.FC<Grade12ExpansionSimProps> = (
       return <NuclearDecayLab />;
     case 'exp_planned_g12_photoelectric_quantum':
       return <PhotoelectricQuantumLab />;
+    case 'exp_g12_first_law_thermodynamics':
+      return <FirstLawThermodynamicsLab />;
+    case 'exp_g12_magnetic_force_current_balance':
+      return <MagneticForceCurrentBalanceLab />;
+    case 'exp_g12_nuclear_fission_reactor':
+      return <NuclearFissionReactorLab />;
     default:
       return <FaradayInductionLab />;
   }

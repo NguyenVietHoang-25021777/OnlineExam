@@ -14,6 +14,7 @@ import {
   CircuitTopology,
   CircuitComponentSpec,
 } from './physicsEngine';
+import { MathRenderer } from '../common/MathRenderer';
 
 export const CircuitLabSimulation: React.FC = () => {
   const [topology, setTopology] = useState<CircuitTopology>('series');
@@ -236,10 +237,10 @@ export const CircuitLabSimulation: React.FC = () => {
       {/* Live Kirchhoff KVL & KCL Verification Bar */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
         <div className="px-4 py-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs font-mono font-bold text-amber-900">
-          ⚡ {solved.kvlCheckSummary}
+          ⚡ <MathRenderer content={solved.kvlCheckSummary} />
         </div>
         <div className="px-4 py-2.5 rounded-xl bg-sky-50 border border-sky-200 text-xs font-mono font-bold text-sky-900">
-          🔀 {solved.kclCheckSummary}
+          🔀 <MathRenderer content={solved.kclCheckSummary} />
         </div>
       </div>
 
@@ -252,9 +253,13 @@ export const CircuitLabSimulation: React.FC = () => {
                 Bàn thí nghiệm Mạch điện một chiều (DC)
               </span>
               <h4 className="text-sm font-semibold text-white">
-                {solved.isCircuitClosed
-                  ? `● Dòng điện mạch chính I = ${solved.totalCurrent.toFixed(2)} A | R_tđ = ${solved.equivalentResistance.toFixed(2)} Ω | P_tổng = ${solved.totalPower.toFixed(2)} W`
-                  : '○ Mạch đang hở (I = 0.00 A) — Đóng khóa K để dòng điện chạy qua mạch'}
+                <MathRenderer
+                  content={
+                    solved.isCircuitClosed
+                      ? `● Dòng điện mạch chính I = ${solved.totalCurrent.toFixed(2)} A | R_tđ = ${solved.equivalentResistance.toFixed(2)} Ω | P_tổng = ${solved.totalPower.toFixed(2)} W`
+                      : '○ Mạch đang hở (I = 0.00 A) — Đóng khóa K để dòng điện chạy qua mạch'
+                  }
+                />
               </h4>
             </div>
 
@@ -446,7 +451,7 @@ export const CircuitLabSimulation: React.FC = () => {
           {/* Summary Telemetry Cards */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 mt-4">
             <div className="bg-slate-800/90 rounded-xl p-2.5 border border-slate-700">
-              <div className="text-[11px] text-slate-400">Điện trở tương đương (R_tđ)</div>
+              <div className="text-[11px] text-slate-400"><MathRenderer content="Điện trở tương đương (R_tđ)" /></div>
               <div className="text-sm font-bold text-amber-400 font-mono">
                 {Number.isFinite(solved.equivalentResistance)
                   ? `${solved.equivalentResistance.toFixed(2)} Ω`
@@ -460,7 +465,7 @@ export const CircuitLabSimulation: React.FC = () => {
               </div>
             </div>
             <div className="bg-slate-800/90 rounded-xl p-2.5 border border-slate-700">
-              <div className="text-[11px] text-slate-400">Hiệu điện thế mạch ngoài (U_AB)</div>
+              <div className="text-[11px] text-slate-400"><MathRenderer content="Hiệu điện thế mạch ngoài (U_AB)" /></div>
               <div className="text-sm font-bold text-emerald-400 font-mono">
                 {solved.terminalVoltage.toFixed(2)} V
               </div>
@@ -532,7 +537,7 @@ export const CircuitLabSimulation: React.FC = () => {
               onChange={e => setVoltmeterTarget(e.target.value)}
               className="w-full rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-800 bg-slate-50"
             >
-              <option value="source">Hai cực nguồn điện (U_AB)</option>
+              <option value="source">Hai cực nguồn điện (U mạch ngoài AB)</option>
               {components.map(c => (
                 <option key={c.id} value={c.id}>
                   Hai đầu linh kiện {c.label}

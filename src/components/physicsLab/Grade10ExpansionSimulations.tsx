@@ -35,10 +35,23 @@ import {
   calculateUniformCircularMotion,
   calculateHookeSpringElasticity,
 } from './physicsEngine';
-import { PhysicsExperimentId, DifficultyLevel } from './physicsCatalog';
+import {
+  PhysicsExperimentId,
+  PhysicsExperimentIdOrAlias,
+  TargetCorePhysicsExperimentId,
+  DifficultyLevel,
+  resolveCanonicalExperimentId,
+} from './physicsCatalog';
+import {
+  PhotogateSpeedPracticalSim,
+  FreeFallGravityPracticalSim,
+  FluidDragAndArchimedesSim,
+  DensityAndHydrostaticPressureSim,
+} from './Grade10KNTTPracticalSimulations';
+import { MathRenderer, renderSvgMathText, enhanceMathTree } from '../common/MathRenderer';
 
 interface Grade10ExpansionSimProps {
-  experimentId: PhysicsExperimentId;
+  experimentId: TargetCorePhysicsExperimentId | PhysicsExperimentId | PhysicsExperimentIdOrAlias | string;
 }
 
 const SvgArrow: React.FC<{
@@ -83,7 +96,7 @@ const SvgArrow: React.FC<{
           fontWeight="700"
           textAnchor="middle"
         >
-          {label}
+          {renderSvgMathText(label)}
         </text>
       )}
     </g>
@@ -153,7 +166,9 @@ const PedagogicalInquiryDeck: React.FC<{
         </div>
 
         <div className="p-3.5 rounded-xl bg-amber-50/70 border border-amber-200/80 space-y-2.5">
-          <div className="text-xs font-bold text-amber-950">{hypothesisPrompt}</div>
+          <div className="text-xs font-bold text-amber-950">
+            <MathRenderer content={hypothesisPrompt} />
+          </div>
           <div className="space-y-1.5">
             {hypothesisOptions.map((opt, idx) => {
               const isChosen = selectedHypothesis === idx;
@@ -167,7 +182,7 @@ const PedagogicalInquiryDeck: React.FC<{
                       : 'bg-white text-slate-700 border-slate-200 hover:border-amber-400'
                   }`}
                 >
-                  <span>{opt}</span>
+                  <span><MathRenderer content={opt} /></span>
                   {isChosen && <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />}
                 </button>
               );
@@ -197,7 +212,7 @@ const PedagogicalInquiryDeck: React.FC<{
             {conclusionSummary.map((line, i) => (
               <li key={i} className="flex items-start gap-1.5">
                 <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
-                <span>{line}</span>
+                <span><MathRenderer content={line} /></span>
               </li>
             ))}
           </ul>
@@ -229,7 +244,7 @@ const PedagogicalInquiryDeck: React.FC<{
                 className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2.5"
               >
                 <div className="text-xs font-bold text-slate-800">
-                  Câu {qIdx + 1}: {q.question}
+                  Câu {qIdx + 1}: <MathRenderer content={q.question} />
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                   {q.options.map((opt, oIdx) => {
@@ -251,7 +266,7 @@ const PedagogicalInquiryDeck: React.FC<{
                         }}
                         className={`text-left px-3 py-2 rounded-lg text-xs border transition cursor-pointer ${btnCls}`}
                       >
-                        {opt}
+                        <MathRenderer content={opt} />
                       </button>
                     );
                   })}
@@ -267,7 +282,7 @@ const PedagogicalInquiryDeck: React.FC<{
                     <span className="font-bold">
                       {isCorrect ? 'Chính xác! ' : 'Giải thích: '}
                     </span>
-                    {q.explanation}
+                    <MathRenderer content={q.explanation} />
                   </div>
                 )}
               </div>
@@ -390,7 +405,7 @@ const MeasurementUncertaintySim: React.FC = () => {
     setTrials(prev => [...prev, Number(quantized.toFixed(4))]);
   };
 
-  return (
+  return enhanceMathTree(
     <div className="space-y-6">
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Left: Interactive Vernier / Metrology Stage */}
@@ -932,7 +947,7 @@ const MeasurementUncertaintySim: React.FC = () => {
         ]}
       />
     </div>
-  );
+  ) as React.ReactElement;
 };
 
 // ============================================================================
@@ -1087,7 +1102,7 @@ const ForcesEquilibriumSim: React.FC = () => {
   const leverCy = 135;
   const tiltDeg = Math.max(-16, Math.min(16, -eqResult.netTorqueNm * 0.45));
 
-  return (
+  return enhanceMathTree(
     <div className="space-y-6">
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Left: Dual Interactive Canvas (Force Board + Lever Torque) */}
@@ -1549,7 +1564,7 @@ const ForcesEquilibriumSim: React.FC = () => {
         ]}
       />
     </div>
-  );
+  ) as React.ReactElement;
 };
 
 // ============================================================================
@@ -1679,7 +1694,7 @@ const WorkEnergyConservationSim: React.FC = () => {
   const blockX = startX + (endX - startX) * progressRatio;
   const blockY = startY + (endY - startY) * progressRatio;
 
-  return (
+  return enhanceMathTree(
     <div className="space-y-6">
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Left: Interactive Track & Energy Bars */}
@@ -2063,7 +2078,7 @@ const WorkEnergyConservationSim: React.FC = () => {
         ]}
       />
     </div>
-  );
+  ) as React.ReactElement;
 };
 
 // ============================================================================
@@ -2174,7 +2189,7 @@ const MomentumCollisionsSim: React.FC = () => {
     },
   ];
 
-  return (
+  return enhanceMathTree(
     <div className="space-y-6">
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Left: Air Track Collision Canvas */}
@@ -2532,7 +2547,7 @@ const MomentumCollisionsSim: React.FC = () => {
         ]}
       />
     </div>
-  );
+  ) as React.ReactElement;
 };
 
 // ============================================================================
@@ -2606,7 +2621,7 @@ const CircularMotionSim: React.FC = () => {
   const ix = -Math.cos(cmResult.angleRad);
   const iy = Math.sin(cmResult.angleRad);
 
-  return (
+  return enhanceMathTree(
     <div className="space-y-6">
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Left: Circular Orbit Canvas */}
@@ -2935,7 +2950,7 @@ const CircularMotionSim: React.FC = () => {
         ]}
       />
     </div>
-  );
+  ) as React.ReactElement;
 };
 
 // ============================================================================
@@ -2994,7 +3009,7 @@ const HookeElasticitySim: React.FC = () => {
   const ext1Px = Math.min(105, hookeResult.extensionMeters * 320);
   const ext2Px = Math.min(105, (hookeResult.comparisonExtensionMeters || 0) * 320);
 
-  return (
+  return enhanceMathTree(
     <div className="space-y-6">
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Left: Dual Spring Stand SVG */}
@@ -3341,25 +3356,34 @@ const HookeElasticitySim: React.FC = () => {
         ]}
       />
     </div>
-  );
+  ) as React.ReactElement;
 };
 
 export const Grade10ExpansionSimulations: React.FC<Grade10ExpansionSimProps> = ({
   experimentId,
 }) => {
-  switch (experimentId) {
+  const canonicalId: string = resolveCanonicalExperimentId(experimentId) ?? experimentId;
+  switch (canonicalId) {
     case 'exp_planned_g10_measurement_uncertainty':
       return <MeasurementUncertaintySim />;
-    case 'exp_planned_g10_forces_equilibrium':
+    case 'exp_planned_g10_forces_equilibrium_moments':
       return <ForcesEquilibriumSim />;
-    case 'exp_planned_g10_work_energy_conservation':
+    case 'exp_planned_g10_work_power_mechanical_energy':
       return <WorkEnergyConservationSim />;
-    case 'exp_planned_g10_momentum_collisions':
+    case 'exp_planned_g10_momentum_impulse_collisions':
       return <MomentumCollisionsSim />;
-    case 'exp_planned_g10_circular_motion':
+    case 'exp_planned_g10_circular_motion_centripetal':
       return <CircularMotionSim />;
-    case 'exp_planned_g10_hooke_elasticity':
+    case 'exp_planned_g10_hooke_elastic_hydrostatic':
       return <HookeElasticitySim />;
+    case 'exp_g10_photogate_speed_practical':
+      return <PhotogateSpeedPracticalSim />;
+    case 'exp_g10_free_fall_gravity_practical':
+      return <FreeFallGravityPracticalSim />;
+    case 'exp_g10_fluid_drag_lift_archimedes':
+      return <FluidDragAndArchimedesSim />;
+    case 'exp_g10_density_hydrostatic_pressure':
+      return <DensityAndHydrostaticPressureSim />;
     default:
       return <MeasurementUncertaintySim />;
   }

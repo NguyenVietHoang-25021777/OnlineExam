@@ -14,6 +14,7 @@ import {
   calculateStandingWave,
 } from './physicsEngine';
 import { PhysicsExperimentId } from './physicsCatalog';
+import { MathRenderer, renderSvgMathText } from '../common/MathRenderer';
 
 interface WavesSimProps {
   experimentId: PhysicsExperimentId;
@@ -303,7 +304,7 @@ const WaveInterferenceSim: React.FC = () => {
                 fontSize="11"
                 fontWeight="700"
               >
-                M (A_M = {probe.resultingAmplitude.toFixed(2)} cm)
+                {renderSvgMathText(`M (A_M = ${probe.resultingAmplitude.toFixed(2)} cm)`)}
               </text>
             </svg>
           </div>
@@ -334,7 +335,9 @@ const WaveInterferenceSim: React.FC = () => {
               </div>
             </div>
             <div className="bg-slate-800/90 rounded-xl p-2.5 border border-slate-700">
-              <div className="text-[11px] text-slate-400">Biên độ tại M (A_M)</div>
+              <div className="text-[11px] text-slate-400">
+                <MathRenderer content="Biên độ tại M (A_M)" />
+              </div>
               <div className="text-sm font-bold text-rose-400 font-mono">
                 {probe.resultingAmplitude.toFixed(2)} cm
               </div>
@@ -426,7 +429,7 @@ const WaveInterferenceSim: React.FC = () => {
 
           <div className="pt-2 border-t border-slate-100">
             <h5 className="text-xs font-bold text-slate-700 mb-2">
-              Dao động tổng hợp tại điểm M: u_M(t)
+              <MathRenderer content="Dao động tổng hợp tại điểm M: u_M(t)" />
             </h5>
             <div className="h-36">
               <ResponsiveContainer width="100%" height="100%">
@@ -615,13 +618,17 @@ const StandingWavesSim: React.FC = () => {
             </div>
           </div>
           <div className="bg-slate-800/90 rounded-xl p-2.5 border border-slate-700">
-            <div className="text-[11px] text-slate-400">Bước sóng (λ_n = 2L/n)</div>
+            <div className="text-[11px] text-slate-400">
+              <MathRenderer content="Bước sóng (λ_n = 2L/n)" />
+            </div>
             <div className="text-sm font-bold text-sky-400 font-mono">
               {info.wavelength.toFixed(2)} m
             </div>
           </div>
           <div className="bg-slate-800/90 rounded-xl p-2.5 border border-slate-700">
-            <div className="text-[11px] text-slate-400">Tần số họa âm (f_n)</div>
+            <div className="text-[11px] text-slate-400">
+              <MathRenderer content="Tần số họa âm (f_n)" />
+            </div>
             <div className="text-sm font-bold text-amber-400 font-mono">
               {info.frequency.toFixed(2)} Hz
             </div>

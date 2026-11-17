@@ -6,6 +6,7 @@ import {
   PointCharge2D,
 } from './physicsEngine';
 import { PhysicsExperimentId } from './physicsCatalog';
+import { MathRenderer, renderSvgMathText } from '../common/MathRenderer';
 
 interface ElectricFieldSimProps {
   experimentId: PhysicsExperimentId;
@@ -467,7 +468,7 @@ const MultiplePointChargesSim: React.FC = () => {
         <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
           <div>
             <span className="text-xs font-bold uppercase tracking-wider text-indigo-400">
-              Nguyên lý chồng chất điện trường E⃗ = ∑ E⃗ᵢ & Lực điện F⃗ = q_test · E⃗
+              <MathRenderer content="Nguyên lý chồng chất điện trường E⃗ = ∑ E⃗ᵢ & Lực điện F⃗ = q_test · E⃗" />
             </span>
             <h4 className="text-sm font-semibold text-white">
               Tại M({probeX.toFixed(2)}m; {probeY.toFixed(2)}m): |E⃗| = {(probeField.E / 1000).toFixed(1)} kV/m | Điện thế V = {(probeField.potentialV / 1000).toFixed(1)} kV
@@ -500,8 +501,8 @@ const MultiplePointChargesSim: React.FC = () => {
             {/* Legend */}
             <g transform="translate(16, 18)">
               <rect x="0" y="-12" width="380" height="22" rx="6" fill="#0f172a" stroke="#334155" />
-              <text x="12" y="3" fill="#fbbf24" fontSize="10" fontWeight="700">● E⃗_tổng: Điện trường tổng hợp</text>
-              <text x="195" y="3" fill="#10b981" fontSize="10" fontWeight="700">● F⃗ = q_test·E⃗: Lực lên điện tích thử</text>
+              <text x="12" y="3" fill="#fbbf24" fontSize="10" fontWeight="700">{renderSvgMathText('● E⃗_tổng: Điện trường tổng hợp')}</text>
+              <text x="195" y="3" fill="#10b981" fontSize="10" fontWeight="700">{renderSvgMathText('● F⃗ = q_test·E⃗: Lực lên điện tích thử')}</text>
             </g>
 
             {gridArrows.map((ar, idx) => {
@@ -563,7 +564,7 @@ const MultiplePointChargesSim: React.FC = () => {
                   fontWeight="700"
                   textAnchor="middle"
                 >
-                  E⃗_tổng
+                  {renderSvgMathText('E⃗_tổng')}
                 </text>
               </g>
             )}
@@ -608,7 +609,7 @@ const MultiplePointChargesSim: React.FC = () => {
               strokeWidth="2"
             />
             <text x={px + 12} y={py - 8} fill="#34d399" fontSize="11" fontWeight="700">
-              q_test ({testChargeMicroC > 0 ? `+${testChargeMicroC}` : testChargeMicroC}μC)
+              {renderSvgMathText(`q_test (${testChargeMicroC > 0 ? `+${testChargeMicroC}` : testChargeMicroC}μC)`)}
             </text>
           </svg>
         </div>
@@ -633,7 +634,7 @@ const MultiplePointChargesSim: React.FC = () => {
             </div>
           </div>
           <div className="bg-slate-800/90 rounded-xl p-2.5 border border-slate-700">
-            <div className="text-[11px] text-slate-400">Lực lên q_test (|F⃗|)</div>
+            <div className="text-[11px] text-slate-400"><MathRenderer content="Lực lên q_test (|F⃗|)" /></div>
             <div className="text-sm font-bold text-emerald-400 font-mono">
               {probeField.forceOnTestChargeN.toFixed(3)} N
             </div>
@@ -644,7 +645,7 @@ const MultiplePointChargesSim: React.FC = () => {
       <div className="lg:col-span-4 bg-white rounded-2xl p-5 border border-slate-200 shadow-xs space-y-3 max-h-[560px] overflow-y-auto">
         <div className="p-3 rounded-xl bg-emerald-50/70 border border-emerald-200 space-y-1.5">
           <div className="flex justify-between text-xs font-bold text-emerald-900">
-            <span>Điện tích thử q_test (μC)</span>
+            <span><MathRenderer content="Điện tích thử q_test (μC)" /></span>
             <span className="font-mono">
               {testChargeMicroC > 0 ? `+${testChargeMicroC}` : testChargeMicroC} μC
             </span>
@@ -659,7 +660,7 @@ const MultiplePointChargesSim: React.FC = () => {
             className="w-full accent-emerald-600 cursor-pointer"
           />
           <p className="text-[11px] text-emerald-800">
-            Đổi dấu q_test &lt; 0 để kiểm chứng F⃗ ngược chiều E⃗ nhưng độ lớn E⃗ không đổi.
+            <MathRenderer content="Đổi dấu q_test < 0 để kiểm chứng F⃗ ngược chiều E⃗ nhưng độ lớn E⃗ không đổi." />
           </p>
         </div>
 

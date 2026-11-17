@@ -35,10 +35,21 @@ import {
   TEXTBOOK_SERIES_LIST,
   PHYSICS_SUBJECT_CATEGORIES,
   PHYSICS_EXPERIMENTS,
-  ALL_CATALOG_EXPERIMENTS,
+  ALL_44_CORE_EXPERIMENTS,
+  IMPLEMENTED_CORE_EXPERIMENTS,
   SPECIALIZED_LEARNING_TOPICS,
   CATALOG_INVENTORY_SUMMARY,
+  KNTT_TEXTBOOKS,
+  KNTT_CURRICULUM_LESSONS,
+  KNTT_SUBJECT_CATEGORIES,
+  KNTT_COVERAGE_ACCOUNTING_SUMMARY,
+  CANONICAL_ENTRY_TAXONOMY_MAP,
+  getKNTTLessonsForCatalogEntry,
+  getKNTTSequenceOrderForEntry,
   filterCatalogExperiments,
+  findExperimentByIdOrAlias,
+  findExperimentOrReservedById,
+  resolveCanonicalExperimentId,
   PhysicsSubjectId,
   PhysicsExperimentId,
   PhysicsExperimentMeta,
@@ -51,6 +62,9 @@ import {
   CurriculumMappingStatus,
   TextbookReferenceStatus,
   SpecializedTopicMeta,
+  KNTTSubjectCategoryId,
+  KNTTLessonCoverageStatus,
+  KNTTCurriculumLesson,
 } from './physicsCatalog';
 import { MechanicsSimulations } from './MechanicsSimulations';
 import { Grade10ExpansionSimulations } from './Grade10ExpansionSimulations';
@@ -65,6 +79,7 @@ import { CircuitLabSimulation } from './CircuitLabSimulation';
 import { ThermalSimulations } from './ThermalSimulations';
 import { IdealGasSimulations } from './IdealGasSimulations';
 import { MagnetismSimulations } from './MagnetismSimulations';
+import { MathRenderer } from '../common/MathRenderer';
 
 interface ParameterSnapshotRun {
   id: string;
@@ -113,15 +128,31 @@ const DEFAULT_SNAPSHOT_RUNS: ParameterSnapshotRun[] = [
 export const VirtualPhysicsLabView: React.FC = () => {
   // Navigation & Area State
   const [selectedArea, setSelectedArea] = useState<LabAreaId>('core');
+  const [coreNavigationMode, setCoreNavigationMode] = useState<'kntt-lessons' | 'catalog-cards'>(
+    'kntt-lessons'
+  );
   const [activeExperimentId, setActiveExperimentId] = useState<PhysicsExperimentId | null>(null);
   const [activeSpecializedTopicId, setActiveSpecializedTopicId] = useState<string | null>(null);
+  const [activeLessonContextId, setActiveLessonContextId] = useState<string | null>(null);
+  const [returnToSpecializedTopicId, setReturnToSpecializedTopicId] = useState<string | null>(null);
   const [inspectedPlannedExperiment, setInspectedPlannedExperiment] =
     useState<PhysicsExperimentMeta | null>(null);
   const [inspectedSpecializedTopic, setInspectedSpecializedTopic] =
     useState<SpecializedTopicMeta | null>(null);
 
+  // Free Exploration Embedded Workbench Simulation State
+  const [workbenchExperimentId, setWorkbenchExperimentId] =
+    useState<PhysicsExperimentId>('exp_4_oblique_projectile');
+  const [showEmbeddedWorkbenchCanvas, setShowEmbeddedWorkbenchCanvas] = useState<boolean>(true);
+
   // Multi-Dimensional Curriculum Filter State
   const [selectedGrade, setSelectedGrade] = useState<PhysicsGrade | 'all'>('all');
+  const [selectedKNTTCategory, setSelectedKNTTCategory] = useState<KNTTSubjectCategoryId | 'all'>(
+    'all'
+  );
+  const [selectedCoverageStatus, setSelectedCoverageStatus] = useState<
+    KNTTLessonCoverageStatus | 'all'
+  >('all');
   const [selectedStrand, setSelectedStrand] = useState<KnowledgeStrandId | 'all'>('all');
   const [selectedSubject, setSelectedSubject] = useState<PhysicsSubjectId | 'all'>('all');
   const [selectedTextbook, setSelectedTextbook] = useState<TextbookSeriesId | 'all'>('all');
@@ -137,10 +168,17 @@ export const VirtualPhysicsLabView: React.FC = () => {
   const [newScientificNote, setNewScientificNote] = useState<string>('');
   const [showSnapshotForm, setShowSnapshotForm] = useState<boolean>(false);
 
-  const activeExperiment: PhysicsExperimentMeta | undefined = useMemo(
-    () => PHYSICS_EXPERIMENTS.find(e => e.id === activeExperimentId),
-    [activeExperimentId]
-  );
+  const activeExperiment: PhysicsExperimentMeta | undefined = useMemo(() => {
+    const found = findExperimentOrReservedById(activeExperimentId);
+    return found && found.implementationStatus === 'implemented' ? found : undefined;
+  }, [activeExperimentId]);
+
+  const workbenchExperiment: PhysicsExperimentMeta = useMemo(() => {
+    const found = findExperimentOrReservedById(workbenchExperimentId);
+    return found && found.implementationStatus === 'implemented'
+      ? found
+      : IMPLEMENTED_CORE_EXPERIMENTS[0];
+  }, [workbenchExperimentId]);
 
   const activeSpecializedTopic: SpecializedTopicMeta | undefined = useMemo(
     () =>
@@ -149,6 +187,18 @@ export const VirtualPhysicsLabView: React.FC = () => {
       ),
     [activeSpecializedTopicId]
   );
+
+  const activeLessonContext: KNTTCurriculumLesson | undefined = useMemo(() => {
+    if (activeLessonContextId) {
+      const found = KNTT_CURRICULUM_LESSONS.find(l => l.id === activeLessonContextId);
+      if (found) return found;
+    }
+    if (activeExperiment) {
+      const linked = getKNTTLessonsForCatalogEntry(activeExperiment.id);
+      return linked[0];
+    }
+    return undefined;
+  }, [activeLessonContextId, activeExperiment]);
 
   const activeSubjectMeta = useMemo(
     () =>
@@ -184,12 +234,16 @@ export const VirtualPhysicsLabView: React.FC = () => {
     return CURRICULUM_KNOWLEDGE_STRANDS.filter(s => s.grade === selectedGrade);
   }, [selectedGrade]);
 
-  // Filtered experiments using the unified catalog filter engine
+  // Filtered experiments using the unified catalog filter engine (across all 44 core experiments in Core Lab, or 34 implemented in Free Exploration)
   const filteredExperiments = useMemo(() => {
     const effectiveStatus: ImplementationStatus | 'all' =
       selectedArea === 'free-exploration' ? 'implemented' : selectedStatus;
+    const sourceList =
+      selectedArea === 'free-exploration'
+        ? IMPLEMENTED_CORE_EXPERIMENTS
+        : ALL_44_CORE_EXPERIMENTS;
 
-    return filterCatalogExperiments(ALL_CATALOG_EXPERIMENTS, {
+    const results = filterCatalogExperiments(sourceList, {
       query: searchQuery,
       area: selectedArea,
       grade: selectedGrade,
@@ -198,7 +252,14 @@ export const VirtualPhysicsLabView: React.FC = () => {
       implementationStatus: effectiveStatus,
       difficulty: selectedDifficulty,
       subjectId: selectedSubject,
+      knttCategoryId: selectedKNTTCategory,
+      includeSecondaryCategoryMatches: true,
     });
+
+    // Sort strictly by KNTT textbook lesson sequence order
+    return [...results].sort(
+      (a, b) => getKNTTSequenceOrderForEntry(a.id) - getKNTTSequenceOrderForEntry(b.id)
+    );
   }, [
     selectedArea,
     searchQuery,
@@ -208,40 +269,73 @@ export const VirtualPhysicsLabView: React.FC = () => {
     selectedStatus,
     selectedDifficulty,
     selectedSubject,
+    selectedKNTTCategory,
   ]);
 
-  // Filtered specialized learning topics (for Area 2: Phòng chuyên đề)
-  const filteredSpecializedTopics = useMemo(() => {
+  // Filtered KNTT Main Textbook Lessons (Area A — 85 Main Lessons)
+  const filteredMainKNTTLessons = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return SPECIALIZED_LEARNING_TOPICS.filter(topic => {
-      if (selectedGrade !== 'all' && topic.grade !== selectedGrade) return false;
-      if (selectedTextbook !== 'all') {
-        const hasSeries = topic.textbookMappings.some(
-          m => m.textbookSeries === selectedTextbook
-        );
-        if (!hasSeries) return false;
+    return KNTT_CURRICULUM_LESSONS.filter(lesson => {
+      if (lesson.textbookType !== 'MAIN') return false;
+      if (selectedGrade !== 'all' && lesson.grade !== selectedGrade) return false;
+      if (
+        selectedKNTTCategory !== 'all' &&
+        lesson.subjectCategoryId !== selectedKNTTCategory &&
+        !(lesson.secondaryCategoryIds ?? []).includes(selectedKNTTCategory)
+      ) {
+        return false;
+      }
+      if (
+        selectedCoverageStatus !== 'all' &&
+        lesson.coverageStatus !== selectedCoverageStatus
+      ) {
+        return false;
       }
       if (!q) return true;
       const inTitle =
-        topic.titleVi.toLowerCase().includes(q) ||
-        topic.titleEn.toLowerCase().includes(q) ||
-        topic.code.toLowerCase().includes(q) ||
-        topic.summary.toLowerCase().includes(q);
-      const inObjectives = topic.learningObjectives.some(o => o.toLowerCase().includes(q));
-      const inModels = topic.plannedInteractiveModels.some(m =>
-        m.toLowerCase().includes(q)
-      );
-      const inTextbooks = topic.textbookMappings.some(
-        tm =>
-          tm.chapterOrTopic.toLowerCase().includes(q) ||
-          tm.lessonTitle.toLowerCase().includes(q)
-      );
-      return inTitle || inObjectives || inModels || inTextbooks;
+        lesson.lessonTitleVi.toLowerCase().includes(q) ||
+        lesson.lessonNumberLabel.toLowerCase().includes(q) ||
+        lesson.chapterOrTopicTitleVi.toLowerCase().includes(q) ||
+        lesson.summaryVi.toLowerCase().includes(q);
+      const inLinkedId = lesson.linkedExperimentIds.some(id => id.toLowerCase().includes(q));
+      return inTitle || inLinkedId;
     });
-  }, [searchQuery, selectedGrade, selectedTextbook]);
+  }, [searchQuery, selectedGrade, selectedKNTTCategory, selectedCoverageStatus]);
+
+  // Filtered KNTT Specialized Textbook Lessons (Area B — 31 Specialized Lessons)
+  const filteredSpecializedKNTTLessons = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return KNTT_CURRICULUM_LESSONS.filter(lesson => {
+      if (lesson.textbookType !== 'SPECIALIZED') return false;
+      if (selectedGrade !== 'all' && lesson.grade !== selectedGrade) return false;
+      if (
+        selectedKNTTCategory !== 'all' &&
+        lesson.subjectCategoryId !== selectedKNTTCategory &&
+        !(lesson.secondaryCategoryIds ?? []).includes(selectedKNTTCategory)
+      ) {
+        return false;
+      }
+      if (
+        selectedCoverageStatus !== 'all' &&
+        lesson.coverageStatus !== selectedCoverageStatus
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      const inTitle =
+        lesson.lessonTitleVi.toLowerCase().includes(q) ||
+        lesson.lessonNumberLabel.toLowerCase().includes(q) ||
+        lesson.chapterOrTopicTitleVi.toLowerCase().includes(q) ||
+        lesson.summaryVi.toLowerCase().includes(q);
+      const inLinkedId = lesson.linkedExperimentIds.some(id => id.toLowerCase().includes(q));
+      return inTitle || inLinkedId;
+    });
+  }, [searchQuery, selectedGrade, selectedKNTTCategory, selectedCoverageStatus]);
 
   const resetAllFilters = () => {
     setSelectedGrade('all');
+    setSelectedKNTTCategory('all');
+    setSelectedCoverageStatus('all');
     setSelectedStrand('all');
     setSelectedSubject('all');
     setSelectedTextbook('all');
@@ -263,7 +357,7 @@ export const VirtualPhysicsLabView: React.FC = () => {
   const handleAddSnapshotRun = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newRunLabel.trim() || !newIndependentParams.trim() || !newMeasuredResult.trim()) return;
-    const targetExp = activeExperiment || PHYSICS_EXPERIMENTS[0];
+    const targetExp = activeExperiment || workbenchExperiment || PHYSICS_EXPERIMENTS[0];
     const newEntry: ParameterSnapshotRun = {
       id: `snap-${Date.now()}`,
       experimentId: targetExp.id,
@@ -335,8 +429,39 @@ export const VirtualPhysicsLabView: React.FC = () => {
         };
       case 'planned':
         return {
-          label: 'Đang quy hoạch (GDPT 2018)',
-          cls: 'bg-slate-200 text-slate-700',
+          label: 'Quy hoạch mở rộng KNTT (Phase 3.5+)',
+          cls: 'bg-amber-100 text-amber-900 border border-amber-300',
+        };
+    }
+  };
+
+  const getCoverageStatusBadge = (
+    status: KNTTLessonCoverageStatus
+  ): { label: string; shortLabel: string; cls: string } => {
+    switch (status) {
+      case 'FULL':
+        return {
+          label: 'FULL — Đã phủ đầy đủ mô phỏng',
+          shortLabel: 'FULL',
+          cls: 'bg-emerald-600 text-white border-emerald-700',
+        };
+      case 'PARTIAL':
+        return {
+          label: 'PARTIAL — Đã có mô phỏng nền tảng',
+          shortLabel: 'PARTIAL',
+          cls: 'bg-sky-600 text-white border-sky-700',
+        };
+      case 'MISSING':
+        return {
+          label: 'MISSING — Đã đăng ký mã quy hoạch mới (#35–#44)',
+          shortLabel: 'MISSING (Quy hoạch)',
+          cls: 'bg-amber-500 text-white border-amber-600',
+        };
+      case 'NO_SEPARATE_LAB_REQUIRED':
+        return {
+          label: 'Lý thuyết / Tổng hợp — Liên kết mô phỏng hỗ trợ',
+          shortLabel: 'Lý thuyết • Có liên kết mô phỏng',
+          cls: 'bg-slate-200 text-slate-800 border-slate-300',
         };
     }
   };
@@ -385,6 +510,40 @@ export const VirtualPhysicsLabView: React.FC = () => {
     }
   };
 
+  const handleOpenLinkedEntry = (
+    entryId: string,
+    lessonContext?: KNTTCurriculumLesson,
+    fromSpecializedTopicId?: string
+  ) => {
+    if (lessonContext) {
+      setActiveLessonContextId(lessonContext.id);
+    }
+    if (fromSpecializedTopicId) {
+      setReturnToSpecializedTopicId(fromSpecializedTopicId);
+    } else {
+      setReturnToSpecializedTopicId(null);
+    }
+
+    // Check if it is a specialized topic ID
+    const specTopic = SPECIALIZED_LEARNING_TOPICS.find(t => t.id === entryId);
+    if (specTopic) {
+      setActiveExperimentId(null);
+      setActiveSpecializedTopicId(specTopic.id);
+      return;
+    }
+
+    // Check if it is an implemented core experiment (#1–#34) or reserved (#35–#44)
+    const expMeta = findExperimentOrReservedById(entryId);
+    if (!expMeta) return;
+
+    if (expMeta.implementationStatus === 'implemented') {
+      setActiveSpecializedTopicId(null);
+      setActiveExperimentId(expMeta.id);
+    } else {
+      setInspectedPlannedExperiment(expMeta);
+    }
+  };
+
   const renderActiveSimulation = (exp: PhysicsExperimentMeta) => {
     if (exp.simulationComponent === 'Grade10ExpansionSimulations') {
       return <Grade10ExpansionSimulations experimentId={exp.id} />;
@@ -423,8 +582,9 @@ export const VirtualPhysicsLabView: React.FC = () => {
           topic={activeSpecializedTopic}
           onBack={() => setActiveSpecializedTopicId(null)}
           onOpenExperiment={expId => {
+            setReturnToSpecializedTopicId(activeSpecializedTopic.id);
             setActiveSpecializedTopicId(null);
-            setActiveExperimentId(expId);
+            setActiveExperimentId(resolveCanonicalExperimentId(expId) ?? expId);
           }}
         />
       );
@@ -435,8 +595,9 @@ export const VirtualPhysicsLabView: React.FC = () => {
           topic={activeSpecializedTopic}
           onBack={() => setActiveSpecializedTopicId(null)}
           onOpenExperiment={expId => {
+            setReturnToSpecializedTopicId(activeSpecializedTopic.id);
             setActiveSpecializedTopicId(null);
-            setActiveExperimentId(expId);
+            setActiveExperimentId(resolveCanonicalExperimentId(expId) ?? expId);
           }}
         />
       );
@@ -446,8 +607,9 @@ export const VirtualPhysicsLabView: React.FC = () => {
         topic={activeSpecializedTopic}
         onBack={() => setActiveSpecializedTopicId(null)}
         onOpenExperiment={expId => {
+          setReturnToSpecializedTopicId(activeSpecializedTopic.id);
           setActiveSpecializedTopicId(null);
-          setActiveExperimentId(expId);
+          setActiveExperimentId(resolveCanonicalExperimentId(expId) ?? expId);
         }}
       />
     );
@@ -457,34 +619,68 @@ export const VirtualPhysicsLabView: React.FC = () => {
   // VIEW 1: ACTIVE EXPERIMENT SIMULATION WORKSPACE (SHARED ENGINE)
   // =========================================================================
   if (activeExperiment) {
-    const siblingExperiments = PHYSICS_EXPERIMENTS.filter(
+    const siblingExperiments = IMPLEMENTED_CORE_EXPERIMENTS.filter(
       e => e.subjectId === activeExperiment.subjectId
     );
     const diffBadge = getDifficultyLabel(activeExperiment.difficulty);
     const currentAreaMeta = LAB_AREAS.find(a => a.id === selectedArea);
+    const linkedKNTTLessons = getKNTTLessonsForCatalogEntry(activeExperiment.id);
+    const activeTax = CANONICAL_ENTRY_TAXONOMY_MAP[activeExperiment.id];
+    const primaryKNTTCat = KNTT_SUBJECT_CATEGORIES.find(
+      c => c.id === activeTax?.primaryCategory
+    );
 
     return (
       <div className="space-y-6">
-        {/* Top Workspace Header & Curriculum Breadcrumb */}
+        {/* Top Workspace Header & KNTT Curriculum Breadcrumb */}
         <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-xs space-y-4">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
             <div className="space-y-1.5">
               <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-slate-500">
                 <button
-                  onClick={() => setActiveExperimentId(null)}
+                  onClick={() => {
+                    if (returnToSpecializedTopicId) {
+                      const retId = returnToSpecializedTopicId;
+                      setReturnToSpecializedTopicId(null);
+                      setActiveExperimentId(null);
+                      setActiveSpecializedTopicId(retId);
+                    } else {
+                      setActiveExperimentId(null);
+                    }
+                  }}
                   className="inline-flex items-center gap-1.5 text-sky-600 hover:text-sky-700 font-bold cursor-pointer"
                 >
                   <ArrowLeft className="w-4 h-4" />
-                  <span>{currentAreaMeta?.titleVi || 'Danh mục Phòng thí nghiệm'}</span>
+                  <span>
+                    {returnToSpecializedTopicId
+                      ? 'Quay lại Chuyên đề học tập'
+                      : currentAreaMeta?.titleVi || 'Danh mục Phòng thí nghiệm'}
+                  </span>
                 </button>
                 <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
                 <span className="px-2 py-0.5 rounded bg-slate-900 text-white font-bold">
-                  Vật lý Lớp {activeExperiment.grade}
+                  Vật lí Lớp {activeExperiment.grade} (KNTT)
                 </span>
-                <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
-                <span className="text-slate-700 font-bold">
-                  {activeStrandMeta?.titleVi || activeSubjectMeta?.titleVi}
-                </span>
+                {activeLessonContext && (
+                  <>
+                    <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                    <span className="px-2 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200 font-bold">
+                      {activeLessonContext.chapterOrTopicCode}: {activeLessonContext.lessonNumberLabel} —{' '}
+                      {activeLessonContext.lessonTitleVi}
+                    </span>
+                  </>
+                )}
+                {primaryKNTTCat && (
+                  <>
+                    <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                    <span
+                      className="px-2 py-0.5 rounded text-white font-bold text-[11px]"
+                      style={{ backgroundColor: primaryKNTTCat.accentColor }}
+                    >
+                      {primaryKNTTCat.titleVi}
+                    </span>
+                  </>
+                )}
                 <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
                 <span className={`px-2 py-0.5 rounded border text-[11px] font-bold ${diffBadge.cls}`}>
                   {diffBadge.label}
@@ -498,7 +694,7 @@ export const VirtualPhysicsLabView: React.FC = () => {
                 </span>
               </h2>
               <p className="text-xs sm:text-sm text-slate-600 max-w-4xl">
-                {activeExperiment.description}
+                <MathRenderer content={activeExperiment.description} />
               </p>
             </div>
 
@@ -509,7 +705,7 @@ export const VirtualPhysicsLabView: React.FC = () => {
                 onChange={e => setActiveExperimentId(e.target.value as PhysicsExperimentId)}
                 className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-bold text-slate-800 cursor-pointer"
               >
-                {PHYSICS_EXPERIMENTS.map(item => (
+                {IMPLEMENTED_CORE_EXPERIMENTS.map(item => (
                   <option key={item.id} value={item.id}>
                     [Lớp {item.grade}] #{item.number}. {item.titleVi}
                   </option>
@@ -517,6 +713,45 @@ export const VirtualPhysicsLabView: React.FC = () => {
               </select>
             </div>
           </div>
+
+          {/* Linked KNTT Lessons Bar (116-Lesson Curriculum Mapping) */}
+          {linkedKNTTLessons.length > 0 && (
+            <div className="pt-3 border-t border-slate-100 space-y-2">
+              <div className="flex items-center justify-between text-[11px] font-bold text-slate-600">
+                <span>
+                  Bài học SGK Vật lí Kết nối tri thức với cuộc sống liên kết trực tiếp ({linkedKNTTLessons.length} bài):
+                </span>
+                <span className="text-slate-400">{activeStrandMeta?.titleVi || activeSubjectMeta?.titleVi}</span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {linkedKNTTLessons.map(lesson => {
+                  const covBadge = getCoverageStatusBadge(lesson.coverageStatus);
+                  const isCurrentContext = activeLessonContext?.id === lesson.id;
+                  return (
+                    <button
+                      key={lesson.id}
+                      onClick={() => setActiveLessonContextId(lesson.id)}
+                      className={`px-3 py-1.5 rounded-xl border text-left text-xs transition cursor-pointer flex items-center gap-2 ${
+                        isCurrentContext
+                          ? 'bg-slate-900 text-white border-slate-900'
+                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:border-sky-300'
+                      }`}
+                    >
+                      <span className="font-mono font-bold text-[10px] opacity-80">
+                        [Lớp {lesson.grade} • {lesson.textbookType === 'MAIN' ? 'SGK' : 'CĐ'}]
+                      </span>
+                      <span className="font-bold">
+                        {lesson.lessonNumberLabel}: {lesson.lessonTitleVi}
+                      </span>
+                      <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${covBadge.cls}`}>
+                        {covBadge.shortLabel}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {/* 3-Textbook Series Alignment Bar */}
           <div className="pt-3 border-t border-slate-100 grid grid-cols-1 md:grid-cols-3 gap-2.5">
@@ -599,7 +834,9 @@ export const VirtualPhysicsLabView: React.FC = () => {
                 {activeExperiment.learningObjectives.map((obj, idx) => (
                   <li key={idx} className="flex items-start gap-2 text-xs text-slate-600">
                     <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
-                    <span>{obj}</span>
+                    <span>
+                      <MathRenderer content={obj} />
+                    </span>
                   </li>
                 ))}
               </ul>
@@ -612,7 +849,9 @@ export const VirtualPhysicsLabView: React.FC = () => {
                 </div>
                 <ul className="space-y-1 text-xs text-slate-700">
                   {activeExperiment.variables.independent.map((v, i) => (
-                    <li key={i}>• {v}</li>
+                    <li key={i}>
+                      • <MathRenderer content={v} />
+                    </li>
                   ))}
                 </ul>
               </div>
@@ -622,7 +861,9 @@ export const VirtualPhysicsLabView: React.FC = () => {
                 </div>
                 <ul className="space-y-1 text-xs text-slate-700">
                   {activeExperiment.variables.dependent.map((v, i) => (
-                    <li key={i}>• {v}</li>
+                    <li key={i}>
+                      • <MathRenderer content={v} />
+                    </li>
                   ))}
                 </ul>
               </div>
@@ -632,7 +873,9 @@ export const VirtualPhysicsLabView: React.FC = () => {
                 </div>
                 <ul className="space-y-1 text-xs text-slate-700">
                   {activeExperiment.variables.controlled.map((v, i) => (
-                    <li key={i}>• {v}</li>
+                    <li key={i}>
+                      • <MathRenderer content={v} />
+                    </li>
                   ))}
                 </ul>
               </div>
@@ -702,11 +945,15 @@ export const VirtualPhysicsLabView: React.FC = () => {
                   className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
                 >
                   <div>
-                    <div className="text-xs font-bold text-slate-800">{f.label}</div>
-                    <div className="text-[11px] text-slate-500 mt-0.5">{f.meaning}</div>
+                    <div className="text-xs font-bold text-slate-800">
+                      <MathRenderer content={f.label} />
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      <MathRenderer content={f.meaning} />
+                    </div>
                   </div>
                   <div className="px-3 py-1.5 rounded-lg bg-slate-900 text-sky-300 font-mono text-xs sm:text-sm font-bold shrink-0">
-                    {f.formula}
+                    <MathRenderer content={f.formula} math />
                   </div>
                 </div>
               ))}
@@ -725,7 +972,9 @@ export const VirtualPhysicsLabView: React.FC = () => {
               {activeExperiment.theorySummary.map((line, idx) => (
                 <li key={idx} className="flex items-start gap-2 text-xs text-slate-700 leading-relaxed">
                   <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                  <span>{line}</span>
+                  <span>
+                    <MathRenderer content={line} />
+                  </span>
                 </li>
               ))}
             </ul>
@@ -736,7 +985,7 @@ export const VirtualPhysicsLabView: React.FC = () => {
               </span>
               {activeExperiment.assumptions.map((asmp, i) => (
                 <p key={i} className="text-xs text-slate-500 italic">
-                  • {asmp}
+                  • <MathRenderer content={asmp} />
                 </p>
               ))}
             </div>
@@ -863,12 +1112,14 @@ export const VirtualPhysicsLabView: React.FC = () => {
                     </td>
                     <td className="py-2.5 px-3 font-bold text-sky-700">{run.runLabel}</td>
                     <td className="py-2.5 px-3 font-mono text-[11px] text-slate-700 tabular-nums">
-                      {run.independentParams}
+                      <MathRenderer content={run.independentParams} />
                     </td>
                     <td className="py-2.5 px-3 font-mono text-[11px] font-bold text-emerald-700 tabular-nums">
-                      {run.measuredResult}
+                      <MathRenderer content={run.measuredResult} />
                     </td>
-                    <td className="py-2.5 px-3 text-slate-600">{run.scientificNote}</td>
+                    <td className="py-2.5 px-3 text-slate-600">
+                      <MathRenderer content={run.scientificNote} />
+                    </td>
                     <td className="py-2.5 px-3 text-right">
                       <button
                         onClick={() => handleDeleteSnapshotRun(run.id)}
@@ -889,7 +1140,7 @@ export const VirtualPhysicsLabView: React.FC = () => {
   }
 
   // =========================================================================
-  // VIEW 2: PHASE 0 MULTI-AREA LABORATORY DASHBOARD & CURRICULUM NAVIGATOR
+  // VIEW 2: PHASE 3.4 KNTT 116-LESSON CURRICULUM & 3-AREA LABORATORY DASHBOARD
   // =========================================================================
   return (
     <div className="space-y-6">
@@ -899,17 +1150,19 @@ export const VirtualPhysicsLabView: React.FC = () => {
           <div className="space-y-2.5 max-w-3xl">
             <div className="inline-flex items-center gap-2 px-3 py-1 rounded-md bg-sky-500/20 border border-sky-400/30 text-sky-300 text-xs font-bold">
               <Atom className="w-4 h-4" />
-              <span>CHƯƠNG TRÌNH GDPT 2018 • VẬT LÝ LỚP 10, 11, 12 • ĐA BỘ SÁCH</span>
+              <span>
+                CHƯƠNG TRÌNH GDPT 2018 • 6 SÁCH VẬT LÍ KẾT NỐI TRI THỨC (116 BÀI HỌC) • LỚP 10–12
+              </span>
             </div>
             <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">
               Phòng thí nghiệm Vật lý Tương tác SmartExam
             </h1>
             <p className="text-slate-300 text-xs sm:text-sm leading-relaxed">
-              Hệ thống học liệu mô phỏng dùng chung một thư viện vật lý chuẩn SI cho cả 3 bộ sách giáo khoa (Kết nối tri thức với cuộc sống, Chân trời sáng tạo, Cánh Diều), tích hợp 3 phân khu: Phòng thí nghiệm cốt lõi, Phòng chuyên đề học tập và Phòng khám phá tự do.
+              Hệ thống học liệu mô phỏng chuẩn SI tổ chức theo đúng trình tự 116 bài học của 6 cuốn sách Vật lí 10, 11, 12 — bộ Kết nối tri thức với cuộc sống (85 bài SGK chính khóa + 31 bài Sách Chuyên đề học tập), tích hợp 14 phân môn thực nghiệm và 53 mục danh mục chuẩn ({IMPLEMENTED_CORE_EXPERIMENTS.length} mô phỏng cốt lõi sẵn sàng + 9 chuyên đề tương tác).
             </p>
           </div>
 
-          {/* Search Input */}
+          {/* Search Input & Accounting Summary */}
           <div className="w-full lg:w-96 shrink-0">
             <div className="relative">
               <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -917,22 +1170,22 @@ export const VirtualPhysicsLabView: React.FC = () => {
                 type="text"
                 value={searchQuery}
                 onChange={e => setSearchQuery(e.target.value)}
-                placeholder="Tìm theo tên thí nghiệm, khái niệm, công thức, bài học SGK..."
+                placeholder="Tìm theo Bài học KNTT, Chương, tên thí nghiệm, công thức..."
                 className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-slate-950/80 border border-slate-700 text-xs sm:text-sm text-white placeholder:text-slate-400 focus:outline-none focus:border-sky-400"
               />
             </div>
-            <div className="flex items-center justify-between text-[11px] text-slate-300 mt-2 px-1 font-medium tabular-nums">
-              <span>{CATALOG_INVENTORY_SUMMARY.implementedCount} Sẵn sàng + {CATALOG_INVENTORY_SUMMARY.plannedCount} Quy hoạch (Tổng {CATALOG_INVENTORY_SUMMARY.totalCount})</span>
+            <div className="flex flex-wrap items-center justify-between text-[11px] text-slate-300 mt-2 px-1 font-medium tabular-nums gap-1">
+              <span>6 Sách KNTT: 116 Bài (85 SGK + 31 CĐ)</span>
               <span>•</span>
-              <span>{CATALOG_INVENTORY_SUMMARY.knowledgeStrandsCount} Mạch kiến thức</span>
+              <span>53 Mục chuẩn ({IMPLEMENTED_CORE_EXPERIMENTS.length} TN cốt lõi + 9 CĐ)</span>
               <span>•</span>
-              <span>{CATALOG_INVENTORY_SUMMARY.specializedTopicsCount} Chuyên đề</span>
+              <span>14 Phân môn</span>
             </div>
           </div>
         </div>
       </div>
 
-      {/* 3 Laboratory Areas Selector (Section 4) */}
+      {/* 3 Laboratory Areas Selector */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         {LAB_AREAS.map(area => {
           const isSelected = selectedArea === area.id;
@@ -996,11 +1249,11 @@ export const VirtualPhysicsLabView: React.FC = () => {
               <div className="mt-4 pt-3 border-t border-slate-200/20 flex items-center justify-between text-xs font-bold">
                 <span className={isSelected ? 'text-sky-300' : 'text-sky-600'}>
                   {area.id === 'core' &&
-                    `Lớp 10 • Lớp 11 • Lớp 12 (${CATALOG_INVENTORY_SUMMARY.implementedCount} sẵn sàng + ${CATALOG_INVENTORY_SUMMARY.plannedCount} quy hoạch = ${CATALOG_INVENTORY_SUMMARY.totalCount})`}
+                    `3 SGK Chính khóa KNTT: 85 Bài học • ${IMPLEMENTED_CORE_EXPERIMENTS.length}/44 Thí nghiệm sẵn sàng`}
                   {area.id === 'specialized' &&
-                    `${CATALOG_INVENTORY_SUMMARY.specializedTopicsCount} Chuyên đề học tập (CĐ 10, 11, 12)`}
+                    `3 Sách Chuyên đề KNTT: 9 Chuyên đề • 31 Bài học chuyên sâu`}
                   {area.id === 'free-exploration' &&
-                    `${CATALOG_INVENTORY_SUMMARY.implementedCount} Mô phỏng đã kiểm chứng + So sánh cấu hình`}
+                    `Bàn thí nghiệm Độc lập • ${IMPLEMENTED_CORE_EXPERIMENTS.length} Mô phỏng chuẩn + So sánh Đa cấu hình`}
                 </span>
                 <ChevronRight className="w-4 h-4 shrink-0" />
               </div>
@@ -1009,17 +1262,17 @@ export const VirtualPhysicsLabView: React.FC = () => {
         })}
       </div>
 
-      {/* Multi-Dimensional Curriculum Filter Bar (Section 4.3 & Section 5) */}
+      {/* Multi-Dimensional KNTT Curriculum Filter Bar */}
       <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200 shadow-xs space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <Filter className="w-4 h-4 text-sky-600" />
             <h3 className="text-xs sm:text-sm font-bold text-slate-900">
-              Bộ lọc Chương trình GDPT 2018 & Đối chiếu Sách giáo khoa
+              Bộ lọc Chương trình Vật lí Kết nối tri thức (116 Bài học • 14 Phân môn • 53 Mục chuẩn)
             </h3>
           </div>
 
-          {/* Grade Quick Pills */}
+          {/* Grade Quick Buttons */}
           <div className="flex flex-wrap items-center gap-1.5">
             {(['all', 10, 11, 12] as const).map(g => (
               <button
@@ -1031,11 +1284,13 @@ export const VirtualPhysicsLabView: React.FC = () => {
                     : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                 }`}
               >
-                {g === 'all' ? 'Tất cả Khối lớp (10–12)' : `Vật lý Lớp ${g}`}
+                {g === 'all' ? 'Tất cả Khối lớp (10–12)' : `Vật lí Lớp ${g}`}
               </button>
             ))}
 
             {(selectedGrade !== 'all' ||
+              selectedKNTTCategory !== 'all' ||
+              selectedCoverageStatus !== 'all' ||
               selectedStrand !== 'all' ||
               selectedSubject !== 'all' ||
               selectedTextbook !== 'all' ||
@@ -1055,290 +1310,467 @@ export const VirtualPhysicsLabView: React.FC = () => {
 
         {/* Dropdown Selectors */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          {/* Textbook Series Filter */}
+          {/* 14 KNTT Subject Categories Filter */}
           <div>
             <label className="block text-[11px] font-bold text-slate-500 mb-1">
-              Bộ sách giáo khoa (Textbook Series)
+              14 Phân môn Vật lí KNTT (Subject Taxonomy)
             </label>
             <select
-              value={selectedTextbook}
-              onChange={e => setSelectedTextbook(e.target.value as TextbookSeriesId | 'all')}
+              value={selectedKNTTCategory}
+              onChange={e =>
+                setSelectedKNTTCategory(e.target.value as KNTTSubjectCategoryId | 'all')
+              }
               className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-800 cursor-pointer"
             >
-              <option value="all">Tất cả 3 bộ sách (Dùng chung mô phỏng)</option>
-              {TEXTBOOK_SERIES_LIST.map(tb => (
-                <option key={tb.id} value={tb.id}>
-                  {tb.titleVi} ({tb.shortCode})
+              <option value="all">Tất cả 14 phân môn (53 mục chính)</option>
+              {KNTT_SUBJECT_CATEGORIES.map(cat => (
+                <option key={cat.id} value={cat.id}>
+                  {cat.order}. {cat.titleVi} ({cat.primaryEntryCount} mục chính)
                 </option>
               ))}
             </select>
           </div>
 
-          {/* Knowledge Strand Filter */}
-          {selectedArea !== 'specialized' && (
-            <div>
-              <label className="block text-[11px] font-bold text-slate-500 mb-1">
-                Mạch kiến thức (Knowledge Strand)
-              </label>
-              <select
-                value={selectedStrand}
-                onChange={e => setSelectedStrand(e.target.value as KnowledgeStrandId | 'all')}
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-800 cursor-pointer"
-              >
-                <option value="all">
-                  Tất cả mạch kiến thức ({availableStrandsForGrade.length})
-                </option>
-                {availableStrandsForGrade.map(st => (
-                  <option key={st.id} value={st.id}>
-                    [Lớp {st.grade}] {st.order}. {st.titleVi}
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
-
-          {/* Implementation Status Filter */}
-          {selectedArea === 'core' && (
-            <div>
-              <label className="block text-[11px] font-bold text-slate-500 mb-1">
-                Trạng thái triển khai (Status)
-              </label>
-              <select
-                value={selectedStatus}
-                onChange={e => setSelectedStatus(e.target.value as ImplementationStatus | 'all')}
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-800 cursor-pointer"
-              >
-                <option value="all">
-                  Tất cả ({CATALOG_INVENTORY_SUMMARY.implementedCount} Đã triển khai + {CATALOG_INVENTORY_SUMMARY.plannedCount} Quy hoạch = {CATALOG_INVENTORY_SUMMARY.totalCount})
-                </option>
-                <option value="implemented">
-                  Đã xác thực & Sẵn sàng chạy ({CATALOG_INVENTORY_SUMMARY.implementedCount})
-                </option>
-                <option value="planned">
-                  Đang quy hoạch mở rộng GDPT 2018 ({CATALOG_INVENTORY_SUMMARY.plannedCount})
-                </option>
-              </select>
-            </div>
-          )}
-
-          {/* Difficulty Filter */}
-          {selectedArea !== 'specialized' && (
-            <div>
-              <label className="block text-[11px] font-bold text-slate-500 mb-1">
-                Mức độ nhận thức (Difficulty)
-              </label>
-              <select
-                value={selectedDifficulty}
-                onChange={e => setSelectedDifficulty(e.target.value as DifficultyLevel | 'all')}
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-800 cursor-pointer"
-              >
-                <option value="all">Tất cả mức độ</option>
-                <option value="introductory">Cơ bản (Introductory)</option>
-                <option value="intermediate">Trung bình (Intermediate)</option>
-                <option value="advanced">Vận dụng cao (Advanced)</option>
-              </select>
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* =====================================================================
-          AREA 2 CONTENT: SPECIALIZED LEARNING TOPICS (PHÒNG CHUYÊN ĐỀ)
-         ===================================================================== */}
-      {selectedArea === 'specialized' ? (
-        <div className="space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <div>
-              <h2 className="text-base sm:text-lg font-extrabold text-slate-900">
-                Hệ thống 9 Chuyên đề học tập Vật lý (Lớp 10, 11, 12 — GDPT 2018)
-              </h2>
-              <p className="text-xs text-slate-600">
-                Hiển thị {filteredSpecializedTopics.length}/9 chuyên đề ({CATALOG_INVENTORY_SUMMARY.specializedImplementedCount} chuyên đề Lớp 10–12 đã hoàn thiện tương tác + {CATALOG_INVENTORY_SUMMARY.specializedPlannedCount} chuyên đề đang quy hoạch).
-              </p>
-            </div>
+          {/* 116-Lesson Coverage Status Filter */}
+          <div>
+            <label className="block text-[11px] font-bold text-slate-500 mb-1">
+              Trạng thái độ phủ 116 bài học KNTT (Coverage Status)
+            </label>
+            <select
+              value={selectedCoverageStatus}
+              onChange={e =>
+                setSelectedCoverageStatus(e.target.value as KNTTLessonCoverageStatus | 'all')
+              }
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-800 cursor-pointer"
+            >
+              <option value="all">
+                Tất cả ({KNTT_COVERAGE_ACCOUNTING_SUMMARY.totalUniqueLessons} bài học KNTT)
+              </option>
+              <option value="FULL">
+                FULL — Đã phủ đầy đủ ({KNTT_COVERAGE_ACCOUNTING_SUMMARY.coverageStatusCounts.FULL} bài)
+              </option>
+              <option value="PARTIAL">
+                PARTIAL — Đã có mô phỏng nền ({KNTT_COVERAGE_ACCOUNTING_SUMMARY.coverageStatusCounts.PARTIAL} bài)
+              </option>
+              <option value="MISSING">
+                MISSING — Đã đăng ký mã mới #35–#44 ({KNTT_COVERAGE_ACCOUNTING_SUMMARY.coverageStatusCounts.MISSING} bài)
+              </option>
+              <option value="NO_SEPARATE_LAB_REQUIRED">
+                NO_SEPARATE_LAB_REQUIRED — Lý thuyết có liên kết ({KNTT_COVERAGE_ACCOUNTING_SUMMARY.coverageStatusCounts.NO_SEPARATE_LAB_REQUIRED} bài)
+              </option>
+            </select>
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-            {filteredSpecializedTopics.map(topic => {
-              const relatedExps = PHYSICS_EXPERIMENTS.filter(e =>
-                topic.relatedVerifiedExperimentIds.includes(e.id)
-              );
-              const displayedMappings =
-                selectedTextbook === 'all'
-                  ? topic.textbookMappings
-                  : topic.textbookMappings.filter(m => m.textbookSeries === selectedTextbook);
-              const isTopicImplemented = topic.implementationStatus === 'implemented';
+          {/* Knowledge Strand Filter */}
+          <div>
+            <label className="block text-[11px] font-bold text-slate-500 mb-1">
+              Mạch kiến thức GDPT 2018 (Knowledge Strand)
+            </label>
+            <select
+              value={selectedStrand}
+              onChange={e => setSelectedStrand(e.target.value as KnowledgeStrandId | 'all')}
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-800 cursor-pointer"
+            >
+              <option value="all">
+                Tất cả mạch kiến thức ({availableStrandsForGrade.length})
+              </option>
+              {availableStrandsForGrade.map(st => (
+                <option key={st.id} value={st.id}>
+                  [Lớp {st.grade}] {st.order}. {st.titleVi}
+                </option>
+              ))}
+            </select>
+          </div>
 
+          {/* Implementation Status Filter */}
+          <div>
+            <label className="block text-[11px] font-bold text-slate-500 mb-1">
+              Trạng thái Thí nghiệm Cốt lõi (44 Thí nghiệm)
+            </label>
+            <select
+              value={selectedStatus}
+              onChange={e => setSelectedStatus(e.target.value as ImplementationStatus | 'all')}
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-800 cursor-pointer"
+            >
+              <option value="all">
+                Tất cả 44 thí nghiệm ({IMPLEMENTED_CORE_EXPERIMENTS.length}/44 Sẵn sàng chạy)
+              </option>
+              <option value="implemented">
+                Đã xác thực & Sẵn sàng chạy ({IMPLEMENTED_CORE_EXPERIMENTS.length} thí nghiệm #1–#44)
+              </option>
+              <option value="planned">
+                Đã đăng ký mã quy hoạch KNTT ({ALL_44_CORE_EXPERIMENTS.length - IMPLEMENTED_CORE_EXPERIMENTS.length} thí nghiệm)
+              </option>
+            </select>
+          </div>
+        </div>
+
+        {/* 14-Category Quick Selector Strip */}
+        <div className="pt-2 border-t border-slate-100 space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
+              <Layers className="w-3.5 h-3.5 text-sky-600" />
+              <span>Hệ thống 14 Phân môn Vật lí Kết nối tri thức (Tổng 53 mục chính không trùng lặp)</span>
+            </span>
+            {selectedKNTTCategory !== 'all' && (
+              <button
+                onClick={() => setSelectedKNTTCategory('all')}
+                className="text-xs font-bold text-sky-600 hover:text-sky-700 cursor-pointer"
+              >
+                Hiển thị tất cả 14 phân môn
+              </button>
+            )}
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {KNTT_SUBJECT_CATEGORIES.map(cat => {
+              const isSelected = selectedKNTTCategory === cat.id;
               return (
-                <div
-                  key={topic.id}
-                  className={`bg-white rounded-2xl border shadow-xs p-5 flex flex-col justify-between space-y-4 ${
-                    isTopicImplemented
-                      ? 'border-emerald-200 hover:border-sky-400'
-                      : 'border-slate-200'
+                <button
+                  key={cat.id}
+                  onClick={() =>
+                    setSelectedKNTTCategory(prev => (prev === cat.id ? 'all' : cat.id))
+                  }
+                  className={`px-2.5 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer flex items-center gap-1.5 ${
+                    isSelected
+                      ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
+                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:border-sky-300'
                   }`}
                 >
-                  <div className="space-y-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="px-2.5 py-1 rounded-md bg-slate-900 text-white text-xs font-bold">
-                        Vật lý Lớp {topic.grade} • {topic.code}
-                      </span>
-                      {isTopicImplemented ? (
-                        <span className="px-2.5 py-0.5 rounded-md bg-emerald-600 text-white text-[11px] font-bold">
-                          Đã xác thực • Sẵn sàng học tập
-                        </span>
-                      ) : (
-                        <span className="px-2.5 py-0.5 rounded-md bg-amber-100 text-amber-900 text-[11px] font-bold">
-                          Đang quy hoạch (Planned)
-                        </span>
-                      )}
-                    </div>
-
-                    <div>
-                      <h3 className="font-extrabold text-slate-900 text-base leading-snug">
-                        {topic.titleVi}
-                      </h3>
-                      <div className="text-xs font-medium text-slate-400 mt-0.5">
-                        {topic.titleEn}
-                      </div>
-                    </div>
-
-                    <p className="text-xs text-slate-600 leading-relaxed">
-                      {topic.summary}
-                    </p>
-
-                    {/* Learning Objectives */}
-                    <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1.5">
-                      <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                        Yêu cầu cần đạt của chuyên đề:
-                      </div>
-                      <ul className="space-y-1 text-xs text-slate-700">
-                        {topic.learningObjectives.map((obj, idx) => (
-                          <li key={idx} className="flex items-start gap-1.5">
-                            <CheckCircle2 className="w-3.5 h-3.5 text-sky-600 shrink-0 mt-0.5" />
-                            <span>{obj}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-
-                    {/* Interactive Models */}
-                    <div className="space-y-1.5">
-                      <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                        {isTopicImplemented
-                          ? 'Mô hình tương tác đã tích hợp:'
-                          : 'Mô hình tương tác & Dự án học tập dự kiến:'}
-                      </div>
-                      <div className="flex flex-wrap gap-1.5">
-                        {topic.plannedInteractiveModels.map((m, i) => (
-                          <span
-                            key={i}
-                            className="text-[11px] font-semibold px-2.5 py-1 rounded-md bg-sky-50 text-sky-800 border border-sky-200"
-                          >
-                            Mô hình: {m}
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-
-                    {/* Textbook Mappings */}
-                    <div className="space-y-1.5 pt-2 border-t border-slate-100">
-                      <div className="flex items-center justify-between gap-1">
-                        <span className="text-[11px] font-bold text-slate-500">
-                          Đối chiếu sách Chuyên đề Vật lí {topic.grade}:
-                        </span>
-                        <span
-                          className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border ${
-                            isTopicImplemented
-                              ? 'bg-sky-50 text-sky-700 border-sky-200'
-                              : 'bg-amber-50 text-amber-800 border-amber-200'
-                          }`}
-                        >
-                          {isTopicImplemented
-                            ? 'CT: Tạm thời • SGK: Chờ xác minh trang'
-                            : 'CT: Chờ rà soát • SGK: Chờ đối chiếu ấn bản'}
-                        </span>
-                      </div>
-                      {displayedMappings.map(tm => (
-                        <div
-                          key={tm.textbookSeries}
-                          className="text-[11px] bg-slate-50 rounded-lg px-2.5 py-1.5 border border-slate-200/70 flex items-center justify-between gap-2"
-                        >
-                          <span className="font-bold text-slate-700">
-                            {getTextbookSeriesShortCode(tm.textbookSeries)}:
-                          </span>
-                          <span className="text-slate-600 truncate">{tm.lessonTitle}</span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Action Buttons & Related Verified Simulations */}
-                  <div className="pt-3 border-t border-slate-100 space-y-2.5">
-                    {isTopicImplemented && (
-                      <button
-                        onClick={() => setActiveSpecializedTopicId(topic.id)}
-                        className="w-full py-2.5 px-4 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-xs transition cursor-pointer"
-                      >
-                        <span>Mở chuyên đề tương tác ({topic.code})</span>
-                        <ChevronRight className="w-4 h-4" />
-                      </button>
-                    )}
-
-                    <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-bold text-slate-600">
-                        Mô phỏng nền tảng liên quan (Sẵn sàng chạy):
-                      </span>
-                      <button
-                        onClick={() => setInspectedSpecializedTopic(topic)}
-                        className="text-[11px] font-bold text-sky-600 hover:text-sky-700 cursor-pointer"
-                      >
-                        Chi tiết hồ sơ CĐ
-                      </button>
-                    </div>
-                    {relatedExps.length > 0 ? (
-                      <div className="flex flex-wrap gap-1.5">
-                        {relatedExps.map(rel => (
-                          <button
-                            key={rel.id}
-                            onClick={() => setActiveExperimentId(rel.id)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold transition cursor-pointer"
-                          >
-                            <span>Mở #{rel.number}: {rel.titleVi}</span>
-                            <ChevronRight className="w-3.5 h-3.5" />
-                          </button>
-                        ))}
-                      </div>
-                    ) : (
-                      <div className="text-[11px] text-slate-400 italic">
-                        Sẽ phát triển mô phỏng chuyên biệt ở giai đoạn tiếp theo.
-                      </div>
-                    )}
-                  </div>
-                </div>
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ backgroundColor: cat.accentColor }}
+                  />
+                  <span>
+                    {cat.order}. {cat.titleVi}
+                  </span>
+                  <span
+                    className={`text-[10px] font-mono px-1.5 py-0.2 rounded ${
+                      isSelected ? 'bg-white/20 text-white' : 'bg-slate-200/80 text-slate-700'
+                    }`}
+                  >
+                    {cat.primaryEntryCount}
+                  </span>
+                </button>
               );
             })}
           </div>
         </div>
-      ) : (
-        /* =====================================================================
-           AREA 1 (CORE LAB) & AREA 3 (FREE EXPLORATION LAB) CONTENT
-           ===================================================================== */
+      </div>
+
+      {/* =====================================================================
+          AREA B: SPECIALIZED LAB (3 SÁCH CHUYÊN ĐỀ KNTT • 9 CHUYÊN ĐỀ • 31 BÀI HỌC)
+         ===================================================================== */}
+      {selectedArea === 'specialized' && (
         <div className="space-y-6">
-          {/* Free Exploration Parameter Comparison Panel (Shown prominently in Area 3) */}
-          {selectedArea === 'free-exploration' && (
-            <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-xs space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
+          <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base sm:text-lg font-extrabold text-slate-900">
+                Phân khu B — Lộ trình 3 Sách Chuyên đề học tập Vật lí 10, 11, 12 (Kết nối tri thức)
+              </h2>
+              <p className="text-xs text-slate-600 mt-0.5">
+                Tách biệt hoàn toàn với SGK chính khóa: Hiển thị {filteredSpecializedKNTTLessons.length}/31 bài học chuyên đề thuộc 9 Chuyên đề học tập (CĐ 10.1–12.3) theo đúng thứ tự sách giáo khoa.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-xs font-bold shrink-0">
+              <span className="px-3 py-1.5 rounded-xl bg-emerald-50 text-emerald-800 border border-emerald-200">
+                9/9 Chuyên đề tương tác sẵn sàng
+              </span>
+              <span className="px-3 py-1.5 rounded-xl bg-sky-50 text-sky-800 border border-sky-200">
+                31 Bài học Sách Chuyên đề KNTT
+              </span>
+            </div>
+          </div>
+
+          {KNTT_TEXTBOOKS.filter(
+            tb =>
+              tb.textbookType === 'SPECIALIZED' &&
+              (selectedGrade === 'all' || tb.grade === selectedGrade)
+          ).map(specBook => {
+            const bookLessons = filteredSpecializedKNTTLessons.filter(
+              l => l.textbookId === specBook.id
+            );
+            if (bookLessons.length === 0) return null;
+
+            return (
+              <div
+                key={specBook.id}
+                className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden space-y-5 p-5"
+              >
+                <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-slate-100 pb-4">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2">
+                      <span className="px-2.5 py-0.5 rounded bg-slate-900 text-white text-xs font-bold">
+                        Khối lớp {specBook.grade} • Sách Chuyên đề học tập
+                      </span>
+                      <span className="px-2.5 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200 text-xs font-bold">
+                        Kết nối tri thức với cuộc sống
+                      </span>
+                    </div>
+                    <h3 className="text-lg font-extrabold text-slate-900">{specBook.titleVi}</h3>
+                    <p className="text-xs text-slate-500">
+                      {specBook.titleEn} • Hiển thị {bookLessons.length}/{specBook.totalLessons} bài học chuyên đề
+                    </p>
+                  </div>
+                </div>
+
+                <div className="space-y-5">
+                  {specBook.chaptersOrTopics.map(unit => {
+                    const unitLessons = bookLessons.filter(l => l.chapterOrTopicId === unit.id);
+                    if (unitLessons.length === 0) return null;
+
+                    const linkedSpecTopic = SPECIALIZED_LEARNING_TOPICS.find(
+                      t => t.id === unit.specializedTopicCatalogId
+                    );
+
+                    return (
+                      <div
+                        key={unit.id}
+                        className="rounded-2xl border border-slate-200 bg-slate-50/60 p-4 space-y-4"
+                      >
+                        {/* Specialized Topic Header */}
+                        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-slate-200/80">
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="px-2.5 py-0.5 rounded bg-sky-600 text-white text-xs font-bold">
+                                {unit.code} (Lớp {specBook.grade})
+                              </span>
+                              {linkedSpecTopic && (
+                                <span className="px-2 py-0.5 rounded bg-emerald-600 text-white text-[11px] font-bold">
+                                  Mã chuẩn: {linkedSpecTopic.id} • Đã xác thực tương tác
+                                </span>
+                              )}
+                            </div>
+                            <h4 className="text-base font-extrabold text-slate-900">
+                              {unit.code}: {unit.titleVi}
+                            </h4>
+                            <div className="text-xs text-slate-500">{unit.titleEn}</div>
+                          </div>
+
+                          {linkedSpecTopic && (
+                            <div className="flex flex-wrap items-center gap-2 shrink-0">
+                              <button
+                                onClick={() => setInspectedSpecializedTopic(linkedSpecTopic)}
+                                className="px-3 py-2 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 text-xs font-bold transition cursor-pointer inline-flex items-center gap-1.5"
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                                <span>Hồ sơ Chuyên đề</span>
+                              </button>
+                              <button
+                                onClick={() => setActiveSpecializedTopicId(linkedSpecTopic.id)}
+                                className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold transition shadow-xs cursor-pointer inline-flex items-center gap-1.5"
+                              >
+                                <span>Mở Phòng Chuyên đề Tương tác ({linkedSpecTopic.code})</span>
+                                <ChevronRight className="w-4 h-4" />
+                              </button>
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Specialized Topic Lessons in Exact KNTT Sequence */}
+                        <div className="grid grid-cols-1 gap-3">
+                          {unitLessons.map(lesson => {
+                            const covBadge = getCoverageStatusBadge(lesson.coverageStatus);
+                            const catMeta = KNTT_SUBJECT_CATEGORIES.find(
+                              c => c.id === lesson.subjectCategoryId
+                            );
+                            const refBadge = getTextbookRefBadge(lesson.textbookReferenceStatus);
+
+                            return (
+                              <div
+                                key={lesson.id}
+                                className="bg-white rounded-xl p-4 border border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-4 hover:border-sky-300 transition"
+                              >
+                                <div className="space-y-1.5 max-w-3xl">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="px-2 py-0.5 rounded bg-slate-900 text-white font-mono text-[11px] font-bold">
+                                      TT #{lesson.sequenceOrder}/116
+                                    </span>
+                                    <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-800 text-xs font-bold">
+                                      {lesson.lessonNumberLabel}
+                                    </span>
+                                    <span
+                                      className={`text-[10px] font-bold px-2 py-0.5 rounded border ${covBadge.cls}`}
+                                    >
+                                      {covBadge.shortLabel}
+                                    </span>
+                                    {catMeta && (
+                                      <span
+                                        className="text-[10px] font-bold px-2 py-0.5 rounded text-white"
+                                        style={{ backgroundColor: catMeta.accentColor }}
+                                      >
+                                        {catMeta.titleVi}
+                                      </span>
+                                    )}
+                                    <span
+                                      className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border ${refBadge.cls}`}
+                                    >
+                                      {refBadge.label}
+                                    </span>
+                                  </div>
+
+                                  <h5 className="font-bold text-slate-900 text-sm sm:text-base">
+                                    {lesson.lessonNumberLabel}: {lesson.lessonTitleVi}
+                                  </h5>
+                                  <p className="text-xs text-slate-600 leading-relaxed">
+                                    <MathRenderer content={lesson.summaryVi} />
+                                  </p>
+                                  {lesson.pedagogicalNotes && (
+                                    <div className="text-[11px] text-sky-800 bg-sky-50/80 border border-sky-200/70 rounded-lg px-2.5 py-1">
+                                      <span className="font-bold">Ghi chú học thuật: </span>
+                                      <MathRenderer content={lesson.pedagogicalNotes} />
+                                    </div>
+                                  )}
+                                </div>
+
+                                {/* Linked Simulations & Calculators */}
+                                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                                  {lesson.linkedExperimentIds.map(linkedId => {
+                                    const specTarget = SPECIALIZED_LEARNING_TOPICS.find(
+                                      t => t.id === linkedId
+                                    );
+                                    if (specTarget) {
+                                      return (
+                                        <button
+                                          key={linkedId}
+                                          onClick={() =>
+                                            handleOpenLinkedEntry(linkedId, lesson)
+                                          }
+                                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold transition cursor-pointer shadow-xs"
+                                        >
+                                          <span>Mở {specTarget.code}: Mô phỏng Chuyên đề</span>
+                                          <ChevronRight className="w-3.5 h-3.5" />
+                                        </button>
+                                      );
+                                    }
+
+                                    const expTarget = findExperimentOrReservedById(linkedId);
+                                    if (!expTarget) return null;
+                                    const isImpl = expTarget.implementationStatus === 'implemented';
+
+                                    return (
+                                      <button
+                                        key={linkedId}
+                                        onClick={() =>
+                                          handleOpenLinkedEntry(
+                                            linkedId,
+                                            lesson,
+                                            linkedSpecTopic?.id
+                                          )
+                                        }
+                                        className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+                                          isImpl
+                                            ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-xs'
+                                            : 'bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300'
+                                        }`}
+                                      >
+                                        <span>
+                                          {isImpl
+                                            ? `Mở TN #${expTarget.number}: ${expTarget.titleVi}`
+                                            : `Hồ sơ Quy hoạch #${expTarget.number}`}
+                                        </span>
+                                        <ChevronRight className="w-3.5 h-3.5" />
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* =====================================================================
+          AREA C: FREE EXPLORATION WORKBENCH (BÀN THÍ NGHIỆM KHÁM PHÁ TỰ DO)
+         ===================================================================== */}
+      {selectedArea === 'free-exploration' && (
+        <div className="space-y-6">
+          {/* Split-Screen / Embedded Interactive Simulation + Multi-Trial Comparison Workbench */}
+          <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-xs space-y-5">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-100 pb-4">
+              <div className="space-y-1">
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200 text-xs font-bold">
+                  <Sliders className="w-3.5 h-3.5" />
+                  <span>BÀN THÍ NGHIỆM KHÁM PHÁ TỰ DO & ĐỐI CHIẾU ĐA CẤU HÌNH</span>
+                </div>
+                <h2 className="text-base sm:text-lg font-extrabold text-slate-900">
+                  Khảo sát Tham số Tự do & Ghi nhận Nhiều lần chạy ({IMPLEMENTED_CORE_EXPERIMENTS.length} Mô phỏng Chuẩn SI)
+                </h2>
+                <p className="text-xs text-slate-600">
+                  Sử dụng chung bộ giải toán lý chuẩn xác với Phòng thí nghiệm cốt lõi (không nhân bản mã nguồn hay ID thí nghiệm). Chọn mô phỏng bất kỳ để chạy trực tiếp trên bàn thí nghiệm và lưu kết quả vào bảng đối chiếu.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <select
+                  value={workbenchExperiment.id}
+                  onChange={e =>
+                    setWorkbenchExperimentId(e.target.value as PhysicsExperimentId)
+                  }
+                  className="rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-900 cursor-pointer"
+                >
+                  {IMPLEMENTED_CORE_EXPERIMENTS.map(exp => (
+                    <option key={exp.id} value={exp.id}>
+                      [Lớp {exp.grade}] #{exp.number}. {exp.titleVi}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  onClick={() => setShowEmbeddedWorkbenchCanvas(prev => !prev)}
+                  className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold transition cursor-pointer"
+                >
+                  {showEmbeddedWorkbenchCanvas ? 'Thu gọn khung mô phỏng' : 'Mở khung mô phỏng trực tiếp'}
+                </button>
+                <button
+                  onClick={() => setActiveExperimentId(workbenchExperiment.id)}
+                  className="px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold transition cursor-pointer inline-flex items-center gap-1.5"
+                >
+                  <span>Mở toàn màn hình #{workbenchExperiment.number}</span>
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {showEmbeddedWorkbenchCanvas && (
+              <div className="rounded-2xl border border-slate-200 bg-slate-50/50 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="px-2 py-0.5 rounded bg-slate-900 text-white text-xs font-bold">
+                      Đang chạy trên Bàn khám phá: #{workbenchExperiment.number} (Lớp{' '}
+                      {workbenchExperiment.grade})
+                    </span>
+                    <span className="font-extrabold text-sm text-slate-900">
+                      {workbenchExperiment.titleVi}
+                    </span>
+                  </div>
+                  <span className="text-xs font-mono text-slate-500">
+                    ID: {workbenchExperiment.id}
+                  </span>
+                </div>
+                {renderActiveSimulation(workbenchExperiment)}
+              </div>
+            )}
+
+            {/* Multi-Trial Parameter Snapshot Comparison Table */}
+            <div className="space-y-4 pt-2 border-t border-slate-100">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5">
                   <div className="w-9 h-9 rounded-xl bg-sky-600 text-white flex items-center justify-center shrink-0">
                     <FileSpreadsheet className="w-5 h-5" />
                   </div>
                   <div>
-                    <h2 className="text-sm sm:text-base font-extrabold text-slate-900">
-                      Phòng Khám phá Tự do — Bảng Đối chiếu Đa cấu hình Thông số
-                    </h2>
+                    <h3 className="text-sm sm:text-base font-extrabold text-slate-900">
+                      Bảng Đối chiếu Đa cấu hình Thông số ({snapshotRuns.length} lần chạy)
+                    </h3>
                     <p className="text-xs text-slate-600">
-                      Chỉ hiển thị {CATALOG_INVENTORY_SUMMARY.implementedCount} thí nghiệm đã xác thực toán học 100%. Chọn bất kỳ mô phỏng nào bên dưới để tùy chỉnh thông số tự do và lưu kết quả vào bảng đối chiếu.
+                      So sánh sự thay đổi của biến phụ thuộc khi điều chỉnh biến độc lập qua nhiều lần thí nghiệm liên tiếp.
                     </p>
                   </div>
                 </div>
@@ -1346,7 +1778,6 @@ export const VirtualPhysicsLabView: React.FC = () => {
                   <button
                     onClick={() => setSnapshotRuns(DEFAULT_SNAPSHOT_RUNS)}
                     className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition cursor-pointer"
-                    title="Khôi phục 3 cấu hình mẫu mặc định"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
                     <span>Khôi phục mẫu</span>
@@ -1368,7 +1799,7 @@ export const VirtualPhysicsLabView: React.FC = () => {
                 >
                   <div>
                     <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                      Tên cấu hình *
+                      Tên cấu hình * ({workbenchExperiment.titleVi})
                     </label>
                     <input
                       type="text"
@@ -1448,20 +1879,33 @@ export const VirtualPhysicsLabView: React.FC = () => {
                         </td>
                         <td className="py-2 px-3 font-bold text-sky-700">{run.runLabel}</td>
                         <td className="py-2 px-3 font-mono text-[11px] text-slate-700 tabular-nums">
-                          {run.independentParams}
+                          <MathRenderer content={run.independentParams} />
                         </td>
                         <td className="py-2 px-3 font-mono text-[11px] font-bold text-emerald-700 tabular-nums">
-                          {run.measuredResult}
+                          <MathRenderer content={run.measuredResult} />
                         </td>
-                        <td className="py-2 px-3 text-slate-600">{run.scientificNote}</td>
+                        <td className="py-2 px-3 text-slate-600">
+                          <MathRenderer content={run.scientificNote} />
+                        </td>
                         <td className="py-2 px-3 text-right">
-                          <button
-                            onClick={() => setActiveExperimentId(run.experimentId)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-700 font-bold text-[11px] cursor-pointer"
-                          >
-                            <span>Chạy thử</span>
-                            <ChevronRight className="w-3 h-3" />
-                          </button>
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              onClick={() => {
+                                setWorkbenchExperimentId(run.experimentId);
+                                setShowEmbeddedWorkbenchCanvas(true);
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-700 font-bold text-[11px] cursor-pointer"
+                            >
+                              <span>Nạp vào bàn thử</span>
+                            </button>
+                            <button
+                              onClick={() => setActiveExperimentId(run.experimentId)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold text-[11px] cursor-pointer"
+                            >
+                              <span>Toàn màn hình</span>
+                              <ChevronRight className="w-3 h-3" />
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -1469,318 +1913,467 @@ export const VirtualPhysicsLabView: React.FC = () => {
                 </table>
               </div>
             </div>
-          )}
+          </div>
 
-          {/* 7 Subject Category Quick Filter Cards */}
-          <div>
-            <div className="flex items-center justify-between mb-3">
-              <h2 className="text-xs sm:text-sm font-bold uppercase tracking-wider text-slate-500 flex items-center gap-2">
-                <Layers className="w-4 h-4 text-sky-600" />
-                <span>7 Phân môn Vật lý thực nghiệm (Subject Categories)</span>
-              </h2>
-              {selectedSubject !== 'all' && (
-                <button
-                  onClick={() => setSelectedSubject('all')}
-                  className="text-xs font-bold text-sky-600 hover:text-sky-700 cursor-pointer"
-                >
-                  Hiển thị tất cả phân môn
-                </button>
-              )}
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-              {PHYSICS_SUBJECT_CATEGORIES.map(cat => {
-                const isSelected = selectedSubject === cat.id;
+          {/* 44 Verified Experiments Quick Grid for Free Exploration */}
+          <div className="space-y-3">
+            <h3 className="text-base font-extrabold text-slate-900">
+              Danh sách {IMPLEMENTED_CORE_EXPERIMENTS.length} Mô phỏng Đã Xác thực trong Phòng Khám phá Tự do ({filteredExperiments.length}/{IMPLEMENTED_CORE_EXPERIMENTS.length} phù hợp bộ lọc)
+            </h3>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {filteredExperiments.map(exp => {
+                const tax = CANONICAL_ENTRY_TAXONOMY_MAP[exp.id];
+                const knttCat = KNTT_SUBJECT_CATEGORIES.find(
+                  c => c.id === tax?.primaryCategory
+                );
                 return (
                   <div
-                    key={cat.id}
-                    onClick={() =>
-                      setSelectedSubject(prev => (prev === cat.id ? 'all' : cat.id))
-                    }
-                    className={`group rounded-2xl p-3.5 border transition cursor-pointer flex flex-col justify-between ${
-                      isSelected
-                        ? 'bg-slate-900 text-white border-slate-900 shadow-md'
-                        : 'bg-white text-slate-800 border-slate-200 hover:border-sky-300 hover:shadow-xs'
-                    }`}
+                    key={exp.id}
+                    className="bg-white rounded-2xl border border-slate-200 hover:border-sky-400 p-4 flex flex-col justify-between shadow-xs transition"
                   >
-                    <div>
-                      <div className="flex items-center justify-between gap-2 mb-2">
-                        <div
-                          className="w-9 h-9 rounded-xl flex items-center justify-center text-white shadow-xs"
-                          style={{ backgroundColor: cat.accentColor }}
-                        >
-                          {getSubjectIcon(cat.id, 'w-4 h-4')}
-                        </div>
-                        <span
-                          className={`text-[11px] font-bold px-2 py-0.5 rounded-md ${
-                            isSelected
-                              ? 'bg-white/15 text-white'
-                              : 'bg-slate-100 text-slate-600'
-                          }`}
-                        >
-                          {cat.badgeText}
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="px-2 py-0.5 rounded bg-slate-900 text-white text-[11px] font-bold">
+                          Lớp {exp.grade} • #{exp.number}
                         </span>
+                        {knttCat && (
+                          <span
+                            className="text-[10px] font-bold px-2 py-0.5 rounded text-white"
+                            style={{ backgroundColor: knttCat.accentColor }}
+                          >
+                            {knttCat.titleVi}
+                          </span>
+                        )}
                       </div>
-
-                      <h3 className="font-bold text-sm">
-                        {cat.order}. {cat.titleVi}
-                      </h3>
-                      <div
-                        className={`text-[11px] font-medium ${
-                          isSelected ? 'text-slate-300' : 'text-slate-400'
-                        }`}
+                      <h4 className="font-bold text-slate-900 text-sm">{exp.titleVi}</h4>
+                      <p className="text-xs text-slate-600 line-clamp-2">
+                        <MathRenderer content={exp.shortDescription} />
+                      </p>
+                    </div>
+                    <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2">
+                      <button
+                        onClick={() => {
+                          setWorkbenchExperimentId(exp.id);
+                          setShowEmbeddedWorkbenchCanvas(true);
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold cursor-pointer"
                       >
-                        {cat.titleEn}
-                      </div>
+                        Nạp vào Bàn thử
+                      </button>
+                      <button
+                        onClick={() => setActiveExperimentId(exp.id)}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold cursor-pointer"
+                      >
+                        <span>Mở toàn màn hình</span>
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
                     </div>
                   </div>
                 );
               })}
             </div>
           </div>
+        </div>
+      )}
 
-          {/* Curriculum Knowledge Strands Overview Bar (when in Core Lab) */}
-          {selectedArea === 'core' && (
-            <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-xs space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                  Mạch kiến thức cốt lõi GDPT 2018 ({availableStrandsForGrade.length} mạch)
-                </span>
-                {selectedStrand !== 'all' && (
-                  <button
-                    onClick={() => setSelectedStrand('all')}
-                    className="text-xs font-bold text-sky-600 hover:text-sky-700 cursor-pointer"
-                  >
-                    Xem tất cả mạch kiến thức
-                  </button>
-                )}
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {availableStrandsForGrade.map(strand => {
-                  const countImplemented = PHYSICS_EXPERIMENTS.filter(
-                    e => e.knowledgeStrand === strand.id
-                  ).length;
-                  const countPlanned = ALL_CATALOG_EXPERIMENTS.filter(
-                    e =>
-                      e.knowledgeStrand === strand.id &&
-                      e.implementationStatus === 'planned'
-                  ).length;
-                  const isActive = selectedStrand === strand.id;
-
-                  return (
-                    <button
-                      key={strand.id}
-                      onClick={() =>
-                        setSelectedStrand(prev => (prev === strand.id ? 'all' : strand.id))
-                      }
-                      className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer flex items-center gap-1.5 ${
-                        isActive
-                          ? 'bg-slate-900 text-white border-slate-900'
-                          : countImplemented > 0
-                          ? 'bg-emerald-50/60 text-slate-800 border-emerald-200 hover:bg-emerald-100/70'
-                          : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
-                      }`}
-                    >
-                      <span className="text-[10px] font-mono opacity-75">
-                        K{strand.grade}.{strand.order}
-                      </span>
-                      <span>{strand.titleVi}</span>
-                      <span
-                        className={`text-[10px] px-1.5 py-0.2 rounded font-mono ${
-                          isActive
-                            ? 'bg-white/20 text-white'
-                            : countImplemented > 0
-                            ? 'bg-emerald-600 text-white'
-                            : 'bg-slate-200 text-slate-700'
-                        }`}
-                      >
-                        {countImplemented > 0 ? `${countImplemented} chạy` : `${countPlanned} quy hoạch`}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          {/* Experiment Cards List */}
-          <div className="space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <h2 className="text-base font-extrabold text-slate-900">
-                {selectedArea === 'free-exploration'
-                  ? `Danh sách Mô phỏng Khám phá Tự do (${filteredExperiments.length}/${CATALOG_INVENTORY_SUMMARY.implementedCount} thí nghiệm đã xác thực)`
-                  : `Danh mục Thí nghiệm Vật lý (${filteredExperiments.length} mục phù hợp bộ lọc)`}
+      {/* =====================================================================
+          AREA A: CORE LAB (3 SGK CHÍNH KHÓA KNTT • 85 BÀI HỌC • 44 THÍ NGHIỆM)
+         ===================================================================== */}
+      {selectedArea === 'core' && (
+        <div className="space-y-6">
+          {/* Core Lab Mode Switcher: 85 KNTT Textbook Lessons vs 44 Core Experiment Cards */}
+          <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div>
+              <h2 className="text-base sm:text-lg font-extrabold text-slate-900">
+                Phân khu A — Phòng Thí nghiệm Cốt lõi theo SGK Vật lí Kết nối tri thức (Lớp 10, 11, 12)
               </h2>
-              <span className="text-xs text-slate-500">
-                Dùng chung 1 thư viện mô phỏng cho cả 3 bộ SGK: Kết nối tri thức • Chân trời sáng tạo • Cánh Diều
-              </span>
+              <p className="text-xs text-slate-600 mt-0.5">
+                Tổ chức theo đúng cấu trúc phân cấp: Khối lớp → Sách giáo khoa Vật lí KNTT → Chương → Bài học → Mô phỏng liên kết (85 bài học chính khóa • 44 thí nghiệm cốt lõi).
+              </p>
             </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                onClick={() => setCoreNavigationMode('kntt-lessons')}
+                className={`px-3.5 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+                  coreNavigationMode === 'kntt-lessons'
+                    ? 'bg-slate-900 text-white shadow-xs'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                }`}
+              >
+                Lộ trình 85 Bài học SGK KNTT (Chương → Bài)
+              </button>
+              <button
+                onClick={() => setCoreNavigationMode('catalog-cards')}
+                className={`px-3.5 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+                  coreNavigationMode === 'catalog-cards'
+                    ? 'bg-slate-900 text-white shadow-xs'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                }`}
+              >
+                Danh mục 44 Thí nghiệm Cốt lõi ({IMPLEMENTED_CORE_EXPERIMENTS.length}/44 Sẵn sàng)
+              </button>
+            </div>
+          </div>
 
-            {filteredExperiments.length === 0 ? (
-              <div className="bg-white rounded-2xl p-8 border border-slate-200 text-center space-y-3">
-                <p className="text-sm font-bold text-slate-700">
-                  Không tìm thấy thí nghiệm nào khớp với bộ lọc hiện tại.
-                </p>
-                <button
-                  onClick={resetAllFilters}
-                  className="px-4 py-2 rounded-xl bg-sky-600 text-white text-xs font-bold cursor-pointer"
-                >
-                  Đặt lại toàn bộ bộ lọc
-                </button>
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                {filteredExperiments.map(exp => {
-                  const cat = PHYSICS_SUBJECT_CATEGORIES.find(c => c.id === exp.subjectId);
-                  const strand = CURRICULUM_KNOWLEDGE_STRANDS.find(
-                    s => s.id === exp.knowledgeStrand
+          {coreNavigationMode === 'kntt-lessons' ? (
+            <div className="space-y-6">
+              {filteredMainKNTTLessons.length === 0 ? (
+                <div className="bg-white rounded-2xl p-8 border border-slate-200 text-center space-y-3">
+                  <p className="text-sm font-bold text-slate-700">
+                    Không tìm thấy bài học SGK Kết nối tri thức nào khớp với bộ lọc hiện tại.
+                  </p>
+                  <button
+                    onClick={resetAllFilters}
+                    className="px-4 py-2 rounded-xl bg-sky-600 text-white text-xs font-bold cursor-pointer"
+                  >
+                    Đặt lại toàn bộ bộ lọc
+                  </button>
+                </div>
+              ) : (
+                KNTT_TEXTBOOKS.filter(
+                  tb =>
+                    tb.textbookType === 'MAIN' &&
+                    (selectedGrade === 'all' || tb.grade === selectedGrade)
+                ).map(mainBook => {
+                  const bookLessons = filteredMainKNTTLessons.filter(
+                    l => l.textbookId === mainBook.id
                   );
-                  const statusBadge = getStatusBadge(exp.implementationStatus);
-                  const diffBadge = getDifficultyLabel(exp.difficulty);
-                  const isImplemented = exp.implementationStatus === 'implemented';
-
-                  const matchingTextbookMappings =
-                    selectedTextbook === 'all'
-                      ? exp.textbookMappings
-                      : exp.textbookMappings.filter(
-                          m => m.textbookSeries === selectedTextbook
-                        );
+                  if (bookLessons.length === 0) return null;
 
                   return (
                     <div
-                      key={exp.id}
-                      className={`rounded-2xl border transition p-5 flex flex-col justify-between ${
-                        isImplemented
-                          ? 'bg-white border-slate-200 hover:border-sky-400 shadow-xs hover:shadow-md'
-                          : 'bg-slate-50/90 border-slate-200/90 hover:border-slate-300'
-                      }`}
+                      key={mainBook.id}
+                      className="bg-white rounded-2xl border border-slate-200 shadow-xs p-5 space-y-5"
                     >
-                      <div className="space-y-2.5">
-                        {/* Top Badges: Grade + Status */}
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-1.5">
-                            <span className="px-2 py-0.5 rounded bg-slate-900 text-white text-[11px] font-bold">
-                              Lớp {exp.grade}
+                      {/* Main Textbook Header */}
+                      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-slate-100 pb-4">
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="px-2.5 py-0.5 rounded bg-slate-900 text-white text-xs font-bold">
+                              Khối lớp {mainBook.grade} • Sách giáo khoa Chính khóa
                             </span>
-                            {cat && (
-                              <span
-                                className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded text-white"
-                                style={{ backgroundColor: cat.accentColor }}
-                              >
-                                {getSubjectIcon(exp.subjectId, 'w-3 h-3')}
-                                <span>{cat.titleVi}</span>
-                              </span>
-                            )}
-                          </div>
-                          <span
-                            className={`text-[10px] font-bold px-2 py-0.5 rounded ${statusBadge.cls}`}
-                          >
-                            {statusBadge.label}
-                          </span>
-                        </div>
-
-                        {/* Strand & Number */}
-                        <div className="flex items-center justify-between text-[11px] text-slate-500 font-semibold">
-                          <span className="truncate">{strand?.titleVi}</span>
-                          <span className="font-mono shrink-0 ml-2">#{exp.number}</span>
-                        </div>
-
-                        <h3 className="font-bold text-slate-900 text-base leading-snug">
-                          {exp.titleVi}
-                        </h3>
-                        <div className="text-xs font-medium text-slate-400">{exp.titleEn}</div>
-
-                        <p className="text-xs text-slate-600 leading-relaxed">
-                          {exp.shortDescription}
-                        </p>
-
-                        {/* Formula Preview Box */}
-                        {exp.keyFormulas[0] && (
-                          <div className="p-2.5 rounded-xl bg-slate-900 text-sky-300 font-mono text-xs font-bold flex items-center justify-between gap-2">
-                            <span className="text-slate-400 font-sans text-[11px] truncate">
-                              {exp.keyFormulas[0].label}:
+                            <span className="px-2.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 text-xs font-bold">
+                              Kết nối tri thức với cuộc sống
                             </span>
-                            <span className="shrink-0">{exp.keyFormulas[0].formula}</span>
                           </div>
-                        )}
-
-                        {/* Multi-Textbook Preview & Verification Badges */}
-                        <div className="pt-1 space-y-1.5">
-                          {matchingTextbookMappings[0] && (
-                            <div className="flex flex-wrap items-center gap-1">
-                              <span
-                                className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border ${
-                                  getCurriculumMappingBadge(
-                                    matchingTextbookMappings[0].curriculumMappingStatus
-                                  ).cls
-                                }`}
-                              >
-                                {
-                                  getCurriculumMappingBadge(
-                                    matchingTextbookMappings[0].curriculumMappingStatus
-                                  ).label
-                                }
-                              </span>
-                              <span
-                                className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border ${
-                                  getTextbookRefBadge(
-                                    matchingTextbookMappings[0].textbookReferenceStatus
-                                  ).cls
-                                }`}
-                              >
-                                {
-                                  getTextbookRefBadge(
-                                    matchingTextbookMappings[0].textbookReferenceStatus
-                                  ).label
-                                }
-                              </span>
-                            </div>
-                          )}
-                          {matchingTextbookMappings.slice(0, 3).map(tm => (
-                            <div
-                              key={tm.textbookSeries}
-                              className="text-[11px] text-slate-600 bg-slate-100/80 px-2.5 py-1 rounded flex items-center justify-between gap-2"
-                            >
-                              <span className="font-bold text-slate-700 shrink-0">
-                                {getTextbookSeriesShortCode(tm.textbookSeries)}:
-                              </span>
-                              <span className="truncate">{tm.lessonTitle}</span>
-                            </div>
-                          ))}
+                          <h3 className="text-lg font-extrabold text-slate-900">
+                            {mainBook.titleVi}
+                          </h3>
+                          <p className="text-xs text-slate-500">
+                            {mainBook.titleEn} • Hiển thị {bookLessons.length}/
+                            {mainBook.totalLessons} bài học theo đúng thứ tự Chương/Bài SGK
+                          </p>
                         </div>
                       </div>
 
-                      <div className="mt-4 pt-3 border-t border-slate-200/60 flex items-center justify-between gap-2">
-                        <span
-                          className={`text-[10px] font-bold px-2 py-0.5 rounded border ${diffBadge.cls}`}
-                        >
-                          {diffBadge.label}
-                        </span>
+                      {/* Chapters and Lessons */}
+                      <div className="space-y-5">
+                        {mainBook.chaptersOrTopics.map(chapter => {
+                          const chapterLessons = bookLessons.filter(
+                            l => l.chapterOrTopicId === chapter.id
+                          );
+                          if (chapterLessons.length === 0) return null;
 
-                        {isImplemented ? (
-                          <button
-                            onClick={() => setActiveExperimentId(exp.id)}
-                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold transition shadow-xs cursor-pointer"
-                          >
-                            <span>Mở thí nghiệm</span>
-                            <ChevronRight className="w-4 h-4" />
-                          </button>
-                        ) : (
-                          <button
-                            onClick={() => setInspectedPlannedExperiment(exp)}
-                            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-800 text-xs font-bold transition cursor-pointer"
-                          >
-                            <Eye className="w-3.5 h-3.5" />
-                            <span>Xem hồ sơ quy hoạch</span>
-                          </button>
-                        )}
+                          return (
+                            <div
+                              key={chapter.id}
+                              className="rounded-2xl border border-slate-200 bg-slate-50/60 p-4 space-y-3"
+                            >
+                              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-200/80">
+                                <div>
+                                  <h4 className="text-sm sm:text-base font-extrabold text-slate-900">
+                                    {chapter.code}: {chapter.titleVi}
+                                  </h4>
+                                  <div className="text-xs text-slate-500">{chapter.titleEn}</div>
+                                </div>
+                                <span className="text-xs font-bold text-slate-600 bg-white px-2.5 py-1 rounded-lg border border-slate-200 shrink-0">
+                                  {chapterLessons.length}/{chapter.lessonCount} bài học
+                                </span>
+                              </div>
+
+                              <div className="grid grid-cols-1 gap-2.5">
+                                {chapterLessons.map(lesson => {
+                                  const covBadge = getCoverageStatusBadge(lesson.coverageStatus);
+                                  const catMeta = KNTT_SUBJECT_CATEGORIES.find(
+                                    c => c.id === lesson.subjectCategoryId
+                                  );
+                                  const refBadge = getTextbookRefBadge(
+                                    lesson.textbookReferenceStatus
+                                  );
+
+                                  return (
+                                    <div
+                                      key={lesson.id}
+                                      className="bg-white rounded-xl p-4 border border-slate-200 hover:border-sky-300 transition flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+                                    >
+                                      <div className="space-y-1.5 max-w-3xl">
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                          <span className="px-2 py-0.5 rounded bg-slate-900 text-white font-mono text-[11px] font-bold">
+                                            TT #{lesson.sequenceOrder}/116
+                                          </span>
+                                          <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-800 text-xs font-bold">
+                                            {lesson.lessonNumberLabel}
+                                          </span>
+                                          <span
+                                            className={`text-[10px] font-bold px-2 py-0.5 rounded border ${covBadge.cls}`}
+                                          >
+                                            {covBadge.shortLabel}
+                                          </span>
+                                          {catMeta && (
+                                            <span
+                                              className="text-[10px] font-bold px-2 py-0.5 rounded text-white"
+                                              style={{ backgroundColor: catMeta.accentColor }}
+                                            >
+                                              {catMeta.titleVi}
+                                            </span>
+                                          )}
+                                          <span
+                                            className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border ${refBadge.cls}`}
+                                          >
+                                            {refBadge.label}
+                                          </span>
+                                        </div>
+
+                                        <h5 className="font-bold text-slate-900 text-sm sm:text-base">
+                                          {lesson.lessonNumberLabel}: {lesson.lessonTitleVi}
+                                        </h5>
+                                        <p className="text-xs text-slate-600 leading-relaxed">
+                                          <MathRenderer content={lesson.summaryVi} />
+                                        </p>
+                                        {lesson.pedagogicalNotes && (
+                                          <div className="text-[11px] text-slate-600 bg-slate-50 border border-slate-200/80 rounded-lg px-2.5 py-1">
+                                            <span className="font-bold text-slate-700">
+                                              Liên kết học thuật:{' '}
+                                            </span>
+                                            <MathRenderer content={lesson.pedagogicalNotes} />
+                                          </div>
+                                        )}
+                                      </div>
+
+                                      {/* Action Buttons for Linked Canonical Experiments */}
+                                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                                        {lesson.linkedExperimentIds.map(linkedId => {
+                                          const specTarget = SPECIALIZED_LEARNING_TOPICS.find(
+                                            t => t.id === linkedId
+                                          );
+                                          if (specTarget) {
+                                            return (
+                                              <button
+                                                key={linkedId}
+                                                onClick={() =>
+                                                  handleOpenLinkedEntry(linkedId, lesson)
+                                                }
+                                                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold transition cursor-pointer"
+                                              >
+                                                <span>Mở {specTarget.code}</span>
+                                                <ChevronRight className="w-3.5 h-3.5" />
+                                              </button>
+                                            );
+                                          }
+
+                                          const expTarget =
+                                            findExperimentOrReservedById(linkedId);
+                                          if (!expTarget) return null;
+                                          const isImpl =
+                                            expTarget.implementationStatus === 'implemented';
+
+                                          return (
+                                            <button
+                                              key={linkedId}
+                                              onClick={() =>
+                                                handleOpenLinkedEntry(linkedId, lesson)
+                                              }
+                                              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+                                                isImpl
+                                                  ? 'bg-sky-600 hover:bg-sky-500 text-white shadow-xs'
+                                                  : 'bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300'
+                                              }`}
+                                            >
+                                              {isImpl ? (
+                                                <>
+                                                  <span>
+                                                    Mở TN #{expTarget.number}:{' '}
+                                                    {expTarget.titleVi}
+                                                  </span>
+                                                  <ChevronRight className="w-3.5 h-3.5" />
+                                                </>
+                                              ) : (
+                                                <>
+                                                  <Eye className="w-3.5 h-3.5" />
+                                                  <span>
+                                                    Quy hoạch #{expTarget.number}:{' '}
+                                                    {expTarget.titleVi}
+                                                  </span>
+                                                </>
+                                              )}
+                                            </button>
+                                          );
+                                        })}
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          );
+                        })}
                       </div>
                     </div>
                   );
-                })}
+                })
+              )}
+            </div>
+          ) : (
+            /* 44 Core Experiment Cards View (Sorted by KNTT Lesson Sequence) */
+            <div className="space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <h3 className="text-base font-extrabold text-slate-900">
+                  Danh mục 44 Thí nghiệm Cốt lõi sắp xếp theo trình tự SGK Kết nối tri thức ({filteredExperiments.length}/44 mục phù hợp)
+                </h3>
+                <span className="text-xs text-slate-500">
+                  {IMPLEMENTED_CORE_EXPERIMENTS.length}/44 Thí nghiệm cốt lõi đã xác thực (#1–#44)
+                </span>
               </div>
-            )}
-          </div>
+
+              {filteredExperiments.length === 0 ? (
+                <div className="bg-white rounded-2xl p-8 border border-slate-200 text-center space-y-3">
+                  <p className="text-sm font-bold text-slate-700">
+                    Không tìm thấy thí nghiệm nào khớp với bộ lọc hiện tại.
+                  </p>
+                  <button
+                    onClick={resetAllFilters}
+                    className="px-4 py-2 rounded-xl bg-sky-600 text-white text-xs font-bold cursor-pointer"
+                  >
+                    Đặt lại toàn bộ bộ lọc
+                  </button>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {filteredExperiments.map(exp => {
+                    const tax = CANONICAL_ENTRY_TAXONOMY_MAP[exp.id];
+                    const knttCat = KNTT_SUBJECT_CATEGORIES.find(
+                      c => c.id === tax?.primaryCategory
+                    );
+                    const strand = CURRICULUM_KNOWLEDGE_STRANDS.find(
+                      s => s.id === exp.knowledgeStrand
+                    );
+                    const statusBadge = getStatusBadge(exp.implementationStatus);
+                    const diffBadge = getDifficultyLabel(exp.difficulty);
+                    const isImplemented = exp.implementationStatus === 'implemented';
+                    const linkedLessons = getKNTTLessonsForCatalogEntry(exp.id);
+
+                    return (
+                      <div
+                        key={exp.id}
+                        className={`rounded-2xl border transition p-5 flex flex-col justify-between ${
+                          isImplemented
+                            ? 'bg-white border-slate-200 hover:border-sky-400 shadow-xs hover:shadow-md'
+                            : 'bg-amber-50/40 border-amber-200/90 hover:border-amber-300'
+                        }`}
+                      >
+                        <div className="space-y-2.5">
+                          {/* Top Badges: Grade + KNTT Subject Category + Status */}
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5">
+                              <span className="px-2 py-0.5 rounded bg-slate-900 text-white text-[11px] font-bold">
+                                Lớp {exp.grade}
+                              </span>
+                              {knttCat && (
+                                <span
+                                  className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded text-white"
+                                  style={{ backgroundColor: knttCat.accentColor }}
+                                >
+                                  <span>{knttCat.titleVi}</span>
+                                </span>
+                              )}
+                            </div>
+                            <span
+                              className={`text-[10px] font-bold px-2 py-0.5 rounded ${statusBadge.cls}`}
+                            >
+                              {statusBadge.label}
+                            </span>
+                          </div>
+
+                          {/* Strand & Number */}
+                          <div className="flex items-center justify-between text-[11px] text-slate-500 font-semibold">
+                            <span className="truncate">{strand?.titleVi}</span>
+                            <span className="font-mono shrink-0 ml-2">#{exp.number}</span>
+                          </div>
+
+                          <h4 className="font-bold text-slate-900 text-base leading-snug">
+                            {exp.titleVi}
+                          </h4>
+                          <div className="text-xs font-medium text-slate-400">{exp.titleEn}</div>
+
+                          <p className="text-xs text-slate-600 leading-relaxed">
+                            <MathRenderer content={exp.shortDescription} />
+                          </p>
+
+                          {/* Formula Preview Box */}
+                          {exp.keyFormulas[0] && (
+                            <div className="p-2.5 rounded-xl bg-slate-900 text-sky-300 font-mono text-xs font-bold flex items-center justify-between gap-2">
+                              <span className="text-slate-400 font-sans text-[11px] truncate">
+                                <MathRenderer content={exp.keyFormulas[0].label} />:
+                              </span>
+                              <span className="shrink-0">
+                                <MathRenderer content={exp.keyFormulas[0].formula} math />
+                              </span>
+                            </div>
+                          )}
+
+                          {/* Linked KNTT Lessons Preview */}
+                          {linkedLessons.length > 0 && (
+                            <div className="pt-1 space-y-1">
+                              <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                                Bài học SGK Kết nối tri thức ({linkedLessons.length} bài):
+                              </div>
+                              {linkedLessons.slice(0, 3).map(ls => (
+                                <div
+                                  key={ls.id}
+                                  className="text-[11px] text-slate-700 bg-slate-100/80 px-2.5 py-1 rounded flex items-center justify-between gap-2"
+                                >
+                                  <span className="font-bold text-slate-800 shrink-0">
+                                    {ls.lessonNumberLabel}:
+                                  </span>
+                                  <span className="truncate">{ls.lessonTitleVi}</span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="mt-4 pt-3 border-t border-slate-200/60 flex items-center justify-between gap-2">
+                          <span
+                            className={`text-[10px] font-bold px-2 py-0.5 rounded border ${diffBadge.cls}`}
+                          >
+                            {diffBadge.label}
+                          </span>
+
+                          {isImplemented ? (
+                            <button
+                              onClick={() => setActiveExperimentId(exp.id)}
+                              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold transition shadow-xs cursor-pointer"
+                            >
+                              <span>Mở thí nghiệm</span>
+                              <ChevronRight className="w-4 h-4" />
+                            </button>
+                          ) : (
+                            <button
+                              onClick={() => setInspectedPlannedExperiment(exp)}
+                              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 text-xs font-bold transition cursor-pointer"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              <span>Xem hồ sơ quy hoạch</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -1794,17 +2387,17 @@ export const VirtualPhysicsLabView: React.FC = () => {
               <div>
                 <div className="flex items-center gap-2 mb-1">
                   <span className="px-2 py-0.5 rounded bg-slate-900 text-white text-xs font-bold">
-                    Vật lý Lớp {inspectedPlannedExperiment.grade}
+                    Vật lí Lớp {inspectedPlannedExperiment.grade} • #{inspectedPlannedExperiment.number}
                   </span>
                   <span className="px-2.5 py-0.5 rounded bg-amber-100 text-amber-900 text-xs font-bold">
-                    Hồ sơ quy hoạch Phase 0 (Planned — Chưa kích hoạt mô phỏng)
+                    Hồ sơ quy hoạch KNTT (Planned — Triển khai ở Phase 3.5–3.7)
                   </span>
                 </div>
                 <h3 className="text-lg font-extrabold text-slate-900">
                   {inspectedPlannedExperiment.titleVi}
                 </h3>
                 <div className="text-xs text-slate-500">
-                  {inspectedPlannedExperiment.titleEn} • Mã: {inspectedPlannedExperiment.id}
+                  {inspectedPlannedExperiment.titleEn} • Mã chuẩn: {inspectedPlannedExperiment.id}
                 </div>
               </div>
               <button
@@ -1816,18 +2409,20 @@ export const VirtualPhysicsLabView: React.FC = () => {
             </div>
 
             <p className="text-xs text-slate-700 leading-relaxed">
-              {inspectedPlannedExperiment.description}
+              <MathRenderer content={inspectedPlannedExperiment.description} />
             </p>
 
             <div className="space-y-2">
               <div className="text-xs font-bold text-slate-900">
-                1. Yêu cầu cần đạt (Chương trình GDPT 2018):
+                1. Yêu cầu cần đạt (Chương trình GDPT 2018 — SGK Kết nối tri thức):
               </div>
               <ul className="space-y-1 text-xs text-slate-700">
                 {inspectedPlannedExperiment.learningObjectives.map((o, idx) => (
                   <li key={idx} className="flex items-start gap-2">
                     <CheckCircle2 className="w-3.5 h-3.5 text-sky-600 shrink-0 mt-0.5" />
-                    <span>{o}</span>
+                    <span>
+                      <MathRenderer content={o} />
+                    </span>
                   </li>
                 ))}
               </ul>
@@ -1844,11 +2439,15 @@ export const VirtualPhysicsLabView: React.FC = () => {
                     className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-2 text-xs"
                   >
                     <div>
-                      <span className="font-bold text-slate-800">{f.label}: </span>
-                      <span className="text-slate-600">{f.meaning}</span>
+                      <span className="font-bold text-slate-800">
+                        <MathRenderer content={f.label} />:{' '}
+                      </span>
+                      <span className="text-slate-600">
+                        <MathRenderer content={f.meaning} />
+                      </span>
                     </div>
                     <span className="px-2.5 py-1 rounded bg-slate-900 text-sky-300 font-mono font-bold shrink-0">
-                      {f.formula}
+                      <MathRenderer content={f.formula} math />
                     </span>
                   </div>
                 ))}
@@ -1859,26 +2458,32 @@ export const VirtualPhysicsLabView: React.FC = () => {
               <div className="p-2.5 rounded-xl bg-sky-50 border border-sky-200 text-xs">
                 <div className="font-bold text-sky-900 mb-1">Biến độc lập:</div>
                 {inspectedPlannedExperiment.variables.independent.map((v, i) => (
-                  <div key={i} className="text-slate-700">• {v}</div>
+                  <div key={i} className="text-slate-700">
+                    • <MathRenderer content={v} />
+                  </div>
                 ))}
               </div>
               <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs">
                 <div className="font-bold text-emerald-900 mb-1">Biến phụ thuộc:</div>
                 {inspectedPlannedExperiment.variables.dependent.map((v, i) => (
-                  <div key={i} className="text-slate-700">• {v}</div>
+                  <div key={i} className="text-slate-700">
+                    • <MathRenderer content={v} />
+                  </div>
                 ))}
               </div>
               <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs">
                 <div className="font-bold text-amber-900 mb-1">Biến kiểm soát:</div>
                 {inspectedPlannedExperiment.variables.controlled.map((v, i) => (
-                  <div key={i} className="text-slate-700">• {v}</div>
+                  <div key={i} className="text-slate-700">
+                    • <MathRenderer content={v} />
+                  </div>
                 ))}
               </div>
             </div>
 
             <div className="space-y-1.5">
               <div className="text-xs font-bold text-slate-900">
-                3. Đối chiếu 3 bộ sách giáo khoa (Tách biệt trạng thái Chương trình & Tham chiếu SGK):
+                3. Đối chiếu SGK Vật lí Kết nối tri thức với cuộc sống:
               </div>
               {inspectedPlannedExperiment.textbookMappings.map(tm => {
                 const curBadge = getCurriculumMappingBadge(tm.curriculumMappingStatus);
@@ -1912,7 +2517,7 @@ export const VirtualPhysicsLabView: React.FC = () => {
             <div className="pt-3 border-t border-slate-100 flex items-center justify-between">
               <span className="text-[11px] text-slate-500 flex items-center gap-1">
                 <Clock className="w-3.5 h-3.5" />
-                <span>Sẽ được lập trình mô phỏng ở Phase {inspectedPlannedExperiment.grade - 9}.</span>
+                <span>Đã đăng ký mã chuẩn trong danh mục 44 thí nghiệm cốt lõi (Phase 3.4).</span>
               </span>
               <button
                 onClick={() => setInspectedPlannedExperiment(null)}
@@ -1935,7 +2540,7 @@ export const VirtualPhysicsLabView: React.FC = () => {
               <div>
                 <div className="flex items-center gap-2 mb-1">
                   <span className="px-2 py-0.5 rounded bg-slate-900 text-white text-xs font-bold">
-                    {inspectedSpecializedTopic.code} • Vật lý Lớp {inspectedSpecializedTopic.grade}
+                    {inspectedSpecializedTopic.code} • Vật lí Lớp {inspectedSpecializedTopic.grade}
                   </span>
                   <span
                     className={`px-2.5 py-0.5 rounded text-xs font-bold ${
@@ -1963,16 +2568,18 @@ export const VirtualPhysicsLabView: React.FC = () => {
             </div>
 
             <p className="text-xs text-slate-700 leading-relaxed">
-              {inspectedSpecializedTopic.summary}
+              <MathRenderer content={inspectedSpecializedTopic.summary} />
             </p>
 
             <div className="space-y-1.5">
               <div className="text-xs font-bold text-slate-900">
-                Dự án học tập & Nhiệm vụ thực hành dự kiến:
+                Dự án học tập & Nhiệm vụ thực hành:
               </div>
               <ul className="space-y-1 text-xs text-slate-700">
                 {inspectedSpecializedTopic.plannedLearningProjects.map((p, idx) => (
-                  <li key={idx}>• {p}</li>
+                  <li key={idx}>
+                    • <MathRenderer content={p} />
+                  </li>
                 ))}
               </ul>
             </div>

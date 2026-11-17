@@ -40,10 +40,26 @@ import {
   AcousticBoundaryCondition,
   EMSpectrumBandId,
 } from './physicsEngine';
-import { PhysicsExperimentId, DifficultyLevel } from './physicsCatalog';
+import {
+  PhysicsExperimentId,
+  PhysicsExperimentIdOrAlias,
+  TargetCorePhysicsExperimentId,
+  DifficultyLevel,
+  resolveCanonicalExperimentId,
+} from './physicsCatalog';
+import {
+  DampedForcedResonanceLab,
+  UniformElectricFieldDeflectionLab,
+  MeasureEmfInternalResistanceLab,
+} from './Grade11KNTTPracticalSimulations';
+import { MathRenderer, renderSvgMathText, enhanceMathTree } from '../common/MathRenderer';
 
 interface Grade11ExpansionSimProps {
-  experimentId: PhysicsExperimentId;
+  experimentId:
+    | TargetCorePhysicsExperimentId
+    | PhysicsExperimentId
+    | PhysicsExperimentIdOrAlias
+    | string;
 }
 
 const SvgArrow: React.FC<{
@@ -88,7 +104,7 @@ const SvgArrow: React.FC<{
           fontWeight="700"
           textAnchor="middle"
         >
-          {label}
+          {renderSvgMathText(label)}
         </text>
       )}
     </g>
@@ -161,7 +177,7 @@ const PedagogicalInquiryDeck: React.FC<{
         <div className="text-xs font-bold uppercase tracking-wider text-indigo-700">
           1. Dự đoán trước thí nghiệm (Hypothesis)
         </div>
-        <p className="text-xs font-medium text-slate-800">{hypothesisPrompt}</p>
+        <p className="text-xs font-medium text-slate-800"><MathRenderer content={hypothesisPrompt} /></p>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-2 pt-1">
           {hypothesisOptions.map((opt, idx) => {
             const isChosen = selectedHypothesis === idx;
@@ -176,7 +192,7 @@ const PedagogicalInquiryDeck: React.FC<{
                     : 'bg-white text-slate-700 border-slate-200 hover:border-indigo-300'
                 }`}
               >
-                {opt}
+                <MathRenderer content={opt} />
               </button>
             );
           })}
@@ -213,7 +229,7 @@ const PedagogicalInquiryDeck: React.FC<{
                 className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/60 space-y-2.5"
               >
                 <p className="text-xs font-bold text-slate-800">
-                  Câu {qIdx + 1}: {q.question}
+                  Câu {qIdx + 1}: <MathRenderer content={q.question} />
                 </p>
                 <div className="space-y-1.5">
                   {q.options.map((opt, oIdx) => (
@@ -231,7 +247,7 @@ const PedagogicalInquiryDeck: React.FC<{
                           : 'bg-white border-slate-200 text-slate-700 hover:border-slate-300'
                       }`}
                     >
-                      {String.fromCharCode(65 + oIdx)}. {opt}
+                      {String.fromCharCode(65 + oIdx)}. <MathRenderer content={opt} />
                     </button>
                   ))}
                 </div>
@@ -246,7 +262,7 @@ const PedagogicalInquiryDeck: React.FC<{
                     <span className="font-bold">
                       {isCorrect ? 'Chính xác! ' : 'Giải thích: '}
                     </span>
-                    {q.explanation}
+                    <MathRenderer content={q.explanation} />
                   </div>
                 )}
               </div>
@@ -263,7 +279,7 @@ const PedagogicalInquiryDeck: React.FC<{
         </div>
         <ul className="space-y-1 text-xs text-slate-700 list-disc list-inside">
           {conclusionSummary.map((line, i) => (
-            <li key={i}>{line}</li>
+            <li key={i}><MathRenderer content={line} /></li>
           ))}
         </ul>
       </div>
@@ -452,7 +468,7 @@ const HarmonicOscillationsLab: React.FC = () => {
   const bobX = pivotX + rodPx * Math.sin(pendAngleRad);
   const bobY = pivotY + rodPx * Math.cos(pendAngleRad);
 
-  return (
+  return enhanceMathTree(
     <div className="space-y-6">
       {/* Top Presets & Model Selector */}
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-4 flex flex-wrap items-center justify-between gap-3">
@@ -1225,7 +1241,7 @@ const HarmonicOscillationsLab: React.FC = () => {
         ]}
       />
     </div>
-  );
+  ) as React.ReactElement;
 };
 
 // ============================================================================
@@ -1351,7 +1367,7 @@ const SoundWavesAndResonanceLab: React.FC = () => {
     return pts;
   }, [state.periodMs, state.frequencyHz, state.canPropagate, amplitudeMm]);
 
-  return (
+  return enhanceMathTree(
     <div className="space-y-6">
       {/* Medium & Boundary Condition Bar */}
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-4 flex flex-wrap items-center justify-between gap-3">
@@ -1806,7 +1822,7 @@ const SoundWavesAndResonanceLab: React.FC = () => {
         ]}
       />
     </div>
-  );
+  ) as React.ReactElement;
 };
 
 // ============================================================================
@@ -1929,7 +1945,7 @@ const ElectromagneticWavesAndSpectrumLab: React.FC = () => {
     });
   }, []);
 
-  return (
+  return enhanceMathTree(
     <div className="space-y-6">
       {/* 7-Region Interactive EM Spectrum Bar */}
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-4 space-y-3">
@@ -2302,7 +2318,7 @@ const ElectromagneticWavesAndSpectrumLab: React.FC = () => {
         ]}
       />
     </div>
-  );
+  ) as React.ReactElement;
 };
 
 // ============================================================================
@@ -2403,7 +2419,7 @@ const CapacitorRCCircuitLab: React.FC = () => {
   const chargeFillRatio =
     sourceVoltageV > 0 ? Math.min(1, state.capacitorVoltageV / sourceVoltageV) : 0;
 
-  return (
+  return enhanceMathTree(
     <div className="space-y-6">
       {/* Mode & Network Selector Bar */}
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-4 flex flex-wrap items-center justify-between gap-3">
@@ -2969,16 +2985,17 @@ const CapacitorRCCircuitLab: React.FC = () => {
         ]}
       />
     </div>
-  );
+  ) as React.ReactElement;
 };
 
 // ============================================================================
-// MAIN DISPATCHER FOR PHASE 2 GRADE 11 CORE CURRICULUM EXPERIMENTS (#27 – #30)
+// MAIN DISPATCHER FOR GRADE 11 CORE CURRICULUM EXPERIMENTS (#27–#30 & #39–#41)
 // ============================================================================
 export const Grade11ExpansionSimulations: React.FC<Grade11ExpansionSimProps> = ({
   experimentId,
 }) => {
-  switch (experimentId) {
+  const canonicalId = resolveCanonicalExperimentId(experimentId) ?? experimentId;
+  switch (canonicalId) {
     case 'exp_planned_g11_harmonic_oscillations':
       return <HarmonicOscillationsLab />;
     case 'exp_planned_g11_sound_waves':
@@ -2987,6 +3004,12 @@ export const Grade11ExpansionSimulations: React.FC<Grade11ExpansionSimProps> = (
       return <ElectromagneticWavesAndSpectrumLab />;
     case 'exp_planned_g11_capacitor_charge_discharge':
       return <CapacitorRCCircuitLab />;
+    case 'exp_g11_damped_forced_resonance':
+      return <DampedForcedResonanceLab />;
+    case 'exp_g11_uniform_electric_field_deflection':
+      return <UniformElectricFieldDeflectionLab />;
+    case 'exp_g11_measure_emf_internal_resistance':
+      return <MeasureEmfInternalResistanceLab />;
     default:
       return <HarmonicOscillationsLab />;
   }
