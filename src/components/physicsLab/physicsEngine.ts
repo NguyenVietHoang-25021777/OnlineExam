@@ -16178,4 +16178,4891 @@ export function generateACProblemGuidedSolution(
   };
 }
 
+// ============================================================================
+// THPTQG PROBLEM LAB — MECHANICAL OSCILLATIONS CLUSTER (GRADE 11)
+// Reuses calculateHarmonicOscillation & calculateDampedForcedResonance
+// ============================================================================
+
+export type MechanicalOscillationModuleId =
+  | 'problem_g11_simple_harmonic_motion'
+  | 'problem_g11_simple_pendulum'
+  | 'problem_g11_damped_forced_oscillations'
+  | 'problem_g11_mechanical_resonance';
+
+// ----------------------------------------------------------------------------
+// MODULE 1: SIMPLE HARMONIC MOTION AND SPRING OSCILLATORS
+// (problem_g11_simple_harmonic_motion)
+// ----------------------------------------------------------------------------
+
+export type SpringOrientationMode = 'horizontal' | 'vertical';
+export type SHMInitialConditionMode = 'amplitude_phase' | 'initial_state';
+
+export interface ProblemSimpleHarmonicMotionInput {
+  orientation?: SpringOrientationMode;
+  massKg: number; // m (kg, > 0)
+  springConstantNPerM: number; // k (N/m, > 0)
+  inputMode?: SHMInitialConditionMode;
+  amplitudeCm?: number; // A (cm, >= 0) when inputMode === 'amplitude_phase'
+  initialPhaseDeg?: number; // φ (deg) when inputMode === 'amplitude_phase'
+  initialDisplacementCm?: number; // x0 (cm) when inputMode === 'initial_state'
+  initialVelocityCmPerS?: number; // v0 (cm/s) when inputMode === 'initial_state'
+  gravityMps2?: number; // g (m/s², > 0, default 9.8)
+  evaluatedTimeSec?: number; // t (s, >= 0)
+}
+
+export interface SHMWaveformSamplePoint {
+  timeSec: number;
+  displacementCm: number;
+  displacementM: number;
+  velocityCmPerS: number;
+  velocityMps: number;
+  accelerationMps2: number;
+  accelerationCmPerS2: number;
+  restoringForceN: number;
+  elasticForceSignedN: number;
+  elasticForceMagnitudeN: number;
+  springExtensionM: number;
+  kineticEnergyJ: number;
+  potentialEnergyJ: number;
+  totalMechanicalEnergyJ: number;
+}
+
+export interface SHMPhaseSpacePoint {
+  displacementCm: number;
+  velocityCmPerS: number;
+}
+
+export interface ProblemSimpleHarmonicMotionOutput {
+  orientation: SpringOrientationMode;
+  inputMode: SHMInitialConditionMode;
+  massKg: number;
+  springConstantNPerM: number;
+  gravityMps2: number;
+  angularFrequencyRadPerSec: number;
+  periodSeconds: number;
+  frequencyHz: number;
+  energyFrequencyHz: number;
+  amplitudeM: number;
+  amplitudeCm: number;
+  initialPhaseRad: number;
+  initialPhaseDeg: number;
+  initialDisplacementM: number;
+  initialDisplacementCm: number;
+  initialVelocityMps: number;
+  initialVelocityCmPerS: number;
+  evaluatedTimeSec: number;
+  phaseAtTimeRad: number;
+  phaseAtTimeDeg: number;
+  displacementM: number;
+  displacementCm: number;
+  velocityMps: number;
+  velocityCmPerS: number;
+  accelerationMps2: number;
+  accelerationCmPerS2: number;
+  maxSpeedMps: number;
+  maxSpeedCmPerS: number;
+  maxAccelerationMps2: number;
+  maxAccelerationCmPerS2: number;
+  restoringForceN: number;
+  maxRestoringForceN: number;
+  // Vertical spring equilibrium & elastic force quantities
+  staticEquilibriumExtensionM: number;
+  staticEquilibriumExtensionCm: number;
+  instantaneousSpringDeformationM: number;
+  instantaneousSpringDeformationCm: number;
+  instantaneousElasticForceMagnitudeN: number;
+  maxElasticForceN: number;
+  minElasticForceN: number;
+  isSpringCompressedAtZeroForcePossible: boolean;
+  compressionTimePerPeriodSec: number;
+  extensionTimePerPeriodSec: number;
+  // Energy & distance traveled
+  kineticEnergyJ: number;
+  potentialEnergyJ: number;
+  totalMechanicalEnergyJ: number;
+  totalDistanceTraveledM: number;
+  totalDistanceTraveledCm: number;
+  distancePerPeriodCm: number;
+  canonicalHarmonicOutput: HarmonicOscillationOutput;
+  waveformSamples: SHMWaveformSamplePoint[];
+  phaseSpaceCurve: SHMPhaseSpacePoint[];
+}
+
+/**
+ * Exact total distance traveled S(t) = \int_0^t |v(\tau)| d\tau for x(\tau) = A cos(\omega \tau + \varphi)
+ */
+export function calculateExactSHMDistanceTraveledMeters(
+  amplitudeM: number,
+  omegaRadPerSec: number,
+  initialPhaseRad: number,
+  timeSec: number
+): number {
+  const A = Math.max(0, amplitudeM);
+  const omega = Math.max(0, omegaRadPerSec);
+  const t = Math.max(0, timeSec);
+  if (A <= 1e-12 || omega <= 1e-12 || t <= 1e-12) return 0;
+
+  const totalPhaseDelta = omega * t;
+  const fullHalfPeriods = Math.floor(totalPhaseDelta / Math.PI);
+  const remainingDelta = totalPhaseDelta - fullHalfPeriods * Math.PI;
+  const phiStart = initialPhaseRad + fullHalfPeriods * Math.PI;
+  const phiEnd = phiStart + remainingDelta;
+
+  // Within [phiStart, phiEnd] of length < pi, cos(phi) can have at most one extremum at k*pi
+  const kTurn = Math.ceil(phiStart / Math.PI);
+  const turnPhi = kTurn * Math.PI;
+
+  let remDist = 0;
+  if (turnPhi > phiStart && turnPhi < phiEnd) {
+    remDist =
+      A * Math.abs(Math.cos(turnPhi) - Math.cos(phiStart)) +
+      A * Math.abs(Math.cos(phiEnd) - Math.cos(turnPhi));
+  } else {
+    remDist = A * Math.abs(Math.cos(phiEnd) - Math.cos(phiStart));
+  }
+
+  return fullHalfPeriods * 2 * A + remDist;
+}
+
+export function solveProblemSimpleHarmonicMotion(
+  input: ProblemSimpleHarmonicMotionInput
+): ProblemSimpleHarmonicMotionOutput {
+  const orientation: SpringOrientationMode =
+    input.orientation === 'vertical' ? 'vertical' : 'horizontal';
+  const inputMode: SHMInitialConditionMode =
+    input.inputMode === 'initial_state' ? 'initial_state' : 'amplitude_phase';
+
+  const m = clampValue(input.massKg, 0.01, 100);
+  const k = clampValue(input.springConstantNPerM, 0.5, 10000);
+  const g = clampValue(input.gravityMps2 ?? PHYSICS_CONSTANTS.G_DEFAULT, 0.1, 100);
+  const t = clampValue(input.evaluatedTimeSec ?? 0, 0, 1000);
+
+  const omega = Math.sqrt(k / m);
+
+  let amplitudeM = 0;
+  let initialPhaseRad = 0;
+
+  if (inputMode === 'initial_state') {
+    const x0M = clampValue((input.initialDisplacementCm ?? 5) / 100, -5, 5);
+    const v0Mps = clampValue((input.initialVelocityCmPerS ?? 0) / 100, -100, 100);
+    amplitudeM = Math.hypot(x0M, v0Mps / omega);
+    initialPhaseRad =
+      amplitudeM > 1e-12 ? Math.atan2(-v0Mps / omega, x0M) : 0;
+  } else {
+    amplitudeM = clampValue((input.amplitudeCm ?? 8) / 100, 0, 5);
+    const phiDeg = Number.isFinite(input.initialPhaseDeg) ? input.initialPhaseDeg! : 0;
+    initialPhaseRad = degToRad(clampValue(phiDeg, -180, 180));
+  }
+
+  // Normalize initialPhaseRad to [-pi, pi]
+  while (initialPhaseRad > Math.PI) initialPhaseRad -= 2 * Math.PI;
+  while (initialPhaseRad < -Math.PI) initialPhaseRad += 2 * Math.PI;
+
+  // Reuse canonical calculateHarmonicOscillation solver
+  const canonical = calculateHarmonicOscillation({
+    oscillatorType: 'spring',
+    massKg: m,
+    springConstantNPerM: k,
+    gravityMps2: g,
+    amplitudeMeters: amplitudeM,
+    initialPhaseRad,
+    timeSeconds: t,
+    enableDamping: false,
+  });
+
+  const x0M = amplitudeM * Math.cos(initialPhaseRad);
+  const v0Mps = -omega * amplitudeM * Math.sin(initialPhaseRad);
+
+  // Vertical spring equilibrium treatment:
+  // Coordinate origin O is at static equilibrium (\Delta l_0 = mg/k), +Ox pointing downward.
+  // Restoring force is F_kv = -kx in both horizontal and vertical orientations.
+  // Elastic force along Ox: F_dh = -k(\Delta l_0 + x) in vertical, or -kx in horizontal.
+  const staticEquilibriumExtensionM = orientation === 'vertical' ? (m * g) / k : 0;
+  const instantaneousSpringDeformationM =
+    staticEquilibriumExtensionM + canonical.displacementMeters;
+  const instantaneousElasticForceMagnitudeN =
+    k * Math.abs(instantaneousSpringDeformationM);
+  const maxElasticForceN = k * (staticEquilibriumExtensionM + amplitudeM);
+  const isSpringCompressedAtZeroForcePossible =
+    orientation === 'vertical'
+      ? amplitudeM >= staticEquilibriumExtensionM
+      : amplitudeM > 0;
+  const minElasticForceN =
+    orientation === 'vertical'
+      ? amplitudeM <= staticEquilibriumExtensionM
+        ? k * (staticEquilibriumExtensionM - amplitudeM)
+        : 0
+      : 0;
+
+  let compressionTimePerPeriodSec = 0;
+  if (orientation === 'vertical') {
+    if (amplitudeM > staticEquilibriumExtensionM && amplitudeM > 1e-12) {
+      const alpha = Math.acos(
+        clampValue(staticEquilibriumExtensionM / amplitudeM, -1, 1)
+      );
+      compressionTimePerPeriodSec = (2 * alpha) / omega;
+    } else {
+      compressionTimePerPeriodSec = 0;
+    }
+  } else {
+    compressionTimePerPeriodSec = amplitudeM > 1e-12 ? canonical.periodSeconds / 2 : 0;
+  }
+  const extensionTimePerPeriodSec =
+    canonical.periodSeconds - compressionTimePerPeriodSec;
+
+  const totalDistanceTraveledM = calculateExactSHMDistanceTraveledMeters(
+    amplitudeM,
+    omega,
+    initialPhaseRad,
+    t
+  );
+
+  // Generate 2 periods of waveform samples
+  const durationSec = 2 * canonical.periodSeconds;
+  const numSamples = 120;
+  const waveformSamples: SHMWaveformSamplePoint[] = [];
+  for (let i = 0; i <= numSamples; i++) {
+    const ts = (i / numSamples) * durationSec;
+    const sample = calculateHarmonicOscillation({
+      oscillatorType: 'spring',
+      massKg: m,
+      springConstantNPerM: k,
+      gravityMps2: g,
+      amplitudeMeters: amplitudeM,
+      initialPhaseRad,
+      timeSeconds: ts,
+      enableDamping: false,
+    });
+    const extM = staticEquilibriumExtensionM + sample.displacementMeters;
+    waveformSamples.push({
+      timeSec: Number(ts.toFixed(4)),
+      displacementCm: Number(sample.displacementCm.toFixed(4)),
+      displacementM: sample.displacementMeters,
+      velocityCmPerS: Number((sample.velocityMps * 100).toFixed(4)),
+      velocityMps: sample.velocityMps,
+      accelerationMps2: Number(sample.accelerationMps2.toFixed(4)),
+      accelerationCmPerS2: Number((sample.accelerationMps2 * 100).toFixed(4)),
+      restoringForceN: Number(sample.restoringForceN.toFixed(4)),
+      elasticForceSignedN: Number((-k * extM).toFixed(4)),
+      elasticForceMagnitudeN: Number((k * Math.abs(extM)).toFixed(4)),
+      springExtensionM: Number(extM.toFixed(5)),
+      kineticEnergyJ: Number(sample.kineticEnergyJ.toFixed(5)),
+      potentialEnergyJ: Number(sample.potentialEnergyJ.toFixed(5)),
+      totalMechanicalEnergyJ: Number(sample.totalMechanicalEnergyJ.toFixed(5)),
+    });
+  }
+
+  // Generate phase-space ellipse (x, v)
+  const phaseSpaceCurve: SHMPhaseSpacePoint[] = [];
+  const numPhasePts = 72;
+  for (let i = 0; i <= numPhasePts; i++) {
+    const theta = (i / numPhasePts) * 2 * Math.PI;
+    phaseSpaceCurve.push({
+      displacementCm: Number((amplitudeM * 100 * Math.cos(theta)).toFixed(4)),
+      velocityCmPerS: Number((-omega * amplitudeM * 100 * Math.sin(theta)).toFixed(4)),
+    });
+  }
+
+  return {
+    orientation,
+    inputMode,
+    massKg: m,
+    springConstantNPerM: k,
+    gravityMps2: g,
+    angularFrequencyRadPerSec: omega,
+    periodSeconds: canonical.periodSeconds,
+    frequencyHz: canonical.frequencyHz,
+    energyFrequencyHz: canonical.energyFrequencyHz,
+    amplitudeM,
+    amplitudeCm: amplitudeM * 100,
+    initialPhaseRad,
+    initialPhaseDeg: radToDeg(initialPhaseRad),
+    initialDisplacementM: x0M,
+    initialDisplacementCm: x0M * 100,
+    initialVelocityMps: v0Mps,
+    initialVelocityCmPerS: v0Mps * 100,
+    evaluatedTimeSec: t,
+    phaseAtTimeRad: canonical.phaseAtTimeRad,
+    phaseAtTimeDeg: radToDeg(canonical.phaseAtTimeRad),
+    displacementM: canonical.displacementMeters,
+    displacementCm: canonical.displacementCm,
+    velocityMps: canonical.velocityMps,
+    velocityCmPerS: canonical.velocityMps * 100,
+    accelerationMps2: canonical.accelerationMps2,
+    accelerationCmPerS2: canonical.accelerationMps2 * 100,
+    maxSpeedMps: canonical.maxSpeedMps,
+    maxSpeedCmPerS: canonical.maxSpeedMps * 100,
+    maxAccelerationMps2: canonical.maxAccelerationMps2,
+    maxAccelerationCmPerS2: canonical.maxAccelerationMps2 * 100,
+    restoringForceN: canonical.restoringForceN,
+    maxRestoringForceN: canonical.maxRestoringForceN,
+    staticEquilibriumExtensionM,
+    staticEquilibriumExtensionCm: staticEquilibriumExtensionM * 100,
+    instantaneousSpringDeformationM,
+    instantaneousSpringDeformationCm: instantaneousSpringDeformationM * 100,
+    instantaneousElasticForceMagnitudeN,
+    maxElasticForceN,
+    minElasticForceN,
+    isSpringCompressedAtZeroForcePossible,
+    compressionTimePerPeriodSec,
+    extensionTimePerPeriodSec,
+    kineticEnergyJ: canonical.kineticEnergyJ,
+    potentialEnergyJ: canonical.potentialEnergyJ,
+    totalMechanicalEnergyJ: canonical.totalMechanicalEnergyJ,
+    totalDistanceTraveledM,
+    totalDistanceTraveledCm: totalDistanceTraveledM * 100,
+    distancePerPeriodCm: 4 * amplitudeM * 100,
+    canonicalHarmonicOutput: canonical,
+    waveformSamples,
+    phaseSpaceCurve,
+  };
+}
+
+// ----------------------------------------------------------------------------
+// MODULE 2: SIMPLE PENDULUM (SMALL-ANGLE & EXACT NONLINEAR RK4)
+// (problem_g11_simple_pendulum)
+// ----------------------------------------------------------------------------
+
+export interface ProblemSimplePendulumInput {
+  lengthMeters: number; // l (m, > 0)
+  massKg: number; // m (kg, > 0)
+  gravityMps2?: number; // g (m/s², > 0, default 9.8)
+  initialAngleDeg: number; // \theta_0 (deg, in [-85, 85])
+  initialAngularVelocityRadPerS?: number; // \dot{\theta}_0 (rad/s, default 0)
+  initialPhaseDeg?: number; // optional phase if initialAngularVelocityRadPerS is omitted
+  evaluatedTimeSec?: number; // t (s, >= 0)
+}
+
+export interface PendulumTimeSeriesPoint {
+  timeSec: number;
+  angleSmallDeg: number;
+  angleSmallRad: number;
+  angleExactDeg: number;
+  angleExactRad: number;
+  angularVelocitySmallRadPerS: number;
+  angularVelocityExactRadPerS: number;
+  angularAccelerationSmallRadPerS2: number;
+  angularAccelerationExactRadPerS2: number;
+  potentialEnergyExactJ: number;
+  kineticEnergyExactJ: number;
+  totalMechanicalEnergyExactJ: number;
+  potentialEnergySmallJ: number;
+  kineticEnergySmallJ: number;
+}
+
+export interface PendulumParameterCurvePoint {
+  parameterValue: number;
+  smallAnglePeriodSec: number;
+  exactNonlinearPeriodSec: number;
+}
+
+export interface ProblemSimplePendulumOutput {
+  lengthMeters: number;
+  massKg: number;
+  gravityMps2: number;
+  initialAngleDeg: number;
+  initialAngleRad: number;
+  initialAngularVelocityRadPerS: number;
+  angularAmplitudeSmallRad: number;
+  angularAmplitudeSmallDeg: number;
+  angularAmplitudeExactRad: number;
+  angularAmplitudeExactDeg: number;
+  smallAngleAngularFrequencyRadPerS: number;
+  smallAnglePeriodSeconds: number;
+  smallAngleFrequencyHz: number;
+  exactNonlinearPeriodSeconds: number;
+  exactNonlinearFrequencyHz: number;
+  periodRelativeDifferencePercent: number;
+  isSmallAngleApproximationValid: boolean;
+  smallAngleValidityDisclosureVi: string;
+  evaluatedTimeSec: number;
+  // Evaluated state at evaluatedTimeSec
+  angleSmallRad: number;
+  angleSmallDeg: number;
+  angularVelocitySmallRadPerS: number;
+  angularAccelerationSmallRadPerS2: number;
+  arcDisplacementSmallM: number;
+  angleExactRad: number;
+  angleExactDeg: number;
+  angularVelocityExactRadPerS: number;
+  angularAccelerationExactRadPerS2: number;
+  arcDisplacementExactM: number;
+  linearSpeedExactMps: number;
+  maxLinearSpeedExactMps: number;
+  maxLinearSpeedSmallMps: number;
+  stringTensionExactN: number;
+  maxStringTensionExactN: number;
+  minStringTensionExactN: number;
+  // Energies (exact nonlinear vs small-angle quadratic)
+  potentialEnergyExactJ: number;
+  kineticEnergyExactJ: number;
+  totalMechanicalEnergyExactJ: number;
+  initialMechanicalEnergyExactJ: number;
+  maxRelativeEnergyDrift: number;
+  potentialEnergySmallJ: number;
+  kineticEnergySmallJ: number;
+  totalMechanicalEnergySmallJ: number;
+  canonicalHarmonicOutput: HarmonicOscillationOutput;
+  timeSeries: PendulumTimeSeriesPoint[];
+  periodVsLengthCurve: PendulumParameterCurvePoint[];
+  periodVsGravityCurve: PendulumParameterCurvePoint[];
+}
+
+/**
+ * Exact nonlinear period ratio T_exact / T_0 = 1 / AGM(1, cos(\theta_max / 2))
+ */
+export function computeExactPendulumPeriodRatio(thetaMaxRad: number): number {
+  const absTheta = clampValue(Math.abs(thetaMaxRad), 0, degToRad(175));
+  if (absTheta <= 1e-9) return 1.0;
+  let a = 1.0;
+  let b = Math.cos(0.5 * absTheta);
+  for (let iter = 0; iter < 12; iter++) {
+    const nextA = 0.5 * (a + b);
+    const nextB = Math.sqrt(a * b);
+    if (Math.abs(nextA - nextB) < 1e-15) {
+      a = nextA;
+      break;
+    }
+    a = nextA;
+    b = nextB;
+  }
+  return 1.0 / a;
+}
+
+/**
+ * High-precision RK4 integrator for \ddot{\theta} + (g/l) \sin\theta = 0
+ */
+function integrateExactNonlinearPendulumRK4(
+  gOverL: number,
+  theta0: number,
+  omega0Val: number,
+  targetTimeSec: number,
+  stepDt: number
+): { theta: number; omega: number; alpha: number } {
+  if (targetTimeSec <= 1e-12) {
+    return {
+      theta: theta0,
+      omega: omega0Val,
+      alpha: -gOverL * Math.sin(theta0),
+    };
+  }
+  const steps = Math.max(1, Math.ceil(targetTimeSec / stepDt));
+  const h = targetTimeSec / steps;
+  let th = theta0;
+  let om = omega0Val;
+
+  for (let i = 0; i < steps; i++) {
+    const k1Th = om;
+    const k1Om = -gOverL * Math.sin(th);
+
+    const th2 = th + 0.5 * h * k1Th;
+    const om2 = om + 0.5 * h * k1Om;
+    const k2Th = om2;
+    const k2Om = -gOverL * Math.sin(th2);
+
+    const th3 = th + 0.5 * h * k2Th;
+    const om3 = om + 0.5 * h * k2Om;
+    const k3Th = om3;
+    const k3Om = -gOverL * Math.sin(th3);
+
+    const th4 = th + h * k3Th;
+    const om4 = om + h * k3Om;
+    const k4Th = om4;
+    const k4Om = -gOverL * Math.sin(th4);
+
+    th += (h / 6) * (k1Th + 2 * k2Th + 2 * k3Th + k4Th);
+    om += (h / 6) * (k1Om + 2 * k2Om + 2 * k3Om + k4Om);
+  }
+
+  return {
+    theta: th,
+    omega: om,
+    alpha: -gOverL * Math.sin(th),
+  };
+}
+
+export function solveProblemSimplePendulum(
+  input: ProblemSimplePendulumInput
+): ProblemSimplePendulumOutput {
+  const l = clampValue(input.lengthMeters, 0.05, 20);
+  const m = clampValue(input.massKg, 0.01, 50);
+  const g = clampValue(input.gravityMps2 ?? PHYSICS_CONSTANTS.G_DEFAULT, 0.1, 100);
+  const initialAngleDeg = clampValue(input.initialAngleDeg, -85, 85);
+  const theta0Rad = degToRad(initialAngleDeg);
+  const omegaInit = clampValue(input.initialAngularVelocityRadPerS ?? 0, -25, 25);
+  const t = clampValue(input.evaluatedTimeSec ?? 0, 0, 120);
+
+  const gOverL = g / l;
+  const omega0 = Math.sqrt(gOverL);
+  const smallAnglePeriodSeconds = (2 * Math.PI) / omega0;
+  const smallAngleFrequencyHz = 1 / smallAnglePeriodSeconds;
+
+  // Small-angle amplitude & phase
+  const angularAmplitudeSmallRad = Math.hypot(theta0Rad, omegaInit / omega0);
+  const angularAmplitudeSmallDeg = radToDeg(angularAmplitudeSmallRad);
+  const phiSmall =
+    angularAmplitudeSmallRad > 1e-12
+      ? Math.atan2(-omegaInit / omega0, theta0Rad)
+      : 0;
+
+  // Reuse canonical calculateHarmonicOscillation for small-angle arc kinematics
+  const canonical = calculateHarmonicOscillation({
+    oscillatorType: 'pendulum',
+    massKg: m,
+    pendulumLengthMeters: l,
+    gravityMps2: g,
+    amplitudeMeters: l * angularAmplitudeSmallRad,
+    initialPhaseRad: phiSmall,
+    timeSeconds: t,
+    enableDamping: false,
+  });
+
+  // Exact nonlinear initial mechanical energy W_0 = mgl(1 - cos\theta_0) + 0.5 m l^2 \dot{\theta}_0^2
+  const initialPotentialExactJ = m * g * l * (1 - Math.cos(theta0Rad));
+  const initialKineticExactJ = 0.5 * m * l * l * omegaInit * omegaInit;
+  const initialMechanicalEnergyExactJ =
+    initialPotentialExactJ + initialKineticExactJ;
+
+  // Exact angular amplitude \theta_max from energy conservation (capped if energy exceeds top barrier 2mgl)
+  const cosThetaMax = clampValue(
+    1 - initialMechanicalEnergyExactJ / (m * g * l),
+    -0.999,
+    1.0
+  );
+  const angularAmplitudeExactRad = Math.acos(cosThetaMax);
+  const angularAmplitudeExactDeg = radToDeg(angularAmplitudeExactRad);
+
+  const periodRatio = computeExactPendulumPeriodRatio(angularAmplitudeExactRad);
+  const exactNonlinearPeriodSeconds = smallAnglePeriodSeconds * periodRatio;
+  const exactNonlinearFrequencyHz = 1 / exactNonlinearPeriodSeconds;
+  const periodRelativeDifferencePercent = (periodRatio - 1) * 100;
+
+  const isSmallAngleApproximationValid = angularAmplitudeExactDeg <= 10.0 + 1e-6;
+  const smallAngleValidityDisclosureVi = isSmallAngleApproximationValid
+    ? `Góc biên độ θ_0 = ${angularAmplitudeExactDeg.toFixed(1)}° ≤ 10°: Xấp xỉ góc nhỏ sin θ ≈ θ hợp lệ (sai số chu kỳ chỉ ${periodRelativeDifferencePercent.toFixed(3)}%).`
+    : `Góc biên độ θ_0 = ${angularAmplitudeExactDeg.toFixed(1)}° > 10°: Xấp xỉ góc nhỏ KHÔNG còn chính xác tuyệt đối; chu kỳ phi tuyến thực tế T_exact = ${exactNonlinearPeriodSeconds.toFixed(4)} s lớn hơn T_0 = ${smallAnglePeriodSeconds.toFixed(4)} s là +${periodRelativeDifferencePercent.toFixed(2)}%.`;
+
+  // Small-angle state at time t
+  const phaseSmallAtT = omega0 * t + phiSmall;
+  const angleSmallRad = angularAmplitudeSmallRad * Math.cos(phaseSmallAtT);
+  const angularVelocitySmallRadPerS =
+    -omega0 * angularAmplitudeSmallRad * Math.sin(phaseSmallAtT);
+  const angularAccelerationSmallRadPerS2 = -gOverL * angleSmallRad;
+
+  const potentialEnergySmallJ = 0.5 * m * g * l * angleSmallRad * angleSmallRad;
+  const kineticEnergySmallJ =
+    0.5 * m * l * l * angularVelocitySmallRadPerS * angularVelocitySmallRadPerS;
+  const totalMechanicalEnergySmallJ =
+    0.5 * m * g * l * angularAmplitudeSmallRad * angularAmplitudeSmallRad;
+
+  // Exact nonlinear RK4 integration at time t
+  const rk4StepDt = Math.min(0.002, smallAnglePeriodSeconds / 500);
+  const exactStateAtT = integrateExactNonlinearPendulumRK4(
+    gOverL,
+    theta0Rad,
+    omegaInit,
+    t,
+    rk4StepDt
+  );
+
+  const potentialEnergyExactJ =
+    m * g * l * (1 - Math.cos(exactStateAtT.theta));
+  const kineticEnergyExactJ =
+    0.5 * m * l * l * exactStateAtT.omega * exactStateAtT.omega;
+  const totalMechanicalEnergyExactJ =
+    potentialEnergyExactJ + kineticEnergyExactJ;
+
+  const linearSpeedExactMps = l * Math.abs(exactStateAtT.omega);
+  const maxLinearSpeedExactMps = Math.sqrt(
+    (2 * initialMechanicalEnergyExactJ) / m
+  );
+  const maxLinearSpeedSmallMps = omega0 * l * angularAmplitudeSmallRad;
+
+  const stringTensionExactN =
+    m * g * Math.cos(exactStateAtT.theta) +
+    m * l * exactStateAtT.omega * exactStateAtT.omega;
+  const maxStringTensionExactN =
+    m * g * (3 - 2 * Math.cos(angularAmplitudeExactRad));
+  const minStringTensionExactN =
+    m * g * Math.cos(angularAmplitudeExactRad);
+
+  // Build synchronized 2-period time-series & track max relative energy drift
+  const simDuration = 2 * exactNonlinearPeriodSeconds;
+  const numSamples = 120;
+  const sampleDt = simDuration / numSamples;
+  const timeSeries: PendulumTimeSeriesPoint[] = [];
+  let curTh = theta0Rad;
+  let curOm = omegaInit;
+  let maxRelativeEnergyDrift = 0;
+
+  for (let i = 0; i <= numSamples; i++) {
+    const ts = i * sampleDt;
+    if (i > 0) {
+      const stepped = integrateExactNonlinearPendulumRK4(
+        gOverL,
+        curTh,
+        curOm,
+        sampleDt,
+        Math.min(0.001, sampleDt / 12)
+      );
+      curTh = stepped.theta;
+      curOm = stepped.omega;
+    }
+    const curAlpha = -gOverL * Math.sin(curTh);
+    const peExact = m * g * l * (1 - Math.cos(curTh));
+    const keExact = 0.5 * m * l * l * curOm * curOm;
+    const totExact = peExact + keExact;
+    if (initialMechanicalEnergyExactJ > 1e-12) {
+      const relDrift =
+        Math.abs(totExact - initialMechanicalEnergyExactJ) /
+        initialMechanicalEnergyExactJ;
+      if (relDrift > maxRelativeEnergyDrift) maxRelativeEnergyDrift = relDrift;
+    }
+
+    const phS = omega0 * ts + phiSmall;
+    const thS = angularAmplitudeSmallRad * Math.cos(phS);
+    const omS = -omega0 * angularAmplitudeSmallRad * Math.sin(phS);
+    const alS = -gOverL * thS;
+
+    timeSeries.push({
+      timeSec: Number(ts.toFixed(4)),
+      angleSmallDeg: Number(radToDeg(thS).toFixed(4)),
+      angleSmallRad: thS,
+      angleExactDeg: Number(radToDeg(curTh).toFixed(4)),
+      angleExactRad: curTh,
+      angularVelocitySmallRadPerS: Number(omS.toFixed(4)),
+      angularVelocityExactRadPerS: Number(curOm.toFixed(4)),
+      angularAccelerationSmallRadPerS2: Number(alS.toFixed(4)),
+      angularAccelerationExactRadPerS2: Number(curAlpha.toFixed(4)),
+      potentialEnergyExactJ: Number(peExact.toFixed(6)),
+      kineticEnergyExactJ: Number(keExact.toFixed(6)),
+      totalMechanicalEnergyExactJ: Number(totExact.toFixed(6)),
+      potentialEnergySmallJ: Number((0.5 * m * g * l * thS * thS).toFixed(6)),
+      kineticEnergySmallJ: Number((0.5 * m * l * l * omS * omS).toFixed(6)),
+    });
+  }
+
+  // Generate T(l) curve for l in [0.2, 2.5] m
+  const periodVsLengthCurve: PendulumParameterCurvePoint[] = [];
+  for (let i = 0; i <= 23; i++) {
+    const lVal = Number((0.2 + i * 0.1).toFixed(2));
+    const t0Val = 2 * Math.PI * Math.sqrt(lVal / g);
+    periodVsLengthCurve.push({
+      parameterValue: lVal,
+      smallAnglePeriodSec: Number(t0Val.toFixed(4)),
+      exactNonlinearPeriodSec: Number((t0Val * periodRatio).toFixed(4)),
+    });
+  }
+
+  // Generate T(g) curve for g in [1.6, 25.0] m/s^2
+  const periodVsGravityCurve: PendulumParameterCurvePoint[] = [];
+  const gSamples = [1.62, 3.71, 5.0, 7.5, 9.8, 9.81, 10.0, 12.5, 15.0, 20.0, 24.79];
+  for (const gVal of gSamples) {
+    const t0Val = 2 * Math.PI * Math.sqrt(l / gVal);
+    periodVsGravityCurve.push({
+      parameterValue: gVal,
+      smallAnglePeriodSec: Number(t0Val.toFixed(4)),
+      exactNonlinearPeriodSec: Number((t0Val * periodRatio).toFixed(4)),
+    });
+  }
+
+  return {
+    lengthMeters: l,
+    massKg: m,
+    gravityMps2: g,
+    initialAngleDeg,
+    initialAngleRad: theta0Rad,
+    initialAngularVelocityRadPerS: omegaInit,
+    angularAmplitudeSmallRad,
+    angularAmplitudeSmallDeg,
+    angularAmplitudeExactRad,
+    angularAmplitudeExactDeg,
+    smallAngleAngularFrequencyRadPerS: omega0,
+    smallAnglePeriodSeconds,
+    smallAngleFrequencyHz,
+    exactNonlinearPeriodSeconds,
+    exactNonlinearFrequencyHz,
+    periodRelativeDifferencePercent,
+    isSmallAngleApproximationValid,
+    smallAngleValidityDisclosureVi,
+    evaluatedTimeSec: t,
+    angleSmallRad,
+    angleSmallDeg: radToDeg(angleSmallRad),
+    angularVelocitySmallRadPerS,
+    angularAccelerationSmallRadPerS2,
+    arcDisplacementSmallM: l * angleSmallRad,
+    angleExactRad: exactStateAtT.theta,
+    angleExactDeg: radToDeg(exactStateAtT.theta),
+    angularVelocityExactRadPerS: exactStateAtT.omega,
+    angularAccelerationExactRadPerS2: exactStateAtT.alpha,
+    arcDisplacementExactM: l * exactStateAtT.theta,
+    linearSpeedExactMps,
+    maxLinearSpeedExactMps,
+    maxLinearSpeedSmallMps,
+    stringTensionExactN,
+    maxStringTensionExactN,
+    minStringTensionExactN,
+    potentialEnergyExactJ,
+    kineticEnergyExactJ,
+    totalMechanicalEnergyExactJ,
+    initialMechanicalEnergyExactJ,
+    maxRelativeEnergyDrift,
+    potentialEnergySmallJ,
+    kineticEnergySmallJ,
+    totalMechanicalEnergySmallJ,
+    canonicalHarmonicOutput: canonical,
+    timeSeries,
+    periodVsLengthCurve,
+    periodVsGravityCurve,
+  };
+}
+
+// ----------------------------------------------------------------------------
+// MODULE 3: DAMPED AND FORCED OSCILLATIONS
+// (problem_g11_damped_forced_oscillations)
+// Reuses calculateDampedForcedResonance from exp_g11_damped_forced_resonance
+// ----------------------------------------------------------------------------
+
+export type DampedForcedExcitationMode = 'free_damped' | 'forced_driven';
+
+export interface ProblemDampedForcedOscillationsInput {
+  excitationMode?: DampedForcedExcitationMode;
+  massKg: number; // m (kg, > 0)
+  springConstantNPerM: number; // k (N/m, > 0)
+  dampingCoeffNsPerM: number; // b (N·s/m, >= 0)
+  initialDisplacementCm?: number; // x0 (cm)
+  initialVelocityCmPerS?: number; // v0 (cm/s)
+  drivingForceAmplitudeN?: number; // F0 (N, >= 0)
+  drivingFrequencyHz?: number; // f_d (Hz, > 0)
+  drivingAngularFrequencyRadPerS?: number; // \omega_d (rad/s, optional override)
+  evaluatedTimeSec?: number; // t (s, >= 0)
+  simulationDurationSec?: number;
+}
+
+export interface DampedForcedTrajectoryPoint {
+  timeSec: number;
+  freeDampedCm: number;
+  steadyStateForcedCm: number;
+  totalResponseCm: number;
+  transientComponentCm: number;
+  upperEnvelopeCm: number;
+  lowerEnvelopeCm: number;
+  underdampedRefCm: number;
+  criticallyDampedRefCm: number;
+  overdampedRefCm: number;
+  drivingForceN: number;
+  mechanicalEnergyJ: number;
+}
+
+export interface ProblemDampedForcedOscillationsOutput {
+  excitationMode: DampedForcedExcitationMode;
+  massKg: number;
+  springConstantNPerM: number;
+  dampingCoeffNsPerM: number;
+  criticalDampingCoeffNsPerM: number;
+  discriminantB2Minus4MK: number;
+  dampingFactorBetaPerS: number;
+  dampingRatioZeta: number;
+  dampingRegime: DampingRegimeType;
+  dampingRegimeLabelVi: string;
+  naturalAngularFrequencyRadPerS: number;
+  naturalFrequencyHz: number;
+  naturalPeriodS: number;
+  dampedNaturalAngularFrequencyRadPerS: number;
+  dampedNaturalFrequencyHz: number;
+  dampedQuasiPeriodS: number | null;
+  logarithmicDecrement: number;
+  qualityFactorQ: number;
+  initialDisplacementM: number;
+  initialDisplacementCm: number;
+  initialVelocityMps: number;
+  initialVelocityCmPerS: number;
+  drivingForceAmplitudeN: number;
+  drivingAngularFrequencyRadPerS: number;
+  drivingFrequencyHz: number;
+  frequencyRatioOmegaDToOmega0: number;
+  steadyStateAmplitudeM: number;
+  steadyStateAmplitudeCm: number;
+  steadyStatePhaseLagRad: number;
+  steadyStatePhaseLagDeg: number;
+  isUndampedSecularResonance: boolean;
+  hasDisplacementResonancePeak: boolean;
+  displacementResonanceOmegaRadPerS: number;
+  displacementResonanceFrequencyHz: number;
+  peakDisplacementAmplitudeM: number;
+  peakDisplacementAmplitudeCm: number;
+  amplitudeAtNaturalFrequencyM: number;
+  amplitudeAtNaturalFrequencyCm: number;
+  evaluatedTimeSec: number;
+  currentDisplacementM: number;
+  currentDisplacementCm: number;
+  currentVelocityMps: number;
+  currentVelocityCmPerS: number;
+  currentAccelerationMps2: number;
+  currentDrivingForceN: number;
+  currentTransientDisplacementCm: number;
+  currentSteadyStateDisplacementCm: number;
+  currentEnvelopeCm: number;
+  currentMechanicalEnergyJ: number;
+  canonicalDampedForcedOutput: DampedForcedResonanceOutput;
+  trajectory: DampedForcedTrajectoryPoint[];
+  frequencyResponseCurve: ResonanceSweepPoint[];
+}
+
+/**
+ * Evaluates exact steady-state and transient+steady-state forced response for
+ * m x'' + b x' + k x = F0 cos(\omega_d t) with x(0) = x0, x'(0) = v0.
+ */
+function evaluateFullDrivenOscillatorAtTime(
+  m: number,
+  k: number,
+  b: number,
+  x0: number,
+  v0: number,
+  f0: number,
+  omegaD: number,
+  t: number
+): {
+  totalX: number;
+  totalV: number;
+  totalA: number;
+  steadyX: number;
+  steadyV: number;
+  transientX: number;
+  envelopeM: number;
+  steadyAmplitudeM: number;
+  steadyPhaseLagRad: number;
+  isSecular: boolean;
+} {
+  const omega0 = Math.sqrt(k / m);
+  const time = Math.max(0, t);
+
+  if (f0 <= 1e-12) {
+    const freeState = evaluateTransientOscillatorState(m, k, b, x0, v0, time);
+    return {
+      totalX: freeState.x,
+      totalV: freeState.v,
+      totalA: freeState.a,
+      steadyX: 0,
+      steadyV: 0,
+      transientX: freeState.x,
+      envelopeM: freeState.envelope,
+      steadyAmplitudeM: 0,
+      steadyPhaseLagRad: 0,
+      isSecular: false,
+    };
+  }
+
+  // Check undamped secular resonance case: b == 0 and omegaD == omega0
+  if (b <= 1e-9 && Math.abs(omegaD - omega0) <= 1e-6 * omega0) {
+    // Particular solution for x'' + omega0^2 x = (F0/m) cos(omega0 t):
+    // x_p(t) = (F0 / (2 m omega0)) * t * sin(omega0 t)
+    const coeff = f0 / (2 * m * omega0);
+    const xp = coeff * time * Math.sin(omega0 * time);
+    const vp = coeff * (Math.sin(omega0 * time) + omega0 * time * Math.cos(omega0 * time));
+    const hom = evaluateTransientOscillatorState(m, k, 0, x0, v0, time);
+    const totalX = hom.x + xp;
+    const totalV = hom.v + vp;
+    const totalA = (f0 * Math.cos(omega0 * time) - k * totalX) / m;
+    return {
+      totalX,
+      totalV,
+      totalA,
+      steadyX: xp,
+      steadyV: vp,
+      transientX: hom.x,
+      envelopeM: Math.hypot(x0, v0 / omega0) + coeff * time,
+      steadyAmplitudeM: Number.POSITIVE_INFINITY,
+      steadyPhaseLagRad: Math.PI / 2,
+      isSecular: true,
+    };
+  }
+
+  // Standard steady-state response for b > 0 or (b == 0 and omegaD != omega0)
+  const realPart = k - m * omegaD * omegaD;
+  const imagPart = b * omegaD;
+  const denom = Math.hypot(realPart, imagPart);
+  const steadyAmp = denom > 1e-12 ? f0 / denom : f0 / 1e-12;
+  const phaseLag = Math.atan2(imagPart, realPart);
+
+  const ph = omegaD * time - phaseLag;
+  const steadyX = steadyAmp * Math.cos(ph);
+  const steadyV = -steadyAmp * omegaD * Math.sin(ph);
+
+  // At t = 0: steadyX(0) = steadyAmp * cos(-phaseLag), steadyV(0) = -steadyAmp * omegaD * sin(-phaseLag)
+  const steadyX0 = steadyAmp * Math.cos(phaseLag);
+  const steadyV0 = steadyAmp * omegaD * Math.sin(phaseLag);
+
+  const transX0 = x0 - steadyX0;
+  const transV0 = v0 - steadyV0;
+  const transState = evaluateTransientOscillatorState(
+    m,
+    k,
+    b,
+    transX0,
+    transV0,
+    time
+  );
+
+  const totalX = transState.x + steadyX;
+  const totalV = transState.v + steadyV;
+  const totalA = (f0 * Math.cos(omegaD * time) - b * totalV - k * totalX) / m;
+
+  return {
+    totalX,
+    totalV,
+    totalA,
+    steadyX,
+    steadyV,
+    transientX: transState.x,
+    envelopeM: steadyAmp + transState.envelope,
+    steadyAmplitudeM: steadyAmp,
+    steadyPhaseLagRad: phaseLag,
+    isSecular: false,
+  };
+}
+
+export function solveProblemDampedForcedOscillations(
+  input: ProblemDampedForcedOscillationsInput
+): ProblemDampedForcedOscillationsOutput {
+  const excitationMode: DampedForcedExcitationMode =
+    input.excitationMode === 'forced_driven' ? 'forced_driven' : 'free_damped';
+  const m = clampValue(input.massKg, 0.05, 50);
+  const k = clampValue(input.springConstantNPerM, 0.5, 5000);
+  const b = clampValue(input.dampingCoeffNsPerM, 0, 500);
+  const x0M = clampValue((input.initialDisplacementCm ?? 8) / 100, -2, 2);
+  const v0Mps = clampValue((input.initialVelocityCmPerS ?? 0) / 100, -50, 50);
+  const rawF0 = clampValue(input.drivingForceAmplitudeN ?? 1.6, 0, 200);
+  const f0 = excitationMode === 'forced_driven' ? rawF0 : 0;
+
+  const omega0 = Math.sqrt(k / m);
+  const omegaD =
+    input.drivingAngularFrequencyRadPerS !== undefined
+      ? clampValue(input.drivingAngularFrequencyRadPerS, 0.05, 500)
+      : input.drivingFrequencyHz !== undefined
+        ? clampValue(input.drivingFrequencyHz * 2 * Math.PI, 0.05, 500)
+        : omega0;
+  const t = clampValue(input.evaluatedTimeSec ?? 0, 0, 120);
+
+  // Reuse canonical calculateDampedForcedResonance solver
+  const canonical = calculateDampedForcedResonance({
+    mode:
+      excitationMode === 'forced_driven'
+        ? 'forced_resonance'
+        : b <= 1e-7
+          ? 'free'
+          : 'damped',
+    massKg: m,
+    springConstantNPerM: k,
+    dampingCoeffNsPerM: b,
+    initialDisplacementM: x0M,
+    initialVelocityMps: v0Mps,
+    drivingForceAmplitudeN: rawF0,
+    drivingAngularFrequencyRadPerS: omegaD,
+    elapsedTimeS: t,
+    simulationDurationS: input.simulationDurationSec,
+  });
+
+  // Classify damping regime using exact discriminant b^2 vs 4mk
+  const fourMK = 4 * m * k;
+  const bSq = b * b;
+  const discriminantB2Minus4MK = bSq - fourMK;
+  const criticalB = 2 * Math.sqrt(m * k);
+  const beta = b / (2 * m);
+  const zeta = b / criticalB;
+
+  let dampingRegime: DampingRegimeType = 'undamped';
+  let dampingRegimeLabelVi = 'Không cản (Dao động tự do lý tưởng b = 0)';
+  if (b <= 1e-7) {
+    dampingRegime = 'undamped';
+    dampingRegimeLabelVi = 'Không cản (b = 0)';
+  } else if (Math.abs(bSq - fourMK) <= 1e-3 * fourMK) {
+    dampingRegime = 'critically_damped';
+    dampingRegimeLabelVi = 'Tới hạn (b² = 4mk, ζ = 1)';
+  } else if (bSq < fourMK) {
+    dampingRegime = 'underdamped';
+    dampingRegimeLabelVi = 'Dưới tới hạn / Tắt dần có dao động (b² < 4mk, ζ < 1)';
+  } else {
+    dampingRegime = 'overdamped';
+    dampingRegimeLabelVi = 'Quá tới hạn / Không dao động (b² > 4mk, ζ > 1)';
+  }
+
+  const dampedNaturalOmega =
+    bSq < fourMK ? Math.sqrt(Math.max(0, omega0 * omega0 - beta * beta)) : 0;
+  const dampedNaturalFreqHz = dampedNaturalOmega / (2 * Math.PI);
+  const dampedQuasiPeriodS =
+    dampedNaturalOmega > 1e-7 ? (2 * Math.PI) / dampedNaturalOmega : null;
+
+  // Evaluate exact steady-state forced response (allowing b = 0 safely!)
+  const isUndampedSecularResonance =
+    b <= 1e-9 && Math.abs(omegaD - omega0) <= 1e-6 * omega0 && rawF0 > 0;
+  const realDen = k - m * omegaD * omegaD;
+  const imagDen = b * omegaD;
+  const denomMag = Math.hypot(realDen, imagDen);
+  const steadyStateAmplitudeM =
+    denomMag > 1e-10 ? rawF0 / denomMag : rawF0 / 1e-10;
+  const steadyStatePhaseLagRad = Math.atan2(imagDen, realDen);
+
+  // Exact displacement resonance peak \omega_res = \sqrt{\omega_0^2 - 2\beta^2} when \omega_0^2 > 2\beta^2
+  const omega0Sq = omega0 * omega0;
+  const twoBetaSq = 2 * beta * beta;
+  const hasDisplacementResonancePeak = omega0Sq > twoBetaSq;
+  const displacementResonanceOmegaRadPerS = hasDisplacementResonancePeak
+    ? Math.sqrt(omega0Sq - twoBetaSq)
+    : 0;
+  const displacementResonanceFrequencyHz =
+    displacementResonanceOmegaRadPerS / (2 * Math.PI);
+
+  let peakDisplacementAmplitudeM = 0;
+  let amplitudeAtNaturalFrequencyM = 0;
+  if (b <= 1e-9) {
+    peakDisplacementAmplitudeM = rawF0 / 1e-9;
+    amplitudeAtNaturalFrequencyM = rawF0 / 1e-9;
+  } else {
+    const resReal = k - m * displacementResonanceOmegaRadPerS * displacementResonanceOmegaRadPerS;
+    const resImag = b * displacementResonanceOmegaRadPerS;
+    peakDisplacementAmplitudeM = rawF0 / Math.hypot(resReal, resImag);
+    amplitudeAtNaturalFrequencyM = rawF0 / (b * omega0);
+  }
+
+  const stateAtT = evaluateFullDrivenOscillatorAtTime(
+    m,
+    k,
+    b,
+    x0M,
+    v0Mps,
+    f0,
+    omegaD,
+    t
+  );
+
+  // Build trajectory points over duration
+  const durationSec = Math.max(
+    2,
+    input.simulationDurationSec ?? Math.min(12, Math.max(5, 4 * canonical.naturalPeriodS))
+  );
+  const numSteps = 120;
+  const trajectory: DampedForcedTrajectoryPoint[] = [];
+  const bUnderRef = 0.15 * criticalB;
+  const bCritRef = 1.0 * criticalB;
+  const bOverRef = 1.8 * criticalB;
+
+  for (let i = 0; i <= numSteps; i++) {
+    const ts = (i / numSteps) * durationSec;
+    const freeState = evaluateTransientOscillatorState(m, k, b, x0M, v0Mps, ts);
+    const fullDriven = evaluateFullDrivenOscillatorAtTime(
+      m,
+      k,
+      b,
+      x0M,
+      v0Mps,
+      f0,
+      omegaD,
+      ts
+    );
+    const underRef = evaluateTransientOscillatorState(m, k, bUnderRef, x0M, v0Mps, ts);
+    const critRef = evaluateTransientOscillatorState(m, k, bCritRef, x0M, v0Mps, ts);
+    const overRef = evaluateTransientOscillatorState(m, k, bOverRef, x0M, v0Mps, ts);
+
+    const activeX =
+      excitationMode === 'forced_driven' ? fullDriven.totalX : freeState.x;
+    const activeV =
+      excitationMode === 'forced_driven' ? fullDriven.totalV : freeState.v;
+    const activeEnv =
+      excitationMode === 'forced_driven' ? fullDriven.envelopeM : freeState.envelope;
+
+    trajectory.push({
+      timeSec: Number(ts.toFixed(3)),
+      freeDampedCm: Number((freeState.x * 100).toFixed(4)),
+      steadyStateForcedCm: Number((fullDriven.steadyX * 100).toFixed(4)),
+      totalResponseCm: Number((activeX * 100).toFixed(4)),
+      transientComponentCm: Number((fullDriven.transientX * 100).toFixed(4)),
+      upperEnvelopeCm: Number((activeEnv * 100).toFixed(4)),
+      lowerEnvelopeCm: Number((-activeEnv * 100).toFixed(4)),
+      underdampedRefCm: Number((underRef.x * 100).toFixed(4)),
+      criticallyDampedRefCm: Number((critRef.x * 100).toFixed(4)),
+      overdampedRefCm: Number((overRef.x * 100).toFixed(4)),
+      drivingForceN: Number((f0 * Math.cos(omegaD * ts)).toFixed(4)),
+      mechanicalEnergyJ: Number(
+        (0.5 * k * activeX * activeX + 0.5 * m * activeV * activeV).toFixed(5)
+      ),
+    });
+  }
+
+  return {
+    excitationMode,
+    massKg: m,
+    springConstantNPerM: k,
+    dampingCoeffNsPerM: b,
+    criticalDampingCoeffNsPerM: criticalB,
+    discriminantB2Minus4MK,
+    dampingFactorBetaPerS: beta,
+    dampingRatioZeta: zeta,
+    dampingRegime,
+    dampingRegimeLabelVi,
+    naturalAngularFrequencyRadPerS: omega0,
+    naturalFrequencyHz: canonical.naturalFrequencyHz,
+    naturalPeriodS: canonical.naturalPeriodS,
+    dampedNaturalAngularFrequencyRadPerS: dampedNaturalOmega,
+    dampedNaturalFrequencyHz: dampedNaturalFreqHz,
+    dampedQuasiPeriodS,
+    logarithmicDecrement:
+      dampedQuasiPeriodS !== null ? beta * dampedQuasiPeriodS : 0,
+    qualityFactorQ: b > 1e-6 ? Math.sqrt(m * k) / b : 999,
+    initialDisplacementM: x0M,
+    initialDisplacementCm: x0M * 100,
+    initialVelocityMps: v0Mps,
+    initialVelocityCmPerS: v0Mps * 100,
+    drivingForceAmplitudeN: rawF0,
+    drivingAngularFrequencyRadPerS: omegaD,
+    drivingFrequencyHz: omegaD / (2 * Math.PI),
+    frequencyRatioOmegaDToOmega0: omegaD / omega0,
+    steadyStateAmplitudeM,
+    steadyStateAmplitudeCm: steadyStateAmplitudeM * 100,
+    steadyStatePhaseLagRad,
+    steadyStatePhaseLagDeg: radToDeg(steadyStatePhaseLagRad),
+    isUndampedSecularResonance,
+    hasDisplacementResonancePeak,
+    displacementResonanceOmegaRadPerS,
+    displacementResonanceFrequencyHz,
+    peakDisplacementAmplitudeM,
+    peakDisplacementAmplitudeCm: peakDisplacementAmplitudeM * 100,
+    amplitudeAtNaturalFrequencyM,
+    amplitudeAtNaturalFrequencyCm: amplitudeAtNaturalFrequencyM * 100,
+    evaluatedTimeSec: t,
+    currentDisplacementM: stateAtT.totalX,
+    currentDisplacementCm: stateAtT.totalX * 100,
+    currentVelocityMps: stateAtT.totalV,
+    currentVelocityCmPerS: stateAtT.totalV * 100,
+    currentAccelerationMps2: stateAtT.totalA,
+    currentDrivingForceN: f0 * Math.cos(omegaD * t),
+    currentTransientDisplacementCm: stateAtT.transientX * 100,
+    currentSteadyStateDisplacementCm: stateAtT.steadyX * 100,
+    currentEnvelopeCm: stateAtT.envelopeM * 100,
+    currentMechanicalEnergyJ:
+      0.5 * k * stateAtT.totalX * stateAtT.totalX +
+      0.5 * m * stateAtT.totalV * stateAtT.totalV,
+    canonicalDampedForcedOutput: canonical,
+    trajectory,
+    frequencyResponseCurve: canonical.resonanceSweepData,
+  };
+}
+
+// ----------------------------------------------------------------------------
+// MODULE 4: MECHANICAL RESONANCE
+// (problem_g11_mechanical_resonance)
+// Reuses solveProblemDampedForcedOscillations & calculateDampedForcedResonance
+// ----------------------------------------------------------------------------
+
+export interface ProblemMechanicalResonanceInput {
+  massKg: number; // m (kg, > 0)
+  springConstantNPerM: number; // k (N/m, > 0)
+  dampingCoeffNsPerM: number; // b (N·s/m, >= 0)
+  drivingForceAmplitudeN: number; // F0 (N, > 0)
+  drivingFrequencyHz?: number; // f_d (Hz)
+  drivingAngularFrequencyRadPerS?: number; // \omega_d (rad/s)
+  lowDampingCoeffNsPerM?: number;
+  mediumDampingCoeffNsPerM?: number;
+  highDampingCoeffNsPerM?: number;
+  evaluatedTimeSec?: number;
+}
+
+export interface MechanicalResonanceCurvePoint {
+  omegaRadPerS: number;
+  frequencyHz: number;
+  frequencyRatio: number;
+  amplitudeCurrentCm: number;
+  amplitudeLowDampingCm: number;
+  amplitudeMediumDampingCm: number;
+  amplitudeHighDampingCm: number;
+  phaseLagDeg: number;
+}
+
+export interface ProblemMechanicalResonanceOutput {
+  massKg: number;
+  springConstantNPerM: number;
+  dampingCoeffNsPerM: number;
+  drivingForceAmplitudeN: number;
+  naturalAngularFrequencyRadPerS: number;
+  naturalFrequencyHz: number;
+  naturalPeriodS: number;
+  dampingFactorBetaPerS: number;
+  criticalDampingCoeffNsPerM: number;
+  maxDampingForPositivePeakNsPerM: number; // b_max = \sqrt{2mk}
+  dampingRatioZeta: number;
+  drivingAngularFrequencyRadPerS: number;
+  drivingFrequencyHz: number;
+  frequencyRatioOmegaToOmega0: number;
+  staticDeflectionAmplitudeM: number;
+  staticDeflectionAmplitudeCm: number;
+  currentSteadyAmplitudeM: number;
+  currentSteadyAmplitudeCm: number;
+  currentPhaseLagRad: number;
+  currentPhaseLagDeg: number;
+  hasPositiveResonancePeak: boolean;
+  isIdealUndampedLimit: boolean;
+  isAtFrequencyEqualityOmegaEqualsOmega0: boolean;
+  isAtTrueDisplacementResonancePeak: boolean;
+  resonancePeakAngularFrequencyRadPerS: number;
+  resonancePeakFrequencyHz: number;
+  resonancePeakAmplitudeM: number;
+  resonancePeakAmplitudeCm: number;
+  amplitudeAtNaturalFrequencyM: number;
+  amplitudeAtNaturalFrequencyCm: number;
+  frequencyShiftFromNaturalRadPerS: number;
+  resonanceExplanationVi: string;
+  reusedForcedSolverOutput: ProblemDampedForcedOscillationsOutput;
+  responseCurve: MechanicalResonanceCurvePoint[];
+}
+
+export function solveProblemMechanicalResonance(
+  input: ProblemMechanicalResonanceInput
+): ProblemMechanicalResonanceOutput {
+  // Reuse Module 3 forced-oscillation solver directly (no duplicate resonance engine!)
+  const forcedOut = solveProblemDampedForcedOscillations({
+    excitationMode: 'forced_driven',
+    massKg: input.massKg,
+    springConstantNPerM: input.springConstantNPerM,
+    dampingCoeffNsPerM: input.dampingCoeffNsPerM,
+    drivingForceAmplitudeN: input.drivingForceAmplitudeN,
+    drivingFrequencyHz: input.drivingFrequencyHz,
+    drivingAngularFrequencyRadPerS: input.drivingAngularFrequencyRadPerS,
+    initialDisplacementCm: 0,
+    initialVelocityCmPerS: 0,
+    evaluatedTimeSec: input.evaluatedTimeSec ?? 0,
+  });
+
+  const m = forcedOut.massKg;
+  const k = forcedOut.springConstantNPerM;
+  const b = forcedOut.dampingCoeffNsPerM;
+  const f0 = forcedOut.drivingForceAmplitudeN;
+  const omega0 = forcedOut.naturalAngularFrequencyRadPerS;
+  const omegaD = forcedOut.drivingAngularFrequencyRadPerS;
+  const beta = forcedOut.dampingFactorBetaPerS;
+
+  const isIdealUndampedLimit = b <= 1e-7;
+  const maxDampingForPositivePeakNsPerM = Math.sqrt(2 * m * k);
+  const hasPositiveResonancePeak = forcedOut.hasDisplacementResonancePeak;
+
+  const resonancePeakOmega = forcedOut.displacementResonanceOmegaRadPerS;
+  const resonancePeakFreqHz = forcedOut.displacementResonanceFrequencyHz;
+  const staticDeflectionM = f0 / k;
+
+  const resonancePeakAmplitudeM = hasPositiveResonancePeak
+    ? forcedOut.peakDisplacementAmplitudeM
+    : staticDeflectionM;
+  const amplitudeAtNaturalFrequencyM = forcedOut.amplitudeAtNaturalFrequencyM;
+
+  const isAtFrequencyEqualityOmegaEqualsOmega0 =
+    Math.abs(omegaD - omega0) / omega0 <= 0.015;
+  const isAtTrueDisplacementResonancePeak =
+    hasPositiveResonancePeak &&
+    Math.abs(omegaD - resonancePeakOmega) / omega0 <= 0.015;
+
+  let resonanceExplanationVi = '';
+  if (isIdealUndampedLimit) {
+    resonanceExplanationVi =
+      'Giới hạn lý tưởng không ma sát (b = 0): Khi ω_d = ω_0, biên độ tăng tuyến tính theo thời gian x(t) ∝ t·sin(ω_0 t) tiến tới vô cùng (không tồn tại biên độ dừng hữu hạn).';
+  } else if (hasPositiveResonancePeak) {
+    resonanceExplanationVi = `Hệ có đỉnh cộng hưởng biên độ li độ dương (ω_0² > 2β² ⇔ b < √(2mk) = ${maxDampingForPositivePeakNsPerM.toFixed(2)} N·s/m): Đỉnh cực đại xảy ra tại ω_res = √(ω_0² - 2β²) = ${resonancePeakOmega.toFixed(3)} rad/s (nhỏ hơn tần số riêng ω_0 = ${omega0.toFixed(3)} rad/s), với A_max = ${(resonancePeakAmplitudeM * 100).toFixed(2)} cm ≥ A(ω_0) = ${(amplitudeAtNaturalFrequencyM * 100).toFixed(2)} cm.`;
+  } else {
+    resonanceExplanationVi = `Ma sát cản lớn (ω_0² ≤ 2β² ⇔ b ≥ √(2mk) = ${maxDampingForPositivePeakNsPerM.toFixed(2)} N·s/m): Đường cong đáp ứng A(ω) giảm đơn điệu theo ω, KHÔNG có đỉnh cộng hưởng ở tần số dương (cực đại nằm tại biên tĩnh ω → 0 với A(0) = F_0/k = ${(staticDeflectionM * 100).toFixed(2)} cm).`;
+  }
+
+  // Generate multi-damping response curve (Low, Medium, High damping + Current damping)
+  const bLow = clampValue(
+    input.lowDampingCoeffNsPerM ?? 0.1 * forcedOut.criticalDampingCoeffNsPerM,
+    0.01,
+    500
+  );
+  const bMed = clampValue(
+    input.mediumDampingCoeffNsPerM ?? 0.3 * forcedOut.criticalDampingCoeffNsPerM,
+    0.01,
+    500
+  );
+  const bHigh = clampValue(
+    input.highDampingCoeffNsPerM ?? 0.85 * forcedOut.criticalDampingCoeffNsPerM,
+    0.01,
+    500
+  );
+  const bCurSafe = Math.max(0.01 * forcedOut.criticalDampingCoeffNsPerM, b);
+
+  const responseCurve: MechanicalResonanceCurvePoint[] = [];
+  const numSweep = 100;
+  for (let i = 0; i <= numSweep; i++) {
+    const ratio = 0.02 + (i / numSweep) * 2.18;
+    const om = ratio * omega0;
+    const freq = om / (2 * Math.PI);
+
+    const curEval = evaluateForcedSteadyAmplitudeAndPhase(m, k, bCurSafe, f0, om);
+    const lowEval = evaluateForcedSteadyAmplitudeAndPhase(m, k, bLow, f0, om);
+    const medEval = evaluateForcedSteadyAmplitudeAndPhase(m, k, bMed, f0, om);
+    const highEval = evaluateForcedSteadyAmplitudeAndPhase(m, k, bHigh, f0, om);
+
+    responseCurve.push({
+      omegaRadPerS: Number(om.toFixed(3)),
+      frequencyHz: Number(freq.toFixed(3)),
+      frequencyRatio: Number(ratio.toFixed(3)),
+      amplitudeCurrentCm: Number((curEval.amplitudeM * 100).toFixed(3)),
+      amplitudeLowDampingCm: Number((lowEval.amplitudeM * 100).toFixed(3)),
+      amplitudeMediumDampingCm: Number((medEval.amplitudeM * 100).toFixed(3)),
+      amplitudeHighDampingCm: Number((highEval.amplitudeM * 100).toFixed(3)),
+      phaseLagDeg: Number(radToDeg(curEval.phaseLagRad).toFixed(2)),
+    });
+  }
+
+  return {
+    massKg: m,
+    springConstantNPerM: k,
+    dampingCoeffNsPerM: b,
+    drivingForceAmplitudeN: f0,
+    naturalAngularFrequencyRadPerS: omega0,
+    naturalFrequencyHz: forcedOut.naturalFrequencyHz,
+    naturalPeriodS: forcedOut.naturalPeriodS,
+    dampingFactorBetaPerS: beta,
+    criticalDampingCoeffNsPerM: forcedOut.criticalDampingCoeffNsPerM,
+    maxDampingForPositivePeakNsPerM,
+    dampingRatioZeta: forcedOut.dampingRatioZeta,
+    drivingAngularFrequencyRadPerS: omegaD,
+    drivingFrequencyHz: forcedOut.drivingFrequencyHz,
+    frequencyRatioOmegaToOmega0: forcedOut.frequencyRatioOmegaDToOmega0,
+    staticDeflectionAmplitudeM: staticDeflectionM,
+    staticDeflectionAmplitudeCm: staticDeflectionM * 100,
+    currentSteadyAmplitudeM: forcedOut.steadyStateAmplitudeM,
+    currentSteadyAmplitudeCm: forcedOut.steadyStateAmplitudeCm,
+    currentPhaseLagRad: forcedOut.steadyStatePhaseLagRad,
+    currentPhaseLagDeg: forcedOut.steadyStatePhaseLagDeg,
+    hasPositiveResonancePeak,
+    isIdealUndampedLimit,
+    isAtFrequencyEqualityOmegaEqualsOmega0,
+    isAtTrueDisplacementResonancePeak,
+    resonancePeakAngularFrequencyRadPerS: resonancePeakOmega,
+    resonancePeakFrequencyHz: resonancePeakFreqHz,
+    resonancePeakAmplitudeM,
+    resonancePeakAmplitudeCm: resonancePeakAmplitudeM * 100,
+    amplitudeAtNaturalFrequencyM,
+    amplitudeAtNaturalFrequencyCm: amplitudeAtNaturalFrequencyM * 100,
+    frequencyShiftFromNaturalRadPerS: omega0 - resonancePeakOmega,
+    resonanceExplanationVi,
+    reusedForcedSolverOutput: forcedOut,
+    responseCurve,
+  };
+}
+
+// ----------------------------------------------------------------------------
+// 32 VERIFIED PRACTICE QUESTIONS (8 PER MODULE: 3 MODE A, 2 MODE B, 3 MODE C)
+// ----------------------------------------------------------------------------
+
+export interface MechanicalOscillationMCQuestion {
+  id: string;
+  promptLatex: string;
+  options: { key: 'A' | 'B' | 'C' | 'D'; labelLatex: string }[];
+  correctKey: 'A' | 'B' | 'C' | 'D';
+  explanationLatex: string;
+}
+
+export interface MechanicalOscillationTFQuestion {
+  id: string;
+  stemLatex: string;
+  statements: {
+    key: 'a' | 'b' | 'c' | 'd';
+    statementLatex: string;
+    isTrue: boolean;
+    explanationLatex: string;
+  }[];
+}
+
+export interface MechanicalOscillationSAQuestion {
+  id: string;
+  promptLatex: string;
+  unitVi: string;
+  expectedValue: number;
+  tolerance: number;
+  explanationLatex: string;
+}
+
+export interface MechanicalOscillationPracticeQuestionSet {
+  moduleId: MechanicalOscillationModuleId;
+  modeAQuestions: MechanicalOscillationMCQuestion[];
+  modeBQuestions: MechanicalOscillationTFQuestion[];
+  modeCQuestions: MechanicalOscillationSAQuestion[];
+}
+
+export function validateMechanicalOscillationShortAnswer(
+  rawInput: string,
+  expectedValue: number,
+  tolerance: number
+): { isValidNumber: boolean; parsedValue: number | null; isCorrect: boolean } {
+  const cleaned = String(rawInput ?? '')
+    .trim()
+    .replace(',', '.');
+  if (!cleaned) {
+    return { isValidNumber: false, parsedValue: null, isCorrect: false };
+  }
+  const parsed = Number(cleaned);
+  if (!Number.isFinite(parsed)) {
+    return { isValidNumber: false, parsedValue: null, isCorrect: false };
+  }
+  return {
+    isValidNumber: true,
+    parsedValue: parsed,
+    isCorrect: Math.abs(parsed - expectedValue) <= Math.max(1e-9, tolerance),
+  };
+}
+
+export function generateMechanicalOscillationPracticeQuestions(
+  moduleId: MechanicalOscillationModuleId
+): MechanicalOscillationPracticeQuestionSet {
+  if (moduleId === 'problem_g11_simple_harmonic_motion') {
+    return {
+      moduleId,
+      modeAQuestions: [
+        {
+          id: 'mos_shm_mc_1',
+          promptLatex:
+            'Một con lắc lò xo gồm vật nhỏ khối lượng $m = 0{,}4\\,\\text{kg}$ và lò xo nhẹ có độ cứng $k = 40\\,\\text{N/m}$ dao động điều hòa. Tần số góc $\\omega$ và chu kỳ $T$ của con lắc lần lượt là (lấy $\\pi \\approx 3{,}1416$):',
+          options: [
+            {
+              key: 'A',
+              labelLatex: '$\\omega = 10\\,\\text{rad/s};\\quad T \\approx 0{,}628\\,\\text{s}$',
+            },
+            {
+              key: 'B',
+              labelLatex: '$\\omega = 100\\,\\text{rad/s};\\quad T \\approx 0{,}063\\,\\text{s}$',
+            },
+            {
+              key: 'C',
+              labelLatex: '$\\omega = 5\\,\\text{rad/s};\\quad T \\approx 1{,}257\\,\\text{s}$',
+            },
+            {
+              key: 'D',
+              labelLatex: '$\\omega = 20\\,\\text{rad/s};\\quad T \\approx 0{,}314\\,\\text{s}$',
+            },
+          ],
+          correctKey: 'A',
+          explanationLatex:
+            'Áp dụng công thức $\\omega = \\sqrt{\\frac{k}{m}} = \\sqrt{\\frac{40}{0{,}4}} = 10\\,\\text{rad/s}$ và $T = \\frac{2\\pi}{\\omega} = \\frac{2\\pi}{10} \\approx 0{,}6283\\,\\text{s}$.',
+        },
+        {
+          id: 'mos_shm_mc_2',
+          promptLatex:
+            'Trong dao động điều hòa $x = A\\cos(\\omega t + \\varphi)$, phát biểu nào sau đây là **đúng** về mối quan hệ pha giữa li độ $x$, vận tốc $v$ và gia tốc $a$?',
+          options: [
+            {
+              key: 'A',
+              labelLatex: 'Vận tốc $v$ trễ pha $\\frac{\\pi}{2}$ so với li độ $x$ và cùng pha với gia tốc $a$.',
+            },
+            {
+              key: 'B',
+              labelLatex: 'Vận tốc $v$ sớm pha $\\frac{\\pi}{2}$ so với li độ $x$; gia tốc $a$ sớm pha $\\frac{\\pi}{2}$ so với vận tốc $v$ và ngược pha với li độ $x$.',
+            },
+            {
+              key: 'C',
+              labelLatex: 'Gia tốc $a$ luôn cùng pha với li độ $x$ vì $a = \\omega^2 x$.',
+            },
+            {
+              key: 'D',
+              labelLatex: 'Li độ $x$, vận tốc $v$ và gia tốc $a$ luôn biến thiên cùng pha với nhau.',
+            },
+          ],
+          correctKey: 'B',
+          explanationLatex:
+            'Vì $v = x\' = -\\omega A\\sin(\\omega t + \\varphi) = \\omega A\\cos\\left(\\omega t + \\varphi + \\frac{\\pi}{2}\\right)$ nên $v$ sớm pha $\\frac{\\pi}{2}$ so với $x$. Gia tốc $a = v\' = -\\omega^2 x = \\omega^2 A\\cos(\\omega t + \\varphi + \\pi)$ sớm pha $\\frac{\\pi}{2}$ so với $v$ và ngược pha với $x$.',
+        },
+        {
+          id: 'mos_shm_mc_3',
+          promptLatex:
+            'Một con lắc lò xo treo thẳng đứng có độ cứng $k = 100\\,\\text{N/m}$, vật nặng $m = 0{,}4\\,\\text{kg}$, lấy $g = 10\\,\\text{m/s}^2$. Chọn gốc tọa độ $O$ tại vị trí cân bằng, trục $Ox$ thẳng đứng hướng xuống. Khi vật dao động với biên độ $A = 6\\,\\text{cm}$, độ lớn lực đàn hồi cực đại và cực tiểu của lò xo lần lượt là:',
+          options: [
+            {
+              key: 'A',
+              labelLatex: '$F_{\\text{đh,max}} = 10\\,\\text{N};\\quad F_{\\text{đh,min}} = 2\\,\\text{N}$',
+            },
+            {
+              key: 'B',
+              labelLatex: '$F_{\\text{đh,max}} = 10\\,\\text{N};\\quad F_{\\text{đh,min}} = 0\\,\\text{N}$',
+            },
+            {
+              key: 'C',
+              labelLatex: '$F_{\\text{đh,max}} = 6\\,\\text{N};\\quad F_{\\text{đh,min}} = 0\\,\\text{N}$',
+            },
+            {
+              key: 'D',
+              labelLatex: '$F_{\\text{đh,max}} = 6\\,\\text{N};\\quad F_{\\text{đh,min}} = 4\\,\\text{N}$',
+            },
+          ],
+          correctKey: 'B',
+          explanationLatex:
+            'Tại VTCB lò xo giãn $\\Delta l_0 = \\frac{mg}{k} = \\frac{0{,}4 \\times 10}{100} = 0{,}04\\,\\text{m} = 4\\,\\text{cm}$. Vì $A = 6\\,\\text{cm} > \\Delta l_0 = 4\\,\\text{cm}$ nên trên quỹ đạo có vị trí lò xo không biến dạng ($x = -\\Delta l_0 = -4\\,\\text{cm}$), suy ra $F_{\\text{đh,min}} = 0\\,\\text{N}$ và $F_{\\text{đh,max}} = k(\\Delta l_0 + A) = 100 \\times (0{,}04 + 0{,}06) = 10\\,\\text{N}$.',
+        },
+      ],
+      modeBQuestions: [
+        {
+          id: 'mos_shm_tf_1',
+          stemLatex:
+            'Một con lắc lò xo nằm ngang gồm vật nhỏ $m = 0{,}2\\,\\text{kg}$ và lò xo có độ cứng $k = 80\\,\\text{N/m}$. Tại thời điểm $t = 0$, kéo vật đến vị trí có li độ $x_0 = 3\\,\\text{cm}$ rồi truyền vận tốc ban đầu $v_0 = 80\\,\\text{cm/s}$ theo chiều dương trục $Ox$. Xét tính đúng/sai của các nhận định sau:',
+          statements: [
+            {
+              key: 'a',
+              statementLatex:
+                'Tần số góc dao động riêng của con lắc là $\\omega = 20\\,\\text{rad/s}$.',
+              isTrue: true,
+              explanationLatex:
+                'Đúng. $\\omega = \\sqrt{\\frac{k}{m}} = \\sqrt{\\frac{80}{0{,}2}} = 20\\,\\text{rad/s}$.',
+            },
+            {
+              key: 'b',
+              statementLatex:
+                'Biên độ dao động của vật là $A = 5\\,\\text{cm}$ và tốc độ cực đại là $v_{\\max} = 100\\,\\text{cm/s}$.',
+              isTrue: true,
+              explanationLatex:
+                'Đúng. $A = \\sqrt{x_0^2 + \\left(\\frac{v_0}{\\omega}\\right)^2} = \\sqrt{3^2 + \\left(\\frac{80}{20}\\right)^2} = 5\\,\\text{cm}$; $v_{\\max} = \\omega A = 20 \\times 5 = 100\\,\\text{cm/s}$.',
+            },
+            {
+              key: 'c',
+              statementLatex:
+                'Pha ban đầu của dao động là $\\varphi = +\\arccos(0{,}6)\\,\\text{rad} \\approx +53{,}13^\\circ$.',
+              isTrue: false,
+              explanationLatex:
+                'Sai. Vì tại $t = 0$ vật chuyển động theo chiều dương ($v_0 = -\\omega A\\sin\\varphi > 0$) nên $\\sin\\varphi < 0 \\implies \\varphi = -\\arccos(0{,}6)\\,\\text{rad} \\approx -53{,}13^\\circ$.',
+            },
+            {
+              key: 'd',
+              statementLatex:
+                'Cơ năng toàn phần của con lắc được bảo toàn và bằng $W = 0{,}10\\,\\text{J}$.',
+              isTrue: true,
+              explanationLatex:
+                'Đúng. $W = \\frac{1}{2}kA^2 = \\frac{1}{2} \\times 80 \\times (0{,}05)^2 = 0{,}10\\,\\text{J}$.',
+            },
+          ],
+        },
+        {
+          id: 'mos_shm_tf_2',
+          stemLatex:
+            'Xét sự biến thiên động năng $W_d$, thế năng $W_t$ và quãng đường đi được của một con lắc lò xo dao động điều hòa với biên độ $A = 6\\,\\text{cm}$, tần số $f = 2{,}5\\,\\text{Hz}$ (chu kỳ $T = 0{,}4\\,\\text{s}$):',
+          statements: [
+            {
+              key: 'a',
+              statementLatex:
+                'Động năng $W_d$ và thế năng $W_t$ đều biến thiên tuần hoàn với tần số $f\' = 2f = 5{,}0\\,\\text{Hz}$.',
+              isTrue: true,
+              explanationLatex:
+                'Đúng. Khi li độ biến thiên với tần số $f$ thì $W_d$ và $W_t$ biến thiên tuần hoàn với tần số $2f = 5{,}0\\,\\text{Hz}$ (chu kỳ $T/2 = 0{,}2\\,\\text{s}$).',
+            },
+            {
+              key: 'b',
+              statementLatex:
+                'Tại các vị trí có li độ $x = \\pm\\frac{A}{2}$, động năng bằng thế năng ($W_d = W_t$).',
+              isTrue: false,
+              explanationLatex:
+                'Sai. Khi $W_d = W_t$ thì $W = 2W_t \\implies x = \\pm\\frac{A}{\\sqrt{2}}$. Còn tại $x = \\pm\\frac{A}{2}$ thì $W_t = \\frac{1}{4}W$ và $W_d = \\frac{3}{4}W = 3W_t$.',
+            },
+            {
+              key: 'c',
+              statementLatex:
+                'Quãng đường vật đi được trong một chu kỳ $T = 0{,}4\\,\\text{s}$ luôn bằng $4A = 24\\,\\text{cm}$ bất kể pha ban đầu $\\varphi$.',
+              isTrue: true,
+              explanationLatex:
+                'Đúng. Trong 1 chu kỳ $T$ (hoặc nửa chu kỳ $T/2$), quãng đường luôn không phụ thuộc pha ban đầu và lần lượt bằng $4A = 24\\,\\text{cm}$ (hoặc $2A = 12\\,\\text{cm}$).',
+            },
+            {
+              key: 'd',
+              statementLatex:
+                'Nếu vật xuất phát từ vị trí biên dương ($\\varphi = 0$), sau thời gian $t = 1\\,\\text{s} = 2{,}5T$ thì li độ của vật là $x = -6\\,\\text{cm}$ và tổng quãng đường đã đi là $S = 60\\,\\text{cm}$.',
+              isTrue: true,
+              explanationLatex:
+                'Đúng. Sau $2{,}5T = 5 \\times \\frac{T}{2}$, vật đi từ $+A$ đến $-A$ ($x = -6\\,\\text{cm}$) và quãng đường tổng cộng là $S = 2{,}5 \\times 4A = 10A = 60\\,\\text{cm}$.',
+            },
+          ],
+        },
+      ],
+      modeCQuestions: [
+        {
+          id: 'mos_shm_sa_1',
+          promptLatex:
+            'Một con lắc lò xo có độ cứng $k = 50\\,\\text{N/m}$ dao động điều hòa với biên độ $A = 8\\,\\text{cm}$. Tính cơ năng toàn phần $W$ của con lắc theo đơn vị Joule (J).',
+          unitVi: 'J',
+          expectedValue: 0.16,
+          tolerance: 0.005,
+          explanationLatex:
+            'Đổi $A = 8\\,\\text{cm} = 0{,}08\\,\\text{m}$. Cơ năng của con lắc là $W = \\frac{1}{2}kA^2 = 0{,}5 \\times 50 \\times 0{,}08^2 = 0{,}16\\,\\text{J}$.',
+        },
+        {
+          id: 'mos_shm_sa_2',
+          promptLatex:
+            'Một vật dao động điều hòa theo phương trình $x = 10\\cos(4\\pi t)\\,\\text{(cm)}$ ($t$ tính bằng giây). Tính tổng quãng đường $S$ (theo đơn vị cm) mà vật đi được trong khoảng thời gian $\\Delta t = 1{,}25\\,\\text{s}$ kể từ $t = 0$.',
+          unitVi: 'cm',
+          expectedValue: 100,
+          tolerance: 0.5,
+          explanationLatex:
+            'Chu kỳ dao động $T = \\frac{2\\pi}{4\\pi} = 0{,}5\\,\\text{s}$. Khoảng thời gian $\\Delta t = 1{,}25\\,\\text{s} = 2{,}5T = 5 \\times \\frac{T}{2}$. Vì mỗi nửa chu kỳ vật đi được quãng đường $2A = 20\\,\\text{cm}$ nên $S = 5 \\times 20 = 100\\,\\text{cm}$.',
+        },
+        {
+          id: 'mos_shm_sa_3',
+          promptLatex:
+            'Một con lắc lò xo treo thẳng đứng có vật nặng $m = 0{,}25\\,\\text{kg}$, độ cứng $k = 100\\,\\text{N/m}$, tại nơi có $g = 10\\,\\text{m/s}^2$. Tính độ giãn tĩnh $\\Delta l_0$ của lò xo tại vị trí cân bằng theo đơn vị xentimét (cm).',
+          unitVi: 'cm',
+          expectedValue: 2.5,
+          tolerance: 0.05,
+          explanationLatex:
+            'Tại vị trí cân bằng: $k\\Delta l_0 = mg \\implies \\Delta l_0 = \\frac{mg}{k} = \\frac{0{,}25 \\times 10}{100} = 0{,}025\\,\\text{m} = 2{,}5\\,\\text{cm}$.',
+        },
+      ],
+    };
+  }
+
+  if (moduleId === 'problem_g11_simple_pendulum') {
+    return {
+      moduleId,
+      modeAQuestions: [
+        {
+          id: 'mos_pend_mc_1',
+          promptLatex:
+            'Một con lắc đơn có chiều dài dây treo $l = 1{,}0\\,\\text{m}$ dao động điều hòa với biên độ góc nhỏ tại nơi có gia tốc trọng trường $g = 9{,}8\\,\\text{m/s}^2$. Chu kỳ dao động nhỏ $T_0$ của con lắc là:',
+          options: [
+            {
+              key: 'A',
+              labelLatex: '$T_0 \\approx 2{,}007\\,\\text{s}$',
+            },
+            {
+              key: 'B',
+              labelLatex: '$T_0 \\approx 1{,}004\\,\\text{s}$',
+            },
+            {
+              key: 'C',
+              labelLatex: '$T_0 \\approx 0{,}498\\,\\text{s}$',
+            },
+            {
+              key: 'D',
+              labelLatex: '$T_0 \\approx 3{,}142\\,\\text{s}$',
+            },
+          ],
+          correctKey: 'A',
+          explanationLatex:
+            'Áp dụng công thức chu kỳ dao động nhỏ của con lắc đơn: $T_0 = 2\\pi\\sqrt{\\frac{l}{g}} = 2\\pi\\sqrt{\\frac{1{,}0}{9{,}8}} \\approx 2{,}0071\\,\\text{s}$.',
+        },
+        {
+          id: 'mos_pend_mc_2',
+          promptLatex:
+            'Tại cùng một vị trí địa lý, nếu tăng khối lượng quả nặng của con lắc đơn lên gấp $4$ lần và giữ nguyên chiều dài dây treo $l$ cũng như biên độ góc nhỏ ($\\theta_0 \\le 10^\\circ$), thì chu kỳ dao động nhỏ $T_0$ của con lắc sẽ:',
+          options: [
+            {
+              key: 'A',
+              labelLatex: 'Tăng lên gấp $2$ lần.',
+            },
+            {
+              key: 'B',
+              labelLatex: 'Giảm đi $2$ lần.',
+            },
+            {
+              key: 'C',
+              labelLatex: 'Không thay đổi vì $T_0 = 2\\pi\\sqrt{\\frac{l}{g}}$ độc lập với khối lượng $m$.',
+            },
+            {
+              key: 'D',
+              labelLatex: 'Tăng lên gấp $4$ lần.',
+            },
+          ],
+          correctKey: 'C',
+          explanationLatex:
+            'Chu kỳ dao động nhỏ của con lắc đơn $T_0 = 2\\pi\\sqrt{\\frac{l}{g}}$ chỉ phụ thuộc vào chiều dài dây treo $l$ và gia tốc trọng trường $g$, hoàn toàn không phụ thuộc vào khối lượng $m$ của vật nặng.',
+        },
+        {
+          id: 'mos_pend_mc_3',
+          promptLatex:
+            'Khi con lắc đơn được kéo lệch khỏi phương thẳng đứng một góc lớn $\\theta_0 = 60^\\circ$ rồi thả nhẹ (bỏ qua mọi ma sát), nhận định nào sau đây là **chính xác** khi so sánh chuyển động thực tế $\\ddot{\\theta} + \\frac{g}{l}\\sin\\theta = 0$ với mô hình xấp xỉ góc nhỏ?',
+          options: [
+            {
+              key: 'A',
+              labelLatex: 'Chu kỳ thực tế $T_{\\text{exact}}$ vẫn bằng đúng $2\\pi\\sqrt{\\frac{l}{g}}$ vì cơ năng bảo toàn.',
+            },
+            {
+              key: 'B',
+              labelLatex: 'Vì $\\sin\\theta < \\theta$ với mọi $\\theta \\in (0, \\pi/2]$, mô-men lực kéo về thực tế nhỏ hơn xấp xỉ tuyến tính nên chu kỳ thực tế $T_{\\text{exact}} > 2\\pi\\sqrt{\\frac{l}{g}}$ (tăng khoảng $7{,}3\\%$).',
+            },
+            {
+              key: 'C',
+              labelLatex: 'Chu kỳ thực tế $T_{\\text{exact}}$ nhỏ hơn $2\\pi\\sqrt{\\frac{l}{g}}$.',
+            },
+            {
+              key: 'D',
+              labelLatex: 'Ở góc lớn $60^\\circ$, cơ năng của con lắc đơn không còn được bảo toàn dù không có ma sát.',
+            },
+          ],
+          correctKey: 'B',
+          explanationLatex:
+            'Với góc lớn $\\theta_0 = 60^\\circ$, $\\sin\\theta < \\theta$ làm lực kéo về thực tế yếu hơn so với xấp xỉ tuyến tính, dẫn đến chu kỳ thực tế $T_{\\text{exact}} \\approx T_0\\left(1 + \\frac{\\theta_0^2}{16} + \\dots\\right) \\approx 1{,}0732\\,T_0 > T_0$, trong khi cơ năng $W = mgl(1 - \\cos\\theta_0)$ vẫn bảo toàn tuyệt đối.',
+        },
+      ],
+      modeBQuestions: [
+        {
+          id: 'mos_pend_tf_1',
+          stemLatex:
+            'Một con lắc đơn gồm quả cầu nhỏ khối lượng $m = 0{,}2\\,\\text{kg}$ treo vào sợi dây mảnh không giãn chiều dài $l = 1{,}0\\,\\text{m}$ tại nơi có $g = 10\\,\\text{m/s}^2$. Kéo con lắc lệch khỏi vị trí cân bằng góc $\\theta_0 = 60^\\circ$ rồi buông nhẹ không vận tốc đầu. Bỏ qua lực cản không khí:',
+          statements: [
+            {
+              key: 'a',
+              statementLatex:
+                'Thế năng cực đại của con lắc (chọn mốc thế năng tại vị trí thấp nhất) là $W_{t,\\max} = mgl(1 - \\cos 60^\\circ) = 1{,}0\\,\\text{J}$.',
+              isTrue: true,
+              explanationLatex:
+                'Đúng. $W_{t,\\max} = mgl(1 - \\cos 60^\\circ) = 0{,}2 \\times 10 \\times 1{,}0 \\times (1 - 0{,}5) = 1{,}0\\,\\text{J}$.',
+            },
+            {
+              key: 'b',
+              statementLatex:
+                'Tốc độ dài cực đại của vật nặng khi đi qua vị trí cân bằng là $v_{\\max} = \\sqrt{2gl(1 - \\cos\\theta_0)} = \\sqrt{10}\\,\\text{m/s} \\approx 3{,}162\\,\\text{m/s}$.',
+              isTrue: true,
+              explanationLatex:
+                'Đúng. Áp dụng bảo toàn cơ năng $\\frac{1}{2}mv_{\\max}^2 = mgl(1 - \\cos 60^\\circ) \\implies v_{\\max} = \\sqrt{2 \\times 10 \\times 1 \\times 0{,}5} = \\sqrt{10}\\,\\text{m/s} \\approx 3{,}162\\,\\text{m/s}$.',
+            },
+            {
+              key: 'c',
+              statementLatex:
+                'Lực căng dây tại vị trí biên ($\\theta = 60^\\circ$) lớn hơn lực căng dây tại vị trí cân bằng ($\\theta = 0^\\circ$).',
+              isTrue: false,
+              explanationLatex:
+                'Sai. Tại vị trí biên $\\tau_{\\min} = mg\\cos 60^\\circ = 0{,}5mg = 1\\,\\text{N}$, còn tại vị trí cân bằng $\\tau_{\\max} = mg(3 - 2\\cos 60^\\circ) = 2mg = 4\\,\\text{N}$.',
+            },
+            {
+              key: 'd',
+              statementLatex:
+                'Dao động của con lắc ở biên độ góc $\\theta_0 = 60^\\circ$ là dao động tuần hoàn bảo toàn cơ năng nhưng không phải là dao động điều hòa thuần túy.',
+              isTrue: true,
+              explanationLatex:
+                'Đúng. Vì $\\theta_0 = 60^\\circ$ vượt xa giới hạn góc nhỏ ($\\le 10^\\circ$) nên $\\sin\\theta \\neq \\theta$; dao động là tuần hoàn phi tuyến bảo toàn cơ năng.',
+            },
+          ],
+        },
+        {
+          id: 'mos_pend_tf_2',
+          stemLatex:
+            'Khảo sát sự phụ thuộc của chu kỳ dao động nhỏ $T_0 = 2\\pi\\sqrt{\\frac{l}{g}}$ của con lắc đơn vào chiều dài dây $l$ và gia tốc trọng trường $g$:',
+          statements: [
+            {
+              key: 'a',
+              statementLatex:
+                'Khi tăng chiều dài dây treo $l$ lên gấp $4$ lần tại cùng một nơi thì chu kỳ dao động nhỏ tăng lên gấp $2$ lần.',
+              isTrue: true,
+              explanationLatex:
+                'Đúng. Vì $T_0 \\propto \\sqrt{l}$ nên khi $l\' = 4l$ thì $T_0\' = 2T_0$.',
+            },
+            {
+              key: 'b',
+              statementLatex:
+                'Đồ thị biểu diễn bình phương chu kỳ $T_0^2$ theo chiều dài dây treo $l$ là một đường thẳng đi qua gốc tọa độ có hệ số góc $\\frac{4\\pi^2}{g}$.',
+              isTrue: true,
+              explanationLatex:
+                'Đúng. Từ $T_0 = 2\\pi\\sqrt{\\frac{l}{g}} \\implies T_0^2 = \\left(\\frac{4\\pi^2}{g}\\right)l$ là hàm bậc nhất theo $l$.',
+            },
+            {
+              key: 'c',
+              statementLatex:
+                'Đưa con lắc đơn từ mặt đất ($g = 9{,}8\\,\\text{m/s}^2$) lên Mặt Trăng ($g_{\\text{MT}} \\approx 1{,}62\\,\\text{m/s}^2$) thì tần số dao động nhỏ của con lắc tăng lên.',
+              isTrue: false,
+              explanationLatex:
+                'Sai. Tần số $f_0 = \\frac{1}{2\\pi}\\sqrt{\\frac{g}{l}} \\propto \\sqrt{g}$. Trên Mặt Trăng $g$ giảm khoảng $6$ lần nên tần số $f_0$ giảm khoảng $\\sqrt{6} \\approx 2{,}46$ lần (chu kỳ tăng $2{,}46$ lần).',
+            },
+            {
+              key: 'd',
+              statementLatex:
+                'Tại vị trí cân bằng ($\\theta = 0$), thế năng trọng trường của con lắc đạt cực tiểu ($W_t = 0$) và động năng đạt cực đại ($W_d = W$).',
+              isTrue: true,
+              explanationLatex:
+                'Đúng. Tại VTCB $\\theta = 0 \\implies 1 - \\cos\\theta = 0 \\implies W_t = 0$ và toàn bộ cơ năng chuyển hóa thành động năng $W_d = W$.',
+            },
+          ],
+        },
+      ],
+      modeCQuestions: [
+        {
+          id: 'mos_pend_sa_1',
+          promptLatex:
+            'Một con lắc đơn có chiều dài $l = 0{,}98\\,\\text{m}$ dao động nhỏ tại nơi có gia tốc trọng trường $g = 9{,}8\\,\\text{m/s}^2$. Tính tần số góc $\\omega_0$ của con lắc theo đơn vị rad/s (làm tròn đến 2 chữ số thập phân).',
+          unitVi: 'rad/s',
+          expectedValue: 3.16,
+          tolerance: 0.03,
+          explanationLatex:
+            'Tần số góc $\\omega_0 = \\sqrt{\\frac{g}{l}} = \\sqrt{\\frac{9{,}8}{0{,}98}} = \\sqrt{10} \\approx 3{,}162\\,\\text{rad/s}$.',
+        },
+        {
+          id: 'mos_pend_sa_2',
+          promptLatex:
+            'Một con lắc đơn có vật nặng $m = 0{,}5\\,\\text{kg}$, dây dài $l = 1{,}0\\,\\text{m}$ tại nơi có $g = 10\\,\\text{m/s}^2$. Kéo con lắc lệch góc $\\theta_0 = 60^\\circ$ rồi thả nhẹ. Tính cơ năng $W$ của con lắc theo đơn vị Joule (J).',
+          unitVi: 'J',
+          expectedValue: 2.5,
+          tolerance: 0.05,
+          explanationLatex:
+            'Cơ năng $W = mgl(1 - \\cos 60^\\circ) = 0{,}5 \\times 10 \\times 1{,}0 \\times (1 - 0{,}5) = 2{,}5\\,\\text{J}$.',
+        },
+        {
+          id: 'mos_pend_sa_3',
+          promptLatex:
+            'Trong bài toán trên ($m = 0{,}5\\,\\text{kg}, g = 10\\,\\text{m/s}^2, \\theta_0 = 60^\\circ$), tính độ lớn lực căng dây cực đại $\\tau_{\\max}$ khi vật đi qua vị trí cân bằng theo đơn vị Newton (N).',
+          unitVi: 'N',
+          expectedValue: 10,
+          tolerance: 0.1,
+          explanationLatex:
+            'Tại vị trí cân bằng: $\\tau_{\\max} = mg(3 - 2\\cos\\theta_0) = 0{,}5 \\times 10 \\times (3 - 2 \\times 0{,}5) = 10\\,\\text{N}$.',
+        },
+      ],
+    };
+  }
+
+  if (moduleId === 'problem_g11_damped_forced_oscillations') {
+    return {
+      moduleId,
+      modeAQuestions: [
+        {
+          id: 'mos_df_mc_1',
+          promptLatex:
+            'Cho phương trình vi phân của hệ dao động tắt dần tự do: $m\\ddot{x} + b\\dot{x} + kx = 0$ ($m, k > 0, b > 0$). Hệ dao động ở chế độ **tắt dần dưới tới hạn** (có dao động quanh vị trí cân bằng với biên độ giảm dần theo hàm mũ) khi và chỉ khi:',
+          options: [
+            {
+              key: 'A',
+              labelLatex: '$b^2 < 4mk \\iff \\beta = \\frac{b}{2m} < \\omega_0 = \\sqrt{\\frac{k}{m}}$',
+            },
+            {
+              key: 'B',
+              labelLatex: '$b^2 = 4mk \\iff \\beta = \\omega_0$',
+            },
+            {
+              key: 'C',
+              labelLatex: '$b^2 > 4mk \\iff \\beta > \\omega_0$',
+            },
+            {
+              key: 'D',
+              labelLatex: '$b > 2mk$',
+            },
+          ],
+          correctKey: 'A',
+          explanationLatex:
+            'Phương trình đặc trưng $mr^2 + br + k = 0$ có biệt thức $\\Delta = b^2 - 4mk$. Khi $b^2 < 4mk$ (tức $\\beta = \\frac{b}{2m} < \\omega_0 = \\sqrt{\\frac{k}{m}}$), nghiệm phức liên hợp $r = -\\beta \\pm i\\omega_d$ cho dao động tắt dần dưới tới hạn với tần số góc riêng tắt dần $\\omega_d = \\sqrt{\\omega_0^2 - \\beta^2}$.',
+        },
+        {
+          id: 'mos_df_mc_2',
+          promptLatex:
+            'Một hệ dao động cưỡng bức ở trạng thái ổn định (steady state) dưới tác dụng của ngoại lực tuần hoàn $F(t) = F_0\\cos(\\omega_d t)$ theo phương trình $m\\ddot{x} + b\\dot{x} + kx = F_0\\cos(\\omega_d t)$. Tần số góc của dao động cưỡng bức ổn định là:',
+          options: [
+            {
+              key: 'A',
+              labelLatex: 'Luôn bằng tần số góc riêng $\\omega_0 = \\sqrt{\\frac{k}{m}}$ của hệ.',
+            },
+            {
+              key: 'B',
+              labelLatex: 'Luôn bằng tần số góc tắt dần tự do $\\omega_d^{(\\text{natural})} = \\sqrt{\\omega_0^2 - \\beta^2}$.',
+            },
+            {
+              key: 'C',
+              labelLatex: 'Bằng đúng tần số góc $\\omega_d$ của ngoại lực cưỡng bức tuần hoàn.',
+            },
+            {
+              key: 'D',
+              labelLatex: 'Bằng trung bình cộng $\\frac{\\omega_0 + \\omega_d}{2}$.',
+            },
+          ],
+          correctKey: 'C',
+          explanationLatex:
+            'Sau giai đoạn chuyển tiếp (transient) khi thành phần dao động riêng tắt dần $e^{-\\beta t} \\to 0$, ở trạng thái ổn định hệ dao động điều hòa với tần số góc bằng đúng tần số góc $\\omega_d$ của ngoại lực cưỡng bức.',
+        },
+        {
+          id: 'mos_df_mc_3',
+          promptLatex:
+            'Công thức tính biên độ dao động cưỡng bức ở trạng thái ổn định $A(\\omega_d)$ của hệ $m\\ddot{x} + b\\dot{x} + kx = F_0\\cos(\\omega_d t)$ là:',
+          options: [
+            {
+              key: 'A',
+              labelLatex: '$A(\\omega_d) = \\frac{F_0}{\\sqrt{(k - m\\omega_d^2)^2 + (b\\omega_d)^2}}$',
+            },
+            {
+              key: 'B',
+              labelLatex: '$A(\\omega_d) = \\frac{F_0}{k + m\\omega_d^2 + b\\omega_d}$',
+            },
+            {
+              key: 'C',
+              labelLatex: '$A(\\omega_d) = \\frac{F_0}{\\sqrt{k^2 + (b\\omega_d)^2}}$',
+            },
+            {
+              key: 'D',
+              labelLatex: '$A(\\omega_d) = \\frac{F_0}{m\\omega_d^2}$',
+            },
+          ],
+          correctKey: 'A',
+          explanationLatex:
+            'Thay nghiệm riêng $x_p(t) = A\\cos(\\omega_d t - \\varphi)$ vào phương trình $m\\ddot{x} + b\\dot{x} + kx = F_0\\cos(\\omega_d t)$ thu được $(k - m\\omega_d^2)A = F_0\\cos\\varphi$ và $(b\\omega_d)A = F_0\\sin\\varphi$, suy ra $A(\\omega_d) = \\frac{F_0}{\\sqrt{(k - m\\omega_d^2)^2 + (b\\omega_d)^2}}$.',
+        },
+      ],
+      modeBQuestions: [
+        {
+          id: 'mos_df_tf_1',
+          stemLatex:
+            'Cho hệ con lắc lò xo có khối lượng $m = 1{,}0\\,\\text{kg}$ và độ cứng $k = 100\\,\\text{N/m}$. Xét dao động tự do có lực cản nhớt $F_c = -b\\dot{x}$:',
+          statements: [
+            {
+              key: 'a',
+              statementLatex:
+                'Tần số góc riêng không cản của hệ là $\\omega_0 = 10\\,\\text{rad/s}$ và hệ số cản tới hạn là $b_{\\text{crit}} = 2\\sqrt{mk} = 20\\,\\text{N}\\cdot\\text{s/m}$.',
+              isTrue: true,
+              explanationLatex:
+                'Đúng. $\\omega_0 = \\sqrt{\\frac{100}{1}} = 10\\,\\text{rad/s}$ và $b_{\\text{crit}} = 2\\sqrt{1 \\times 100} = 20\\,\\text{N}\\cdot\\text{s/m}$ ($b_{\\text{crit}}^2 = 4mk = 400$).',
+            },
+            {
+              key: 'b',
+              statementLatex:
+                'Khi $b = 12\\,\\text{N}\\cdot\\text{s/m}$, hệ dao động tắt dần dưới tới hạn với hệ số tắt dần $\\beta = \\frac{b}{2m} = 6\\,\\text{s}^{-1}$ và tần số góc riêng tắt dần $\\omega_d^{(\\text{natural})} = \\sqrt{10^2 - 6^2} = 8\\,\\text{rad/s}$.',
+              isTrue: true,
+              explanationLatex:
+                'Đúng. Với $b = 12 < 20$, $\\beta = \\frac{12}{2 \\times 1} = 6\\,\\text{s}^{-1}$ và $\\omega_d^{(\\text{natural})} = \\sqrt{\\omega_0^2 - \\beta^2} = \\sqrt{100 - 36} = 8\\,\\text{rad/s}$.',
+            },
+            {
+              key: 'c',
+              statementLatex:
+                'Khi $b = 25\\,\\text{N}\\cdot\\text{s/m}$ ($b^2 = 625 > 4mk = 400$), hệ vẫn dao động qua lại nhiều lần quanh vị trí cân bằng nhưng với chu kỳ dài hơn.',
+              isTrue: false,
+              explanationLatex:
+                'Sai. Khi $b^2 > 4mk$, hệ ở chế độ quá tới hạn (overdamped): vật trở về vị trí cân bằng một cách đơn điệu theo tổng hai hàm mũ suy giảm mà không dao động tuần hoàn qua lại.',
+            },
+            {
+              key: 'd',
+              statementLatex:
+                'Trong chế độ tắt dần dưới tới hạn, đường bao biên độ giảm theo quy luật hàm mũ $A(t) = A_0 e^{-\\beta t}$.',
+              isTrue: true,
+              explanationLatex:
+                'Đúng. Nghiệm tắt dần dưới tới hạn có dạng $x(t) = A_0 e^{-\\beta t}\\cos(\\omega_d^{(\\text{natural})} t + \\varphi)$ với đường bao $\\pm A_0 e^{-\\beta t}$.',
+            },
+          ],
+        },
+        {
+          id: 'mos_df_tf_2',
+          stemLatex:
+            'Tác dụng ngoại lực cưỡng bức $F(t) = F_0\\cos(\\omega_d t)$ với $F_0 = 12\\,\\text{N}$ lên hệ $m = 1{,}0\\,\\text{kg}, k = 100\\,\\text{N/m}, b = 12\\,\\text{N}\\cdot\\text{s/m}$:',
+          statements: [
+            {
+              key: 'a',
+              statementLatex:
+                'Khi tần số góc ngoại lực bằng tần số góc riêng $\\omega_d = \\omega_0 = 10\\,\\text{rad/s}$, biên độ dao động cưỡng bức ổn định là $A(10) = \\frac{F_0}{b\\omega_0} = 0{,}10\\,\\text{m} = 10\\,\\text{cm}$.',
+              isTrue: true,
+              explanationLatex:
+                'Đúng. Tại $\\omega_d = \\omega_0 = 10\\,\\text{rad/s}$, $k - m\\omega_d^2 = 0 \\implies A(10) = \\frac{12}{12 \\times 10} = 0{,}10\\,\\text{m} = 10\\,\\text{cm}$.',
+            },
+            {
+              key: 'b',
+              statementLatex:
+                'Tại $\\omega_d = \\omega_0 = 10\\,\\text{rad/s}$, li độ dao động cưỡng bức ổn định $x(t)$ trễ pha đúng $\\frac{\\pi}{2}$ ($90^\\circ$) so với ngoại lực $F(t)$.',
+              isTrue: true,
+              explanationLatex:
+                'Đúng. Độ trễ pha $\\varphi = \\text{atan2}(b\\omega_d, k - m\\omega_d^2) = \\text{atan2}(120, 0) = \\frac{\\pi}{2}\\,\\text{rad} = 90^\\circ$.',
+            },
+            {
+              key: 'c',
+              statementLatex:
+                'Biên độ dao động cưỡng bức ổn định phụ thuộc mạnh vào li độ ban đầu $x_0$ và vận tốc ban đầu $v_0$ của vật.',
+              isTrue: false,
+              explanationLatex:
+                'Sai. Điều kiện đầu $(x_0, v_0)$ chỉ quyết định thành phần chuyển tiếp $x_{\\text{transient}}(t) \\propto e^{-\\beta t}$ (tắt dần về $0$ khi $t$ lớn). Biên độ ổn định $A(\\omega_d)$ hoàn toàn độc lập với $(x_0, v_0)$.',
+            },
+            {
+              key: 'd',
+              statementLatex:
+                'Khi $F_0 = 0$, phương trình dao động cưỡng bức suy biến chính xác về phương trình dao động tắt dần tự do.',
+              isTrue: true,
+              explanationLatex:
+                'Đúng. Khi $F_0 = 0$, $A(\\omega_d) = 0$ và nghiệm tổng quát chỉ còn thành phần tắt dần tự do.',
+            },
+          ],
+        },
+      ],
+      modeCQuestions: [
+        {
+          id: 'mos_df_sa_1',
+          promptLatex:
+            'Một con lắc lò xo có $m = 0{,}5\\,\\text{kg}$ và độ cứng $k = 50\\,\\text{N/m}$. Tính giá trị hệ số cản tới hạn $b_{\\text{crit}} = 2\\sqrt{mk}$ theo đơn vị N·s/m.',
+          unitVi: 'N·s/m',
+          expectedValue: 10,
+          tolerance: 0.05,
+          explanationLatex:
+            'Điều kiện tới hạn $b_{\\text{crit}}^2 = 4mk \\implies b_{\\text{crit}} = 2\\sqrt{0{,}5 \\times 50} = 2 \\times 5 = 10\\,\\text{N}\\cdot\\text{s/m}$.',
+        },
+        {
+          id: 'mos_df_sa_2',
+          promptLatex:
+            'Một hệ dao động có $m = 1{,}0\\,\\text{kg}, k = 100\\,\\text{N/m}, b = 12\\,\\text{N}\\cdot\\text{s/m}$. Tính tần số góc riêng của dao động tắt dần tự do $\\omega_d^{(\\text{natural})} = \\sqrt{\\omega_0^2 - \\beta^2}$ theo đơn vị rad/s.',
+          unitVi: 'rad/s',
+          expectedValue: 8,
+          tolerance: 0.05,
+          explanationLatex:
+            'Ta có $\\omega_0 = \\sqrt{\\frac{100}{1}} = 10\\,\\text{rad/s}$ và $\\beta = \\frac{b}{2m} = \\frac{12}{2} = 6\\,\\text{s}^{-1}$. Suy ra $\\omega_d^{(\\text{natural})} = \\sqrt{10^2 - 6^2} = 8\\,\\text{rad/s}$.',
+        },
+        {
+          id: 'mos_df_sa_3',
+          promptLatex:
+            'Cho hệ $m = 1{,}0\\,\\text{kg}, k = 100\\,\\text{N/m}, b = 5\\,\\text{N}\\cdot\\text{s/m}$ chịu ngoại lực cưỡng bức $F(t) = 10\\cos(10t)\\,\\text{(N)}$. Tính biên độ dao động cưỡng bức ổn định $A$ theo đơn vị xentimét (cm).',
+          unitVi: 'cm',
+          expectedValue: 20,
+          tolerance: 0.2,
+          explanationLatex:
+            'Tại $\\omega_d = 10\\,\\text{rad/s} = \\omega_0$, $k - m\\omega_d^2 = 100 - 1 \\times 100 = 0$. Do đó $A = \\frac{F_0}{b\\omega_d} = \\frac{10}{5 \\times 10} = 0{,}20\\,\\text{m} = 20\\,\\text{cm}$.',
+        },
+      ],
+    };
+  }
+
+  // Default / Module 4: problem_g11_mechanical_resonance
+  return {
+    moduleId: 'problem_g11_mechanical_resonance',
+    modeAQuestions: [
+      {
+        id: 'mos_res_mc_1',
+        promptLatex:
+          'Xét hệ dao động cưỡng bức có lực cản nhớt $m\\ddot{x} + b\\dot{x} + kx = F_0\\cos(\\omega t)$ với $\\omega_0 = \\sqrt{\\frac{k}{m}}$ và $\\beta = \\frac{b}{2m} > 0$. Khi $\\omega_0^2 > 2\\beta^2$, biên độ li độ $A(\\omega)$ đạt giá trị cực đại (đỉnh cộng hưởng biên độ li độ) tại tần số góc:',
+        options: [
+          {
+            key: 'A',
+            labelLatex: '$\\omega_{\\text{res}} = \\sqrt{\\omega_0^2 - 2\\beta^2} < \\omega_0$',
+          },
+          {
+            key: 'B',
+            labelLatex: '$\\omega_{\\text{res}} = \\omega_0$ với mọi giá trị của hệ số cản $b$.',
+          },
+          {
+            key: 'C',
+            labelLatex: '$\\omega_{\\text{res}} = \\sqrt{\\omega_0^2 + 2\\beta^2} > \\omega_0$',
+          },
+          {
+            key: 'D',
+            labelLatex: '$\\omega_{\\text{res}} = \\sqrt{\\omega_0^2 - \\beta^2}$',
+          },
+        ],
+        correctKey: 'A',
+        explanationLatex:
+          'Biên độ $A(\\omega) = \\frac{F_0}{m\\sqrt{(\\omega_0^2 - \\omega^2)^2 + 4\\beta^2\\omega^2}}$ đạt cực đại khi mẫu số cực tiểu: $\\frac{d}{d(\\omega^2)}\\left[(\\omega_0^2 - \\omega^2)^2 + 4\\beta^2\\omega^2\\right] = -2(\\omega_0^2 - \\omega^2) + 4\\beta^2 = 0 \\implies \\omega_{\\text{res}} = \\sqrt{\\omega_0^2 - 2\\beta^2}$. Khi ma sát rất nhỏ ($\\beta \\ll \\omega_0$) thì $\\omega_{\\text{res}} \\approx \\omega_0$.',
+      },
+      {
+        id: 'mos_res_mc_2',
+        promptLatex:
+          'Khi hệ số cản nhớt của môi trường quá lớn sao cho $\\omega_0^2 \\le 2\\beta^2$ (tức $b \\ge \\sqrt{2mk}$), đường cong đáp ứng biên độ $A(\\omega)$ của dao động cưỡng bức có đặc điểm nào sau đây?',
+        options: [
+          {
+            key: 'A',
+            labelLatex: 'Vẫn có một đỉnh cộng hưởng nhọn tại $\\omega = \\omega_0$.',
+          },
+          {
+            key: 'B',
+            labelLatex: 'Không có đỉnh cộng hưởng tại tần số dương; biên độ $A(\\omega)$ giảm đơn điệu khi $\\omega$ tăng từ $0$ và đạt giá trị lớn nhất tại biên tĩnh $\\omega \\to 0$ với $A(0) = \\frac{F_0}{k}$.',
+          },
+          {
+            key: 'C',
+            labelLatex: 'Biên độ $A(\\omega)$ bằng $0$ tại mọi tần số ngoại lực.',
+          },
+          {
+            key: 'D',
+            labelLatex: 'Biên độ $A(\\omega)$ tăng đơn điệu đến vô cùng khi $\\omega \\to \\infty$.',
+          },
+        ],
+        correctKey: 'B',
+        explanationLatex:
+          'Khi $\\omega_0^2 \\le 2\\beta^2$, đạo hàm của $(\\omega_0^2 - \\omega^2)^2 + 4\\beta^2\\omega^2$ theo $\\omega^2$ luôn dương với mọi $\\omega > 0$, nên mẫu số tăng đơn điệu và $A(\\omega)$ giảm đơn điệu từ giá trị tĩnh $A(0) = \\frac{F_0}{k}$.',
+      },
+      {
+        id: 'mos_res_mc_3',
+        promptLatex:
+          'Khi giảm hệ số cản $b$ của môi trường (nhưng vẫn giữ $b > 0$) và giữ nguyên biên độ ngoại lực $F_0$, đỉnh của đường cong cộng hưởng cơ $A(\\omega)$ sẽ thay đổi như thế nào?',
+        options: [
+          {
+            key: 'A',
+            labelLatex: 'Đỉnh cộng hưởng thấp xuống và dịch chuyển về phía tần số thấp hơn.',
+          },
+          {
+            key: 'B',
+            labelLatex: 'Đỉnh cộng hưởng cao lên, nhọn hơn và tần số đỉnh $\\omega_{\\text{res}} = \\sqrt{\\omega_0^2 - 2\\beta^2}$ tiệm cận gần hơn tới tần số góc riêng $\\omega_0$.',
+          },
+          {
+            key: 'C',
+            labelLatex: 'Đỉnh cộng hưởng không thay đổi độ cao, chỉ dịch sang phải $\\omega_0$.',
+          },
+          {
+            key: 'D',
+            labelLatex: 'Đỉnh cộng hưởng biến mất khi ma sát nhỏ.',
+          },
+        ],
+        correctKey: 'B',
+        explanationLatex:
+          'Khi $b$ giảm ($\\beta \\to 0^+$), biên độ đỉnh $A_{\\max} = \\frac{F_0}{b\\sqrt{\\omega_0^2 - \\beta^2}}$ tăng cao và nhọn hơn, đồng thời $\\omega_{\\text{res}} = \\sqrt{\\omega_0^2 - 2\\beta^2} \\to \\omega_0$.',
+      },
+    ],
+    modeBQuestions: [
+      {
+        id: 'mos_res_tf_1',
+        stemLatex:
+          'Một hệ con lắc lò xo có $m = 1{,}0\\,\\text{kg}, k = 100\\,\\text{N/m}$ ($\\omega_0 = 10\\,\\text{rad/s}$) chịu tác dụng của ngoại lực tuần hoàn có biên độ $F_0 = 10\\,\\text{N}$ và hệ số cản $b = 4\\,\\text{N}\\cdot\\text{s/m}$ ($\\beta = \\frac{b}{2m} = 2\\,\\text{s}^{-1}$):',
+        statements: [
+          {
+            key: 'a',
+            statementLatex:
+              'Vì $\\omega_0^2 = 100 > 2\\beta^2 = 8$, hệ tồn tại đỉnh cộng hưởng biên độ li độ dương tại $\\omega_{\\text{res}} = \\sqrt{100 - 8} = \\sqrt{92} \\approx 9{,}592\\,\\text{rad/s}$.',
+            isTrue: true,
+            explanationLatex:
+              'Đúng. $\\omega_{\\text{res}} = \\sqrt{\\omega_0^2 - 2\\beta^2} = \\sqrt{100 - 2 \\times 2^2} = \\sqrt{92} \\approx 9{,}5917\\,\\text{rad/s} < \\omega_0 = 10\\,\\text{rad/s}$.',
+          },
+          {
+            key: 'b',
+            statementLatex:
+              'Tại tần số góc bằng tần số riêng $\\omega = \\omega_0 = 10\\,\\text{rad/s}$, biên độ dao động cưỡng bức là $A(\\omega_0) = \\frac{F_0}{b\\omega_0} = 0{,}25\\,\\text{m} = 25\\,\\text{cm}$.',
+            isTrue: true,
+            explanationLatex:
+              'Đúng. $A(10) = \\frac{10}{4 \\times 10} = 0{,}25\\,\\text{m} = 25{,}00\\,\\text{cm}$.',
+          },
+          {
+            key: 'c',
+            statementLatex:
+              'Biên độ cực đại tại đỉnh cộng hưởng $\\omega_{\\text{res}} = \\sqrt{92}\\,\\text{rad/s}$ nhỏ hơn biên độ tại $\\omega_0 = 10\\,\\text{rad/s}$.',
+            isTrue: false,
+            explanationLatex:
+              'Sai. Biên độ tại $\\omega_{\\text{res}}$ là cực đại toàn cục: $A(\\omega_{\\text{res}}) = \\frac{F_0}{b\\sqrt{\\omega_0^2 - \\beta^2}} = \\frac{10}{4\\sqrt{100 - 4}} = \\frac{10}{4\\sqrt{96}} \\approx 25{,}516\\,\\text{cm} > A(\\omega_0) = 25{,}00\\,\\text{cm}$.',
+          },
+          {
+            key: 'd',
+            statementLatex:
+              'Trong giới hạn ma sát rất nhỏ ($b \\to 0^+$), tần số cộng hưởng biên độ $\\omega_{\\text{res}}$ hội tụ về đúng tần số góc riêng $\\omega_0 = 10\\,\\text{rad/s}$.',
+            isTrue: true,
+            explanationLatex:
+              'Đúng. Khi $\\beta \\to 0^+$, $\\omega_{\\text{res}} = \\sqrt{\\omega_0^2 - 2\\beta^2} \\to \\omega_0$.',
+          },
+        ],
+      },
+      {
+        id: 'mos_res_tf_2',
+        stemLatex:
+          'Xét bản chất vật lý và ứng dụng của hiện tượng cộng hưởng cơ học trong đời sống và kỹ thuật:',
+        statements: [
+          {
+            key: 'a',
+            statementLatex:
+              'Trong mô hình lý tưởng hoàn toàn không có lực cản ($b = 0$), nếu kích thích ngoại lực đúng tại $\\omega_d = \\omega_0$ thì biên độ dao động tăng tuyến tính không giới hạn theo thời gian ($x_p(t) = \\frac{F_0}{2m\\omega_0}t\\sin(\\omega_0 t)$).',
+            isTrue: true,
+            explanationLatex:
+              'Đúng. Khi $b = 0$ và $\\omega_d = \\omega_0$, công của ngoại lực liên tục bơm năng lượng vào hệ mà không có tiêu hao, dẫn đến nghiệm cộng hưởng suy biến tăng tuyến tính theo $t$.',
+          },
+          {
+            key: 'b',
+            statementLatex:
+              'Trong thực tế luôn có lực cản môi trường ($b > 0$), cộng hưởng dừng đạt biên độ hữu hạn khi công của ngoại lực trong một chu kỳ cân bằng với năng lượng hao phí do lực cản trong chu kỳ đó.',
+            isTrue: true,
+            explanationLatex:
+              'Đúng. Ở trạng thái dừng, công suất trung bình của ngoại lực bằng công suất tiêu tán do lực cản nhớt.',
+          },
+          {
+            key: 'c',
+            statementLatex:
+              'Hộp đàn của đàn ghi-ta, đàn vi-ô-lông là ứng dụng có lợi của hiện tượng cộng hưởng cơ để khuếch đại âm thanh.',
+            isTrue: true,
+            explanationLatex:
+              'Đúng. Hộp cộng hưởng giúp tăng biên độ dao động của không khí, làm âm thanh phát ra to và rõ hơn.',
+          },
+          {
+            key: 'd',
+            statementLatex:
+              'Khi thiết kế cầu, tòa nhà cao tầng hoặc bệ máy quay, kỹ sư luôn cố gắng chọn tần số riêng của công trình trùng khít với tần số rung động thường trực của ngoại lực.',
+            isTrue: false,
+            explanationLatex:
+              'Sai. Cộng hưởng cơ trên cầu, nhà cao tầng và bệ máy có thể gây biên độ rung quá mức làm gãy đổ công trình, nên kỹ sư phải thiết kế tần số riêng lệch xa tần số ngoại lực và bổ sung bộ giảm chấn (tăng $b$).',
+          },
+        ],
+      },
+    ],
+    modeCQuestions: [
+      {
+        id: 'mos_res_sa_1',
+        promptLatex:
+          'Một hệ con lắc lò xo có $m = 1{,}0\\,\\text{kg}, k = 100\\,\\text{N/m}, b = 4\\,\\text{N}\\cdot\\text{s/m}$ ($\\beta = 2\\,\\text{s}^{-1}$). Tính tần số góc cộng hưởng biên độ li độ $\\omega_{\\text{res}} = \\sqrt{\\omega_0^2 - 2\\beta^2}$ theo đơn vị rad/s (làm tròn đến 2 chữ số thập phân).',
+        unitVi: 'rad/s',
+        expectedValue: 9.59,
+        tolerance: 0.03,
+        explanationLatex:
+          'Ta có $\\omega_0^2 = \\frac{k}{m} = 100\\,\\text{rad}^2/\\text{s}^2$ và $2\\beta^2 = 2 \\times 2^2 = 8\\,\\text{s}^{-2}$. Suy ra $\\omega_{\\text{res}} = \\sqrt{100 - 8} = \\sqrt{92} \\approx 9{,}5917\\,\\text{rad/s}$.',
+      },
+      {
+        id: 'mos_res_sa_2',
+        promptLatex:
+          'Với hệ ở câu trên ($m = 1{,}0\\,\\text{kg}, k = 100\\,\\text{N/m}, b = 4\\,\\text{N}\\cdot\\text{s/m}$) chịu ngoại lực có biên độ $F_0 = 10\\,\\text{N}$, tính biên độ cực đại $A_{\\max} = A(\\omega_{\\text{res}})$ theo đơn vị xentimét (cm, làm tròn đến 2 chữ số thập phân).',
+        unitVi: 'cm',
+        expectedValue: 25.52,
+        tolerance: 0.08,
+        explanationLatex:
+          'Biên độ cực đại tại đỉnh cộng hưởng là $A_{\\max} = \\frac{F_0}{b\\sqrt{\\omega_0^2 - \\beta^2}} = \\frac{10}{4\\sqrt{100 - 4}} = \\frac{10}{4\\sqrt{96}} \\approx 0{,}25516\\,\\text{m} = 25{,}52\\,\\text{cm}$.',
+      },
+      {
+        id: 'mos_res_sa_3',
+        promptLatex:
+          'Một đoàn tàu chạy qua các mối nối đường ray cách đều nhau $L = 12{,}5\\,\\text{m}$. Hệ giảm xóc của toa tàu có chu kỳ dao động riêng $T_0 = 1{,}25\\,\\text{s}$ (bỏ qua độ lệch tần số do ma sát nhỏ). Tàu sẽ bị rung lắc cộng hưởng mạnh nhất khi chạy với tốc độ $v = \\frac{L}{T_0}$ bằng bao nhiêu m/s?',
+        unitVi: 'm/s',
+        expectedValue: 10,
+        tolerance: 0.05,
+        explanationLatex:
+          'Chu kỳ kích thích xung lực khi bánh tàu qua các mối nối ray là $T_d = \\frac{L}{v}$. Cộng hưởng mạnh nhất xảy ra khi $T_d = T_0 \\implies v = \\frac{L}{T_0} = \\frac{12{,}5}{1{,}25} = 10\\,\\text{m/s}$ ($36\\,\\text{km/h}$).',
+      },
+    ],
+  };
+}
+
+// ----------------------------------------------------------------------------
+// 8-STEP GUIDED SOLUTIONS FOR ALL 4 MECHANICAL OSCILLATIONS MODULES
+// ----------------------------------------------------------------------------
+
+export interface MechanicalOscillationGuidedSolutionContext {
+  shmOutput?: ProblemSimpleHarmonicMotionOutput;
+  pendulumOutput?: ProblemSimplePendulumOutput;
+  dampedForcedOutput?: ProblemDampedForcedOscillationsOutput;
+  resonanceOutput?: ProblemMechanicalResonanceOutput;
+}
+
+export interface MechanicalOscillationGuidedStep {
+  stepNumber: number;
+  titleVi: string;
+  contentVi: string;
+  formulaLatex: string;
+}
+
+export function generateMechanicalOscillationGuidedSolution(
+  moduleId: MechanicalOscillationModuleId,
+  ctx: MechanicalOscillationGuidedSolutionContext = {}
+): {
+  moduleId: MechanicalOscillationModuleId;
+  steps: MechanicalOscillationGuidedStep[];
+  commonMistakes: {
+    id: string;
+    mistakeTitleVi: string;
+    whyWrongVi: string;
+    correctPrincipleVi: string;
+  }[];
+} {
+  if (moduleId === 'problem_g11_simple_harmonic_motion') {
+    const out =
+      ctx.shmOutput ??
+      solveProblemSimpleHarmonicMotion({
+        orientation: 'vertical',
+        massKg: 0.4,
+        springConstantNPerM: 40,
+        inputMode: 'amplitude_phase',
+        amplitudeCm: 8,
+        initialPhaseDeg: 0,
+        evaluatedTimeSec: 0.15,
+      });
+
+    return {
+      moduleId,
+      steps: [
+        {
+          stepNumber: 1,
+          titleVi: 'Bước 1 — Nhận diện dạng bài toán Dao động điều hòa & Con lắc lò xo',
+          contentVi: `Hệ con lắc lò xo đặt ${out.orientation === 'vertical' ? 'thẳng đứng (gốc tọa độ O tại vị trí cân bằng tĩnh Δl_0 = mg/k, trục Ox hướng xuống)' : 'nằm ngang trên mặt phẳng nhẵn (gốc tọa độ O tại vị trí lò xo không biến dạng)'}. Hợp lực kéo về luôn tỉ lệ bậc nhất và trái dấu với li độ x: F_kv = -kx.`,
+          formulaLatex: 'm\\ddot{x} + kx = 0 \\iff \\ddot{x} + \\omega^2 x = 0',
+        },
+        {
+          stepNumber: 2,
+          titleVi: 'Bước 2 — Trích xuất các đại lượng đã biết từ thông số mô phỏng',
+          contentVi: `Khối lượng vật nặng m = ${out.massKg.toFixed(2)} kg, độ cứng lò xo k = ${out.springConstantNPerM.toFixed(1)} N/m, gia tốc trọng trường g = ${out.gravityMps2.toFixed(2)} m/s², biên độ A = ${out.amplitudeCm.toFixed(2)} cm, pha ban đầu φ = ${out.initialPhaseDeg.toFixed(1)}°, thời điểm khảo sát t = ${out.evaluatedTimeSec.toFixed(3)} s.`,
+          formulaLatex: `m = ${out.massKg.toFixed(2)}\\,\\text{kg},\\quad k = ${out.springConstantNPerM.toFixed(1)}\\,\\text{N/m},\\quad A = ${out.amplitudeCm.toFixed(2)}\\,\\text{cm},\\quad \\varphi = ${out.initialPhaseRad.toFixed(3)}\\,\\text{rad}`,
+        },
+        {
+          stepNumber: 3,
+          titleVi: 'Bước 3 — Xác định các đại lượng cần tìm và quy đổi đơn vị chuẩn SI',
+          contentVi:
+            'Cần xác định: tần số góc ω, chu kỳ T, tần số f; độ giãn tĩnh Δl_0 (với lò xo thẳng đứng); li độ x(t), vận tốc v(t), gia tốc a(t); động năng W_d, thế năng W_t, cơ năng W và quãng đường tổng cộng S(t). Đổi cm sang m trước khi tính lực và năng lượng:',
+          formulaLatex: `A = ${out.amplitudeCm.toFixed(2)}\\,\\text{cm} = ${out.amplitudeM.toFixed(4)}\\,\\text{m},\\qquad x_0 = ${out.initialDisplacementCm.toFixed(2)}\\,\\text{cm} = ${out.initialDisplacementM.toFixed(4)}\\,\\text{m}`,
+        },
+        {
+          stepNumber: 4,
+          titleVi: 'Bước 4 — Lựa chọn định luật vật lý và hệ công thức đặc trưng',
+          contentVi:
+            'Áp dụng định luật II Newton và định luật Hooke cho con lắc lò xo lý tưởng không ma sát:',
+          formulaLatex: '\\omega = \\sqrt{\\frac{k}{m}},\\qquad T = 2\\pi\\sqrt{\\frac{m}{k}},\\qquad f = \\frac{1}{2\\pi}\\sqrt{\\frac{k}{m}},\\qquad \\Delta l_0 = \\frac{mg}{k}',
+        },
+        {
+          stepNumber: 5,
+          titleVi: 'Bước 5 — Giải thích hệ phương trình động học, lực đàn hồi và năng lượng',
+          contentVi:
+            'Đối với lò xo thẳng đứng, khi đã chọn gốc O tại vị trí cân bằng tĩnh (nơi mg = k·Δl_0), trọng lực đã triệt tiêu với phần lực đàn hồi tĩnh k·Δl_0 nên phương trình dao động đối với li độ x hoàn toàn KHÔNG cộng thêm gia tốc g. Lực kéo về là F_kv = -kx, còn độ biến dạng tổng của lò xo là Δl(t) = Δl_0 + x(t):',
+          formulaLatex: 'x(t) = A\\cos(\\omega t + \\varphi),\\quad v(t) = -\\omega A\\sin(\\omega t + \\varphi),\\quad a(t) = -\\omega^2 x(t),\\quad W = W_t + W_d = \\frac{1}{2}kx^2 + \\frac{1}{2}mv^2 = \\frac{1}{2}kA^2',
+        },
+        {
+          stepNumber: 6,
+          titleVi: 'Bước 6 — Thay số tính toán các đại lượng đặc trưng của hệ',
+          contentVi: `Thay m = ${out.massKg.toFixed(2)} kg và k = ${out.springConstantNPerM.toFixed(1)} N/m vào hệ công thức:`,
+          formulaLatex: `\\omega = ${out.angularFrequencyRadPerSec.toFixed(3)}\\,\\text{rad/s},\\quad T = ${out.periodSeconds.toFixed(4)}\\,\\text{s},\\quad f = ${out.frequencyHz.toFixed(3)}\\,\\text{Hz},\\quad v_{\\max} = \\omega A = ${out.maxSpeedCmPerS.toFixed(2)}\\,\\text{cm/s},\\quad a_{\\max} = \\omega^2 A = ${out.maxAccelerationMps2.toFixed(2)}\\,\\text{m/s}^2`,
+        },
+        {
+          stepNumber: 7,
+          titleVi: `Bước 7 — Tính trạng thái tức thời, năng lượng và quãng đường tại t = ${out.evaluatedTimeSec.toFixed(3)} s`,
+          contentVi: `Tại t = ${out.evaluatedTimeSec.toFixed(3)} s (pha Φ(t) = ${out.phaseAtTimeRad.toFixed(3)} rad):`,
+          formulaLatex: `x(t) = ${out.displacementCm.toFixed(2)}\\,\\text{cm},\\quad v(t) = ${out.velocityCmPerS.toFixed(2)}\\,\\text{cm/s},\\quad a(t) = ${out.accelerationMps2.toFixed(2)}\\,\\text{m/s}^2,\\quad W_t = ${out.potentialEnergyJ.toFixed(4)}\\,\\text{J},\\quad W_d = ${out.kineticEnergyJ.toFixed(4)}\\,\\text{J},\\quad W = ${out.totalMechanicalEnergyJ.toFixed(4)}\\,\\text{J}`,
+        },
+        {
+          stepNumber: 8,
+          titleVi: 'Bước 8 — Kết luận và phân biệt Biên độ A, Li độ x(t), Quãng đường S(t)',
+          contentVi: `Biên độ A = ${out.amplitudeCm.toFixed(2)} cm là khoảng cách cực đại từ VTCB (hằng số dương); li độ tức thời x(t) = ${out.displacementCm.toFixed(2)} cm là tọa độ đại số có dấu tại thời điểm t; còn tổng quãng đường vật đã đi từ t = 0 đến t = ${out.evaluatedTimeSec.toFixed(3)} s là S(t) = ${out.totalDistanceTraveledCm.toFixed(2)} cm (luôn không giảm theo thời gian, mỗi chu kỳ tăng thêm 4A = ${out.distancePerPeriodCm.toFixed(2)} cm).`,
+          formulaLatex: `A = ${out.amplitudeCm.toFixed(2)}\\,\\text{cm},\\qquad x(t) = ${out.displacementCm.toFixed(2)}\\,\\text{cm},\\qquad S(t) = \\int_0^t |v(\\tau)|\\,d\\tau = ${out.totalDistanceTraveledCm.toFixed(2)}\\,\\text{cm}`,
+        },
+      ],
+      commonMistakes: [
+        {
+          id: 'shm_mistake_vertical_g',
+          mistakeTitleVi: 'Cộng thêm gia tốc trọng trường g vào phương trình a = -ω²x của con lắc lò xo thẳng đứng',
+          whyWrongVi:
+            'Khi đã dời gốc tọa độ O về vị trí cân bằng tĩnh (nơi k·Δl_0 = mg), trọng lực mg đã cân bằng hoàn toàn với lực đàn hồi tĩnh k·Δl_0.',
+          correctPrincipleVi:
+            'Phương trình động lực học theo li độ x tính từ VTCB luôn là m·x\'\' = -kx (a = -ω²x) cho cả lò xo ngang và lò xo thẳng đứng.',
+        },
+        {
+          id: 'shm_mistake_elastic_vs_restoring',
+          mistakeTitleVi: 'Đồng nhất lực đàn hồi F_đh với lực kéo về (lực hồi phục) F_kv đối với lò xo thẳng đứng',
+          whyWrongVi:
+            'Lực kéo về F_kv = -kx triệt tiêu tại vị trí cân bằng (x = 0), trong khi lực đàn hồi F_đh = k|Δl_0 + x| triệt tiêu tại vị trí lò xo không biến dạng (x = -Δl_0).',
+          correctPrincipleVi:
+            'Với lò xo thẳng đứng: F_đh,max = k(Δl_0 + A); F_đh,min = k(Δl_0 - A) nếu A ≤ Δl_0 và F_đh,min = 0 nếu A > Δl_0.',
+        },
+      ],
+    };
+  }
+
+  if (moduleId === 'problem_g11_simple_pendulum') {
+    const out =
+      ctx.pendulumOutput ??
+      solveProblemSimplePendulum({
+        lengthMeters: 1.0,
+        massKg: 0.2,
+        gravityMps2: 9.8,
+        initialAngleDeg: 8,
+        initialAngularVelocityRadPerS: 0,
+        evaluatedTimeSec: 0.5,
+      });
+
+    return {
+      moduleId,
+      steps: [
+        {
+          stepNumber: 1,
+          titleVi: 'Bước 1 — Nhận diện dạng bài toán Con lắc đơn (Xấp xỉ góc nhỏ & Phi tuyến chính xác)',
+          contentVi:
+            'Vật nhỏ khối lượng m treo ở đầu sợi dây mảnh không giãn chiều dài l dao động trong mặt phẳng thẳng đứng dưới tác dụng của trọng lực P = mg và lực căng dây τ.',
+          formulaLatex: 'ml^2\\ddot{\\theta} = -mgl\\sin\\theta \\iff \\ddot{\\theta} + \\frac{g}{l}\\sin\\theta = 0',
+        },
+        {
+          stepNumber: 2,
+          titleVi: 'Bước 2 — Trích xuất các đại lượng đã biết',
+          contentVi: `Chiều dài dây l = ${out.lengthMeters.toFixed(2)} m, khối lượng quả nặng m = ${out.massKg.toFixed(2)} kg, gia tốc trọng trường g = ${out.gravityMps2.toFixed(2)} m/s², góc lệch ban đầu θ_0 = ${out.initialAngleDeg.toFixed(2)}° (${out.initialAngleRad.toFixed(4)} rad), vận tốc góc đầu ω_init = ${out.initialAngularVelocityRadPerS.toFixed(3)} rad/s.`,
+          formulaLatex: `l = ${out.lengthMeters.toFixed(2)}\\,\\text{m},\\quad m = ${out.massKg.toFixed(2)}\\,\\text{kg},\\quad g = ${out.gravityMps2.toFixed(2)}\\,\\text{m/s}^2,\\quad \\theta_0 = ${out.initialAngleDeg.toFixed(2)}^\\circ`,
+        },
+        {
+          stepNumber: 3,
+          titleVi: 'Bước 3 — Xác định các đại lượng cần tìm',
+          contentVi:
+            'Cần tính tần số góc nhỏ ω_0, chu kỳ góc nhỏ T_0, chu kỳ phi tuyến chính xác T_exact, cơ năng W, tốc độ cực đại v_max, lực căng dây τ(θ) và trạng thái góc θ(t) tại thời điểm t.',
+          formulaLatex: `\\theta_0\\,(\\text{rad}) = ${out.initialAngleDeg.toFixed(2)}^\\circ \\times \\frac{\\pi}{180^\\circ} = ${out.initialAngleRad.toFixed(4)}\\,\\text{rad}`,
+        },
+        {
+          stepNumber: 4,
+          titleVi: 'Bước 4 — Lựa chọn định luật vật lý và điều kiện xấp xỉ góc nhỏ',
+          contentVi: out.smallAngleValidityDisclosureVi,
+          formulaLatex: '\\sin\\theta \\approx \\theta \\quad (\\theta \\le 10^\\circ \\approx 0{,}1745\\,\\text{rad}) \\implies \\ddot{\\theta} + \\omega_0^2\\theta = 0,\\quad \\omega_0 = \\sqrt{\\frac{g}{l}}',
+        },
+        {
+          stepNumber: 5,
+          titleVi: 'Bước 5 — Giải thích công thức chu kỳ, bảo toàn cơ năng và lực căng dây',
+          contentVi:
+            'Chu kỳ góc nhỏ T_0 = 2π√(l/g) hoàn toàn độc lập với khối lượng m. Với mọi góc lệch (kể cả góc lớn), thế năng trọng trường tính từ vị trí thấp nhất là W_t = mgl(1 - cos θ) và động năng là W_d = ½ml²(θ\')²:',
+          formulaLatex: 'T_0 = 2\\pi\\sqrt{\\frac{l}{g}},\\qquad W = mgl(1 - \\cos\\theta) + \\frac{1}{2}ml^2\\dot{\\theta}^{\\,2} = mgl(1 - \\cos\\theta_{\\max}),\\qquad \\tau(\\theta) = mg(3\\cos\\theta - 2\\cos\\theta_{\\max})',
+        },
+        {
+          stepNumber: 6,
+          titleVi: 'Bước 6 — Thay số tính chu kỳ, tần số và cơ năng với đơn vị SI',
+          contentVi: `Thay l = ${out.lengthMeters.toFixed(2)} m, g = ${out.gravityMps2.toFixed(2)} m/s², m = ${out.massKg.toFixed(2)} kg:`,
+          formulaLatex: `\\omega_0 = ${out.smallAngleAngularFrequencyRadPerS.toFixed(3)}\\,\\text{rad/s},\\quad T_0 = ${out.smallAnglePeriodSeconds.toFixed(4)}\\,\\text{s},\\quad T_{\\text{exact}} = ${out.exactNonlinearPeriodSeconds.toFixed(4)}\\,\\text{s},\\quad W = ${out.initialMechanicalEnergyExactJ.toFixed(5)}\\,\\text{J}`,
+        },
+        {
+          stepNumber: 7,
+          titleVi: `Bước 7 — Tính trạng thái tại t = ${out.evaluatedTimeSec.toFixed(3)} s và kiểm chứng bảo toàn cơ năng`,
+          contentVi: `Tại t = ${out.evaluatedTimeSec.toFixed(3)} s: nghiệm RK4 phi tuyến cho θ_exact = ${out.angleExactDeg.toFixed(2)}° (xấp xỉ góc nhỏ cho θ_small = ${out.angleSmallDeg.toFixed(2)}°). Sai số bảo toàn cơ năng tương đối của bộ tích phân RK4 là ${out.maxRelativeEnergyDrift.toExponential(2)} < 10^-6:`,
+          formulaLatex: `\\theta_{\\text{exact}}(t) = ${out.angleExactDeg.toFixed(2)}^\\circ,\\quad \\dot{\\theta}_{\\text{exact}}(t) = ${out.angularVelocityExactRadPerS.toFixed(3)}\\,\\text{rad/s},\\quad W_t = ${out.potentialEnergyExactJ.toFixed(5)}\\,\\text{J},\\quad W_d = ${out.kineticEnergyExactJ.toFixed(5)}\\,\\text{J}`,
+        },
+        {
+          stepNumber: 8,
+          titleVi: 'Bước 8 — Kết luận và ý nghĩa vật lý',
+          contentVi: `Tốc độ cực đại qua vị trí cân bằng là v_max = ${out.maxLinearSpeedExactMps.toFixed(3)} m/s; lực căng dây đạt cực đại tại VTCB τ_max = ${out.maxStringTensionExactN.toFixed(3)} N và cực tiểu tại vị trí biên τ_min = ${out.minStringTensionExactN.toFixed(3)} N.`,
+          formulaLatex: `v_{\\max} = \\sqrt{2gl(1 - \\cos\\theta_{\\max})} = ${out.maxLinearSpeedExactMps.toFixed(3)}\\,\\text{m/s},\\qquad \\tau_{\\max} = ${out.maxStringTensionExactN.toFixed(3)}\\,\\text{N}`,
+        },
+      ],
+      commonMistakes: [
+        {
+          id: 'pend_mistake_large_angle_period',
+          mistakeTitleVi: 'Áp dụng công thức T_0 = 2π√(l/g) như kết quả chính xác tuyệt đối ở góc lệch lớn (θ_0 > 10°)',
+          whyWrongVi:
+            'Công thức T_0 = 2π√(l/g) chỉ được suy ra khi thay sin θ ≈ θ. Ở góc lớn (ví dụ 60°), sin θ < θ làm chu kỳ thực tế dài hơn T_0 khoảng 7,3%.',
+          correctPrincipleVi:
+            'Chỉ dùng T_0 = 2π√(l/g) khi biên độ góc nhỏ (θ_0 ≤ 10°); với góc lớn phải dùng tích phân eliptic hoặc tích phân số phương trình phi tuyến θ\'\' + (g/l)sin θ = 0.',
+        },
+        {
+          id: 'pend_mistake_mass_period',
+          mistakeTitleVi: 'Cho rằng tăng khối lượng m của quả nặng sẽ làm tăng chu kỳ T của con lắc đơn',
+          whyWrongVi:
+            'Trong phương trình m·l²·θ\'\' = -m·g·l·sin θ, khối lượng quán tính và khối lượng hấp dẫn m ở hai vế triệt tiêu hoàn toàn.',
+          correctPrincipleVi:
+            'Chu kỳ con lắc đơn lý tưởng hoàn toàn độc lập với khối lượng m của quả nặng.',
+        },
+      ],
+    };
+  }
+
+  if (moduleId === 'problem_g11_damped_forced_oscillations') {
+    const out =
+      ctx.dampedForcedOutput ??
+      solveProblemDampedForcedOscillations({
+        excitationMode: 'forced_driven',
+        massKg: 1.0,
+        springConstantNPerM: 100,
+        dampingCoeffNsPerM: 4,
+        initialDisplacementCm: 6,
+        initialVelocityCmPerS: 0,
+        drivingForceAmplitudeN: 10,
+        drivingAngularFrequencyRadPerS: 8,
+        evaluatedTimeSec: 0.5,
+      });
+
+    return {
+      moduleId,
+      steps: [
+        {
+          stepNumber: 1,
+          titleVi: 'Bước 1 — Nhận diện bài toán Dao động tắt dần & Dao động cưỡng bức',
+          contentVi:
+            'Hệ vật – lò xo chịu tác dụng đồng thời của lực đàn hồi kéo về -kx, lực cản nhớt tỉ lệ với vận tốc -b·x\' và ngoại lực tuần hoàn F(t) = F_0·cos(ω_d·t):',
+          formulaLatex: 'm\\ddot{x} + b\\dot{x} + kx = F_0\\cos(\\omega_d t)',
+        },
+        {
+          stepNumber: 2,
+          titleVi: 'Bước 2 — Trích xuất các đại lượng đã cho',
+          contentVi: `Khối lượng m = ${out.massKg.toFixed(2)} kg, độ cứng k = ${out.springConstantNPerM.toFixed(1)} N/m, hệ số cản b = ${out.dampingCoeffNsPerM.toFixed(2)} N·s/m, biên độ ngoại lực F_0 = ${out.drivingForceAmplitudeN.toFixed(2)} N, tần số góc ngoại lực ω_d = ${out.drivingAngularFrequencyRadPerS.toFixed(2)} rad/s, điều kiện đầu x_0 = ${out.initialDisplacementCm.toFixed(2)} cm, v_0 = ${out.initialVelocityCmPerS.toFixed(2)} cm/s.`,
+          formulaLatex: `m = ${out.massKg.toFixed(2)}\\,\\text{kg},\\quad k = ${out.springConstantNPerM.toFixed(1)}\\,\\text{N/m},\\quad b = ${out.dampingCoeffNsPerM.toFixed(2)}\\,\\text{N}\\cdot\\text{s/m},\\quad F_0 = ${out.drivingForceAmplitudeN.toFixed(2)}\\,\\text{N},\\quad \\omega_d = ${out.drivingAngularFrequencyRadPerS.toFixed(2)}\\,\\text{rad/s}`,
+        },
+        {
+          stepNumber: 3,
+          titleVi: 'Bước 3 — Xác định các đại lượng cần tìm',
+          contentVi:
+            'Cần phân loại chế độ tắt dần tự do (dưới tới hạn, tới hạn, quá tới hạn), phân biệt 3 tần số góc (ω_0, ω_d^(natural), ω_d) và tính biên độ – độ lệch pha của dao động cưỡng bức ổn định.',
+          formulaLatex: '\\omega_0 = \\sqrt{\\frac{k}{m}},\\qquad \\beta = \\frac{b}{2m},\\qquad b_{\\text{crit}} = 2\\sqrt{mk}',
+        },
+        {
+          stepNumber: 4,
+          titleVi: 'Bước 4 — Phân loại chế độ tắt dần bằng tiêu chuẩn b² so với 4mk',
+          contentVi: `Ta có b² = ${(out.dampingCoeffNsPerM * out.dampingCoeffNsPerM).toFixed(2)} và 4mk = ${(4 * out.massKg * out.springConstantNPerM).toFixed(2)} (b_crit = ${out.criticalDampingCoeffNsPerM.toFixed(2)} N·s/m). Kết luận chế độ: ${out.dampingRegimeLabelVi}.`,
+          formulaLatex: 'b^2 < 4mk\\ (\\text{dưới tới hạn}),\\qquad b^2 = 4mk\\ (\\text{tới hạn}),\\qquad b^2 > 4mk\\ (\\text{quá tới hạn})',
+        },
+        {
+          stepNumber: 5,
+          titleVi: 'Bước 5 — Phân biệt 3 tần số góc và cấu trúc nghiệm chuyển tiếp + ổn định',
+          contentVi:
+            'Nghiệm tổng quát của dao động cưỡng bức là x(t) = x_transient(t) + x_steady(t). Thành phần chuyển tiếp x_transient(t) phụ thuộc điều kiện đầu và tắt dần theo e^(-βt); thành phần ổn định x_steady(t) dao động với đúng tần số góc ngoại lực ω_d:',
+          formulaLatex: '\\omega_d^{(\\text{natural})} = \\sqrt{\\omega_0^2 - \\beta^2},\\qquad A(\\omega_d) = \\frac{F_0}{\\sqrt{(k - m\\omega_d^2)^2 + (b\\omega_d)^2}},\\qquad \\tan\\varphi = \\frac{b\\omega_d}{k - m\\omega_d^2}',
+        },
+        {
+          stepNumber: 6,
+          titleVi: 'Bước 6 — Thay số tính các tần số đặc trưng của hệ',
+          contentVi: `Thay thông số vào hệ thức:`,
+          formulaLatex: `\\omega_0 = ${out.naturalAngularFrequencyRadPerS.toFixed(3)}\\,\\text{rad/s},\\quad \\beta = ${out.dampingFactorBetaPerS.toFixed(3)}\\,\\text{s}^{-1},\\quad \\omega_d^{(\\text{natural})} = ${out.dampedNaturalAngularFrequencyRadPerS.toFixed(3)}\\,\\text{rad/s},\\quad \\omega_d = ${out.drivingAngularFrequencyRadPerS.toFixed(3)}\\,\\text{rad/s}`,
+        },
+        {
+          stepNumber: 7,
+          titleVi: 'Bước 7 — Tính biên độ và độ trễ pha của dao động cưỡng bức ổn định',
+          contentVi: `Thay F_0 = ${out.drivingForceAmplitudeN.toFixed(2)} N và ω_d = ${out.drivingAngularFrequencyRadPerS.toFixed(2)} rad/s vào công thức đáp ứng dừng:`,
+          formulaLatex: `A(\\omega_d) = ${out.steadyStateAmplitudeCm.toFixed(2)}\\,\\text{cm} = ${out.steadyStateAmplitudeM.toFixed(4)}\\,\\text{m},\\qquad \\varphi = ${out.steadyStatePhaseLagDeg.toFixed(2)}^\\circ = ${out.steadyStatePhaseLagRad.toFixed(3)}\\,\\text{rad}`,
+        },
+        {
+          stepNumber: 8,
+          titleVi: 'Bước 8 — Kết luận và ý nghĩa vật lý',
+          contentVi: `Sau khi giai đoạn chuyển tiếp tắt hẳn, hệ dao động điều hòa ổn định theo phương trình x_steady(t) = ${out.steadyStateAmplitudeCm.toFixed(2)}·cos(${out.drivingAngularFrequencyRadPerS.toFixed(2)}t - ${out.steadyStatePhaseLagRad.toFixed(3)}) (cm), hoàn toàn không phụ thuộc vào li độ hay vận tốc ban đầu.`,
+          formulaLatex: `x_{\\text{steady}}(t) = ${out.steadyStateAmplitudeCm.toFixed(2)}\\cos\\left(${out.drivingAngularFrequencyRadPerS.toFixed(2)}t - ${out.steadyStatePhaseLagRad.toFixed(3)}\\right)\\,\\text{(cm)}`,
+        },
+      ],
+      commonMistakes: [
+        {
+          id: 'df_mistake_freq_confusion',
+          mistakeTitleVi: 'Nhầm lẫn tần số góc riêng tắt dần ω_d^(natural) = √(ω_0² - β²) với tần số góc ngoại lực ω_d',
+          whyWrongVi:
+            'ω_d^(natural) là tần số giả tuần hoàn của thành phần tự do tắt dần e^(-βt), còn ở trạng thái ổn định hệ dao động theo tần số ngoại lực ω_d.',
+          correctPrincipleVi:
+            'Luôn phân biệt rõ: ω_0 = √(k/m) (tự do không cản), ω_d^(natural) = √(ω_0² - β²) (tự do tắt dần dưới tới hạn) và ω_d (ngoại lực cưỡng bức).',
+        },
+        {
+          id: 'df_mistake_peak_at_omega0',
+          mistakeTitleVi: 'Giả định biên độ cưỡng bức A(ω_d) luôn đạt cực đại đúng tại ω_d = ω_0 với mọi hệ số cản b',
+          whyWrongVi:
+            'Mẫu số √((k - mω²)² + (bω)²) chứa số hạng (bω)² tăng theo ω, làm đỉnh cực đại của biên độ li độ bị kéo lệch về phía tần số thấp hơn ω_0.',
+          correctPrincipleVi:
+            'Đỉnh cộng hưởng biên độ li độ xảy ra tại ω_res = √(ω_0² - 2β²) < ω_0 (khi ω_0² > 2β²).',
+        },
+      ],
+    };
+  }
+
+  // Default / Module 4: problem_g11_mechanical_resonance
+  const out =
+    ctx.resonanceOutput ??
+    solveProblemMechanicalResonance({
+      massKg: 1.0,
+      springConstantNPerM: 100,
+      dampingCoeffNsPerM: 4,
+      drivingForceAmplitudeN: 10,
+      drivingAngularFrequencyRadPerS: Math.sqrt(92),
+    });
+
+  return {
+    moduleId: 'problem_g11_mechanical_resonance',
+    steps: [
+      {
+        stepNumber: 1,
+        titleVi: 'Bước 1 — Nhận diện bài toán Cộng hưởng cơ học trong dao động cưỡng bức có cản',
+        contentVi:
+          'Khảo sát đường cong đáp ứng biên độ A(ω) của hệ dao động cưỡng bức m·x\'\' + b·x\' + kx = F_0·cos(ωt) khi quét tần số góc ngoại lực ω:',
+        formulaLatex: 'A(\\omega) = \\frac{F_0}{\\sqrt{(k - m\\omega^2)^2 + (b\\omega)^2}} = \\frac{F_0 / m}{\\sqrt{(\\omega_0^2 - \\omega^2)^2 + 4\\beta^2\\omega^2}}',
+      },
+      {
+        stepNumber: 2,
+        titleVi: 'Bước 2 — Trích xuất các đại lượng đã biết',
+        contentVi: `Khối lượng m = ${out.massKg.toFixed(2)} kg, độ cứng k = ${out.springConstantNPerM.toFixed(1)} N/m, hệ số cản b = ${out.dampingCoeffNsPerM.toFixed(2)} N·s/m, biên độ ngoại lực F_0 = ${out.drivingForceAmplitudeN.toFixed(2)} N, tần số góc ngoại lực đang xét ω = ${out.drivingAngularFrequencyRadPerS.toFixed(3)} rad/s.`,
+        formulaLatex: `m = ${out.massKg.toFixed(2)}\\,\\text{kg},\\quad k = ${out.springConstantNPerM.toFixed(1)}\\,\\text{N/m},\\quad b = ${out.dampingCoeffNsPerM.toFixed(2)}\\,\\text{N}\\cdot\\text{s/m},\\quad F_0 = ${out.drivingForceAmplitudeN.toFixed(2)}\\,\\text{N}`,
+      },
+      {
+        stepNumber: 3,
+        titleVi: 'Bước 3 — Xác định các đại lượng cần tìm',
+        contentVi:
+          'Cần tìm tần số góc riêng ω_0, hệ số tắt dần β, kiểm tra điều kiện tồn tại đỉnh cộng hưởng dương ω_0² > 2β², tính tần số cộng hưởng biên độ ω_res và biên độ cực đại A_max.',
+        formulaLatex: '\\omega_0 = \\sqrt{\\frac{k}{m}},\\qquad \\beta = \\frac{b}{2m}',
+      },
+      {
+        stepNumber: 4,
+        titleVi: 'Bước 4 — Thiết lập điều kiện cực trị của hàm đáp ứng biên độ A(ω)',
+        contentVi:
+          'Lấy đạo hàm biểu thức dưới dấu căn ở mẫu số g(u) = (ω_0² - u)² + 4β²u theo biến u = ω²:',
+        formulaLatex: "g'(u) = -2(\\omega_0^2 - u) + 4\\beta^2 = 0 \\iff u = \\omega_{\\text{res}}^2 = \\omega_0^2 - 2\\beta^2",
+      },
+      {
+        stepNumber: 5,
+        titleVi: 'Bước 5 — Biện luận điều kiện tồn tại đỉnh cộng hưởng và giới hạn không ma sát',
+        contentVi: out.resonanceExplanationVi,
+        formulaLatex: '\\omega_{\\text{res}} = \\begin{cases} \\sqrt{\\omega_0^2 - 2\\beta^2} & \\text{khi } \\omega_0^2 > 2\\beta^2 \\ (b < \\sqrt{2mk}) \\\\ 0\\ (\\text{biên tĩnh}) & \\text{khi } \\omega_0^2 \\le 2\\beta^2 \\ (b \\ge \\sqrt{2mk}) \\end{cases}',
+      },
+      {
+        stepNumber: 6,
+        titleVi: 'Bước 6 — Thay số tính ω_0, β và tần số đỉnh cộng hưởng ω_res',
+        contentVi: `Với m = ${out.massKg.toFixed(2)} kg, k = ${out.springConstantNPerM.toFixed(1)} N/m, b = ${out.dampingCoeffNsPerM.toFixed(2)} N·s/m:`,
+        formulaLatex: `\\omega_0 = ${out.naturalAngularFrequencyRadPerS.toFixed(3)}\\,\\text{rad/s},\\quad \\beta = ${out.dampingFactorBetaPerS.toFixed(3)}\\,\\text{s}^{-1},\\quad \\omega_{\\text{res}} = ${out.resonancePeakAngularFrequencyRadPerS.toFixed(3)}\\,\\text{rad/s}\\ (f_{\\text{res}} = ${out.resonancePeakFrequencyHz.toFixed(3)}\\,\\text{Hz})`,
+      },
+      {
+        stepNumber: 7,
+        titleVi: 'Bước 7 — So sánh biên độ tại đỉnh cộng hưởng A(ω_res) với biên độ tại tần số riêng A(ω_0)',
+        contentVi: `Biên độ tại tần số hiện tại ω = ${out.drivingAngularFrequencyRadPerS.toFixed(3)} rad/s là A(ω) = ${out.currentSteadyAmplitudeCm.toFixed(2)} cm:`,
+        formulaLatex: `A_{\\max} = A(\\omega_{\\text{res}}) = ${out.resonancePeakAmplitudeCm.toFixed(2)}\\,\\text{cm} \\ge A(\\omega_0) = \\frac{F_0}{b\\omega_0} = ${out.amplitudeAtNaturalFrequencyCm.toFixed(2)}\\,\\text{cm}`,
+      },
+      {
+        stepNumber: 8,
+        titleVi: 'Bước 8 — Kết luận và phân biệt Cộng hưởng biên độ với Sự bằng nhau của hai tần số',
+        contentVi: `Khi có lực cản b > 0, việc đặt ω_d = ω_0 làm vận tốc cùng pha với ngoại lực (cộng hưởng vận tốc / công suất) và đạt A(ω_0) = ${out.amplitudeAtNaturalFrequencyCm.toFixed(2)} cm, nhưng đỉnh cực đại của biên độ li độ nằm tại ω_res = √(ω_0² - 2β²) = ${out.resonancePeakAngularFrequencyRadPerS.toFixed(3)} rad/s với A_max = ${out.resonancePeakAmplitudeCm.toFixed(2)} cm. Khi b rất nhỏ (β ≪ ω_0), hai giá trị này tiệm cận trùng nhau.`,
+        formulaLatex: `\\Delta\\omega = \\omega_0 - \\omega_{\\text{res}} = ${out.frequencyShiftFromNaturalRadPerS.toFixed(4)}\\,\\text{rad/s}`,
+      },
+    ],
+    commonMistakes: [
+      {
+        id: 'res_mistake_hardcode_omega0',
+        mistakeTitleVi: 'Cố định đỉnh cộng hưởng biên độ li độ tại ω = ω_0 cho mọi giá trị hệ số cản b',
+        whyWrongVi:
+          'Với lực cản đáng kể (0 < 2β² < ω_0²), đỉnh cực đại của A(ω) dịch về ω_res = √(ω_0² - 2β²) < ω_0; và khi 2β² ≥ ω_0² thì không còn đỉnh cộng hưởng dương.',
+        correctPrincipleVi:
+          'Luôn kiểm tra điều kiện ω_0² > 2β² và tính ω_res = √(ω_0² - 2β²). Chỉ khi b → 0 thì ω_res → ω_0.',
+      },
+      {
+        id: 'res_mistake_undamped_finite',
+        mistakeTitleVi: 'Cho rằng hệ lý tưởng không ma sát (b = 0) khi kích thích tại ω = ω_0 có một biên độ dừng hữu hạn',
+        whyWrongVi:
+          'Khi b = 0 và ω = ω_0, mẫu số √((k - mω²)² + (bω)²) bằng 0; nghiệm của phương trình vi phân tăng tuyến tính không giới hạn theo thời gian x(t) ∝ t·sin(ω_0 t).',
+        correctPrincipleVi:
+          'Biên độ cộng hưởng dừng hữu hạn chỉ tồn tại khi có lực cản tiêu tán năng lượng (b > 0).',
+      },
+    ],
+  };
+}
+
+// ============================================================================
+// THPTQG PROBLEM LAB — MECHANICAL WAVES CLUSTER (4 MODULES)
+// 1. problem_g11_mechanical_wave_propagation
+// 2. problem_g11_wave_interference
+// 3. problem_g11_standing_waves
+// 4. problem_g11_sound_waves_acoustic_resonance
+// ============================================================================
+
+export type MechanicalWaveModuleId =
+  | 'problem_g11_mechanical_wave_propagation'
+  | 'problem_g11_wave_interference'
+  | 'problem_g11_standing_waves'
+  | 'problem_g11_sound_waves_acoustic_resonance';
+
+export type SoundPropagationMedium = AcousticMediumId;
+
+function clampNumber(
+  value: number | undefined,
+  min: number,
+  max: number,
+  fallback: number
+): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return fallback;
+  }
+  return Math.min(max, Math.max(min, value));
+}
+
+export interface MechanicalWavePropagationInput {
+  amplitudeCm: number;
+  frequencyHz: number;
+  waveSpeedMps: number;
+  initialPhaseDeg: number;
+  direction: 'positive_x' | 'negative_x';
+  point1XMeters: number;
+  point2XMeters: number;
+  evaluatedTimeSec: number;
+}
+
+export interface MechanicalWaveSpatialSample {
+  xMeters: number;
+  uCm: number;
+  vOscCmPerS: number;
+  phaseRad: number;
+}
+
+export interface MechanicalWaveTemporalSample {
+  tSec: number;
+  uSourceCm: number;
+  uPoint1Cm: number;
+  uPoint2Cm: number;
+}
+
+export interface MechanicalWavePropagationOutput {
+  amplitudeCm: number;
+  amplitudeMeters: number;
+  frequencyHz: number;
+  periodSec: number;
+  angularFrequencyRadPerS: number;
+  waveSpeedMps: number;
+  waveSpeedCmPerS: number;
+  wavelengthMeters: number;
+  wavelengthCm: number;
+  waveNumberRadPerM: number;
+  initialPhaseDeg: number;
+  initialPhaseRad: number;
+  direction: 'positive_x' | 'negative_x';
+  point1XMeters: number;
+  point2XMeters: number;
+  distanceBetweenPointsMeters: number;
+  evaluatedTimeSec: number;
+  // Instantaneous states at O(x=0), M1(x1), M2(x2)
+  uSourceCm: number;
+  uPoint1Cm: number;
+  uPoint2Cm: number;
+  vOscPoint1CmPerS: number;
+  vOscPoint1Mps: number;
+  aOscPoint1CmPerS2: number;
+  aOscPoint1Mps2: number;
+  // Crucial distinction: max particle oscillation velocity vs wave propagation speed
+  maxParticleVelocityCmPerS: number;
+  maxParticleVelocityMps: number;
+  maxParticleAccelerationCmPerS2: number;
+  maxParticleAccelerationMps2: number;
+  particleToWaveSpeedRatio: number;
+  // Phase relation between M1 and M2
+  phaseDifferenceRad: number;
+  phaseDifferenceDeg: number;
+  phaseDifferencePiMultiple: number;
+  phaseRelationType: 'in_phase' | 'anti_phase' | 'quadrature' | 'general';
+  phaseRelationLabelVi: string;
+  nearestInPhaseDistanceMeters: number;
+  nearestAntiPhaseDistanceMeters: number;
+  waveEquationStringVi: string;
+  crestPositionsMeters: number[];
+  troughPositionsMeters: number[];
+  spatialProfile: MechanicalWaveSpatialSample[];
+  temporalSeries: MechanicalWaveTemporalSample[];
+}
+
+export function solveProblemMechanicalWavePropagation(
+  input: MechanicalWavePropagationInput
+): MechanicalWavePropagationOutput {
+  const amplitudeCm = clampNumber(input.amplitudeCm, 0.2, 20, 4);
+  const amplitudeMeters = amplitudeCm / 100;
+  const frequencyHz = clampNumber(input.frequencyHz, 0.2, 50, 2);
+  const waveSpeedMps = clampNumber(input.waveSpeedMps, 0.2, 100, 4);
+  const waveSpeedCmPerS = waveSpeedMps * 100;
+  const initialPhaseDeg = clampNumber(input.initialPhaseDeg, -180, 180, 0);
+  const initialPhaseRad = (initialPhaseDeg * Math.PI) / 180;
+  const direction: 'positive_x' | 'negative_x' =
+    input.direction === 'negative_x' ? 'negative_x' : 'positive_x';
+  const point1XMeters = clampNumber(input.point1XMeters, 0, 10, 1.0);
+  const point2XMeters = clampNumber(input.point2XMeters, 0, 10, 2.0);
+  const evaluatedTimeSec = clampNumber(input.evaluatedTimeSec, 0, 20, 0.25);
+
+  const periodSec = 1 / frequencyHz;
+  const angularFrequencyRadPerS = 2 * Math.PI * frequencyHz;
+  const wavelengthMeters = waveSpeedMps / frequencyHz;
+  const wavelengthCm = wavelengthMeters * 100;
+  const waveNumberRadPerM = (2 * Math.PI) / wavelengthMeters;
+
+  const dirSign = direction === 'positive_x' ? -1 : 1;
+  const phaseAt = (x: number, t: number) =>
+    angularFrequencyRadPerS * t + dirSign * waveNumberRadPerM * x + initialPhaseRad;
+
+  const uAtCm = (x: number, t: number) => amplitudeCm * Math.cos(phaseAt(x, t));
+  const vOscAtCmPerS = (x: number, t: number) =>
+    -angularFrequencyRadPerS * amplitudeCm * Math.sin(phaseAt(x, t));
+  const aOscAtCmPerS2 = (x: number, t: number) =>
+    -angularFrequencyRadPerS * angularFrequencyRadPerS * uAtCm(x, t);
+
+  const uSourceCm = uAtCm(0, evaluatedTimeSec);
+  const uPoint1Cm = uAtCm(point1XMeters, evaluatedTimeSec);
+  const uPoint2Cm = uAtCm(point2XMeters, evaluatedTimeSec);
+  const vOscPoint1CmPerS = vOscAtCmPerS(point1XMeters, evaluatedTimeSec);
+  const vOscPoint1Mps = vOscPoint1CmPerS / 100;
+  const aOscPoint1CmPerS2 = aOscAtCmPerS2(point1XMeters, evaluatedTimeSec);
+  const aOscPoint1Mps2 = aOscPoint1CmPerS2 / 100;
+
+  const maxParticleVelocityCmPerS = angularFrequencyRadPerS * amplitudeCm;
+  const maxParticleVelocityMps = maxParticleVelocityCmPerS / 100;
+  const maxParticleAccelerationCmPerS2 =
+    angularFrequencyRadPerS * angularFrequencyRadPerS * amplitudeCm;
+  const maxParticleAccelerationMps2 = maxParticleAccelerationCmPerS2 / 100;
+  const particleToWaveSpeedRatio = maxParticleVelocityMps / waveSpeedMps;
+
+  const distanceBetweenPointsMeters = Math.abs(point2XMeters - point1XMeters);
+  const phaseDifferenceRad = (2 * Math.PI * distanceBetweenPointsMeters) / wavelengthMeters;
+  const phaseDifferenceDeg = (phaseDifferenceRad * 180) / Math.PI;
+  const phaseDifferencePiMultiple = phaseDifferenceRad / Math.PI;
+
+  // Classify phase relation modulo 2*pi
+  const modTwoPiRatio = ((distanceBetweenPointsMeters / wavelengthMeters) % 1 + 1) % 1;
+  const tol = 0.02;
+  let phaseRelationType: 'in_phase' | 'anti_phase' | 'quadrature' | 'general' = 'general';
+  let phaseRelationLabelVi = 'Lệch pha bất kỳ';
+  if (Math.abs(modTwoPiRatio) < tol || Math.abs(modTwoPiRatio - 1) < tol) {
+    phaseRelationType = 'in_phase';
+    phaseRelationLabelVi = 'Cùng pha (Δd = kλ)';
+  } else if (Math.abs(modTwoPiRatio - 0.5) < tol) {
+    phaseRelationType = 'anti_phase';
+    phaseRelationLabelVi = 'Ngược pha (Δd = (k + 0,5)λ)';
+  } else if (Math.abs(modTwoPiRatio - 0.25) < tol || Math.abs(modTwoPiRatio - 0.75) < tol) {
+    phaseRelationType = 'quadrature';
+    phaseRelationLabelVi = 'Vuông pha (Δd = (2k + 1)λ/4)';
+  }
+
+  const nearestInPhaseDistanceMeters = wavelengthMeters;
+  const nearestAntiPhaseDistanceMeters = wavelengthMeters / 2;
+
+  const maxSpanMeters = Math.max(3 * wavelengthMeters, Math.max(point1XMeters, point2XMeters) + wavelengthMeters, 4);
+  const crestPositionsMeters: number[] = [];
+  const troughPositionsMeters: number[] = [];
+
+  // At t = evaluatedTimeSec, phaseAt(x, t) = 2*k*pi => dirSign * k_w * x = 2*m*pi - (omega*t + phi0)
+  for (let m = -20; m <= 20; m++) {
+    const targetCrestPhase = 2 * m * Math.PI;
+    const xCrest =
+      (targetCrestPhase - (angularFrequencyRadPerS * evaluatedTimeSec + initialPhaseRad)) /
+      (dirSign * waveNumberRadPerM);
+    if (xCrest >= 0 && xCrest <= maxSpanMeters) {
+      crestPositionsMeters.push(Number(xCrest.toFixed(4)));
+    }
+    const targetTroughPhase = (2 * m + 1) * Math.PI;
+    const xTrough =
+      (targetTroughPhase - (angularFrequencyRadPerS * evaluatedTimeSec + initialPhaseRad)) /
+      (dirSign * waveNumberRadPerM);
+    if (xTrough >= 0 && xTrough <= maxSpanMeters) {
+      troughPositionsMeters.push(Number(xTrough.toFixed(4)));
+    }
+  }
+  crestPositionsMeters.sort((a, b) => a - b);
+  troughPositionsMeters.sort((a, b) => a - b);
+
+  const spatialProfile: MechanicalWaveSpatialSample[] = [];
+  const spatialSteps = 80;
+  for (let i = 0; i <= spatialSteps; i++) {
+    const x = (maxSpanMeters * i) / spatialSteps;
+    spatialProfile.push({
+      xMeters: Number(x.toFixed(3)),
+      uCm: Number(uAtCm(x, evaluatedTimeSec).toFixed(4)),
+      vOscCmPerS: Number(vOscAtCmPerS(x, evaluatedTimeSec).toFixed(4)),
+      phaseRad: Number(phaseAt(x, evaluatedTimeSec).toFixed(4)),
+    });
+  }
+
+  const temporalSeries: MechanicalWaveTemporalSample[] = [];
+  const totalTimeSpan = 2 * periodSec;
+  const timeSteps = 80;
+  for (let i = 0; i <= timeSteps; i++) {
+    const t = (totalTimeSpan * i) / timeSteps;
+    temporalSeries.push({
+      tSec: Number(t.toFixed(4)),
+      uSourceCm: Number(uAtCm(0, t).toFixed(4)),
+      uPoint1Cm: Number(uAtCm(point1XMeters, t).toFixed(4)),
+      uPoint2Cm: Number(uAtCm(point2XMeters, t).toFixed(4)),
+    });
+  }
+
+  const signStr = direction === 'positive_x' ? '-' : '+';
+  const phiStr =
+    Math.abs(initialPhaseRad) < 1e-6
+      ? ''
+      : initialPhaseRad > 0
+        ? ` + ${initialPhaseRad.toFixed(2)}`
+        : ` - ${Math.abs(initialPhaseRad).toFixed(2)}`;
+  const waveEquationStringVi = `u(x, t) = ${amplitudeCm.toFixed(2)}\\cos(${angularFrequencyRadPerS.toFixed(2)}t ${signStr} ${waveNumberRadPerM.toFixed(2)}x${phiStr})\\text{ (cm)}`;
+
+  return {
+    amplitudeCm,
+    amplitudeMeters,
+    frequencyHz,
+    periodSec,
+    angularFrequencyRadPerS,
+    waveSpeedMps,
+    waveSpeedCmPerS,
+    wavelengthMeters,
+    wavelengthCm,
+    waveNumberRadPerM,
+    initialPhaseDeg,
+    initialPhaseRad,
+    direction,
+    point1XMeters,
+    point2XMeters,
+    distanceBetweenPointsMeters,
+    evaluatedTimeSec,
+    uSourceCm,
+    uPoint1Cm,
+    uPoint2Cm,
+    vOscPoint1CmPerS,
+    vOscPoint1Mps,
+    aOscPoint1CmPerS2,
+    aOscPoint1Mps2,
+    maxParticleVelocityCmPerS,
+    maxParticleVelocityMps,
+    maxParticleAccelerationCmPerS2,
+    maxParticleAccelerationMps2,
+    particleToWaveSpeedRatio,
+    phaseDifferenceRad,
+    phaseDifferenceDeg,
+    phaseDifferencePiMultiple,
+    phaseRelationType,
+    phaseRelationLabelVi,
+    nearestInPhaseDistanceMeters,
+    nearestAntiPhaseDistanceMeters,
+    waveEquationStringVi,
+    crestPositionsMeters,
+    troughPositionsMeters,
+    spatialProfile,
+    temporalSeries,
+  };
+}
+
+// ----------------------------------------------------------------------------
+// MODULE 2: MECHANICAL WAVE INTERFERENCE (Reuses calculateWaveInterference)
+// ----------------------------------------------------------------------------
+
+export interface ProblemWaveInterferenceInput {
+  sourceSeparationCm: number;
+  frequencyHz: number;
+  waveSpeedCmPerS: number;
+  amplitude1Cm: number;
+  amplitude2Cm: number;
+  initialPhase1Deg: number;
+  initialPhase2Deg: number;
+  isCoherent: boolean;
+  pointXCm: number;
+  pointYCm: number;
+  evaluatedTimeSec: number;
+}
+
+export interface InterferenceLocusOrderPoint {
+  orderK: number;
+  pathDifferenceCm: number;
+  intersectionXCm: number;
+  kind: 'constructive' | 'destructive';
+}
+
+export interface InterferenceDiagnosticPoint {
+  labelVi: string;
+  xCm: number;
+  yCm: number;
+  d1Cm: number;
+  d2Cm: number;
+  pathDifferenceCm: number;
+  deltaOverLambda: number;
+  amplitudeCm: number;
+  classificationVi: string;
+}
+
+export interface InterferenceSegmentProfilePoint {
+  xCm: number;
+  pathDifferenceCm: number;
+  resultantAmplitudeCm: number;
+  inPhaseReferenceAmplitudeCm: number;
+}
+
+export interface ProblemWaveInterferenceOutput {
+  baselineCanonical: WaveInterferenceOutput;
+  sourceSeparationCm: number;
+  frequencyHz: number;
+  periodSec: number;
+  angularFrequencyRadPerS: number;
+  waveSpeedCmPerS: number;
+  wavelengthCm: number;
+  amplitude1Cm: number;
+  amplitude2Cm: number;
+  initialPhase1Deg: number;
+  initialPhase2Deg: number;
+  initialPhase1Rad: number;
+  initialPhase2Rad: number;
+  sourcePhaseDiffRad: number;
+  sourcePhaseDiffDeg: number;
+  sourcePhaseRegime: 'in_phase' | 'anti_phase' | 'quadrature' | 'arbitrary';
+  sourcePhaseRegimeLabelVi: string;
+  isCoherent: boolean;
+  hasStationaryPattern: boolean;
+  pointXCm: number;
+  pointYCm: number;
+  evaluatedTimeSec: number;
+  d1Cm: number;
+  d2Cm: number;
+  signedPathDifferenceCm: number;
+  absPathDifferenceCm: number;
+  pathDifferenceOverLambda: number;
+  totalPhaseDifferenceRad: number;
+  totalPhaseDifferencePiMultiple: number;
+  resultantAmplitudeCm: number;
+  maxPossibleAmplitudeCm: number;
+  minPossibleAmplitudeCm: number;
+  hasCompleteDestructiveCancellation: boolean;
+  instantU1Cm: number;
+  instantU2Cm: number;
+  instantResultantUCm: number;
+  pointInterferenceType: 'constructive' | 'destructive' | 'intermediate' | 'non_stationary';
+  pointInterferenceLabelVi: string;
+  perpendicularBisectorAmplitudeCm: number;
+  perpendicularBisectorTypeVi: string;
+  constructiveLociOnSegment: InterferenceLocusOrderPoint[];
+  destructiveLociOnSegment: InterferenceLocusOrderPoint[];
+  totalConstructiveLinesOnSegment: number;
+  totalDestructiveLinesOnSegment: number;
+  diagnosticPoints: InterferenceDiagnosticPoint[];
+  segmentAmplitudeProfile: InterferenceSegmentProfilePoint[];
+}
+
+export function solveProblemWaveInterference(
+  input: ProblemWaveInterferenceInput
+): ProblemWaveInterferenceOutput {
+  const sourceSeparationCm = clampNumber(input.sourceSeparationCm, 1, 100, 16);
+  const frequencyHz = clampNumber(input.frequencyHz, 0.5, 100, 10);
+  const waveSpeedCmPerS = clampNumber(input.waveSpeedCmPerS, 2, 500, 40);
+  const amplitude1Cm = clampNumber(input.amplitude1Cm, 0.1, 20, 2);
+  const amplitude2Cm = clampNumber(input.amplitude2Cm, 0.1, 20, 2);
+  const initialPhase1Deg = clampNumber(input.initialPhase1Deg, -180, 180, 0);
+  const initialPhase2Deg = clampNumber(input.initialPhase2Deg, -180, 180, 0);
+  const isCoherent = input.isCoherent !== false;
+  const pointXCm = clampNumber(input.pointXCm, -60, 60, 3);
+  const pointYCm = clampNumber(input.pointYCm, -60, 60, 8);
+  const evaluatedTimeSec = clampNumber(input.evaluatedTimeSec, 0, 20, 0.1);
+
+  // Call existing canonical solver calculateWaveInterference for baseline in-phase equal-amplitude reference
+  const baselineCanonical = calculateWaveInterference({
+    sourceDistance: sourceSeparationCm,
+    frequency: frequencyHz,
+    waveSpeed: waveSpeedCmPerS,
+    amplitude: amplitude1Cm,
+    pointX: pointXCm,
+    pointY: pointYCm,
+    t: evaluatedTimeSec,
+  });
+
+  const wavelengthCm = baselineCanonical.wavelength;
+  const periodSec = 1 / frequencyHz;
+  const angularFrequencyRadPerS = 2 * Math.PI * frequencyHz;
+  const initialPhase1Rad = (initialPhase1Deg * Math.PI) / 180;
+  const initialPhase2Rad = (initialPhase2Deg * Math.PI) / 180;
+  const sourcePhaseDiffRad = initialPhase2Rad - initialPhase1Rad;
+  const sourcePhaseDiffDeg = initialPhase2Deg - initialPhase1Deg;
+
+  // Normalize source phase difference to (-pi, pi]
+  const normSourcePhase =
+    (((sourcePhaseDiffRad + Math.PI) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI) - Math.PI;
+  let sourcePhaseRegime: 'in_phase' | 'anti_phase' | 'quadrature' | 'arbitrary' = 'arbitrary';
+  let sourcePhaseRegimeLabelVi = `Hai nguồn lệch pha Δφ₀ = ${sourcePhaseDiffDeg.toFixed(0)}°`;
+  if (Math.abs(normSourcePhase) < 0.03) {
+    sourcePhaseRegime = 'in_phase';
+    sourcePhaseRegimeLabelVi = 'Hai nguồn cùng pha (Δφ₀ = 0)';
+  } else if (Math.abs(Math.abs(normSourcePhase) - Math.PI) < 0.03) {
+    sourcePhaseRegime = 'anti_phase';
+    sourcePhaseRegimeLabelVi = 'Hai nguồn ngược pha (Δφ₀ = π)';
+  } else if (Math.abs(Math.abs(normSourcePhase) - Math.PI / 2) < 0.03) {
+    sourcePhaseRegime = 'quadrature';
+    sourcePhaseRegimeLabelVi = 'Hai nguồn vuông pha (Δφ₀ = ±π/2)';
+  }
+
+  const d1Cm = baselineCanonical.d1;
+  const d2Cm = baselineCanonical.d2;
+  // Signed path difference Δd = d2 - d1
+  const signedPathDifferenceCm = d2Cm - d1Cm;
+  const absPathDifferenceCm = Math.abs(signedPathDifferenceCm);
+  const pathDifferenceOverLambda = signedPathDifferenceCm / wavelengthCm;
+
+  // Wave 1 at M: u1 = A1 cos(ωt - 2π d1/λ + φ1)
+  // Wave 2 at M: u2 = A2 cos(ωt - 2π d2/λ + φ2)
+  // Phase difference φ_1M - φ_2M = 2π(d2 - d1)/λ + (φ1 - φ2), or φ_2M - φ_1M = -2π(d2 - d1)/λ + (φ2 - φ1)
+  // Using symmetric convention Δφ = 2π(d2 - d1)/λ + (φ2 - φ1): cos(Δφ) is identical when φ1=φ2 or φ2-φ1=±π;
+  // To match standard textbook convention where u1M has phase Φ1 = -2π d1/λ + φ1 and u2M has Φ2 = -2π d2/λ + φ2:
+  // Δφ = Φ1 - Φ2 = 2π(d2 - d1)/λ - (φ2 - φ1) = 2π Δd / λ - Δφ0
+  const totalPhaseDifferenceRad =
+    (2 * Math.PI * signedPathDifferenceCm) / wavelengthCm - sourcePhaseDiffRad;
+  const totalPhaseDifferencePiMultiple = totalPhaseDifferenceRad / Math.PI;
+
+  const maxPossibleAmplitudeCm = amplitude1Cm + amplitude2Cm;
+  const minPossibleAmplitudeCm = Math.abs(amplitude1Cm - amplitude2Cm);
+  const hasCompleteDestructiveCancellation = minPossibleAmplitudeCm < 1e-6;
+
+  const computeAmplitudeForDeltaD = (deltaDCm: number, deltaPhi0Rad: number): number => {
+    const deltaPhi = (2 * Math.PI * deltaDCm) / wavelengthCm - deltaPhi0Rad;
+    const aSq =
+      amplitude1Cm * amplitude1Cm +
+      amplitude2Cm * amplitude2Cm +
+      2 * amplitude1Cm * amplitude2Cm * Math.cos(deltaPhi);
+    return Math.sqrt(Math.max(0, aSq));
+  };
+
+  const instantPhase1 =
+    angularFrequencyRadPerS * evaluatedTimeSec -
+    (2 * Math.PI * d1Cm) / wavelengthCm +
+    initialPhase1Rad;
+  const instantPhase2 =
+    (isCoherent ? angularFrequencyRadPerS : angularFrequencyRadPerS * 1.37) * evaluatedTimeSec -
+    (2 * Math.PI * d2Cm) / wavelengthCm +
+    initialPhase2Rad;
+
+  const instantU1Cm = amplitude1Cm * Math.cos(instantPhase1);
+  const instantU2Cm = amplitude2Cm * Math.cos(instantPhase2);
+  const instantResultantUCm = instantU1Cm + instantU2Cm;
+
+  const resultantAmplitudeCm = isCoherent
+    ? computeAmplitudeForDeltaD(signedPathDifferenceCm, sourcePhaseDiffRad)
+    : Math.abs(instantResultantUCm);
+
+  let pointInterferenceType: 'constructive' | 'destructive' | 'intermediate' | 'non_stationary' =
+    'intermediate';
+  let pointInterferenceLabelVi = 'Biên độ trung gian';
+  if (!isCoherent) {
+    pointInterferenceType = 'non_stationary';
+    pointInterferenceLabelVi = 'Hai nguồn không kết hợp (không có vân giao thoa dừng)';
+  } else {
+    const cosVal = Math.cos(totalPhaseDifferenceRad);
+    if (cosVal > 0.96) {
+      pointInterferenceType = 'constructive';
+      pointInterferenceLabelVi = `Cực đại giao thoa (A_max = ${maxPossibleAmplitudeCm.toFixed(2)} cm)`;
+    } else if (cosVal < -0.96) {
+      pointInterferenceType = 'destructive';
+      pointInterferenceLabelVi = hasCompleteDestructiveCancellation
+        ? 'Cực tiểu giao thoa triệt tiêu hoàn toàn (A_min = 0 cm)'
+        : `Cực tiểu giao thoa không triệt tiêu hoàn toàn (A_min = ${minPossibleAmplitudeCm.toFixed(2)} cm)`;
+    }
+  }
+
+  // Perpendicular bisector has d1 = d2 => Δd = 0
+  const perpendicularBisectorAmplitudeCm = isCoherent
+    ? computeAmplitudeForDeltaD(0, sourcePhaseDiffRad)
+    : 0;
+  let perpendicularBisectorTypeVi = 'Biên độ trung gian trên đường trung trực';
+  if (!isCoherent) {
+    perpendicularBisectorTypeVi = 'Không tạo vân giao thoa ổn định';
+  } else if (Math.cos(-sourcePhaseDiffRad) > 0.96) {
+    perpendicularBisectorTypeVi = 'Đường trung trực là vân cực đại giao thoa (Δd = 0)';
+  } else if (Math.cos(-sourcePhaseDiffRad) < -0.96) {
+    perpendicularBisectorTypeVi = 'Đường trung trực là vân cực tiểu giao thoa (Δd = 0)';
+  }
+
+  // Exact constructive and destructive loci on open segment S1S2: -d < Δd < d
+  // On segment S1S2 (-d/2 < x < d/2, y = 0): d1 = x + d/2, d2 = d/2 - x => Δd = d2 - d1 = -2x => x = -Δd / 2
+  // Constructive: 2π Δd / λ - Δφ0 = 2kπ => Δd = (k + Δφ0 / (2π)) * λ
+  // Destructive: 2π Δd / λ - Δφ0 = (2k + 1)π => Δd = (k + 0.5 + Δφ0 / (2π)) * λ
+  const constructiveLociOnSegment: InterferenceLocusOrderPoint[] = [];
+  const destructiveLociOnSegment: InterferenceLocusOrderPoint[] = [];
+
+  if (isCoherent) {
+    const maxKSearch = Math.ceil(sourceSeparationCm / wavelengthCm) + 3;
+    const eps = 1e-7;
+    const phaseShiftCycles = sourcePhaseDiffRad / (2 * Math.PI);
+
+    for (let k = -maxKSearch; k <= maxKSearch; k++) {
+      const deltaDConst = (k + phaseShiftCycles) * wavelengthCm;
+      if (deltaDConst > -sourceSeparationCm + eps && deltaDConst < sourceSeparationCm - eps) {
+        constructiveLociOnSegment.push({
+          orderK: k,
+          pathDifferenceCm: Number(deltaDConst.toFixed(4)),
+          intersectionXCm: Number((-deltaDConst / 2).toFixed(4)),
+          kind: 'constructive',
+        });
+      }
+
+      const deltaDDest = (k + 0.5 + phaseShiftCycles) * wavelengthCm;
+      if (deltaDDest > -sourceSeparationCm + eps && deltaDDest < sourceSeparationCm - eps) {
+        destructiveLociOnSegment.push({
+          orderK: k,
+          pathDifferenceCm: Number(deltaDDest.toFixed(4)),
+          intersectionXCm: Number((-deltaDDest / 2).toFixed(4)),
+          kind: 'destructive',
+        });
+      }
+    }
+  }
+
+  constructiveLociOnSegment.sort((a, b) => a.intersectionXCm - b.intersectionXCm);
+  destructiveLociOnSegment.sort((a, b) => a.intersectionXCm - b.intersectionXCm);
+
+  // Diagnostic table of key observation points
+  const makeDiagPoint = (labelVi: string, x: number, y: number): InterferenceDiagnosticPoint => {
+    const pD1 = Math.hypot(x + sourceSeparationCm / 2, y);
+    const pD2 = Math.hypot(x - sourceSeparationCm / 2, y);
+    const pDelta = pD2 - pD1;
+    const pAmp = isCoherent ? computeAmplitudeForDeltaD(pDelta, sourcePhaseDiffRad) : 0;
+    const pPhi = (2 * Math.PI * pDelta) / wavelengthCm - sourcePhaseDiffRad;
+    const pCos = Math.cos(pPhi);
+    let cls = 'Trung gian';
+    if (!isCoherent) {
+      cls = 'Không ổn định';
+    } else if (pCos > 0.96) {
+      cls = 'Cực đại';
+    } else if (pCos < -0.96) {
+      cls = 'Cực tiểu';
+    }
+    return {
+      labelVi,
+      xCm: Number(x.toFixed(2)),
+      yCm: Number(y.toFixed(2)),
+      d1Cm: Number(pD1.toFixed(2)),
+      d2Cm: Number(pD2.toFixed(2)),
+      pathDifferenceCm: Number(pDelta.toFixed(2)),
+      deltaOverLambda: Number((pDelta / wavelengthCm).toFixed(2)),
+      amplitudeCm: Number(pAmp.toFixed(2)),
+      classificationVi: cls,
+    };
+  };
+
+  const diagnosticPoints: InterferenceDiagnosticPoint[] = [
+    makeDiagPoint('Điểm khảo sát M hiện tại', pointXCm, pointYCm),
+    makeDiagPoint('Trung điểm O trên S₁S₂', 0, 0),
+    makeDiagPoint('Điểm trên trung trực (y = 8 cm)', 0, 8),
+    makeDiagPoint('Điểm cách O một đoạn λ/4 trên S₁S₂', wavelengthCm / 4, 0),
+    makeDiagPoint('Điểm cách O một đoạn λ/2 trên S₁S₂', wavelengthCm / 2, 0),
+  ];
+
+  const segmentAmplitudeProfile: InterferenceSegmentProfilePoint[] = [];
+  const profileSteps = 80;
+  const halfD = sourceSeparationCm / 2;
+  for (let i = 0; i <= profileSteps; i++) {
+    const x = -halfD + (sourceSeparationCm * i) / profileSteps;
+    const deltaD = -2 * x;
+    segmentAmplitudeProfile.push({
+      xCm: Number(x.toFixed(3)),
+      pathDifferenceCm: Number(deltaD.toFixed(3)),
+      resultantAmplitudeCm: Number(
+        (isCoherent ? computeAmplitudeForDeltaD(deltaD, sourcePhaseDiffRad) : 0).toFixed(4)
+      ),
+      inPhaseReferenceAmplitudeCm: Number(computeAmplitudeForDeltaD(deltaD, 0).toFixed(4)),
+    });
+  }
+
+  return {
+    baselineCanonical,
+    sourceSeparationCm,
+    frequencyHz,
+    periodSec,
+    angularFrequencyRadPerS,
+    waveSpeedCmPerS,
+    wavelengthCm,
+    amplitude1Cm,
+    amplitude2Cm,
+    initialPhase1Deg,
+    initialPhase2Deg,
+    initialPhase1Rad,
+    initialPhase2Rad,
+    sourcePhaseDiffRad,
+    sourcePhaseDiffDeg,
+    sourcePhaseRegime,
+    sourcePhaseRegimeLabelVi,
+    isCoherent,
+    hasStationaryPattern: isCoherent,
+    pointXCm,
+    pointYCm,
+    evaluatedTimeSec,
+    d1Cm,
+    d2Cm,
+    signedPathDifferenceCm,
+    absPathDifferenceCm,
+    pathDifferenceOverLambda,
+    totalPhaseDifferenceRad,
+    totalPhaseDifferencePiMultiple,
+    resultantAmplitudeCm,
+    maxPossibleAmplitudeCm,
+    minPossibleAmplitudeCm,
+    hasCompleteDestructiveCancellation,
+    instantU1Cm,
+    instantU2Cm,
+    instantResultantUCm,
+    pointInterferenceType,
+    pointInterferenceLabelVi,
+    perpendicularBisectorAmplitudeCm,
+    perpendicularBisectorTypeVi,
+    constructiveLociOnSegment,
+    destructiveLociOnSegment,
+    totalConstructiveLinesOnSegment: constructiveLociOnSegment.length,
+    totalDestructiveLinesOnSegment: destructiveLociOnSegment.length,
+    diagnosticPoints,
+    segmentAmplitudeProfile,
+  };
+}
+
+// ----------------------------------------------------------------------------
+// MODULE 3: STANDING WAVES ON STRINGS AND IN AIR COLUMNS
+// (Reuses calculateStandingWave and calculateSoundWaveAndResonance)
+// ----------------------------------------------------------------------------
+
+export type StandingWaveBoundaryMode =
+  | 'string_both_fixed'
+  | 'pipe_open_open'
+  | 'pipe_open_closed';
+
+export interface ProblemStandingWaveInput {
+  lengthMeters: number;
+  boundaryMode: StandingWaveBoundaryMode;
+  modeIndexN: number;
+  incidentAmplitudeCm: number;
+  useStringTensionModel: boolean;
+  tensionNewton: number;
+  linearMassDensityKgPerM: number;
+  directWaveSpeedMps: number;
+  drivingFrequencyHz?: number;
+  evaluatedTimeSec: number;
+}
+
+export interface StandingWaveSpatialProfilePoint {
+  xMeters: number;
+  envelopePositiveCm: number;
+  envelopeNegativeCm: number;
+  instantDisplacementCm: number;
+  loopIndex: number;
+}
+
+export interface StandingWaveResonanceSpectrumPoint {
+  frequencyHz: number;
+  responseAmplitudeCm: number;
+  isHarmonicPeak: boolean;
+  harmonicLabel: string;
+}
+
+export interface ProblemStandingWaveOutput {
+  canonicalStringBaseline: StandingWaveOutput;
+  canonicalBoundaryBaseline: SoundWaveResonanceOutput;
+  lengthMeters: number;
+  boundaryMode: StandingWaveBoundaryMode;
+  boundaryModeLabelVi: string;
+  modeIndexN: number;
+  harmonicNumberM: number;
+  overtoneRank: number;
+  harmonicDescriptionVi: string;
+  incidentAmplitudeCm: number;
+  antinodeMaxAmplitudeCm: number;
+  useStringTensionModel: boolean;
+  tensionNewton: number;
+  linearMassDensityKgPerM: number;
+  waveSpeedMps: number;
+  wavelengthMeters: number;
+  fundamentalFrequencyHz: number;
+  resonantFrequencyHz: number;
+  periodSec: number;
+  angularFrequencyRadPerS: number;
+  waveNumberRadPerM: number;
+  nodesCount: number;
+  antinodesCount: number;
+  loopsCount: number;
+  nodePositionsMeters: number[];
+  antinodePositionsMeters: number[];
+  nodeToNodeDistanceMeters: number;
+  antinodeToAntinodeDistanceMeters: number;
+  nodeToAntinodeDistanceMeters: number;
+  allowedHarmonicsListHz: { modeN: number; harmonicM: number; frequencyHz: number; wavelengthMeters: number }[];
+  standingWaveEquationVi: string;
+  spatialProfile: StandingWaveSpatialProfilePoint[];
+  resonanceSpectrum: StandingWaveResonanceSpectrumPoint[];
+}
+
+export function solveProblemStandingWaves(
+  input: ProblemStandingWaveInput
+): ProblemStandingWaveOutput {
+  const lengthMeters = clampNumber(input.lengthMeters, 0.2, 10, 1.2);
+  const boundaryMode: StandingWaveBoundaryMode =
+    input.boundaryMode === 'pipe_open_open' || input.boundaryMode === 'pipe_open_closed'
+      ? input.boundaryMode
+      : 'string_both_fixed';
+  const modeIndexN = Math.round(clampNumber(input.modeIndexN, 1, 10, 3));
+  const incidentAmplitudeCm = clampNumber(input.incidentAmplitudeCm, 0.2, 10, 2);
+  const antinodeMaxAmplitudeCm = 2 * incidentAmplitudeCm;
+  const useStringTensionModel = Boolean(input.useStringTensionModel);
+  const tensionNewton = clampNumber(input.tensionNewton, 1, 500, 36);
+  const linearMassDensityKgPerM = clampNumber(input.linearMassDensityKgPerM, 0.0005, 0.5, 0.01);
+  const directWaveSpeedMps = clampNumber(input.directWaveSpeedMps, 5, 1000, 60);
+  const evaluatedTimeSec = clampNumber(input.evaluatedTimeSec, 0, 20, 0.0);
+
+  // Reuse canonical calculateStandingWave for string tension model
+  const canonicalStringBaseline = calculateStandingWave({
+    length: lengthMeters,
+    tension: tensionNewton,
+    linearMassDensity: linearMassDensityKgPerM,
+    harmonic: modeIndexN,
+  });
+
+  const waveSpeedMps = useStringTensionModel
+    ? canonicalStringBaseline.waveSpeed
+    : directWaveSpeedMps;
+
+  // Reuse canonical calculateSoundWaveAndResonance for exact boundary node/antinode geometry across all 3 boundary modes
+  const canonicalBoundaryBaseline = calculateSoundWaveAndResonance({
+    medium: 'air',
+    customWaveSpeedMps: waveSpeedMps,
+    frequencyHz: Math.max(1, waveSpeedMps / (2 * lengthMeters)),
+    boundaryCondition: boundaryMode,
+    resonatorLengthMeters: lengthMeters,
+    modeIndexN,
+  });
+
+  const wavelengthMeters = canonicalBoundaryBaseline.resonantWavelengthMeters;
+  const fundamentalFrequencyHz = canonicalBoundaryBaseline.fundamentalFrequencyHz;
+  const resonantFrequencyHz = canonicalBoundaryBaseline.resonantFrequencyHz;
+  const harmonicNumberM = canonicalBoundaryBaseline.harmonicMultipleM;
+  const overtoneRank = modeIndexN - 1;
+
+  const periodSec = 1 / resonantFrequencyHz;
+  const angularFrequencyRadPerS = 2 * Math.PI * resonantFrequencyHz;
+  const waveNumberRadPerM = (2 * Math.PI) / wavelengthMeters;
+
+  const nodePositionsMeters = canonicalBoundaryBaseline.nodePositionsMeters;
+  const antinodePositionsMeters = canonicalBoundaryBaseline.antinodePositionsMeters;
+  const nodesCount = nodePositionsMeters.length;
+  const antinodesCount = antinodePositionsMeters.length;
+  const loopsCount =
+    boundaryMode === 'string_both_fixed'
+      ? modeIndexN
+      : boundaryMode === 'pipe_open_open'
+        ? modeIndexN
+        : modeIndexN;
+
+  const nodeToNodeDistanceMeters = wavelengthMeters / 2;
+  const antinodeToAntinodeDistanceMeters = wavelengthMeters / 2;
+  const nodeToAntinodeDistanceMeters = wavelengthMeters / 4;
+
+  let boundaryModeLabelVi = 'Dây hai đầu cố định (Nút – Nút)';
+  let harmonicDescriptionVi = `Họa âm bậc ${harmonicNumberM} (${modeIndexN} bó sóng, ${nodesCount} nút, ${antinodesCount} bụng)`;
+  let standingWaveEquationVi = `u(x, t) = 2A\\sin\\left(\\frac{2\\pi x}{\\lambda}\\right)\\cos(\\omega t) = ${antinodeMaxAmplitudeCm.toFixed(1)}\\sin(${waveNumberRadPerM.toFixed(2)}x)\\cos(${angularFrequencyRadPerS.toFixed(1)}t)\\text{ (cm)}`;
+
+  if (boundaryMode === 'pipe_open_open') {
+    boundaryModeLabelVi = 'Ống khí hai đầu hở / Dây hai đầu tự do (Bụng – Bụng)';
+    harmonicDescriptionVi = `Họa âm bậc ${harmonicNumberM} (${antinodesCount} bụng, ${nodesCount} nút)`;
+    standingWaveEquationVi = `u(x, t) = 2A\\cos\\left(\\frac{2\\pi x}{\\lambda}\\right)\\cos(\\omega t) = ${antinodeMaxAmplitudeCm.toFixed(1)}\\cos(${waveNumberRadPerM.toFixed(2)}x)\\cos(${angularFrequencyRadPerS.toFixed(1)}t)\\text{ (cm)}`;
+  } else if (boundaryMode === 'pipe_open_closed') {
+    boundaryModeLabelVi = 'Ống khí một đầu kín – một đầu hở / Dây một cố định – một tự do (Nút – Bụng)';
+    harmonicDescriptionVi = `Họa âm lẻ bậc ${harmonicNumberM} = 2n - 1 (n = ${modeIndexN}; ${nodesCount} nút, ${antinodesCount} bụng)`;
+    standingWaveEquationVi = `u(x, t) = 2A\\sin\\left(\\frac{2\\pi x}{\\lambda}\\right)\\cos(\\omega t) = ${antinodeMaxAmplitudeCm.toFixed(1)}\\sin(${waveNumberRadPerM.toFixed(2)}x)\\cos(${angularFrequencyRadPerS.toFixed(1)}t)\\text{ (cm)}`;
+  }
+
+  const allowedHarmonicsListHz: {
+    modeN: number;
+    harmonicM: number;
+    frequencyHz: number;
+    wavelengthMeters: number;
+  }[] = [];
+  for (let n = 1; n <= 6; n++) {
+    const m = boundaryMode === 'pipe_open_closed' ? 2 * n - 1 : n;
+    const lam =
+      boundaryMode === 'pipe_open_closed'
+        ? (4 * lengthMeters) / (2 * n - 1)
+        : (2 * lengthMeters) / n;
+    const freq = m * fundamentalFrequencyHz;
+    allowedHarmonicsListHz.push({
+      modeN: n,
+      harmonicM: m,
+      frequencyHz: Number(freq.toFixed(3)),
+      wavelengthMeters: Number(lam.toFixed(4)),
+    });
+  }
+
+  const spatialProfile: StandingWaveSpatialProfilePoint[] = [];
+  const spatialSteps = 96;
+  const timeFactor = Math.cos(angularFrequencyRadPerS * evaluatedTimeSec);
+  for (let i = 0; i <= spatialSteps; i++) {
+    const x = (lengthMeters * i) / spatialSteps;
+    const spatialTrig =
+      boundaryMode === 'pipe_open_open'
+        ? Math.cos(waveNumberRadPerM * x)
+        : Math.sin(waveNumberRadPerM * x);
+    const envAbs = antinodeMaxAmplitudeCm * Math.abs(spatialTrig);
+    const inst = antinodeMaxAmplitudeCm * spatialTrig * timeFactor;
+    const loopIdx = Math.floor((x + 1e-9) / (wavelengthMeters / 2)) + 1;
+    spatialProfile.push({
+      xMeters: Number(x.toFixed(4)),
+      envelopePositiveCm: Number(envAbs.toFixed(4)),
+      envelopeNegativeCm: Number((-envAbs).toFixed(4)),
+      instantDisplacementCm: Number(inst.toFixed(4)),
+      loopIndex: loopIdx,
+    });
+  }
+
+  // Frequency response spectrum showing resonance peaks at allowed harmonic frequencies
+  const resonanceSpectrum: StandingWaveResonanceSpectrumPoint[] = [];
+  const maxFreqPlot = allowedHarmonicsListHz[4].frequencyHz * 1.15;
+  const gammaWidth = Math.max(0.06 * fundamentalFrequencyHz, 0.5);
+  const specSteps = 100;
+  for (let i = 1; i <= specSteps; i++) {
+    const f = (maxFreqPlot * i) / specSteps;
+    let resp = 0.05 * antinodeMaxAmplitudeCm;
+    let isPeak = false;
+    let label = '';
+    for (const h of allowedHarmonicsListHz.slice(0, 5)) {
+      const lorentz =
+        (antinodeMaxAmplitudeCm * gammaWidth * gammaWidth) /
+        ((f - h.frequencyHz) * (f - h.frequencyHz) + gammaWidth * gammaWidth);
+      if (lorentz > resp) {
+        resp = lorentz;
+      }
+      if (Math.abs(f - h.frequencyHz) <= maxFreqPlot / (2 * specSteps)) {
+        isPeak = true;
+        label = `f_${h.harmonicM}`;
+      }
+    }
+    resonanceSpectrum.push({
+      frequencyHz: Number(f.toFixed(2)),
+      responseAmplitudeCm: Number(resp.toFixed(3)),
+      isHarmonicPeak: isPeak,
+      harmonicLabel: label,
+    });
+  }
+
+  return {
+    canonicalStringBaseline,
+    canonicalBoundaryBaseline,
+    lengthMeters,
+    boundaryMode,
+    boundaryModeLabelVi,
+    modeIndexN,
+    harmonicNumberM,
+    overtoneRank,
+    harmonicDescriptionVi,
+    incidentAmplitudeCm,
+    antinodeMaxAmplitudeCm,
+    useStringTensionModel,
+    tensionNewton,
+    linearMassDensityKgPerM,
+    waveSpeedMps,
+    wavelengthMeters,
+    fundamentalFrequencyHz,
+    resonantFrequencyHz,
+    periodSec,
+    angularFrequencyRadPerS,
+    waveNumberRadPerM,
+    nodesCount,
+    antinodesCount,
+    loopsCount,
+    nodePositionsMeters,
+    antinodePositionsMeters,
+    nodeToNodeDistanceMeters,
+    antinodeToAntinodeDistanceMeters,
+    nodeToAntinodeDistanceMeters,
+    allowedHarmonicsListHz,
+    standingWaveEquationVi,
+    spatialProfile,
+    resonanceSpectrum,
+  };
+}
+
+// ----------------------------------------------------------------------------
+// MODULE 4: SOUND WAVES, SOUND INTENSITY, AND ACOUSTIC RESONANCE
+// (Reuses calculateSoundWaveAndResonance)
+// ----------------------------------------------------------------------------
+
+export type AcousticFrequencyBand = 'infrasound' | 'audible' | 'ultrasound';
+
+export interface ProblemSoundWaveInput {
+  medium: SoundPropagationMedium;
+  airTemperatureCelsius: number;
+  frequencyHz: number;
+  sourcePowerWatts: number;
+  distance1Meters: number;
+  distance2Meters: number;
+  tubeBoundaryCondition: 'pipe_open_closed' | 'pipe_open_open';
+  tubeLengthMeters: number;
+  modeIndexN: number;
+}
+
+export interface SoundDistanceDecaySample {
+  distanceMeters: number;
+  intensityWm2: number;
+  levelDb: number;
+}
+
+export interface ProblemSoundWaveOutput {
+  canonicalSoundOutput: SoundWaveResonanceOutput;
+  medium: SoundPropagationMedium;
+  mediumLabelVi: string;
+  airTemperatureCelsius: number;
+  canPropagate: boolean;
+  waveSpeedMps: number;
+  frequencyHz: number;
+  periodSec: number;
+  wavelengthMeters: number;
+  frequencyBand: AcousticFrequencyBand;
+  frequencyBandLabelVi: string;
+  sourcePowerWatts: number;
+  referenceIntensityI0Wm2: number;
+  distance1Meters: number;
+  distance2Meters: number;
+  intensity1Wm2: number;
+  intensity2Wm2: number;
+  level1Db: number;
+  level2Db: number;
+  levelDifferenceDb: number;
+  intensityRatioI1OverI2: number;
+  tubeBoundaryCondition: 'pipe_open_closed' | 'pipe_open_open';
+  tubeBoundaryLabelVi: string;
+  tubeLengthMeters: number;
+  modeIndexN: number;
+  harmonicMultipleM: number;
+  fundamentalFrequencyHz: number;
+  resonantFrequencyHz: number;
+  resonantWavelengthMeters: number;
+  firstFiveHarmonicsHz: number[];
+  nodePositionsMeters: number[];
+  antinodePositionsMeters: number[];
+  distanceDecayCurve: SoundDistanceDecaySample[];
+}
+
+export function solveProblemSoundWavesResonance(
+  input: ProblemSoundWaveInput
+): ProblemSoundWaveOutput {
+  const medium: SoundPropagationMedium = input.medium ?? 'air';
+  const airTemperatureCelsius = clampNumber(input.airTemperatureCelsius, -20, 60, 20);
+  const frequencyHz = clampNumber(input.frequencyHz, 5, 50000, 680);
+  const sourcePowerWatts = clampNumber(input.sourcePowerWatts, 1e-8, 1000, 0.1256637);
+  const distance1Meters = clampNumber(input.distance1Meters, 0.5, 500, 10);
+  const distance2Meters = clampNumber(input.distance2Meters, 0.5, 500, 100);
+  const tubeBoundaryCondition: 'pipe_open_closed' | 'pipe_open_open' =
+    input.tubeBoundaryCondition === 'pipe_open_open' ? 'pipe_open_open' : 'pipe_open_closed';
+  const tubeLengthMeters = clampNumber(input.tubeLengthMeters, 0.1, 5, 0.75);
+  const modeIndexN = Math.round(clampNumber(input.modeIndexN, 1, 8, 1));
+
+  const referenceIntensityI0Wm2 = 1e-12;
+  const rawIntensity1 =
+    medium === 'vacuum' ? 0 : sourcePowerWatts / (4 * Math.PI * distance1Meters * distance1Meters);
+  const rawIntensity2 =
+    medium === 'vacuum' ? 0 : sourcePowerWatts / (4 * Math.PI * distance2Meters * distance2Meters);
+
+  // Reuse canonical calculateSoundWaveAndResonance
+  const canonicalSoundOutput = calculateSoundWaveAndResonance({
+    medium,
+    airTemperatureC: airTemperatureCelsius,
+    frequencyHz,
+    boundaryCondition: tubeBoundaryCondition,
+    resonatorLengthMeters: tubeLengthMeters,
+    modeIndexN,
+    soundIntensityWm2: Math.max(rawIntensity1, referenceIntensityI0Wm2),
+  });
+
+  const canPropagate = canonicalSoundOutput.canPropagate;
+  const waveSpeedMps = canonicalSoundOutput.waveSpeedMps;
+  const periodSec = canonicalSoundOutput.periodSeconds;
+  const wavelengthMeters = canonicalSoundOutput.wavelengthMeters;
+
+  let frequencyBand: AcousticFrequencyBand = 'audible';
+  let frequencyBandLabelVi = 'Âm nghe được (20 Hz ≤ f ≤ 20 000 Hz)';
+  if (frequencyHz < 20) {
+    frequencyBand = 'infrasound';
+    frequencyBandLabelVi = 'Hạ âm (f < 20 Hz — tai người không nghe được)';
+  } else if (frequencyHz > 20000) {
+    frequencyBand = 'ultrasound';
+    frequencyBandLabelVi = 'Siêu âm (f > 20 000 Hz — tai người không nghe được)';
+  }
+
+  let mediumLabelVi = 'Không khí';
+  if (medium === 'water') mediumLabelVi = 'Nước (1480 m/s)';
+  else if (medium === 'steel') mediumLabelVi = 'Thép (5960 m/s)';
+  else if (medium === 'vacuum') mediumLabelVi = 'Chân không (Sóng âm KHÔNG truyền được)';
+  else mediumLabelVi = `Không khí ở ${airTemperatureCelsius.toFixed(0)}°C (${waveSpeedMps.toFixed(1)} m/s)`;
+
+  const intensity1Wm2 = canPropagate ? rawIntensity1 : 0;
+  const intensity2Wm2 = canPropagate ? rawIntensity2 : 0;
+  const level1Db =
+    canPropagate && intensity1Wm2 > 0
+      ? 10 * Math.log10(intensity1Wm2 / referenceIntensityI0Wm2)
+      : 0;
+  const level2Db =
+    canPropagate && intensity2Wm2 > 0
+      ? 10 * Math.log10(intensity2Wm2 / referenceIntensityI0Wm2)
+      : 0;
+  const levelDifferenceDb = canPropagate ? level2Db - level1Db : 0;
+  const intensityRatioI1OverI2 =
+    canPropagate && intensity2Wm2 > 0 ? intensity1Wm2 / intensity2Wm2 : 0;
+
+  const tubeBoundaryLabelVi =
+    tubeBoundaryCondition === 'pipe_open_closed'
+      ? 'Ống khí một đầu kín – một đầu hở (L = (2n - 1)λ/4)'
+      : 'Ống khí hai đầu hở (L = nλ/2)';
+
+  const maxR = Math.max(distance1Meters, distance2Meters, 50);
+  const minR = Math.min(distance1Meters, distance2Meters, 1);
+  const distanceDecayCurve: SoundDistanceDecaySample[] = [];
+  const curveSteps = 50;
+  for (let i = 0; i <= curveSteps; i++) {
+    const r = minR + ((maxR - minR) * i) / curveSteps;
+    const inten = canPropagate ? sourcePowerWatts / (4 * Math.PI * r * r) : 0;
+    const lvl =
+      canPropagate && inten > 0 ? 10 * Math.log10(inten / referenceIntensityI0Wm2) : 0;
+    distanceDecayCurve.push({
+      distanceMeters: Number(r.toFixed(2)),
+      intensityWm2: inten,
+      levelDb: Number(lvl.toFixed(2)),
+    });
+  }
+
+  return {
+    canonicalSoundOutput,
+    medium,
+    mediumLabelVi,
+    airTemperatureCelsius,
+    canPropagate,
+    waveSpeedMps,
+    frequencyHz,
+    periodSec,
+    wavelengthMeters,
+    frequencyBand,
+    frequencyBandLabelVi,
+    sourcePowerWatts,
+    referenceIntensityI0Wm2,
+    distance1Meters,
+    distance2Meters,
+    intensity1Wm2,
+    intensity2Wm2,
+    level1Db,
+    level2Db,
+    levelDifferenceDb,
+    intensityRatioI1OverI2,
+    tubeBoundaryCondition,
+    tubeBoundaryLabelVi,
+    tubeLengthMeters,
+    modeIndexN,
+    harmonicMultipleM: canonicalSoundOutput.harmonicMultipleM,
+    fundamentalFrequencyHz: canonicalSoundOutput.fundamentalFrequencyHz,
+    resonantFrequencyHz: canonicalSoundOutput.resonantFrequencyHz,
+    resonantWavelengthMeters: canonicalSoundOutput.resonantWavelengthMeters,
+    firstFiveHarmonicsHz: canonicalSoundOutput.firstFiveResonantFrequenciesHz.map(
+      (item) => item.freqHz
+    ),
+    nodePositionsMeters: canonicalSoundOutput.nodePositionsMeters,
+    antinodePositionsMeters: canonicalSoundOutput.antinodePositionsMeters,
+    distanceDecayCurve,
+  };
+}
+
+// ============================================================================
+// PRACTICE QUESTIONS (32 QUESTIONS = 8 PER MODULE) & GUIDED SOLUTIONS (8 STEPS)
+// ============================================================================
+
+export interface MechanicalWaveMCQuestion {
+  id: string;
+  moduleId: MechanicalWaveModuleId;
+  mode: 'A';
+  questionVi: string;
+  optionsVi: [string, string, string, string];
+  correctIndex: number;
+  explanationVi: string;
+}
+
+export interface MechanicalWaveTFStatement {
+  id: 'a' | 'b' | 'c' | 'd';
+  textVi: string;
+  isTrue: boolean;
+  explanationVi: string;
+}
+
+export interface MechanicalWaveTFQuestion {
+  id: string;
+  moduleId: MechanicalWaveModuleId;
+  mode: 'B';
+  stemVi: string;
+  statements: [
+    MechanicalWaveTFStatement,
+    MechanicalWaveTFStatement,
+    MechanicalWaveTFStatement,
+    MechanicalWaveTFStatement,
+  ];
+}
+
+export interface MechanicalWaveSAQuestion {
+  id: string;
+  moduleId: MechanicalWaveModuleId;
+  mode: 'C';
+  questionVi: string;
+  unitLabel: string;
+  expectedValue: number;
+  relativeTolerance: number;
+  absoluteTolerance: number;
+  explanationVi: string;
+}
+
+export interface MechanicalWavePracticeQuestionSet {
+  moduleId: MechanicalWaveModuleId;
+  modeA: [MechanicalWaveMCQuestion, MechanicalWaveMCQuestion, MechanicalWaveMCQuestion];
+  modeB: [MechanicalWaveTFQuestion, MechanicalWaveTFQuestion];
+  modeC: [MechanicalWaveSAQuestion, MechanicalWaveSAQuestion, MechanicalWaveSAQuestion];
+}
+
+export function validateMechanicalWaveShortAnswer(
+  rawInput: string,
+  expectedValue: number,
+  relativeTolerance = 0.02,
+  absoluteTolerance = 0.05
+): { isValidNumber: boolean; parsedValue: number; isCorrect: boolean } {
+  const normalized = rawInput.trim().replace(/,/g, '.');
+  if (!normalized) {
+    return { isValidNumber: false, parsedValue: Number.NaN, isCorrect: false };
+  }
+  const parsed = Number(normalized);
+  if (!Number.isFinite(parsed)) {
+    return { isValidNumber: false, parsedValue: Number.NaN, isCorrect: false };
+  }
+  const absDiff = Math.abs(parsed - expectedValue);
+  const allowedTol = Math.max(Math.abs(expectedValue) * relativeTolerance, absoluteTolerance);
+  return {
+    isValidNumber: true,
+    parsedValue: parsed,
+    isCorrect: absDiff <= allowedTol,
+  };
+}
+
+export function generateMechanicalWavePracticeQuestions(
+  moduleId: MechanicalWaveModuleId
+): MechanicalWavePracticeQuestionSet {
+  if (moduleId === 'problem_g11_mechanical_wave_propagation') {
+    return {
+      moduleId,
+      modeA: [
+        {
+          id: 'mw_prop_mc_1',
+          moduleId,
+          mode: 'A',
+          questionVi:
+            'Một sóng cơ truyền dọc theo trục Ox với phương trình $u = 4\\cos(20\\pi t - 0{,}5\\pi x)\\text{ (cm)}$, trong đó $x$ tính bằng mét ($\\text{m}$) và $t$ tính bằng giây ($\\text{s}$). Bước sóng $\\lambda$ và tốc độ truyền sóng $v$ lần lượt là:',
+          optionsVi: [
+            '$\\lambda = 4\\text{ m},\\ v = 40\\text{ m/s}$',
+            '$\\lambda = 2\\text{ m},\\ v = 20\\text{ m/s}$',
+            '$\\lambda = 4\\text{ m},\\ v = 20\\text{ m/s}$',
+            '$\\lambda = 0{,}5\\text{ m},\\ v = 10\\text{ m/s}$',
+          ],
+          correctIndex: 0,
+          explanationVi:
+            'Đồng nhất hệ số pha không gian $\\frac{2\\pi}{\\lambda} = 0{,}5\\pi \\Rightarrow \\lambda = 4\\text{ m}$. Tần số $f = \\frac{\\omega}{2\\pi} = \\frac{20\\pi}{2\\pi} = 10\\text{ Hz}$. Tốc độ truyền sóng $v = \\lambda f = 4 \\times 10 = 40\\text{ m/s}$.',
+        },
+        {
+          id: 'mw_prop_mc_2',
+          moduleId,
+          mode: 'A',
+          questionVi:
+            'Phát biểu nào sau đây phân biệt đúng giữa tốc độ truyền sóng $v$ và vận tốc dao động của phần tử môi trường $v_u = \\frac{\\partial u}{\\partial t}$ khi sóng cơ truyền trong một môi trường đồng tính?',
+          optionsVi: [
+            'Tốc độ truyền sóng $v = \\lambda f$ không đổi trong môi trường đồng tính, còn vận tốc phần tử $v_u$ biến thiên điều hòa theo thời gian với giá trị cực đại $v_{u,\\max} = \\omega A$.',
+            'Tốc độ truyền sóng luôn bằng vận tốc dao động cực đại $\\omega A$ của phần tử môi trường.',
+            'Các phần tử môi trường chuyển động tịnh tiến theo sóng với tốc độ không đổi $v = \\lambda f$.',
+            'Vận tốc dao động của phần tử môi trường không phụ thuộc vào biên độ sóng $A$.',
+          ],
+          correctIndex: 0,
+          explanationVi:
+            'Sóng cơ là sự lan truyền pha dao động với tốc độ $v = \\lambda f$ phụ thuộc bản chất môi trường, còn mỗi phần tử môi trường chỉ dao động quanh vị trí cân bằng với vận tốc tức thời $v_u(x,t) = -\\omega A\\sin(\\omega t - kx + \\varphi_0)$.',
+        },
+        {
+          id: 'mw_prop_mc_3',
+          moduleId,
+          mode: 'A',
+          questionVi:
+            'Trên một phương truyền sóng cơ có bước sóng $\\lambda = 1{,}2\\text{ m}$, hai điểm $M$ và $N$ cách nhau một đoạn $\\Delta d = 0{,}6\\text{ m}$ sẽ dao động:',
+          optionsVi: [
+            'Ngược pha nhau ($\\Delta\\varphi = \\pi\\text{ rad}$)',
+            'Cùng pha nhau ($\\Delta\\varphi = 2\\pi\\text{ rad}$)',
+            'Vuông pha nhau ($\\Delta\\varphi = \\frac{\\pi}{2}\\text{ rad}$)',
+            'Lệch pha $\\frac{\\pi}{3}\\text{ rad}$',
+          ],
+          correctIndex: 0,
+          explanationVi:
+            'Độ lệch pha giữa hai điểm trên cùng phương truyền sóng là $\\Delta\\varphi = \\frac{2\\pi \\Delta d}{\\lambda} = \\frac{2\\pi \\times 0{,}6}{1{,}2} = \\pi\\text{ rad}$, tức hai điểm dao động ngược pha.',
+        },
+      ],
+      modeB: [
+        {
+          id: 'mw_prop_tf_1',
+          moduleId,
+          mode: 'B',
+          stemVi:
+            'Một nguồn sóng tại $O$ dao động điều hòa tạo ra sóng ngang lan truyền theo chiều dương trục $Ox$ với biên độ $A = 5\\text{ cm}$, tần số $f = 4\\text{ Hz}$ và tốc độ truyền sóng $v = 8\\text{ m/s}$. Xét tính đúng/sai của các nhận định sau:',
+          statements: [
+            {
+              id: 'a',
+              textVi: 'Bước sóng của sóng cơ này là $\\lambda = \\frac{v}{f} = 2\\text{ m}$.',
+              isTrue: true,
+              explanationVi: 'Đúng vì $\\lambda = \\frac{8}{4} = 2\\text{ m}$.',
+            },
+            {
+              id: 'b',
+              textVi:
+                'Khoảng cách ngắn nhất giữa hai điểm trên phương truyền sóng dao động ngược pha nhau là $2\\text{ m}$.',
+              isTrue: false,
+              explanationVi:
+                'Sai vì hai điểm gần nhất dao động ngược pha cách nhau $\\frac{\\lambda}{2} = 1\\text{ m}$ (còn $2\\text{ m} = \\lambda$ là khoảng cách giữa hai điểm gần nhất cùng pha).',
+            },
+            {
+              id: 'c',
+              textVi:
+                'Tốc độ dao động cực đại của một phần tử môi trường là $v_{u,\\max} = \\omega A = 40\\pi\\text{ cm/s}$.',
+              isTrue: true,
+              explanationVi:
+                'Đúng vì $\\omega = 2\\pi f = 8\\pi\\text{ rad/s} \\Rightarrow v_{u,\\max} = \\omega A = 8\\pi \\times 5 = 40\\pi\\text{ cm/s}$.',
+            },
+            {
+              id: 'd',
+              textVi:
+                'Khi sóng truyền đi từ $O$ đến $M$ cách $O$ một đoạn $x = 1{,}5\\text{ m}$, phần tử vật chất tại $O$ cũng di chuyển tới vị trí $M$ sau thời gian $\\Delta t = \\frac{x}{v}$.',
+              isTrue: false,
+              explanationVi:
+                'Sai vì quá trình truyền sóng chỉ truyền pha dao động và năng lượng, phần tử vật chất tại $O$ chỉ dao động quanh vị trí cân bằng của nó chứ không trôi theo sóng.',
+            },
+          ],
+        },
+        {
+          id: 'mw_prop_tf_2',
+          moduleId,
+          mode: 'B',
+          stemVi:
+            'Cho sóng cơ lan truyền theo phương trình $u(x,t) = 6\\cos(10\\pi t + 2\\pi x)\\text{ (cm)}$ với $x$ đo bằng mét, $t$ đo bằng giây. Xét tính đúng/sai của các nhận định sau:',
+          statements: [
+            {
+              id: 'a',
+              textVi: 'Sóng đang truyền theo chiều âm của trục $Ox$ do dấu trước số hạng $kx$ là dấu cộng ($+$).',
+              isTrue: true,
+              explanationVi:
+                'Đúng vì dạng $u = A\\cos(\\omega t + kx + \\varphi_0)$ biểu diễn sóng truyền theo chiều $-Ox$.',
+            },
+            {
+              id: 'b',
+              textVi: 'Chu kỳ dao động của sóng là $T = 0{,}2\\text{ s}$ và bước sóng là $\\lambda = 1\\text{ m}$.',
+              isTrue: true,
+              explanationVi:
+                'Đúng vì $T = \\frac{2\\pi}{10\\pi} = 0{,}2\\text{ s}$ và $\\lambda = \\frac{2\\pi}{2\\pi} = 1\\text{ m}$.',
+            },
+            {
+              id: 'c',
+              textVi: 'Tốc độ truyền sóng bằng vận tốc dao động cực đại của phần tử môi trường.',
+              isTrue: false,
+              explanationVi:
+                'Sai vì tốc độ truyền sóng $v = \\frac{\\lambda}{T} = 5\\text{ m/s} = 500\\text{ cm/s}$, trong khi $v_{u,\\max} = \\omega A = 60\\pi \\approx 188{,}5\\text{ cm/s} \\ne v$.',
+            },
+            {
+              id: 'd',
+              textVi:
+                'Hai điểm tại $x_1 = 0{,}25\\text{ m}$ và $x_2 = 0{,}50\\text{ m}$ lệch pha nhau một góc $\\Delta\\varphi = \\frac{\\pi}{2}\\text{ rad}$ (vuông pha).',
+              isTrue: true,
+              explanationVi:
+                'Đúng vì $\\Delta d = 0{,}25\\text{ m} = \\frac{\\lambda}{4} \\Rightarrow \\Delta\\varphi = \\frac{2\\pi}{\\lambda}\\cdot\\frac{\\lambda}{4} = \\frac{\\pi}{2}\\text{ rad}$.',
+            },
+          ],
+        },
+      ],
+      modeC: [
+        {
+          id: 'mw_prop_sa_1',
+          moduleId,
+          mode: 'C',
+          questionVi:
+            'Một sóng cơ có tần số $f = 5\\text{ Hz}$ lan truyền với tốc độ $v = 12\\text{ m/s}$. Tính bước sóng $\\lambda$ theo đơn vị mét ($\\text{m}$).',
+          unitLabel: 'm',
+          expectedValue: 2.4,
+          relativeTolerance: 0.02,
+          absoluteTolerance: 0.02,
+          explanationVi: 'Áp dụng công thức $\\lambda = \\frac{v}{f} = \\frac{12}{5} = 2{,}4\\text{ m}$.',
+        },
+        {
+          id: 'mw_prop_sa_2',
+          moduleId,
+          mode: 'C',
+          questionVi:
+            'Sóng truyền dọc theo trục $Ox$ với bước sóng $\\lambda = 2{,}4\\text{ m}$. Hai điểm $M_1$ và $M_2$ trên trục $Ox$ cách nhau $\\Delta d = 0{,}9\\text{ m}$. Độ lệch pha $\\Delta\\varphi$ giữa hai điểm đó bằng bao nhiêu lần $\\pi$ ($\\text{rad}$)? (Nhập hệ số trước $\\pi$).',
+          unitLabel: 'π rad',
+          expectedValue: 0.75,
+          relativeTolerance: 0.02,
+          absoluteTolerance: 0.01,
+          explanationVi:
+            'Ta có $\\frac{\\Delta\\varphi}{\\pi} = \\frac{2\\Delta d}{\\lambda} = \\frac{2 \\times 0{,}9}{2{,}4} = 0{,}75$. Vậy $\\Delta\\varphi = 0{,}75\\pi\\text{ rad}$.',
+        },
+        {
+          id: 'mw_prop_sa_3',
+          moduleId,
+          mode: 'C',
+          questionVi:
+            'Một sóng cơ có biên độ $A = 4\\text{ cm}$, bước sóng $\\lambda = 2\\text{ m}$. Tỉ số giữa tốc độ dao động cực đại của phần tử môi trường $v_{u,\\max}$ và tốc độ truyền sóng $v$ là $\\frac{v_{u,\\max}}{v} = \\frac{2\\pi A}{\\lambda}$. Tính giá trị số của tỉ số này (làm tròn 3 chữ số thập phân).',
+          unitLabel: '',
+          expectedValue: 0.1257,
+          relativeTolerance: 0.03,
+          absoluteTolerance: 0.005,
+          explanationVi:
+            'Đổi $A = 0{,}04\\text{ m}$. Tỉ số $\\frac{v_{u,\\max}}{v} = \\frac{\\omega A}{\\lambda f} = \\frac{2\\pi A}{\\lambda} = \\frac{2\\pi \\times 0{,}04}{2} = 0{,}04\\pi \\approx 0{,}126$.',
+        },
+      ],
+    };
+  }
+
+  if (moduleId === 'problem_g11_wave_interference') {
+    return {
+      moduleId,
+      modeA: [
+        {
+          id: 'mw_int_mc_1',
+          moduleId,
+          mode: 'A',
+          questionVi:
+            'Trên mặt nước có hai nguồn kết hợp $S_1, S_2$ dao động cùng pha theo phương thẳng đứng với bước sóng $\\lambda = 4\\text{ cm}$. Tại điểm $M$ cách $S_1, S_2$ lần lượt là $d_1 = 14\\text{ cm}$ và $d_2 = 22\\text{ cm}$ sẽ có:',
+          optionsVi: [
+            'Cực đại giao thoa bậc $k = 2$',
+            'Cực tiểu giao thoa thứ 2',
+            'Cực đại giao thoa bậc $k = 4$',
+            'Cực tiểu giao thoa thứ 3',
+          ],
+          correctIndex: 0,
+          explanationVi:
+            'Hai nguồn cùng pha ($\\Delta\\varphi_0 = 0$) nên hiệu đường đi $\\Delta d = d_2 - d_1 = 22 - 14 = 8\\text{ cm} = 2\\lambda = k\\lambda$ với $k = 2$, thuộc vân cực đại giao thoa bậc 2.',
+        },
+        {
+          id: 'mw_int_mc_2',
+          moduleId,
+          mode: 'A',
+          questionVi:
+            'Hai nguồn sóng kết hợp $S_1, S_2$ có cùng tần số và cùng biên độ $A$ nhưng dao động NGƯỢC PHA nhau ($\\Delta\\varphi_0 = \\pi$). Các điểm nằm trên đường trung trực của đoạn $S_1 S_2$ ($d_1 = d_2$) sẽ:',
+          optionsVi: [
+            'Dao động với biên độ cực tiểu bằng $0$ (đường trung trực là vân cực tiểu)',
+            'Dao động với biên độ cực đại bằng $2A$ (đường trung trực là vân cực đại)',
+            'Dao động với biên độ bằng $A\\sqrt{2}$',
+            'Không có sóng truyền tới',
+          ],
+          correctIndex: 0,
+          explanationVi:
+            'Khi hai nguồn ngược pha ($\\Delta\\varphi_0 = \\pi$), tại đường trung trực có $\\Delta d = d_2 - d_1 = 0 \\Rightarrow \\Delta\\varphi = \\frac{2\\pi \\Delta d}{\\lambda} - \\pi = -\\pi$, hai sóng thành phần ngược pha nhau nên triệt tiêu nhau ($A_M = |A - A| = 0$).',
+        },
+        {
+          id: 'mw_int_mc_3',
+          moduleId,
+          mode: 'A',
+          questionVi:
+            'Hai nguồn kết hợp cùng pha có biên độ lần lượt là $A_1 = 5\\text{ cm}$ và $A_2 = 2\\text{ cm}$. Tại một điểm cực tiểu giao thoa (hai sóng tới ngược pha nhau), biên độ dao động tổng hợp $A_{\\min}$ có giá trị là:',
+          optionsVi: [
+            '$A_{\\min} = |A_1 - A_2| = 3\\text{ cm}$ (không triệt tiêu hoàn toàn bằng $0$)',
+            '$A_{\\min} = 0\\text{ cm}$',
+            '$A_{\\min} = A_1 + A_2 = 7\\text{ cm}$',
+            '$A_{\\min} = \\sqrt{A_1^2 + A_2^2} = \\sqrt{29}\\text{ cm}$',
+          ],
+          correctIndex: 0,
+          explanationVi:
+            'Theo công thức tổng hợp dao động $A_M = \\sqrt{A_1^2 + A_2^2 + 2A_1 A_2\\cos\\Delta\\varphi}$, khi $\\cos\\Delta\\varphi = -1$ (cực tiểu ngược pha) thì $A_{\\min} = |A_1 - A_2| = |5 - 2| = 3\\text{ cm} > 0$. Chỉ khi $A_1 = A_2$ thì cực tiểu mới đứng yên ($A_{\\min} = 0$).',
+        },
+      ],
+      modeB: [
+        {
+          id: 'mw_int_tf_1',
+          moduleId,
+          mode: 'B',
+          stemVi:
+            'Trên mặt nước có hai nguồn sóng kết hợp $S_1, S_2$ cách nhau $d = 14\\text{ cm}$ dao động điều hòa cùng biên độ $A = 2\\text{ cm}$, cùng tần số $f = 10\\text{ Hz}$ và tốc độ truyền sóng $v = 40\\text{ cm/s}$. Xét tính đúng/sai của các nhận định sau:',
+          statements: [
+            {
+              id: 'a',
+              textVi: 'Bước sóng trên mặt nước là $\\lambda = \\frac{v}{f} = 4\\text{ cm}$.',
+              isTrue: true,
+              explanationVi: 'Đúng vì $\\lambda = \\frac{40}{10} = 4\\text{ cm}$.',
+            },
+            {
+              id: 'b',
+              textVi:
+                'Nếu hai nguồn dao động cùng pha, số đường cực đại giao thoa cắt đoạn thẳng nối hai nguồn $S_1 S_2$ (không tính hai nguồn) là $7$ đường.',
+              isTrue: true,
+              explanationVi:
+                'Đúng vì $-d < k\\lambda < d \\Leftrightarrow -3{,}5 < k < 3{,}5 \\Rightarrow k \\in \\{-3,-2,-1,0,1,2,3\\}$ có $7$ cực đại.',
+            },
+            {
+              id: 'c',
+              textVi:
+                'Nếu đổi hai nguồn thành dao động ngược pha ($\\Delta\\varphi_0 = \\pi$), số đường cực đại trên đoạn $S_1 S_2$ vẫn giữ nguyên là $7$ đường.',
+              isTrue: false,
+              explanationVi:
+                'Sai vì khi hai nguồn ngược pha, cực đại thỏa mãn $-d < (k + 0{,}5)\\lambda < d \\Leftrightarrow -3{,}5 < k + 0{,}5 < 3{,}5 \\Leftrightarrow -4 < k < 3 \\Rightarrow k \\in \\{-3,-2,-1,0,1,2\\}$ chỉ có $6$ cực đại.',
+            },
+            {
+              id: 'd',
+              textVi:
+                'Trên đoạn thẳng nối hai nguồn $S_1 S_2$, khoảng cách giữa hai cực đại giao thoa liên tiếp bằng một nửa bước sóng ($\\frac{\\lambda}{2} = 2\\text{ cm}$).',
+              isTrue: true,
+              explanationVi:
+                'Đúng vì trên đoạn nối hai nguồn $x = -\\frac{\\Delta d}{2}$, khi $\\Delta d$ tăng thêm $\\lambda$ thì tọa độ $x$ dịch một đoạn $\\frac{\\lambda}{2} = 2\\text{ cm}$.',
+            },
+          ],
+        },
+        {
+          id: 'mw_int_tf_2',
+          moduleId,
+          mode: 'B',
+          stemVi:
+            'Xét điều kiện giao thoa sóng cơ và sự phụ thuộc của biên độ tổng hợp $A_M = \\sqrt{A_1^2 + A_2^2 + 2A_1 A_2\\cos\\Delta\\varphi}$ tại điểm $M(d_1, d_2)$. Xét tính đúng/sai của các nhận định sau:',
+          statements: [
+            {
+              id: 'a',
+              textVi:
+                'Hai nguồn sóng có tần số khác nhau ($f_1 \\ne f_2$) vẫn tạo ra hệ vân giao thoa cực đại và cực tiểu cố định trong không gian.',
+              isTrue: false,
+              explanationVi:
+                'Sai vì để có hệ vân giao thoa dừng ổn định, hai nguồn bắt buộc phải là hai nguồn kết hợp (cùng tần số và hiệu số pha không đổi theo thời gian).',
+            },
+            {
+              id: 'b',
+              textVi:
+                'Độ lệch pha tổng quát giữa hai sóng tới tại $M$ phụ thuộc cả vào hiệu đường đi $\\Delta d = d_2 - d_1$ và độ lệch pha ban đầu $\\Delta\\varphi_0 = \\varphi_2 - \\varphi_1$ của hai nguồn.',
+              isTrue: true,
+              explanationVi:
+                'Đúng theo công thức tổng quát $\\Delta\\varphi = \\frac{2\\pi(d_2 - d_1)}{\\lambda} - (\\varphi_2 - \\varphi_1)$.',
+            },
+            {
+              id: 'c',
+              textVi:
+                'Nếu hai nguồn có biên độ không bằng nhau ($A_1 = 4\\text{ cm},\\ A_2 = 1\\text{ cm}$), thì tại các vân cực đại biên độ là $5\\text{ cm}$ và tại các vân cực tiểu biên độ là $3\\text{ cm}$.',
+              isTrue: true,
+              explanationVi:
+                'Đúng vì $A_{\\max} = A_1 + A_2 = 5\\text{ cm}$ và $A_{\\min} = |A_1 - A_2| = 3\\text{ cm}$.',
+            },
+            {
+              id: 'd',
+              textVi:
+                'Khi hai nguồn vuông pha ($\\Delta\\varphi_0 = \\frac{\\pi}{2}$) và cùng biên độ $A$, các điểm trên đường trung trực ($d_1 = d_2$) dao động với biên độ $A\\sqrt{2}$.',
+              isTrue: true,
+              explanationVi:
+                'Đúng vì tại trung trực $\\Delta d = 0 \\Rightarrow \\cos\\Delta\\varphi = \\cos(-\\pi/2) = 0 \\Rightarrow A_M = \\sqrt{A^2 + A^2} = A\\sqrt{2}$.',
+            },
+          ],
+        },
+      ],
+      modeC: [
+        {
+          id: 'mw_int_sa_1',
+          moduleId,
+          mode: 'C',
+          questionVi:
+            'Hai nguồn kết hợp cùng pha $S_1, S_2$ cách nhau $d = 18\\text{ cm}$ phát sóng có bước sóng $\\lambda = 4\\text{ cm}$. Trên đoạn thẳng $S_1 S_2$ (không kể hai nguồn) có bao nhiêu điểm cực đại giao thoa?',
+          unitLabel: 'điểm',
+          expectedValue: 9,
+          relativeTolerance: 0.01,
+          absoluteTolerance: 0.1,
+          explanationVi:
+            'Điều kiện cực đại cùng pha trên đoạn $S_1 S_2$: $-d < k\\lambda < d \\Leftrightarrow -4{,}5 < k < 4{,}5 \\Rightarrow k \\in \\{-4, -3, -2, -1, 0, 1, 2, 3, 4\\}$, có tất cả $9$ điểm cực đại.',
+        },
+        {
+          id: 'mw_int_sa_2',
+          moduleId,
+          mode: 'C',
+          questionVi:
+            'Hai nguồn kết hợp cùng pha có biên độ $A_1 = 3\\text{ cm}$ và $A_2 = 3\\text{ cm}$, bước sóng $\\lambda = 6\\text{ cm}$. Tại điểm $M$ có hiệu đường đi $d_2 - d_1 = 1\\text{ cm}$, biên độ dao động tổng hợp $A_M$ bằng bao nhiêu $\\text{cm}$?',
+          unitLabel: 'cm',
+          expectedValue: 5.196,
+          relativeTolerance: 0.02,
+          absoluteTolerance: 0.05,
+          explanationVi:
+            'Ta có $\\Delta\\varphi = \\frac{2\\pi \\Delta d}{\\lambda} = \\frac{2\\pi \\times 1}{6} = \\frac{\\pi}{3}\\text{ rad}$. Biên độ $A_M = 2A\\left|\\cos\\frac{\\Delta\\varphi}{2}\\right| = 2 \\times 3 \\times \\cos\\frac{\\pi}{6} = 3\\sqrt{3} \\approx 5{,}20\\text{ cm}$.',
+        },
+        {
+          id: 'mw_int_sa_3',
+          moduleId,
+          mode: 'C',
+          questionVi:
+            'Hai nguồn kết hợp $S_1, S_2$ cách nhau $d = 18\\text{ cm}$ dao động NGƯỢC PHA ($\\Delta\\varphi_0 = \\pi$) với bước sóng $\\lambda = 4\\text{ cm}$. Trên đoạn thẳng $S_1 S_2$ (không kể hai nguồn) có bao nhiêu điểm cực đại giao thoa?',
+          unitLabel: 'điểm',
+          expectedValue: 8,
+          relativeTolerance: 0.01,
+          absoluteTolerance: 0.1,
+          explanationVi:
+            'Với hai nguồn ngược pha, cực đại thỏa mãn $-18 < (k + 0{,}5)\\times 4 < 18 \\Leftrightarrow -4{,}5 < k + 0{,}5 < 4{,}5 \\Leftrightarrow -5 < k < 4 \\Rightarrow k \\in \\{-4,-3,-2,-1,0,1,2,3\\}$, có $8$ điểm cực đại.',
+        },
+      ],
+    };
+  }
+
+  if (moduleId === 'problem_g11_standing_waves') {
+    return {
+      moduleId,
+      modeA: [
+        {
+          id: 'mw_sw_mc_1',
+          moduleId,
+          mode: 'A',
+          questionVi:
+            'Một sợi dây đàn hồi dài $L = 1{,}2\\text{ m}$ có hai đầu cố định. Khi trên dây hình thành sóng dừng với $3$ bó sóng ($n = 3$) thì bước sóng $\\lambda$ trên dây là:',
+          optionsVi: [
+            '$\\lambda = 0{,}8\\text{ m}$',
+            '$\\lambda = 0{,}4\\text{ m}$',
+            '$\\lambda = 1{,}2\\text{ m}$',
+            '$\\lambda = 2{,}4\\text{ m}$',
+          ],
+          correctIndex: 0,
+          explanationVi:
+            'Dây hai đầu cố định có điều kiện sóng dừng $L = n\\frac{\\lambda}{2} \\Rightarrow \\lambda = \\frac{2L}{n} = \\frac{2 \\times 1{,}2}{3} = 0{,}8\\text{ m}$.',
+        },
+        {
+          id: 'mw_sw_mc_2',
+          moduleId,
+          mode: 'A',
+          questionVi:
+            'Trong một ống khí có một đầu kín và một đầu hở chiều dài $L$, sóng dừng âm thanh chỉ hình thành khi chiều dài ống thỏa mãn điều kiện nào sau đây (với $n = 1, 2, 3, \\dots$)?',
+          optionsVi: [
+            '$L = (2n - 1)\\frac{\\lambda}{4}$ (chỉ tồn tại các họa âm bậc lẻ $f_m = (2n - 1)f_1$)',
+            '$L = n\\frac{\\lambda}{2}$ (tồn tại mọi họa âm chẵn và lẻ)',
+            '$L = n\\lambda$',
+            '$L = (2n + 1)\\frac{\\lambda}{2}$',
+          ],
+          correctIndex: 0,
+          explanationVi:
+            'Đầu kín là nút dao động và đầu hở là bụng dao động, nên chiều dài cột khí bằng một số lẻ lần một phần tư bước sóng: $L = (2n - 1)\\frac{\\lambda}{4}$, tương ứng các tần số $f = (2n - 1)\\frac{v}{4L}$.',
+        },
+        {
+          id: 'mw_sw_mc_3',
+          moduleId,
+          mode: 'A',
+          questionVi:
+            'Khi có sóng dừng trên dây đàn hồi, khoảng cách giữa một nút sóng và một bụng sóng liên tiếp bằng:',
+          optionsVi: [
+            'Một phần tư bước sóng ($\\frac{\\lambda}{4}$)',
+            'Một nửa bước sóng ($\\frac{\\lambda}{2}$)',
+            'Một bước sóng ($\\lambda$)',
+            'Hai bước sóng ($2\\lambda$)',
+          ],
+          correctIndex: 0,
+          explanationVi:
+            'Khoảng cách giữa hai nút liên tiếp hoặc hai bụng liên tiếp là $\\frac{\\lambda}{2}$, còn khoảng cách giữa một nút và một bụng kế tiếp là $\\frac{\\lambda}{4}$.',
+        },
+      ],
+      modeB: [
+        {
+          id: 'mw_sw_tf_1',
+          moduleId,
+          mode: 'B',
+          stemVi:
+            'Một sợi dây căng ngang dài $L = 1{,}2\\text{ m}$ có hai đầu cố định, tốc độ truyền sóng trên dây là $v = 60\\text{ m/s}$. Kích thích cho dây dao động ở tần số cộng hưởng ứng với $n = 3$ bó sóng. Xét tính đúng/sai của các nhận định sau:',
+          statements: [
+            {
+              id: 'a',
+              textVi: 'Tần số cơ bản (ứng với $1$ bó sóng) của sợi dây là $f_1 = \\frac{v}{2L} = 25\\text{ Hz}$.',
+              isTrue: true,
+              explanationVi: 'Đúng vì $f_1 = \\frac{60}{2 \\times 1{,}2} = 25\\text{ Hz}$.',
+            },
+            {
+              id: 'b',
+              textVi: 'Ở chế độ $n = 3$ bó sóng, tần số rung của dây là $f_3 = 75\\text{ Hz}$ và trên dây có $4$ nút sóng (kể cả hai đầu dây) cùng $3$ bụng sóng.',
+              isTrue: true,
+              explanationVi:
+                'Đúng vì dây hai đầu cố định có $f_3 = 3f_1 = 75\\text{ Hz}$, số nút bằng $n + 1 = 4$ và số bụng bằng $n = 3$.',
+            },
+            {
+              id: 'c',
+              textVi: 'Mọi điểm không phải là nút trên sợi dây khi có sóng dừng đều dao động cùng pha với nhau.',
+              isTrue: false,
+              explanationVi:
+                'Sai vì các điểm thuộc cùng một bó sóng thì dao động cùng pha, nhưng hai điểm thuộc hai bó sóng kề nhau (ở hai phía của một nút) luôn dao động ngược pha nhau.',
+            },
+            {
+              id: 'd',
+              textVi: 'Nếu sóng tới và sóng phản xạ đều có biên độ $A = 2\\text{ cm}$ thì biên độ dao động của điểm bụng là $2A = 4\\text{ cm}$.',
+              isTrue: true,
+              explanationVi:
+                'Đúng vì từ phương trình giao thoa sóng tới và sóng phản xạ $u(x,t) = 2A\\sin(kx)\\cos(\\omega t)$, biên độ cực đại tại bụng sóng là $A_{\\text{bụng}} = 2A = 4\\text{ cm}$.',
+            },
+          ],
+        },
+        {
+          id: 'mw_sw_tf_2',
+          moduleId,
+          mode: 'B',
+          stemVi:
+            'So sánh hai ống khí cùng chiều dài $L = 0{,}85\\text{ m}$ đặt trong không khí có tốc độ truyền âm $v = 340\\text{ m/s}$: Ống (1) có hai đầu hở và Ống (2) có một đầu kín – một đầu hở. Xét tính đúng/sai của các nhận định sau:',
+          statements: [
+            {
+              id: 'a',
+              textVi: 'Tần số âm cơ bản của Ống (1) hai đầu hở là $f_{1,\\text{hở-hở}} = \\frac{v}{2L} = 200\\text{ Hz}$.',
+              isTrue: true,
+              explanationVi: 'Đúng vì $f_1 = \\frac{340}{2 \\times 0{,}85} = 200\\text{ Hz}$.',
+            },
+            {
+              id: 'b',
+              textVi: 'Tần số âm cơ bản của Ống (2) một kín – một hở là $f_{1,\\text{kín-hở}} = \\frac{v}{4L} = 100\\text{ Hz}$.',
+              isTrue: true,
+              explanationVi: 'Đúng vì $f_1 = \\frac{340}{4 \\times 0{,}85} = 100\\text{ Hz}$.',
+            },
+            {
+              id: 'c',
+              textVi: 'Ống (2) một kín – một hở có thể cộng hưởng ở tần số họa âm bậc hai $f = 200\\text{ Hz}$.',
+              isTrue: false,
+              explanationVi:
+                'Sai vì ống một kín – một hở chỉ có các họa âm bậc lẻ $(2n - 1)f_1 = 100\\text{ Hz}, 300\\text{ Hz}, 500\\text{ Hz}, \\dots$, không có họa âm chẵn $200\\text{ Hz}$.',
+            },
+            {
+              id: 'd',
+              textVi: 'Ở chế độ cơ bản ($n = 1$), Ống (1) hai đầu hở có $2$ bụng sóng ở hai đầu và $1$ nút sóng ở chính giữa ống.',
+              isTrue: true,
+              explanationVi:
+                'Đúng vì hai đầu hở là hai bụng sóng, cách nhau $\\frac{\\lambda}{2} = L$, nên chính giữa ống ($x = L/2$) là một nút sóng.',
+            },
+          ],
+        },
+      ],
+      modeC: [
+        {
+          id: 'mw_sw_sa_1',
+          moduleId,
+          mode: 'C',
+          questionVi:
+            'Một sợi dây dài $L = 1{,}5\\text{ m}$ có hai đầu cố định, tốc độ truyền sóng trên dây là $v = 90\\text{ m/s}$. Tính tần số cộng hưởng $f_4$ (theo $\\text{Hz}$) khi trên dây có $4$ bó sóng ($n = 4$).',
+          unitLabel: 'Hz',
+          expectedValue: 120,
+          relativeTolerance: 0.01,
+          absoluteTolerance: 0.5,
+          explanationVi:
+            'Áp dụng công thức $f_n = n\\frac{v}{2L} = 4 \\times \\frac{90}{2 \\times 1{,}5} = 120\\text{ Hz}$.',
+        },
+        {
+          id: 'mw_sw_sa_2',
+          moduleId,
+          mode: 'C',
+          questionVi:
+            'Dây đàn có khối lượng riêng dài $\\mu = 0{,}01\\text{ kg/m}$ được căng bằng lực $T = 36\\text{ N}$. Tính tốc độ truyền sóng ngang $v = \\sqrt{\\frac{T}{\\mu}}$ trên dây theo đơn vị $\\text{m/s}$.',
+          unitLabel: 'm/s',
+          expectedValue: 60,
+          relativeTolerance: 0.01,
+          absoluteTolerance: 0.2,
+          explanationVi:
+            'Ta có $v = \\sqrt{\\frac{T}{\\mu}} = \\sqrt{\\frac{36}{0{,}01}} = \\sqrt{3600} = 60\\text{ m/s}$.',
+        },
+        {
+          id: 'mw_sw_sa_3',
+          moduleId,
+          mode: 'C',
+          questionVi:
+            'Một ống khí một đầu kín, một đầu hở dài $L = 0{,}75\\text{ m}$ đặt trong không khí có tốc độ âm $v = 345\\text{ m/s}$. Tính tần số họa âm bậc 3 ($n = 2$, ứng với $m = 2n - 1 = 3$) theo đơn vị $\\text{Hz}$.',
+          unitLabel: 'Hz',
+          expectedValue: 345,
+          relativeTolerance: 0.01,
+          absoluteTolerance: 0.5,
+          explanationVi:
+            'Tần số cộng hưởng của ống một kín – một hở là $f = (2n - 1)\\frac{v}{4L} = 3 \\times \\frac{345}{4 \\times 0{,}75} = 345\\text{ Hz}$.',
+        },
+      ],
+    };
+  }
+
+  // Module 4: problem_g11_sound_waves_acoustic_resonance
+  return {
+    moduleId,
+    modeA: [
+      {
+        id: 'mw_snd_mc_1',
+        moduleId,
+        mode: 'A',
+        questionVi:
+          'Biết cường độ âm chuẩn là $I_0 = 10^{-12}\\text{ W/m}^2$. Tại một điểm có cường độ âm $I = 10^{-5}\\text{ W/m}^2$ thì mức cường độ âm $L$ tại điểm đó là:',
+        optionsVi: ['$70\\text{ dB}$', '$50\\text{ dB}$', '$7\\text{ dB}$', '$120\\text{ dB}$'],
+        correctIndex: 0,
+        explanationVi:
+          'Áp dụng công thức $L(\\text{dB}) = 10\\log_{10}\\left(\\frac{I}{I_0}\\right) = 10\\log_{10}\\left(\\frac{10^{-5}}{10^{-12}}\\right) = 10\\log_{10}(10^7) = 70\\text{ dB}$.',
+      },
+      {
+        id: 'mw_snd_mc_2',
+        moduleId,
+        mode: 'A',
+        questionVi:
+          'Một nguồn âm điểm phát sóng âm đẳng hướng trong không gian không hấp thụ âm. Khi khoảng cách từ điểm khảo sát đến nguồn tăng gấp $10$ lần ($r_2 = 10 r_1$) thì cường độ âm $I$ và mức cường độ âm $L$ thay đổi như thế nào?',
+        optionsVi: [
+          'Cường độ âm giảm $100$ lần và mức cường độ âm giảm đi $20\\text{ dB}$',
+          'Cường độ âm giảm $10$ lần và mức cường độ âm giảm đi $10\\text{ dB}$',
+          'Cường độ âm giảm $100$ lần và mức cường độ âm giảm đi $100\\text{ dB}$',
+          'Cường độ âm giảm $20$ lần và mức cường độ âm giảm đi $2\\text{ dB}$',
+        ],
+        correctIndex: 0,
+        explanationVi:
+          'Vì $I = \\frac{P}{4\\pi r^2} \\propto \\frac{1}{r^2}$ nên khi $r_2 = 10r_1$ thì $\\frac{I_2}{I_1} = \\left(\\frac{r_1}{r_2}\\right)^2 = \\frac{1}{100}$. Hiệu mức cường độ âm $\\Delta L = L_2 - L_1 = 10\\log_{10}\\left(\\frac{I_2}{I_1}\\right) = 20\\log_{10}\\left(\\frac{r_1}{r_2}\\right) = -20\\text{ dB}$.',
+      },
+      {
+        id: 'mw_snd_mc_3',
+        moduleId,
+        mode: 'A',
+        questionVi:
+          'Khi một sóng âm truyền từ không khí ($v_{\\text{kk}} \\approx 343\\text{ m/s}$) đi vào nước ($v_{\\text{nước}} \\approx 1480\\text{ m/s}$) thì đại lượng nào không đổi và đại lượng nào thay đổi?',
+        optionsVi: [
+          'Tần số $f$ không đổi, còn tốc độ truyền âm $v$ và bước sóng $\\lambda = \\frac{v}{f}$ đều tăng lên',
+          'Bước sóng $\\lambda$ không đổi, còn tần số $f$ tăng lên',
+          'Cả tần số $f$ và bước sóng $\\lambda$ đều không đổi',
+          'Tốc độ truyền âm giảm xuống và bước sóng giảm xuống',
+        ],
+        correctIndex: 0,
+        explanationVi:
+          'Khi sóng cơ truyền qua mặt phân cách giữa hai môi trường, tần số dao động $f$ luôn được bảo toàn theo tần số nguồn; do $v_{\\text{nước}} > v_{\\text{kk}}$ nên bước sóng $\\lambda = \\frac{v}{f}$ tăng tỉ lệ thuận với tốc độ truyền âm.',
+      },
+    ],
+    modeB: [
+      {
+        id: 'mw_snd_tf_1',
+        moduleId,
+        mode: 'B',
+        stemVi:
+          'Một nguồn âm điểm có công suất phát âm không đổi $P = 0{,}12566\\text{ W}$ ($\\approx 0{,}04\\pi\\text{ W}$) truyền âm đẳng hướng trong không khí ở nhiệt độ $20^\\circ\\text{C}$. Lấy $I_0 = 10^{-12}\\text{ W/m}^2$. Xét tính đúng/sai của các nhận định sau:',
+        statements: [
+          {
+            id: 'a',
+            textVi:
+              'Tốc độ truyền âm trong không khí ở $20^\\circ\\text{C}$ theo công thức $v = 331 + 0{,}6 T_C$ là $343\\text{ m/s}$.',
+            isTrue: true,
+            explanationVi: 'Đúng vì $v = 331 + 0{,}6 \\times 20 = 343\\text{ m/s}$.',
+          },
+          {
+            id: 'b',
+            textVi:
+              'Tại điểm $A$ cách nguồn $r_1 = 10\\text{ m}$, cường độ âm là $I_1 = \\frac{P}{4\\pi r_1^2} = 10^{-4}\\text{ W/m}^2$ và mức cường độ âm là $L_1 = 80\\text{ dB}$.',
+            isTrue: true,
+            explanationVi:
+              'Đúng vì $I_1 = \\frac{0{,}04\\pi}{4\\pi \\times 10^2} = 10^{-4}\\text{ W/m}^2 \\Rightarrow L_1 = 10\\log_{10}(10^{-4}/10^{-12}) = 80\\text{ dB}$.',
+          },
+          {
+            id: 'c',
+            textVi:
+              'Tại điểm $B$ cách nguồn $r_2 = 100\\text{ m}$, mức cường độ âm giảm một nửa còn $L_2 = 40\\text{ dB}$.',
+            isTrue: false,
+            explanationVi:
+              'Sai vì mức cường độ âm phụ thuộc hàm logarit: $L_2 = L_1 + 20\\log_{10}(r_1/r_2) = 80 + 20\\log_{10}(10/100) = 60\\text{ dB}$ (chứ không giảm tuyến tính thành $40\\text{ dB}$).',
+          },
+          {
+            id: 'd',
+            textVi:
+              'Nếu đặt nguồn âm này trong bình chân không tuyệt đối, sóng âm vẫn truyền đi nhưng với tốc độ nhỏ hơn trong không khí.',
+            isTrue: false,
+            explanationVi:
+              'Sai vì sóng âm là sóng cơ học, cần môi trường vật chất đàn hồi để lan truyền và hoàn toàn KHÔNG truyền được trong chân không ($v = 0,\\ I = 0$).',
+          },
+        ],
+      },
+      {
+        id: 'mw_snd_tf_2',
+        moduleId,
+        mode: 'B',
+        stemVi:
+          'Xét sự phân loại sóng âm theo tần số và hiện tượng cộng hưởng âm trong ống khí. Xét tính đúng/sai của các nhận định sau:',
+        statements: [
+          {
+            id: 'a',
+            textVi:
+              'Tai người bình thường chỉ cảm nhận được sóng âm có tần số trong khoảng từ $20\\text{ Hz}$ đến $20\\,000\\text{ Hz}$.',
+            isTrue: true,
+            explanationVi:
+              'Đúng: $f < 20\\text{ Hz}$ là hạ âm, $20\\text{ Hz} \\le f \\le 20\\,000\\text{ Hz}$ là âm nghe được, và $f > 20\\,000\\text{ Hz}$ là siêu âm.',
+          },
+          {
+            id: 'b',
+            textVi:
+              'Sóng siêu âm ($f > 20\\,000\\text{ Hz}$) có bản chất là sóng điện từ nên truyền đi rất nhanh trong nước và mô cơ thể.',
+            isTrue: false,
+            explanationVi:
+              'Sai vì cả hạ âm, âm nghe được và siêu âm đều có cùng bản chất là sóng cơ học, không phải sóng điện từ.',
+          },
+          {
+            id: 'c',
+            textVi:
+              'Trong thí nghiệm đo tốc độ truyền âm bằng ống cộng hưởng có cột nước thay đổi chiều cao (một đầu kín ở mặt nước, một đầu hở ở miệng ống), hai vị trí mực nước liên tiếp cho âm cộng hưởng to nhất cách nhau một đoạn $\\Delta L = \\frac{\\lambda}{2}$.',
+            isTrue: true,
+            explanationVi:
+              'Đúng vì $L_n = (2n - 1)\\frac{\\lambda}{4} \\Rightarrow L_{n+1} - L_n = \\frac{\\lambda}{2}$.',
+          },
+          {
+            id: 'd',
+            textVi:
+              'Tốc độ truyền âm thông thường thỏa mãn $v_{\\text{rắn}} > v_{\\text{lỏng}} > v_{\\text{khí}}$ (ví dụ $v_{\\text{thép}} > v_{\\text{nước}} > v_{\\text{không khí}}$).',
+            isTrue: true,
+            explanationVi:
+              'Đúng vì lực liên kết đàn hồi giữa các phần tử trong chất rắn và chất lỏng lớn hơn nhiều so với chất khí.',
+          },
+        ],
+      },
+    ],
+    modeC: [
+      {
+        id: 'mw_snd_sa_1',
+        moduleId,
+        mode: 'C',
+        questionVi:
+          'Tại một điểm có cường độ âm $I = 10^{-4}\\text{ W/m}^2$. Với cường độ âm chuẩn $I_0 = 10^{-12}\\text{ W/m}^2$, mức cường độ âm $L$ tại điểm đó bằng bao nhiêu $\\text{dB}$?',
+        unitLabel: 'dB',
+        expectedValue: 80,
+        relativeTolerance: 0.01,
+        absoluteTolerance: 0.2,
+        explanationVi:
+          'Ta có $L = 10\\log_{10}\\left(\\frac{10^{-4}}{10^{-12}}\\right) = 10\\log_{10}(10^8) = 80\\text{ dB}$.',
+      },
+      {
+        id: 'mw_snd_sa_2',
+        moduleId,
+        mode: 'C',
+        questionVi:
+          'Tính tốc độ truyền âm trong không khí ở nhiệt độ $T_C = 30^\\circ\\text{C}$ theo công thức thực nghiệm $v = 331 + 0{,}6 T_C$ (đơn vị $\\text{m/s}$).',
+        unitLabel: 'm/s',
+        expectedValue: 349,
+        relativeTolerance: 0.01,
+        absoluteTolerance: 0.2,
+        explanationVi: 'Thay $T_C = 30^\\circ\\text{C}$: $v = 331 + 0{,}6 \\times 30 = 349\\text{ m/s}$.',
+      },
+      {
+        id: 'mw_snd_sa_3',
+        moduleId,
+        mode: 'C',
+        questionVi:
+          'Một nguồn âm điểm đẳng hướng đặt tại $O$. Tại điểm $A$ cách nguồn $r_1 = 5\\text{ m}$ có mức cường độ âm $L_1 = 76\\text{ dB}$. Tại điểm $B$ cách nguồn $r_2 = 50\\text{ m}$ (trong môi trường không hấp thụ âm) có mức cường độ âm $L_2$ bằng bao nhiêu $\\text{dB}$?',
+        unitLabel: 'dB',
+        expectedValue: 56,
+        relativeTolerance: 0.01,
+        absoluteTolerance: 0.2,
+        explanationVi:
+          'Áp dụng $L_2 = L_1 + 20\\log_{10}\\left(\\frac{r_1}{r_2}\\right) = 76 + 20\\log_{10}\\left(\\frac{5}{50}\\right) = 76 - 20 = 56\\text{ dB}$.',
+      },
+    ],
+  };
+}
+
+// ============================================================================
+// 8-STEP GUIDED SOLUTIONS FOR ALL 4 MECHANICAL WAVES MODULES
+// ============================================================================
+
+export interface MechanicalWaveGuidedStep {
+  stepNumber: number;
+  titleVi: string;
+  contentVi: string;
+  formulaLatex: string;
+}
+
+export interface MechanicalWaveMistakeCard {
+  id: string;
+  mistakeTitleVi: string;
+  whyWrongVi: string;
+  correctPrincipleVi: string;
+}
+
+export interface MechanicalWaveGuidedSolution {
+  moduleId: MechanicalWaveModuleId;
+  problemTitleVi: string;
+  steps: MechanicalWaveGuidedStep[];
+  commonMistakes: MechanicalWaveMistakeCard[];
+}
+
+export function generateMechanicalWaveGuidedSolution(
+  moduleId: MechanicalWaveModuleId,
+  params: {
+    propagation?: MechanicalWavePropagationOutput;
+    interference?: ProblemWaveInterferenceOutput;
+    standingWave?: ProblemStandingWaveOutput;
+    soundWave?: ProblemSoundWaveOutput;
+  }
+): MechanicalWaveGuidedSolution {
+  if (moduleId === 'problem_g11_mechanical_wave_propagation') {
+    const out =
+      params.propagation ??
+      solveProblemMechanicalWavePropagation({
+        amplitudeCm: 4,
+        frequencyHz: 2,
+        waveSpeedMps: 4,
+        initialPhaseDeg: 0,
+        direction: 'positive_x',
+        point1XMeters: 1.0,
+        point2XMeters: 2.0,
+        evaluatedTimeSec: 0.25,
+      });
+    const signSymbol = out.direction === 'positive_x' ? '-' : '+';
+
+    return {
+      moduleId,
+      problemTitleVi:
+        'Phương pháp giải bài toán Sự truyền sóng cơ, phương trình sóng và độ lệch pha',
+      steps: [
+        {
+          stepNumber: 1,
+          titleVi: 'Bước 1 — Nhận diện hiện tượng sóng cơ và chiều truyền sóng',
+          contentVi: `Sóng cơ lan truyền dọc theo trục Ox theo chiều ${out.direction === 'positive_x' ? 'dương (+Ox)' : 'âm (-Ox)'} với tốc độ truyền pha không đổi v = ${out.waveSpeedMps.toFixed(2)} m/s, biên độ A = ${out.amplitudeCm.toFixed(2)} cm, tần số f = ${out.frequencyHz.toFixed(2)} Hz.`,
+          formulaLatex: `u_O(t) = A\\cos(\\omega t + \\varphi_0) = ${out.amplitudeCm.toFixed(2)}\\cos(${out.angularFrequencyRadPerS.toFixed(2)}t + ${out.initialPhaseRad.toFixed(2)})\\text{ (cm)}`,
+        },
+        {
+          stepNumber: 2,
+          titleVi: 'Bước 2 — Tính chu kỳ T, tần số góc ω, bước sóng λ và số sóng k',
+          contentVi: `Chu kỳ T = 1/f = ${out.periodSec.toFixed(3)} s. Bước sóng λ là quãng đường sóng truyền đi trong một chu kỳ T:`,
+          formulaLatex: `\\lambda = v T = \\frac{v}{f} = \\frac{${out.waveSpeedMps.toFixed(2)}}{${out.frequencyHz.toFixed(2)}} = ${out.wavelengthMeters.toFixed(3)}\\text{ m},\\quad k = \\frac{2\\pi}{\\lambda} = ${out.waveNumberRadPerM.toFixed(3)}\\text{ rad/m}`,
+        },
+        {
+          stepNumber: 3,
+          titleVi: 'Bước 3 — Thiết lập phương trình sóng tổng quát u(x, t)',
+          contentVi: `Do sóng truyền từ nguồn O đến tọa độ x mất thời gian trễ Δt = x/v, pha dao động tại M(x) trễ hơn (hoặc sớm hơn nếu truyền theo -Ox) một lượng kx = 2πx/λ:`,
+          formulaLatex: `u(x, t) = A\\cos\\left(\\omega t ${signSymbol} \\frac{2\\pi x}{\\lambda} + \\varphi_0\\right) \\implies ${out.waveEquationStringVi}`,
+        },
+        {
+          stepNumber: 4,
+          titleVi: 'Bước 4 — Tính li độ tức thời tại nguồn O và hai điểm khảo sát M₁, M₂',
+          contentVi: `Tại thời điểm t = ${out.evaluatedTimeSec.toFixed(3)} s, thay tọa độ x₁ = ${out.point1XMeters.toFixed(2)} m và x₂ = ${out.point2XMeters.toFixed(2)} m vào phương trình sóng:`,
+          formulaLatex: `u(0, t) = ${out.uSourceCm.toFixed(2)}\\text{ cm},\\quad u(x_1, t) = ${out.uPoint1Cm.toFixed(2)}\\text{ cm},\\quad u(x_2, t) = ${out.uPoint2Cm.toFixed(2)}\\text{ cm}`,
+        },
+        {
+          stepNumber: 5,
+          titleVi: 'Bước 5 — Tính độ lệch pha Δφ giữa hai điểm M₁(x₁) và M₂(x₂)',
+          contentVi: `Khoảng cách giữa hai điểm trên phương truyền sóng là Δd = |x₂ - x₁| = ${out.distanceBetweenPointsMeters.toFixed(3)} m. Độ lệch pha giữa chúng:`,
+          formulaLatex: `\\Delta\\varphi = \\frac{2\\pi |x_2 - x_1|}{\\lambda} = \\frac{2\\pi \\times ${out.distanceBetweenPointsMeters.toFixed(3)}}{${out.wavelengthMeters.toFixed(3)}} = ${out.phaseDifferencePiMultiple.toFixed(3)}\\pi\\text{ rad} \\ (${out.phaseRelationLabelVi})`,
+        },
+        {
+          stepNumber: 6,
+          titleVi: 'Bước 6 — Tính vận tốc và gia tốc dao động của phần tử môi trường tại M₁',
+          contentVi: `Đạo hàm li độ u(x, t) theo thời gian t tại vị trí cố định x₁ = ${out.point1XMeters.toFixed(2)} m cho vận tốc và gia tốc dao động của phần tử:`,
+          formulaLatex: `v_u(x_1, t) = \\frac{\\partial u}{\\partial t} = -\\omega A\\sin(\\omega t ${signSymbol} kx_1 + \\varphi_0) = ${out.vOscPoint1CmPerS.toFixed(2)}\\text{ cm/s},\\quad a_u(x_1, t) = -\\omega^2 u = ${out.aOscPoint1CmPerS2.toFixed(1)}\\text{ cm/s}^2`,
+        },
+        {
+          stepNumber: 7,
+          titleVi: 'Bước 7 — Phân biệt tốc độ dao động cực đại v_{u,max} và tốc độ truyền sóng v',
+          contentVi: `Tốc độ dao động cực đại của phần tử môi trường là v_{u,max} = ωA, hoàn toàn khác bản chất với tốc độ truyền sóng v = λf:`,
+          formulaLatex: `v_{u,\\max} = \\omega A = ${out.maxParticleVelocityMps.toFixed(3)}\\text{ m/s}\\ (${out.maxParticleVelocityCmPerS.toFixed(1)}\\text{ cm/s}) \\ne v = \\lambda f = ${out.waveSpeedMps.toFixed(3)}\\text{ m/s},\\quad \\frac{v_{u,\\max}}{v} = \\frac{2\\pi A}{\\lambda} = ${out.particleToWaveSpeedRatio.toFixed(3)}`,
+        },
+        {
+          stepNumber: 8,
+          titleVi: 'Bước 8 — Kiểm tra tính tuần hoàn không gian (λ) và tuần hoàn thời gian (T)',
+          contentVi: `Hai điểm gần nhất cùng pha cách nhau λ = ${out.nearestInPhaseDistanceMeters.toFixed(3)} m; hai điểm gần nhất ngược pha cách nhau λ/2 = ${out.nearestAntiPhaseDistanceMeters.toFixed(3)} m.`,
+          formulaLatex: `\\Delta d_{\\text{cùng pha, min}} = \\lambda = ${out.nearestInPhaseDistanceMeters.toFixed(3)}\\text{ m},\\quad \\Delta d_{\\text{ngược pha, min}} = \\frac{\\lambda}{2} = ${out.nearestAntiPhaseDistanceMeters.toFixed(3)}\\text{ m}`,
+        },
+      ],
+      commonMistakes: [
+        {
+          id: 'mw_prop_mistake_speed_confusion',
+          mistakeTitleVi: 'Đồng nhất tốc độ truyền sóng v = λf với vận tốc dao động của phần tử v_u = ∂u/∂t',
+          whyWrongVi:
+            'Tốc độ truyền sóng v là tốc độ lan truyền pha dao động dọc theo phương truyền (hằng số trong môi trường đồng tính), còn phần tử môi trường chỉ dao động điều hòa quanh vị trí cân bằng với tốc độ cực đại ωA.',
+          correctPrincipleVi:
+            'Luôn dùng v = λf cho sự truyền pha sóng và v_{u,max} = ωA = 2πfA cho dao động của phần tử vật chất.',
+        },
+        {
+          id: 'mw_prop_mistake_unit_mismatch',
+          mistakeTitleVi: 'Không đồng nhất đơn vị của tọa độ x và bước sóng λ trong biểu thức kx = 2πx/λ',
+          whyWrongVi:
+            'Trong đề thi THPTQG, li độ u và biên độ A thường tính bằng cm nhưng tọa độ x và bước sóng λ tính bằng m. Nếu lấy A (cm) nhân trực tiếp hoặc trộn cm với m trong 2πx/λ sẽ sai kết quả.',
+          correctPrincipleVi:
+            'Đảm bảo x và λ cùng đơn vị (cùng là m hoặc cùng là cm) khi tính Δφ = 2πΔd/λ.',
+        },
+      ],
+    };
+  }
+
+  if (moduleId === 'problem_g11_wave_interference') {
+    const out =
+      params.interference ??
+      solveProblemWaveInterference({
+        sourceSeparationCm: 16,
+        frequencyHz: 10,
+        waveSpeedCmPerS: 40,
+        amplitude1Cm: 2,
+        amplitude2Cm: 2,
+        initialPhase1Deg: 0,
+        initialPhase2Deg: 0,
+        isCoherent: true,
+        pointXCm: 3,
+        pointYCm: 8,
+        evaluatedTimeSec: 0.1,
+      });
+
+    return {
+      moduleId,
+      problemTitleVi:
+        'Phương pháp giải bài toán Giao thoa sóng cơ từ hai nguồn kết hợp tổng quát',
+      steps: [
+        {
+          stepNumber: 1,
+          titleVi: 'Bước 1 — Kiểm tra điều kiện kết hợp và chế độ pha của hai nguồn S₁, S₂',
+          contentVi: `${out.isCoherent ? 'Hai nguồn S₁, S₂ là hai nguồn kết hợp (cùng tần số f và độ lệch pha ban đầu không đổi theo thời gian).' : 'Hai nguồn KHÔNG kết hợp nên không tạo được hệ vân giao thoa dừng ổn định.'} Chế độ pha nguồn: ${out.sourcePhaseRegimeLabelVi}.`,
+          formulaLatex: `\\Delta\\varphi_0 = \\varphi_2 - \\varphi_1 = ${out.sourcePhaseDiffDeg.toFixed(1)}^\\circ = ${(out.sourcePhaseDiffRad / Math.PI).toFixed(2)}\\pi\\text{ rad}`,
+        },
+        {
+          stepNumber: 2,
+          titleVi: 'Bước 2 — Tính bước sóng λ và tần số góc ω',
+          contentVi: `Với tần số f = ${out.frequencyHz.toFixed(2)} Hz và tốc độ truyền sóng v = ${out.waveSpeedCmPerS.toFixed(1)} cm/s:`,
+          formulaLatex: `\\lambda = \\frac{v}{f} = \\frac{${out.waveSpeedCmPerS.toFixed(1)}}{${out.frequencyHz.toFixed(2)}} = ${out.wavelengthCm.toFixed(2)}\\text{ cm},\\quad \\omega = 2\\pi f = ${out.angularFrequencyRadPerS.toFixed(2)}\\text{ rad/s}`,
+        },
+        {
+          stepNumber: 3,
+          titleVi: 'Bước 3 — Xác định khoảng cách d₁, d₂ từ hai nguồn tới điểm khảo sát M(x_M, y_M)',
+          contentVi: `Hai nguồn đặt tại S₁(-d/2, 0) và S₂(+d/2, 0) với d = ${out.sourceSeparationCm.toFixed(1)} cm. Tại M(${out.pointXCm.toFixed(1)} cm, ${out.pointYCm.toFixed(1)} cm):`,
+          formulaLatex: `d_1 = \\sqrt{\\left(x_M + \\frac{d}{2}\\right)^2 + y_M^2} = ${out.d1Cm.toFixed(2)}\\text{ cm},\\quad d_2 = \\sqrt{\\left(x_M - \\frac{d}{2}\\right)^2 + y_M^2} = ${out.d2Cm.toFixed(2)}\\text{ cm}`,
+        },
+        {
+          stepNumber: 4,
+          titleVi: 'Bước 4 — Tính hiệu đường đi Δd và độ lệch pha tổng hợp Δφ tại M',
+          contentVi: `Hiệu đường đi có dấu Δd = d₂ - d₁ = ${out.signedPathDifferenceCm.toFixed(2)} cm (|Δd|/λ = ${(out.absPathDifferenceCm / out.wavelengthCm).toFixed(2)}). Độ lệch pha giữa hai sóng tới tại M:`,
+          formulaLatex: `\\Delta\\varphi = \\frac{2\\pi(d_2 - d_1)}{\\lambda} - (\\varphi_2 - \\varphi_1) = ${out.totalPhaseDifferencePiMultiple.toFixed(3)}\\pi\\text{ rad}`,
+        },
+        {
+          stepNumber: 5,
+          titleVi: 'Bước 5 — Tính biên độ dao động tổng hợp A_M theo công thức chồng chất tổng quát',
+          contentVi: `Áp dụng công thức tổng hợp hai dao động điều hòa cùng tần số tại điểm M với biên độ thành phần A₁ = ${out.amplitude1Cm.toFixed(2)} cm, A₂ = ${out.amplitude2Cm.toFixed(2)} cm:`,
+          formulaLatex: `A_M = \\sqrt{A_1^2 + A_2^2 + 2A_1 A_2\\cos(\\Delta\\varphi)} = ${out.resultantAmplitudeCm.toFixed(2)}\\text{ cm}\\quad (A_{\\max} = ${out.maxPossibleAmplitudeCm.toFixed(2)}\\text{ cm},\\ A_{\\min} = ${out.minPossibleAmplitudeCm.toFixed(2)}\\text{ cm})`,
+        },
+        {
+          stepNumber: 6,
+          titleVi: 'Bước 6 — Kết luận tính chất cực đại / cực tiểu tại điểm M và trên đường trung trực',
+          contentVi: `Tại điểm M: ${out.pointInterferenceLabelVi}. Trên đường trung trực (d₁ = d₂ ⇒ Δd = 0): ${out.perpendicularBisectorTypeVi} với biên độ A_TT = ${out.perpendicularBisectorAmplitudeCm.toFixed(2)} cm.`,
+          formulaLatex: `\\text{Trung trực } (\\Delta d = 0):\\ A_{\\text{TT}} = \\sqrt{A_1^2 + A_2^2 + 2A_1 A_2\\cos(\\Delta\\varphi_0)} = ${out.perpendicularBisectorAmplitudeCm.toFixed(2)}\\text{ cm}`,
+        },
+        {
+          stepNumber: 7,
+          titleVi: 'Bước 7 — Thiết lập điều kiện bậc k để đếm số vân cực đại và cực tiểu trên đoạn S₁S₂',
+          contentVi: `Trên đoạn thẳng nối hai nguồn (không kể S₁, S₂) có -d < Δd < d. Thay điều kiện Δφ = 2kπ (cực đại) và Δφ = (2k+1)π (cực tiểu):`,
+          formulaLatex: `-\\frac{d}{\\lambda} - \\frac{\\Delta\\varphi_0}{2\\pi} < k_{\\text{cđ}} < \\frac{d}{\\lambda} - \\frac{\\Delta\\varphi_0}{2\\pi},\\quad -\\frac{d}{\\lambda} - \\frac{1}{2} - \\frac{\\Delta\\varphi_0}{2\\pi} < k_{\\text{ct}} < \\frac{d}{\\lambda} - \\frac{1}{2} - \\frac{\\Delta\\varphi_0}{2\\pi}`,
+        },
+        {
+          stepNumber: 8,
+          titleVi: 'Bước 8 — Kết quả tổng số đường cực đại và cực tiểu cắt đoạn S₁S₂',
+          contentVi: `Với d/λ = ${(out.sourceSeparationCm / out.wavelengthCm).toFixed(2)} và Δφ₀ = ${out.sourcePhaseDiffDeg.toFixed(0)}°, số vân giao thoa trên đoạn mở S₁S₂ là:`,
+          formulaLatex: `N_{\\text{cực đại}} = ${out.totalConstructiveLinesOnSegment}\\text{ vân},\\quad N_{\\text{cực tiểu}} = ${out.totalDestructiveLinesOnSegment}\\text{ vân}`,
+        },
+      ],
+      commonMistakes: [
+        {
+          id: 'mw_int_mistake_antiphase_shortcut',
+          mistakeTitleVi: 'Áp dụng công thức Δd = kλ cho cực đại của hai nguồn ngược pha hoặc lệch pha bất kỳ',
+          whyWrongVi:
+            'Công thức Δd = kλ chỉ đúng cho cực đại khi hai nguồn CÙNG PHA (Δφ₀ = 0). Khi hai nguồn ngược pha (Δφ₀ = π), điều kiện cực đại và cực tiểu đổi chỗ cho nhau!',
+          correctPrincipleVi:
+            'Luôn xuất phát từ độ lệch pha tổng quát Δφ = 2π(d₂ - d₁)/λ - Δφ₀ = 2kπ (cực đại) hoặc (2k + 1)π (cực tiểu).',
+        },
+        {
+          id: 'mw_int_mistake_unequal_amplitude_zero',
+          mistakeTitleVi: 'Cho rằng tại vân cực tiểu giao thoa biên độ luôn bằng 0 ngay cả khi A₁ ≠ A₂',
+          whyWrongVi:
+            'Khi hai sóng tới ngược pha nhau nhưng có biên độ khác nhau (A₁ ≠ A₂), chúng không triệt tiêu hoàn toàn mà còn dư biên độ A_min = |A₁ - A₂| > 0.',
+          correctPrincipleVi:
+            'Biên độ cực tiểu là A_min = |A₁ - A₂|, chỉ bằng 0 khi hai sóng thành phần tại M có cùng biên độ (A₁ = A₂).',
+        },
+      ],
+    };
+  }
+
+  if (moduleId === 'problem_g11_standing_waves') {
+    const out =
+      params.standingWave ??
+      solveProblemStandingWaves({
+        lengthMeters: 1.2,
+        boundaryMode: 'string_both_fixed',
+        modeIndexN: 3,
+        incidentAmplitudeCm: 2,
+        useStringTensionModel: false,
+        tensionNewton: 36,
+        linearMassDensityKgPerM: 0.01,
+        directWaveSpeedMps: 60,
+        evaluatedTimeSec: 0,
+      });
+
+    const conditionFormula =
+      out.boundaryMode === 'pipe_open_closed'
+        ? `L = (2n - 1)\\frac{\\lambda_n}{4} \\implies \\lambda_n = \\frac{4L}{2n - 1}`
+        : `L = n\\frac{\\lambda_n}{2} \\implies \\lambda_n = \\frac{2L}{n}`;
+
+    return {
+      moduleId,
+      problemTitleVi:
+        'Phương pháp giải bài toán Sóng dừng trên dây đàn hồi và trong cột khí',
+      steps: [
+        {
+          stepNumber: 1,
+          titleVi: 'Bước 1 — Xác định điều kiện biên (hai đầu cố định, hai đầu hở, hoặc một kín – một hở)',
+          contentVi: `Hệ đang xét có chiều dài L = ${out.lengthMeters.toFixed(2)} m với điều kiện biên: ${out.boundaryModeLabelVi}. Chế độ cộng hưởng hiện tại: ${out.harmonicDescriptionVi}.`,
+          formulaLatex: conditionFormula,
+        },
+        {
+          stepNumber: 2,
+          titleVi: 'Bước 2 — Xác định tốc độ truyền sóng v trên dây hoặc trong cột khí',
+          contentVi: out.useStringTensionModel
+            ? `Tính tốc độ truyền sóng ngang trên dây từ lực căng T = ${out.tensionNewton.toFixed(1)} N và khối lượng riêng dài μ = ${out.linearMassDensityKgPerM.toFixed(4)} kg/m:`
+            : `Tốc độ truyền sóng trong môi trường được xác định trực tiếp là v = ${out.waveSpeedMps.toFixed(2)} m/s:`,
+          formulaLatex: out.useStringTensionModel
+            ? `v = \\sqrt{\\frac{T}{\\mu}} = \\sqrt{\\frac{${out.tensionNewton.toFixed(1)}}{${out.linearMassDensityKgPerM.toFixed(4)}}} = ${out.waveSpeedMps.toFixed(2)}\\text{ m/s}`
+            : `v = ${out.waveSpeedMps.toFixed(2)}\\text{ m/s}`,
+        },
+        {
+          stepNumber: 3,
+          titleVi: 'Bước 3 — Tổng hợp sóng tới và sóng phản xạ để lập phương trình sóng dừng',
+          contentVi: `Sự chồng chất của sóng tới và sóng phản xạ cùng biên độ A = ${out.incidentAmplitudeCm.toFixed(2)} cm tạo ra phương trình sóng dừng tách biến không gian x và thời gian t:`,
+          formulaLatex: out.standingWaveEquationVi,
+        },
+        {
+          stepNumber: 4,
+          titleVi: 'Bước 4 — Tính bước sóng cộng hưởng λ_n của chế độ n hiện tại',
+          contentVi: `Với chiều dài L = ${out.lengthMeters.toFixed(2)} m và chỉ số chế độ n = ${out.modeIndexN} (bậc họa âm m = ${out.harmonicNumberM}):`,
+          formulaLatex: `\\lambda_{${out.modeIndexN}} = ${out.wavelengthMeters.toFixed(4)}\\text{ m}`,
+        },
+        {
+          stepNumber: 5,
+          titleVi: 'Bước 5 — Tính tần số âm cơ bản f₁ và tần số cộng hưởng f_n',
+          contentVi: `Tần số cơ bản ứng với n = 1 là f₁ = ${out.fundamentalFrequencyHz.toFixed(2)} Hz. Tần số cộng hưởng hiện tại:`,
+          formulaLatex: `f = m f_1 = ${out.harmonicNumberM} \\times ${out.fundamentalFrequencyHz.toFixed(2)} = ${out.resonantFrequencyHz.toFixed(2)}\\text{ Hz}`,
+        },
+        {
+          stepNumber: 6,
+          titleVi: 'Bước 6 — Đếm số nút sóng, số bụng sóng và khoảng cách đặc trưng',
+          contentVi: `Khoảng cách giữa hai nút liên tiếp (hoặc hai bụng liên tiếp) là λ/2; giữa một nút và một bụng kế tiếp là λ/4:`,
+          formulaLatex: `N_{\\text{nút}} = ${out.nodesCount},\\quad N_{\\text{bụng}} = ${out.antinodesCount},\\quad \\Delta x_{\\text{nút-nút}} = \\frac{\\lambda}{2} = ${out.nodeToNodeDistanceMeters.toFixed(3)}\\text{ m},\\quad \\Delta x_{\\text{nút-bụng}} = \\frac{\\lambda}{4} = ${out.nodeToAntinodeDistanceMeters.toFixed(3)}\\text{ m}`,
+        },
+        {
+          stepNumber: 7,
+          titleVi: 'Bước 7 — Xác định biên độ dao động tại điểm bụng và điểm bất kỳ cách nút đoạn d',
+          contentVi: `Biên độ tại bụng sóng bằng 2 lần biên độ sóng tới: A_bụng = 2A = ${out.antinodeMaxAmplitudeCm.toFixed(2)} cm. Tại điểm M cách một nút sóng khoảng d:`,
+          formulaLatex: `A_M(d) = 2A\\left|\\sin\\left(\\frac{2\\pi d}{\\lambda}\\right)\\right| = ${out.antinodeMaxAmplitudeCm.toFixed(2)}\\left|\\sin\\left(\\frac{2\\pi d}{${out.wavelengthMeters.toFixed(3)}}\\right)\\right|\\text{ (cm)}`,
+        },
+        {
+          stepNumber: 8,
+          titleVi: 'Bước 8 — Nhận xét quan hệ pha giữa các bó sóng trong sóng dừng',
+          contentVi: `Khác với sóng chạy, trong sóng dừng mọi điểm trong cùng một bó sóng luôn dao động CÙNG PHA với nhau, còn hai điểm thuộc hai bó sóng liền kề (ở hai phía một nút) luôn dao động NGƯỢC PHA nhau.`,
+          formulaLatex: `\\Delta\\varphi_{\\text{cùng bó}} = 0,\\quad \\Delta\\varphi_{\\text{hai bó kề nhau}} = \\pi\\text{ rad}`,
+        },
+      ],
+      commonMistakes: [
+        {
+          id: 'mw_sw_mistake_open_closed_even_harmonics',
+          mistakeTitleVi: 'Dùng công thức L = nλ/2 cho ống khí một đầu kín – một đầu hở',
+          whyWrongVi:
+            'Ống khí một đầu kín – một đầu hở có một đầu là nút và một đầu là bụng nên chiều dài ống phải là số lẻ lần λ/4: L = (2n - 1)λ/4, chỉ tạo được các họa âm bậc lẻ (1, 3, 5, ...).',
+          correctPrincipleVi:
+            'Phân biệt rõ: Hai đầu giống nhau (cố định-cố định hoặc hở-hở) dùng L = nλ/2; hai đầu khác nhau (kín-hở hoặc cố định-tự do) dùng L = (2n - 1)λ/4.',
+        },
+        {
+          id: 'mw_sw_mistake_traveling_phase_formula',
+          mistakeTitleVi: 'Áp dụng công thức lệch pha sóng chạy Δφ = 2πΔx/λ cho hai điểm trên dây có sóng dừng',
+          whyWrongVi:
+            'Trong sóng dừng không có sự truyền pha liên tục theo tọa độ x; dấu của hàm không gian sin(kx) chỉ giữ nguyên trong từng bó sóng và đổi dấu khi đi qua mỗi nút sóng.',
+          correctPrincipleVi:
+            'Hai điểm trong sóng dừng chỉ có thể cùng pha (cùng bó, hoặc hai bó cùng chẵn / cùng lẻ) hoặc ngược pha (một bó chẵn, một bó lẻ).',
+        },
+      ],
+    };
+  }
+
+  // Module 4: problem_g11_sound_waves_acoustic_resonance
+  const out =
+    params.soundWave ??
+    solveProblemSoundWavesResonance({
+      medium: 'air',
+      airTemperatureCelsius: 20,
+      frequencyHz: 680,
+      sourcePowerWatts: 0.1256637,
+      distance1Meters: 10,
+      distance2Meters: 100,
+      tubeBoundaryCondition: 'pipe_open_closed',
+      tubeLengthMeters: 0.75,
+      modeIndexN: 1,
+    });
+
+  return {
+    moduleId,
+    problemTitleVi:
+      'Phương pháp giải bài toán Sóng âm, cường độ âm, mức cường độ âm (dB) và cộng hưởng âm',
+    steps: [
+      {
+        stepNumber: 1,
+        titleVi: 'Bước 1 — Kiểm tra môi trường truyền âm và phân loại dải tần số âm',
+        contentVi: `Môi trường: ${out.mediumLabelVi}. Tần số nguồn f = ${out.frequencyHz.toFixed(1)} Hz thuộc dải: ${out.frequencyBandLabelVi}.`,
+        formulaLatex: out.canPropagate
+          ? `v = ${out.waveSpeedMps.toFixed(1)}\\text{ m/s},\\quad \\lambda = \\frac{v}{f} = \\frac{${out.waveSpeedMps.toFixed(1)}}{${out.frequencyHz.toFixed(1)}} = ${out.wavelengthMeters.toFixed(4)}\\text{ m}`
+          : `v = 0\\text{ m/s (Sóng âm không truyền được trong chân không)}`,
+      },
+      {
+        stepNumber: 2,
+        titleVi: 'Bước 2 — Tính cường độ âm I₁, I₂ từ nguồn điểm đẳng hướng theo quy luật nghịch đảo bình phương',
+        contentVi: `Với nguồn điểm công suất P = ${out.sourcePowerWatts.toExponential(3)} W phát âm đẳng hướng ra mặt cầu diện tích S = 4πr² tại r₁ = ${out.distance1Meters.toFixed(1)} m và r₂ = ${out.distance2Meters.toFixed(1)} m:`,
+        formulaLatex: `I(r) = \\frac{P}{4\\pi r^2} \\implies I_1 = ${out.intensity1Wm2.toExponential(3)}\\text{ W/m}^2,\\quad I_2 = ${out.intensity2Wm2.toExponential(3)}\\text{ W/m}^2`,
+      },
+      {
+        stepNumber: 3,
+        titleVi: 'Bước 3 — Tính mức cường độ âm L₁, L₂ theo đơn vị decibel (dB)',
+        contentVi: `So sánh cường độ âm I với cường độ âm chuẩn I₀ = 10⁻¹² W/m² theo thang logarit cơ số 10:`,
+        formulaLatex: `L(\\text{dB}) = 10\\log_{10}\\left(\\frac{I}{I_0}\\right) \\implies L_1 = ${out.level1Db.toFixed(2)}\\text{ dB},\\quad L_2 = ${out.level2Db.toFixed(2)}\\text{ dB}`,
+      },
+      {
+        stepNumber: 4,
+        titleVi: 'Bước 4 — Thiết lập công thức hiệu mức cường độ âm ΔL = L₂ - L₁ giữa hai khoảng cách',
+        contentVi: `Tỉ số cường độ âm I₁/I₂ = (r₂/r₁)² = ${out.intensityRatioI1OverI2.toFixed(2)}. Hiệu mức cường độ âm khi đi từ r₁ đến r₂:`,
+        formulaLatex: `L_2 - L_1 = 10\\log_{10}\\left(\\frac{I_2}{I_1}\\right) = 20\\log_{10}\\left(\\frac{r_1}{r_2}\\right) = ${out.levelDifferenceDb.toFixed(2)}\\text{ dB}`,
+      },
+      {
+        stepNumber: 5,
+        titleVi: 'Bước 5 — Phân tích điều kiện cộng hưởng âm trong ống khí chiều dài L',
+        contentVi: `Xét cột khí dài L = ${out.tubeLengthMeters.toFixed(2)} m với điều kiện biên: ${out.tubeBoundaryLabelVi}:`,
+        formulaLatex:
+          out.tubeBoundaryCondition === 'pipe_open_closed'
+            ? `L = (2n - 1)\\frac{\\lambda_n}{4} \\implies f_n = (2n - 1)\\frac{v}{4L}\\quad (n = 1, 2, 3, \\dots)`
+            : `L = n\\frac{\\lambda_n}{2} \\implies f_n = n\\frac{v}{2L}\\quad (n = 1, 2, 3, \\dots)`,
+      },
+      {
+        stepNumber: 6,
+        titleVi: 'Bước 6 — Tính tần số âm cơ bản f₁ và tần số cộng hưởng của ống khí ở chế độ n',
+        contentVi: `Tại chỉ số chế độ n = ${out.modeIndexN} (bậc họa âm m = ${out.harmonicMultipleM}):`,
+        formulaLatex: `f_1 = ${out.fundamentalFrequencyHz.toFixed(2)}\\text{ Hz},\\quad f_{${out.modeIndexN}} = ${out.harmonicMultipleM} f_1 = ${out.resonantFrequencyHz.toFixed(2)}\\text{ Hz},\\quad \\lambda_{${out.modeIndexN}} = ${out.resonantWavelengthMeters.toFixed(3)}\\text{ m}`,
+      },
+      {
+        stepNumber: 7,
+        titleVi: 'Bước 7 — Liệt kê 5 tần số họa âm cộng hưởng đầu tiên của cột khí',
+        contentVi: `Dãy 5 tần số cộng hưởng đầu tiên của ống khí trong môi trường hiện tại là:`,
+        formulaLatex: `\\{f\\} = \\{${out.firstFiveHarmonicsHz.map((f) => f.toFixed(1)).join(';\\ ')}\\}\\text{ Hz}`,
+      },
+      {
+        stepNumber: 8,
+        titleVi: 'Bước 8 — Kiểm tra quy luật biến thiên khi sóng âm đổi môi trường truyền',
+        contentVi: `Khi sóng âm truyền từ môi trường này sang môi trường khác, tần số f không đổi, còn bước sóng λ = v/f tỉ lệ thuận với tốc độ truyền âm v của môi trường (v_thép > v_nước > v_không khí; trong chân không v = 0).`,
+        formulaLatex: `f = \\text{const} \\implies \\frac{\\lambda_2}{\\lambda_1} = \\frac{v_2}{v_1}`,
+      },
+    ],
+    commonMistakes: [
+      {
+        id: 'mw_snd_mistake_linear_db',
+        mistakeTitleVi: 'Cộng hoặc chia tuyến tính mức cường độ âm L (dB) theo khoảng cách hoặc số nguồn âm',
+        whyWrongVi:
+          'Mức cường độ âm L = 10 log₁₀(I/I₀) là hàm logarit. Khi cường độ âm tăng gấp đôi (2 nguồn giống nhau) thì L chỉ tăng thêm 10 log₁₀(2) ≈ 3,01 dB chứ không tăng gấp đôi; khi khoảng cách tăng gấp 10 lần thì L giảm 20 dB chứ không chia 10.',
+        correctPrincipleVi:
+          'Luôn quy đổi về cường độ âm I (W/m²) trước khi cộng công suất hoặc dùng công thức L₂ - L₁ = 10 log₁₀(I₂/I₁) = 20 log₁₀(r₁/r₂).',
+      },
+      {
+        id: 'mw_snd_mistake_natural_log',
+        mistakeTitleVi: 'Dùng logarit tự nhiên ln(x) thay vì logarit thập phân log₁₀(x) khi tính decibel',
+        whyWrongVi:
+          'Trong JavaScript/máy tính, hàm Math.log(x) là ln(x). Nếu không chia cho ln(10) hoặc dùng Math.log10(x) thì giá trị dB bị sai lệch 2,3026 lần.',
+        correctPrincipleVi:
+          'Luôn dùng logarit cơ số 10: L(dB) = 10 · log₁₀(I / I₀) với I₀ = 10⁻¹² W/m².',
+      },
+    ],
+  };
+}
+
+
+
 

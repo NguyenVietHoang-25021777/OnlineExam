@@ -129,6 +129,7 @@ export const ACProblemLabWorkspaces: React.FC<ACProblemLabWorkspacesProps> = ({
   const [rlcInductanceH, setRlcInductanceH] = useState<number>(0.382); // ~120 Ω at 50 Hz
   const [rlcCapacitanceMicroF, setRlcCapacitanceMicroF] = useState<number>(79.58); // ~40 Ω at 50 Hz
   const [rlcBypassCapacitor, setRlcBypassCapacitor] = useState<boolean>(false);
+  const [rlcVoltagePhaseDeg, setRlcVoltagePhaseDeg] = useState<number>(0);
   const [rlcTimeScale, setRlcTimeScale] = useState<number>(1.0);
   const [rlcProgress, setRlcProgress] = useState<number>(0.15);
   const [rlcPlaying, setRlcPlaying] = useState<boolean>(false);
@@ -185,6 +186,7 @@ export const ACProblemLabWorkspaces: React.FC<ACProblemLabWorkspacesProps> = ({
       inductanceHenries: rlcInductanceH,
       capacitanceFarads: rlcBypassCapacitor ? 0 : rlcCapacitanceMicroF * 1e-6,
       bypassCapacitor: rlcBypassCapacitor,
+      voltagePhaseRad: (rlcVoltagePhaseDeg * Math.PI) / 180,
       evaluatedTimeSeconds: rlcProgress * 2 * period,
       timeScaleMultiplier: rlcTimeScale,
     });
@@ -196,6 +198,7 @@ export const ACProblemLabWorkspaces: React.FC<ACProblemLabWorkspacesProps> = ({
     rlcInductanceH,
     rlcCapacitanceMicroF,
     rlcBypassCapacitor,
+    rlcVoltagePhaseDeg,
     rlcProgress,
     rlcTimeScale,
   ]);
@@ -1238,7 +1241,7 @@ export const ACProblemLabWorkspaces: React.FC<ACProblemLabWorkspacesProps> = ({
                         className="w-full accent-sky-600"
                       />
                     </label>
-                    <label className="space-y-1 sm:col-span-2">
+                    <label className="space-y-1">
                       <span className="font-bold text-slate-700">
                         Tần số dòng điện f ({rlcFrequencyHz} Hz • ω ={' '}
                         {rlcOutput.angularFrequencyRadPerSec.toFixed(1)} rad/s)
@@ -1253,6 +1256,37 @@ export const ACProblemLabWorkspaces: React.FC<ACProblemLabWorkspacesProps> = ({
                         className="w-full accent-sky-600"
                       />
                     </label>
+                    <label className="space-y-1">
+                      <span className="font-bold text-slate-700">
+                        Pha ban đầu điện áp φ_u ({rlcVoltagePhaseDeg}°)
+                      </span>
+                      <input
+                        type="range"
+                        min={-90}
+                        max={90}
+                        step={15}
+                        value={rlcVoltagePhaseDeg}
+                        onChange={e => setRlcVoltagePhaseDeg(Number(e.target.value))}
+                        className="w-full accent-sky-600"
+                      />
+                    </label>
+                    <div className="sm:col-span-2 flex items-center justify-between pt-1">
+                      <span className="font-bold text-slate-700">
+                        Chế độ tụ điện C trong mạch:
+                      </span>
+                      <button
+                        onClick={() => setRlcBypassCapacitor(b => !b)}
+                        className={`px-3 py-1 rounded-lg text-xs font-bold cursor-pointer ${
+                          rlcBypassCapacitor
+                            ? 'bg-amber-600 text-white'
+                            : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                        }`}
+                      >
+                        {rlcBypassCapacitor
+                          ? 'Đang nối tắt tụ C (X_C = 0 Ω)'
+                          : 'Đang mắc tụ C nối tiếp'}
+                      </button>
+                    </div>
                   </div>
 
                   {/* Readouts Grid */}
@@ -1410,6 +1444,96 @@ export const ACProblemLabWorkspaces: React.FC<ACProblemLabWorkspacesProps> = ({
                       </ResponsiveContainer>
                     </div>
                   </div>
+
+                  <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+                    <div className="text-xs font-extrabold text-slate-800">
+                      3. So sánh Điện trở – Cảm kháng – Dung kháng – Tổng trở (R, X_L, X_C, Z) [Ω]
+                    </div>
+                    <div className="h-48 w-full">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <BarChart
+                          data={[
+                            { name: 'R [Ω]', val: Number(rlcOutput.resistanceOhms.toFixed(1)) },
+                            {
+                              name: 'X_L [Ω]',
+                              val: Number(rlcOutput.inductiveReactanceOhms.toFixed(1)),
+                            },
+                            {
+                              name: 'X_C [Ω]',
+                              val: Number(rlcOutput.capacitiveReactanceOhms.toFixed(1)),
+                            },
+                            { name: 'Z [Ω]', val: Number(rlcOutput.impedanceOhms.toFixed(1)) },
+                          ]}
+                        >
+                          <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                          <XAxis dataKey="name" tick={{ fontSize: 11 }} />
+                          <YAxis tick={{ fontSize: 10 }} width={52} />
+                          <Tooltip />
+                          <Bar
+                            dataKey="val"
+                            name="Giá trị [Ω]"
+                            fill="#0284c7"
+                            radius={[6, 6, 0, 0]}
+                            isAnimationActive={false}
+                          />
+                        </BarChart>
+                      </ResponsiveContainer>
+                    </div>
+                  </div>
+
+                  <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+                    <div className="text-xs font-extrabold text-slate-800">
+                      4. So sánh Điện áp Hiệu dụng (U_R, U_L, U_C, U) vs. Cực đại (U_0R, U_0L, U_0C, U_0) [V]
+                    </div>
+                    <div className="h-48 w-full">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <BarChart
+                          data={[
+                            {
+                              name: 'Trên R',
+                              rms: Number(rlcOutput.rmsVoltageResistorV.toFixed(1)),
+                              peak: Number(rlcOutput.peakVoltageResistorV.toFixed(1)),
+                            },
+                            {
+                              name: 'Trên L',
+                              rms: Number(rlcOutput.rmsVoltageInductorV.toFixed(1)),
+                              peak: Number(rlcOutput.peakVoltageInductorV.toFixed(1)),
+                            },
+                            {
+                              name: 'Trên C',
+                              rms: Number(rlcOutput.rmsVoltageCapacitorV.toFixed(1)),
+                              peak: Number(rlcOutput.peakVoltageCapacitorV.toFixed(1)),
+                            },
+                            {
+                              name: 'Toàn mạch',
+                              rms: Number(rlcOutput.rmsVoltageV.toFixed(1)),
+                              peak: Number(rlcOutput.peakVoltageV.toFixed(1)),
+                            },
+                          ]}
+                        >
+                          <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                          <XAxis dataKey="name" tick={{ fontSize: 11 }} />
+                          <YAxis tick={{ fontSize: 10 }} width={52} />
+                          <Tooltip />
+                          <Legend wrapperStyle={{ fontSize: 10 }} />
+                          <Bar
+                            dataKey="rms"
+                            name="Hiệu dụng U [V]"
+                            fill="#0284c7"
+                            radius={[4, 4, 0, 0]}
+                            isAnimationActive={false}
+                          />
+                          <Bar
+                            dataKey="peak"
+                            name="Cực đại U₀ = U√2 [V]"
+                            fill="#16a34a"
+                            radius={[4, 4, 0, 0]}
+                            isAnimationActive={false}
+                          />
+                        </BarChart>
+                      </ResponsiveContainer>
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
@@ -1535,6 +1659,50 @@ export const ACProblemLabWorkspaces: React.FC<ACProblemLabWorkspacesProps> = ({
                       ? ' (LỚN HƠN điện áp nguồn U — hiện tượng quá áp cộng hưởng!), nhưng do hai vectơ U_L và U_C ngược pha 180° nên chúng tự triệt tiêu nhau hoàn toàn (U_LC = |U_L - U_C| = 0 V).'
                       : ' và hai vectơ U_L, U_C luôn ngược pha 180° nên triệt tiêu nhau hoàn toàn.'}
                   </div>
+                  {/* Playback Controls for Resonance Waveforms */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        onClick={() => {
+                          if (resProgress >= 1.0) setResProgress(0);
+                          setResPlaying(p => !p);
+                        }}
+                        className="px-3.5 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        {resPlaying ? (
+                          <Pause className="w-3.5 h-3.5" />
+                        ) : (
+                          <Play className="w-3.5 h-3.5" />
+                        )}
+                        <span>{resPlaying ? 'Tạm dừng' : 'Chạy mô phỏng'}</span>
+                      </button>
+                      <button
+                        onClick={() => {
+                          setResPlaying(false);
+                          setResProgress(p => Math.min(1, p + 0.05));
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <FastForward className="w-3.5 h-3.5" />
+                        <span>Bước tiến</span>
+                      </button>
+                      <button
+                        onClick={() => {
+                          setResPlaying(false);
+                          setResProgress(0);
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>Đặt lại (t = 0)</span>
+                      </button>
+                    </div>
+                    <span className="text-[11px] font-mono text-slate-600">
+                      t = {resOutput.circuitAtCurrentFrequency.evaluatedPoint.timeMs.toFixed(2)} ms • u(t) ={' '}
+                      {resOutput.circuitAtCurrentFrequency.evaluatedPoint.uSourceV.toFixed(1)} V • i(t) ={' '}
+                      {resOutput.circuitAtCurrentFrequency.evaluatedPoint.iCircuitAmps.toFixed(2)} A
+                    </span>
+                  </div>
                 </div>
 
                 {/* Right 5 cols: Resonance Parameter Sliders */}
@@ -1556,6 +1724,20 @@ export const ACProblemLabWorkspaces: React.FC<ACProblemLabWorkspacesProps> = ({
                   </div>
 
                   <div className="space-y-3 text-xs">
+                    <label className="block space-y-1">
+                      <span className="font-bold text-slate-700">
+                        Điện áp hiệu dụng nguồn U ({resVoltageV} V)
+                      </span>
+                      <input
+                        type="range"
+                        min={40}
+                        max={300}
+                        step={10}
+                        value={resVoltageV}
+                        onChange={e => setResVoltageV(Number(e.target.value))}
+                        className="w-full accent-sky-600"
+                      />
+                    </label>
                     <label className="block space-y-1">
                       <span className="font-bold text-slate-700">
                         Tần số nguồn f ({resFrequencyHz.toFixed(1)} Hz • f/f₀ ={' '}
@@ -1830,6 +2012,46 @@ export const ACProblemLabWorkspaces: React.FC<ACProblemLabWorkspacesProps> = ({
                       </ResponsiveContainer>
                     </div>
                   </div>
+
+                  {/* Graph 5: Active Power P(f) vs f */}
+                  <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2 md:col-span-2">
+                    <div className="text-xs font-extrabold text-slate-800">
+                      5. Công suất tiêu thụ P(f) [W] theo tần số (Đạt cực đại P_max = U²/R ={' '}
+                      {resOutput.maxActivePowerAtResonanceWatts.toFixed(0)} W tại f₀)
+                    </div>
+                    <div className="h-48 w-full">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <LineChart data={resOutput.frequencySweep}>
+                          <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                          <XAxis
+                            dataKey="frequencyHz"
+                            type="number"
+                            domain={['dataMin', 'dataMax']}
+                            tickFormatter={(v: number) => `${v.toFixed(0)}Hz`}
+                            tick={{ fontSize: 10 }}
+                          />
+                          <YAxis tick={{ fontSize: 10 }} width={52} />
+                          <Tooltip />
+                          <ReferenceLine
+                            x={resOutput.resonanceFrequencyHz}
+                            stroke="#16a34a"
+                            strokeWidth={2}
+                            strokeDasharray="4 4"
+                            label={{ value: 'f₀ (P_max)', fill: '#16a34a', fontSize: 11 }}
+                          />
+                          <Line
+                            type="monotone"
+                            dataKey="activePowerWatts"
+                            name="P(f) [W]"
+                            stroke="#16a34a"
+                            strokeWidth={2.5}
+                            dot={false}
+                            isAnimationActive={false}
+                          />
+                        </LineChart>
+                      </ResponsiveContainer>
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
@@ -1858,16 +2080,22 @@ export const ACProblemLabWorkspaces: React.FC<ACProblemLabWorkspacesProps> = ({
 
                   <div className="w-full overflow-x-auto bg-slate-950 rounded-xl border border-slate-800 p-4">
                     {(() => {
-                      const ox = 80;
-                      const oy = 210;
+                      const ox = 70;
+                      const oy = 148;
                       const maxS = Math.max(pwrOutput.apparentPowerVA, 100);
-                      const scale = 210 / maxS;
-                      const pPx = pwrOutput.activePowerWatts * scale;
-                      const qInitPx = pwrOutput.reactivePowerVar * scale;
-                      const qCorrPx = pwrOutput.correctedReactivePowerVar * scale;
+                      const scale = 96 / maxS;
+                      const pPx = Math.min(265, pwrOutput.activePowerWatts * scale);
+                      const qInitPx = Math.max(
+                        -102,
+                        Math.min(102, pwrOutput.reactivePowerVar * scale)
+                      );
+                      const qCorrPx = Math.max(
+                        -102,
+                        Math.min(102, pwrOutput.correctedReactivePowerVar * scale)
+                      );
 
                       return (
-                        <svg viewBox="0 0 640 270" className="w-full h-auto select-none">
+                        <svg viewBox="0 0 640 275" className="w-full h-auto select-none">
                           <text
                             x={24}
                             y={24}
@@ -1889,13 +2117,13 @@ export const ACProblemLabWorkspaces: React.FC<ACProblemLabWorkspacesProps> = ({
                           />
                           <text
                             x={ox + pPx / 2}
-                            y={oy + 20}
+                            y={qInitPx >= 0 ? oy + 18 : oy - 10}
                             fill="#38bdf8"
                             fontSize="11"
                             fontWeight="bold"
                             textAnchor="middle"
                           >
-                            Công suất tác dụng P = {pwrOutput.activePowerWatts.toFixed(0)} W (Không đổi)
+                            P = {pwrOutput.activePowerWatts.toFixed(0)} W
                           </text>
 
                           {/* Initial Reactive Power Q1 */}
@@ -1918,17 +2146,22 @@ export const ACProblemLabWorkspaces: React.FC<ACProblemLabWorkspacesProps> = ({
                             strokeWidth="2.5"
                           />
                           <text
-                            x={ox + pPx + 10}
-                            y={oy - qInitPx / 2}
+                            x={ox + pPx + 8}
+                            y={oy - qInitPx / 2 + 4}
                             fill="#fbbf24"
                             fontSize="11"
                             fontWeight="bold"
                           >
-                            Q₁ = {pwrOutput.reactivePowerVar.toFixed(0)} var
+                            Q₁ = {pwrOutput.reactivePowerVar >= 0 ? '+' : ''}
+                            {pwrOutput.reactivePowerVar.toFixed(0)} var
                           </text>
                           <text
-                            x={ox + pPx / 2 - 20}
-                            y={oy - qInitPx / 2 - 10}
+                            x={Math.max(24, ox + pPx / 2 - 30)}
+                            y={
+                              qInitPx >= 0
+                                ? Math.max(42, oy - qInitPx / 2 - 8)
+                                : Math.min(258, oy - qInitPx / 2 + 16)
+                            }
                             fill="#fbbf24"
                             fontSize="11"
                             fontWeight="bold"
@@ -1957,8 +2190,8 @@ export const ACProblemLabWorkspaces: React.FC<ACProblemLabWorkspacesProps> = ({
                                 strokeWidth="3"
                               />
                               <text
-                                x={ox + pPx / 2 + 10}
-                                y={oy - qCorrPx / 2 + 14}
+                                x={ox + pPx / 2 + 6}
+                                y={oy - qCorrPx / 2 + 12}
                                 fill="#34d399"
                                 fontSize="11"
                                 fontWeight="bold"
@@ -2095,6 +2328,20 @@ export const ACProblemLabWorkspaces: React.FC<ACProblemLabWorkspacesProps> = ({
                     </label>
                     <label className="block space-y-1">
                       <span className="font-bold text-slate-700">
+                        Tần số dòng điện f ({pwrFrequencyHz} Hz)
+                      </span>
+                      <input
+                        type="range"
+                        min={25}
+                        max={100}
+                        step={5}
+                        value={pwrFrequencyHz}
+                        onChange={e => setPwrFrequencyHz(Number(e.target.value))}
+                        className="w-full accent-sky-600"
+                      />
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="font-bold text-slate-700">
                         Độ tự cảm tải L ({pwrInductanceH.toFixed(3)} H → X_L ={' '}
                         {pwrOutput.inductiveReactanceOhms.toFixed(1)} Ω)
                       </span>
@@ -2105,6 +2352,28 @@ export const ACProblemLabWorkspaces: React.FC<ACProblemLabWorkspacesProps> = ({
                         step={0.02}
                         value={pwrInductanceH}
                         onChange={e => setPwrInductanceH(Number(e.target.value))}
+                        className="w-full accent-sky-600"
+                      />
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="font-bold text-slate-700">
+                        Tụ điện nối tiếp trong tải C (
+                        {pwrBypassSeriesC
+                          ? 'Đang nối tắt (X_C = 0 Ω)'
+                          : `${pwrCapacitanceMicroF.toFixed(1)} μF → X_C = ${pwrOutput.capacitiveReactanceOhms.toFixed(1)} Ω`}
+                        )
+                      </span>
+                      <input
+                        type="range"
+                        min={15}
+                        max={120}
+                        step={1}
+                        disabled={pwrBypassSeriesC}
+                        value={pwrCapacitanceMicroF || 40}
+                        onChange={e => {
+                          setPwrBypassSeriesC(false);
+                          setPwrCapacitanceMicroF(Number(e.target.value));
+                        }}
                         className="w-full accent-sky-600"
                       />
                     </label>
@@ -3100,20 +3369,72 @@ export const ACProblemLabWorkspaces: React.FC<ACProblemLabWorkspacesProps> = ({
                         className="w-full accent-sky-600"
                       />
                     </label>
-                    <div className="space-y-1">
-                      <span className="font-bold text-slate-700 block">Chiều quay khung dây:</span>
+                    <label className="space-y-1">
+                      <span className="font-bold text-slate-700">
+                        Điện trở tải ngoài R_load ({genLoadResistanceOhms} Ω)
+                      </span>
+                      <input
+                        type="range"
+                        min={10}
+                        max={200}
+                        step={10}
+                        value={genLoadResistanceOhms}
+                        onChange={e => setGenLoadResistanceOhms(Number(e.target.value))}
+                        className="w-full accent-sky-600"
+                      />
+                    </label>
+                    <div className="space-y-1 sm:col-span-2">
+                      <span className="font-bold text-slate-700 block">
+                        Chiều quay khung dây (Đảo chiều quay giữ nguyên góc θ hiện tại → đổi dấu e(t)):
+                      </span>
                       <button
-                        onClick={() =>
+                        onClick={() => {
+                          setGenPlaying(false);
+                          // Preserve current spatial coil angle theta when reversing rotation direction
+                          // theta = dirSign * 4*pi * progress + theta0 => newProgress = (1 - (progress % 0.5)) % 0.5
+                          setGenProgress(p => {
+                            const halfPeriodProg = p % 0.5;
+                            return halfPeriodProg === 0 ? 0 : Number((0.5 - halfPeriodProg).toFixed(4));
+                          });
                           setGenDirection(d =>
                             d === 'counter_clockwise' ? 'clockwise' : 'counter_clockwise'
-                          )
-                        }
+                          );
+                        }}
                         className="w-full py-2 px-3 rounded-xl bg-slate-900 text-white font-bold cursor-pointer"
                       >
                         {genDirection === 'counter_clockwise'
                           ? '↺ Ngược chiều kim đồng hồ (+ω)'
                           : '↻ Cùng chiều kim đồng hồ (-ω)'}
                       </button>
+                    </div>
+                    <div className="space-y-1 sm:col-span-2">
+                      <span className="font-bold text-slate-700 block">
+                        Kiểm tra nhanh tại 4 góc đặc biệt θ = 0°, 90°, 180°, 270° (với θ₀ = 0°):
+                      </span>
+                      <div className="grid grid-cols-4 gap-2">
+                        {[
+                          { deg: 0, progCcw: 0, progCw: 0, label: 'θ = 0° (Φ_max)' },
+                          { deg: 90, progCcw: 0.125, progCw: 0.375, label: 'θ = 90° (|e|_max)' },
+                          { deg: 180, progCcw: 0.25, progCw: 0.25, label: 'θ = 180° (-Φ_max)' },
+                          { deg: 270, progCcw: 0.375, progCw: 0.125, label: 'θ = 270° (-|e|_max)' },
+                        ].map(item => (
+                          <button
+                            key={item.deg}
+                            onClick={() => {
+                              setGenPlaying(false);
+                              setGenInitialPhaseDeg(0);
+                              setGenProgress(
+                                genDirection === 'counter_clockwise'
+                                  ? item.progCcw
+                                  : item.progCw
+                              );
+                            }}
+                            className="px-2 py-1.5 rounded-lg bg-slate-100 hover:bg-sky-50 border border-slate-200 text-[11px] font-bold text-slate-800 cursor-pointer"
+                          >
+                            {item.label}
+                          </button>
+                        ))}
+                      </div>
                     </div>
                   </div>
 
@@ -3302,60 +3623,276 @@ export const ACProblemLabWorkspaces: React.FC<ACProblemLabWorkspacesProps> = ({
             </button>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-            {[
-              {
-                title: 'Biến thể 1: Chuẩn cơ bản Đề thi Tốt nghiệp THPT',
-                desc: 'Nạp bộ thông số chuẩn mực (f = 50 Hz, U = 200–220 V) để kiểm tra nhanh các công thức nền tảng.',
-                formula:
-                  activeModuleId === 'problem_g12_series_rlc_circuit'
-                    ? '$$Z = \\sqrt{R^2 + (X_L - X_C)^2},\\quad I = \\frac{U}{Z}$$'
-                    : activeModuleId === 'problem_g12_electrical_resonance'
-                      ? '$$f_0 = \\frac{1}{2\\pi\\sqrt{LC}},\\quad I_{\\max} = \\frac{U}{R}$$'
-                      : activeModuleId === 'problem_g12_ac_power_power_factor'
-                        ? '$$P = UI\\cos\\varphi,\\quad Q = UI\\sin\\varphi,\\quad S = \\sqrt{P^2 + Q^2}$$'
-                        : activeModuleId === 'problem_g12_transformer_power_transmission'
-                          ? '$$\\frac{U_2}{U_1} = \\frac{N_2}{N_1},\\quad P_{\\text{loss}} = \\frac{P^2 R_{\\text{line}}}{U^2\\cos^2\\varphi}$$'
-                          : '$$\\Phi(t) = NBA\\cos(\\omega t + \\theta_0),\\quad e(t) = -\\frac{d\\Phi}{dt}$$',
-                onApply: () => {
-                  handleSelectRlcScenario('rlc_inductive_standard');
-                  setResFrequencyHz(50);
-                  setPwrTargetCosPhi(0.95);
-                  setTxIsIdeal(true);
-                  setTxVoltageKv(22);
-                  setGenSpeedRpm(3000);
-                  setActiveTab('simulation');
-                },
-              },
-              {
-                title: 'Biến thể 2: Bài toán Cực trị / Cộng hưởng / Tối ưu hóa',
-                desc: 'Khảo sát điểm cộng hưởng điện (X_L = X_C), bù hệ số công suất cos φ = 1.0, hoặc nâng áp cao thế 110 kV.',
-                formula:
-                  '$$X_L = X_C \\implies \\varphi = 0,\\quad C_{\\text{bù}} = \\frac{P(\\tan\\varphi_1 - \\tan\\varphi_2)}{\\omega U^2}$$',
-                onApply: () => {
-                  handleSelectRlcScenario('rlc_resonance_matched');
-                  setResFrequencyHz(Number(resOutput.resonanceFrequencyHz.toFixed(2)));
-                  setPwrTargetCosPhi(1.0);
-                  setTxVoltageKv(110);
-                  setGenSpeedRpm(3600);
-                  setActiveTab('simulation');
-                },
-              },
-              {
-                title: 'Biến thể 3: Vận dụng cao (Quá áp Q lớn / Máy biến áp thực tế η < 100% / Đảo chiều quay)',
-                desc: 'Khảo sát quá áp U_L = U_C > U, máy biến áp có tổn hao lõi thép (η = 85%), hoặc đảo chiều quay rôto.',
-                formula:
-                  '$$U_L = U_C = Q\\cdot U,\\quad \\eta_{\\text{MBA}} = \\frac{P_2}{P_1},\\quad \\omega = \\frac{2\\pi n}{60}$$',
-                onApply: () => {
-                  handleSelectRlcScenario('rlc_high_q_overvoltage');
-                  setResResistanceOhms(15);
-                  setTxIsIdeal(false);
-                  setTxEfficiencyPercent(85);
-                  setGenDirection('clockwise');
-                  setActiveTab('simulation');
-                },
-              },
-            ].map((v, idx) => (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {(activeModuleId === 'problem_g12_series_rlc_circuit'
+              ? [
+                  {
+                    title: 'Biến thể 1.1: Mạch RLC có tính Cảm kháng (X_L > X_C)',
+                    desc: 'R = 60 Ω, X_L ≈ 120 Ω, X_C ≈ 40 Ω, U = 200 V → Z = 100 Ω, I = 2 A, điện áp sớm pha hơn dòng điện (φ = +53.13°).',
+                    formula: '$$Z = \\sqrt{R^2 + (X_L - X_C)^2} = 100\\,\\Omega,\\quad \\tan\\varphi = \\frac{120 - 40}{60} = \\frac{4}{3} > 0$$',
+                    onApply: () => {
+                      handleSelectRlcScenario('rlc_inductive_standard');
+                      setActiveTab('simulation');
+                    },
+                  },
+                  {
+                    title: 'Biến thể 1.2: Mạch RLC có tính Dung kháng (X_L < X_C)',
+                    desc: 'R = 60 Ω, X_L ≈ 40 Ω, X_C ≈ 120 Ω, U = 200 V → Z = 100 Ω, I = 2 A, điện áp trễ pha hơn dòng điện (φ = -53.13°).',
+                    formula: '$$X_L < X_C \\implies \\varphi = \\operatorname{atan2}(X_L - X_C, R) < 0\\;(\\text{dòng } i \\text{ sớm pha hơn } u)$$',
+                    onApply: () => {
+                      handleSelectRlcScenario('rlc_capacitive_dominant');
+                      setActiveTab('simulation');
+                    },
+                  },
+                  {
+                    title: 'Biến thể 1.3: Mạch Thuần Điện trở R (L = 0, C nối tắt)',
+                    desc: 'R = 100 Ω, X_L = 0 Ω, X_C = 0 Ω, U = 200 V → Z = R = 100 Ω, I = 2 A, u(t) và i(t) hoàn toàn cùng pha (φ = 0°).',
+                    formula: '$$X_L = X_C = 0 \\implies Z = R,\\quad \\varphi = 0^\\circ,\\quad \\cos\\varphi = 1$$',
+                    onApply: () => {
+                      handleSelectRlcScenario('rlc_pure_resistive');
+                      setActiveTab('simulation');
+                    },
+                  },
+                  {
+                    title: 'Biến thể 1.4: Mạch RLC Cộng hưởng & Quá áp trên L, C',
+                    desc: 'R = 20 Ω, X_L = X_C = 150 Ω, U = 120 V → Z_min = 20 Ω, I_max = 6 A, U_L = U_C = 900 V > U nhưng tự triệt tiêu.',
+                    formula: '$$U_R = U = 120\\,\\text{V},\\quad U_L = U_C = I_{\\max}X_L = 900\\,\\text{V},\\quad \\vec{U}_L + \\vec{U}_C = \\vec{0}$$',
+                    onApply: () => {
+                      handleSelectRlcScenario('rlc_high_q_overvoltage');
+                      setActiveTab('simulation');
+                    },
+                  },
+                ]
+              : activeModuleId === 'problem_g12_electrical_resonance'
+                ? [
+                    {
+                      title: 'Biến thể 2.1: Tại Đỉnh Cộng hưởng Điện (f = f₀ = 50 Hz)',
+                      desc: 'L = 1/π H, C = 100/π μF, R = 30 Ω, U = 120 V → X_L = X_C = 100 Ω, Z_min = 30 Ω, I_max = 4 A, P_max = 480 W.',
+                      formula: '$$f = f_0 = \\frac{1}{2\\pi\\sqrt{LC}} = 50\\,\\text{Hz} \\implies Z_{\\min} = R,\\; I_{\\max} = \\frac{U}{R}$$',
+                      onApply: () => {
+                        setResVoltageV(120);
+                        setResResistanceOhms(30);
+                        setResInductanceH(0.31831);
+                        setResCapacitanceMicroF(31.831);
+                        setResFrequencyHz(50);
+                        setActiveTab('simulation');
+                      },
+                    },
+                    {
+                      title: 'Biến thể 2.2: Miền Tần số Thấp Dưới Cộng hưởng (f = 25 Hz < f₀)',
+                      desc: 'Tại f = 25 Hz < f₀: X_L = 50 Ω < X_C = 200 Ω → Mạch có tính dung kháng mạnh, φ < 0°, dòng điện giảm nhỏ.',
+                      formula: '$$f < f_0 \\implies X_L < X_C \\implies \\varphi < 0^\\circ,\\quad I < I_{\\max}$$',
+                      onApply: () => {
+                        setResVoltageV(120);
+                        setResResistanceOhms(30);
+                        setResInductanceH(0.31831);
+                        setResCapacitanceMicroF(31.831);
+                        setResFrequencyHz(25);
+                        setActiveTab('simulation');
+                      },
+                    },
+                    {
+                      title: 'Biến thể 2.3: Miền Tần số Cao Trên Cộng hưởng (f = 90 Hz > f₀)',
+                      desc: 'Tại f = 90 Hz > f₀: X_L = 180 Ω > X_C = 55.6 Ω → Mạch có tính cảm kháng mạnh, φ > 0°, dòng điện suy giảm.',
+                      formula: '$$f > f_0 \\implies X_L > X_C \\implies \\varphi > 0^\\circ,\\quad I < I_{\\max}$$',
+                      onApply: () => {
+                        setResVoltageV(120);
+                        setResResistanceOhms(30);
+                        setResInductanceH(0.31831);
+                        setResCapacitanceMicroF(31.831);
+                        setResFrequencyHz(90);
+                        setActiveTab('simulation');
+                      },
+                    },
+                    {
+                      title: 'Biến thể 2.4: Cộng hưởng Nhọn Hệ số Phẩm chất Q cao (R = 10 Ω)',
+                      desc: 'Giảm điện trở R xuống 10 Ω → Hệ số phẩm chất Q = 10, đỉnh cộng hưởng cực nhọn, U_L = U_C = 10U = 1200 V.',
+                      formula: '$$Q = \\frac{1}{R}\\sqrt{\\frac{L}{C}} = 10 \\implies U_L = U_C = Q \\cdot U = 1200\\,\\text{V}$$',
+                      onApply: () => {
+                        setResVoltageV(120);
+                        setResResistanceOhms(10);
+                        setResInductanceH(0.31831);
+                        setResCapacitanceMicroF(31.831);
+                        setResFrequencyHz(50);
+                        setActiveTab('simulation');
+                      },
+                    },
+                  ]
+                : activeModuleId === 'problem_g12_ac_power_power_factor'
+                  ? [
+                      {
+                        title: 'Biến thể 3.1: Động cơ Cảm kháng & Bù Tụ Song song lên cos φ = 0.95',
+                        desc: 'U = 200 V, R = 60 Ω, X_L = 80 Ω → cos φ₁ = 0.60, P = 240 W, Q₁ = +320 var; bù tụ song song nâng cos φ₂ = 0.95.',
+                        formula: '$$Q_c = P(\\tan\\varphi_1 - \\tan\\varphi_2),\\quad C_{\\text{bù}} = \\frac{Q_c}{\\omega U^2}$$',
+                        onApply: () => {
+                          setPwrVoltageV(200);
+                          setPwrFrequencyHz(50);
+                          setPwrResistanceOhms(60);
+                          setPwrInductanceH(0.25465);
+                          setPwrBypassSeriesC(true);
+                          setPwrTargetCosPhi(0.95);
+                          setActiveTab('simulation');
+                        },
+                      },
+                      {
+                        title: 'Biến thể 3.2: Bù Hoàn toàn Công suất Phản kháng (cos φ₂ = 1.00)',
+                        desc: 'Bù toàn bộ Q₁ = +320 var bằng tụ C_bù ≈ 25.46 μF để đưa cos φ₂ = 1.00, giảm dòng đường dây từ 2.0 A xuống 1.2 A.',
+                        formula: '$$\\cos\\varphi_2 = 1 \\implies Q_c = Q_1 = 320\\,\\text{var},\\quad I_{\\text{line,min}} = \\frac{P}{U} = 1{,}2\\,\\text{A}$$',
+                        onApply: () => {
+                          setPwrVoltageV(200);
+                          setPwrFrequencyHz(50);
+                          setPwrResistanceOhms(60);
+                          setPwrInductanceH(0.25465);
+                          setPwrBypassSeriesC(true);
+                          setPwrTargetCosPhi(1.0);
+                          setActiveTab('simulation');
+                        },
+                      },
+                      {
+                        title: 'Biến thể 3.3: Tải Thuần Điện trở (cos φ = 1, Q = 0 var)',
+                        desc: 'U = 200 V, R = 80 Ω, L = 0, C nối tắt → cos φ = 1.00, P = S = 500 W, Q = 0 var (không cần tụ bù).',
+                        formula: '$$\\varphi = 0^\\circ \\implies \\cos\\varphi = 1,\\quad Q = 0\\,\\text{var},\\quad P = S = \\frac{U^2}{R}$$',
+                        onApply: () => {
+                          setPwrVoltageV(200);
+                          setPwrFrequencyHz(50);
+                          setPwrResistanceOhms(80);
+                          setPwrInductanceH(0);
+                          setPwrBypassSeriesC(true);
+                          setPwrTargetCosPhi(0.95);
+                          setActiveTab('simulation');
+                        },
+                      },
+                      {
+                        title: 'Biến thể 3.4: Tải Dung kháng (Q < 0 var — Từ chối bù tụ âm)',
+                        desc: 'U = 200 V, R = 60 Ω, X_C ≈ 80 Ω → Q = -320 var < 0; hệ thống tự động cảnh báo không dùng tụ bù cho tải dung kháng.',
+                        formula: '$$Q = UI\\sin\\varphi = -320\\,\\text{var} < 0 \\implies C_{\\text{bù}} = \\text{null}$$',
+                        onApply: () => {
+                          setPwrVoltageV(200);
+                          setPwrFrequencyHz(50);
+                          setPwrResistanceOhms(60);
+                          setPwrInductanceH(0);
+                          setPwrBypassSeriesC(false);
+                          setPwrCapacitanceMicroF(39.79);
+                          setActiveTab('simulation');
+                        },
+                      },
+                    ]
+                  : activeModuleId === 'problem_g12_transformer_power_transmission'
+                    ? [
+                        {
+                          title: 'Biến thể 4.1: Máy Tăng Áp Lý tưởng (k = N₂/N₁ = 5, η = 100%)',
+                          desc: 'N₁ = 500 vòng, N₂ = 2500 vòng, U₁ = 220 V → U₂ = 1100 V; bảo toàn công suất P₁ = P₂ và I₁/I₂ = N₂/N₁ = 5.',
+                          formula: '$$\\frac{U_2}{U_1} = \\frac{N_2}{N_1} = 5,\\quad \\frac{I_1}{I_2} = \\frac{N_2}{N_1} = 5,\\quad P_1 = P_2$$',
+                          onApply: () => {
+                            setTxPrimaryN1(500);
+                            setTxSecondaryN2(2500);
+                            setTxPrimaryVoltageV(220);
+                            setTxLoadResistanceOhms(110);
+                            setTxIsIdeal(true);
+                            setActiveTab('simulation');
+                          },
+                        },
+                        {
+                          title: 'Biến thể 4.2: Máy Hạ Áp Thực tế có Tổn hao (η = 90% < 100%)',
+                          desc: 'N₁ = 1000 vòng, N₂ = 200 vòng (k = 0.2), U₁ = 220 V → U₂ = 44 V, P₁ = P₂ / 0.90, dòng sơ cấp thực tế I₁ > I₁_ideal.',
+                          formula: '$$\\eta = \\frac{P_2}{P_1} = 0{,}90 \\implies P_1 = \\frac{P_2}{0{,}90},\\quad I_1 = \\frac{I_{1,\\text{ideal}}}{0{,}90}$$',
+                          onApply: () => {
+                            setTxPrimaryN1(1000);
+                            setTxSecondaryN2(200);
+                            setTxPrimaryVoltageV(220);
+                            setTxLoadResistanceOhms(44);
+                            setTxIsIdeal(false);
+                            setTxEfficiencyPercent(90);
+                            setActiveTab('simulation');
+                          },
+                        },
+                        {
+                          title: 'Biến thể 4.3: Truyền tải Điện năng ở Điện áp Trung thế (U = 20 kV)',
+                          desc: 'Truyền P = 1000 kW ở U = 20 kV, cos φ = 1.0 trên đường dây R_line = 20 Ω → I = 50 A, hao phí P_loss = 50 kW.',
+                          formula: '$$I = \\frac{P}{U\\cos\\varphi} = 50\\,\\text{A},\\quad P_{\\text{loss}} = I^2 R_{\\text{line}} = 50\\,\\text{kW}$$',
+                          onApply: () => {
+                            setTxPowerKw(1000);
+                            setTxVoltageKv(20);
+                            setTxCosPhi(1.0);
+                            setTxLineResistanceOhms(20);
+                            setActiveTab('simulation');
+                          },
+                        },
+                        {
+                          title: 'Biến thể 4.4: Nâng Điện áp Truyền tải Cao thế gấp 10 lần (U = 200 kV)',
+                          desc: 'Cùng P = 1000 kW, R_line = 20 Ω nhưng nâng U lên 200 kV (tăng 10 lần) → I giảm còn 5 A, P_loss giảm 100 lần chỉ còn 0.5 kW!',
+                          formula: '$$U\' = 10U \\implies I\' = \\frac{I}{10} = 5\\,\\text{A} \\implies P\'_{\\text{loss}} = \\frac{P_{\\text{loss}}}{100} = 0{,}5\\,\\text{kW}$$',
+                          onApply: () => {
+                            setTxPowerKw(1000);
+                            setTxVoltageKv(200);
+                            setTxCosPhi(1.0);
+                            setTxLineResistanceOhms(20);
+                            setActiveTab('simulation');
+                          },
+                        },
+                      ]
+                    : [
+                        {
+                          title: 'Biến thể 5.1: Máy phát Chuẩn Lưới điện Quốc gia 50 Hz (n = 3000 rpm)',
+                          desc: 'N = 200 vòng, B = 0.5 T, A = 0.02 m², n = 3000 rpm → f = 50 Hz, ω = 100π rad/s, Φ_max = 2 Wb, E_max ≈ 628.3 V.',
+                          formula: '$$f = \\frac{n}{60} = 50\\,\\text{Hz},\\quad E_{\\max} = NBA\\omega = 200\\pi\\,\\text{V},\\quad E_{\\text{rms}} = \\frac{E_{\\max}}{\\sqrt{2}}$$',
+                          onApply: () => {
+                            setGenTurnsN(200);
+                            setGenFieldB(0.5);
+                            setGenAreaM2(0.02);
+                            setGenSpeedRpm(3000);
+                            setGenDirection('counter_clockwise');
+                            setGenInitialPhaseDeg(0);
+                            setGenProgress(0.125);
+                            setActiveTab('simulation');
+                          },
+                        },
+                        {
+                          title: 'Biến thể 5.2: Khung dây ở Vị trí Từ thông Cực đại (θ = 0° → e = 0 V)',
+                          desc: 'Mặt phẳng khung vuông góc với đường sức từ (θ = 0°): từ thông đạt cực đại Φ = +NBA = 2.0 Wb nhưng tốc độ biến thiên bằng 0 (e = 0 V).',
+                          formula: '$$\\theta = 0^\\circ \\implies \\Phi = +\\Phi_{\\max} = 2{,}0\\,\\text{Wb},\\quad e = -\\frac{d\\Phi}{dt} = 0\\,\\text{V}$$',
+                          onApply: () => {
+                            setGenTurnsN(200);
+                            setGenFieldB(0.5);
+                            setGenAreaM2(0.02);
+                            setGenSpeedRpm(3000);
+                            setGenInitialPhaseDeg(0);
+                            setGenProgress(0);
+                            setActiveTab('simulation');
+                          },
+                        },
+                        {
+                          title: 'Biến thể 5.3: Đảo Chiều Quay Khung Dây (Cùng chiều KĐH -ω tại θ = 90°)',
+                          desc: 'Tại vị trí mặt phẳng khung song song với B (θ = 90°), đảo chiều quay sang cùng chiều kim đồng hồ làm suất điện động đổi dấu thành e = -E_max.',
+                          formula: '$$\\theta = 90^\\circ,\\; \\text{clockwise } (-\\omega) \\implies \\Phi = 0,\\quad e = -E_{\\max} \\approx -628{,}3\\,\\text{V}$$',
+                          onApply: () => {
+                            setGenTurnsN(200);
+                            setGenFieldB(0.5);
+                            setGenAreaM2(0.02);
+                            setGenSpeedRpm(3000);
+                            setGenDirection('clockwise');
+                            setGenInitialPhaseDeg(0);
+                            setGenProgress(0.375);
+                            setActiveTab('simulation');
+                          },
+                        },
+                        {
+                          title: 'Biến thể 5.4: Tăng Gấp Đôi Tốc độ Quay hoặc Số Vòng Dây',
+                          desc: 'Tăng số vòng dây lên N = 400 vòng ở n = 3600 rpm (f = 60 Hz) → Từ thông cực đại và biên độ suất điện động tăng tỉ lệ thuận.',
+                          formula: '$$E_{\\max} = NBA\\omega \\propto N,\\, B,\\, A,\\, \\omega$$',
+                          onApply: () => {
+                            setGenTurnsN(400);
+                            setGenFieldB(0.5);
+                            setGenAreaM2(0.02);
+                            setGenSpeedRpm(3600);
+                            setGenDirection('counter_clockwise');
+                            setGenInitialPhaseDeg(0);
+                            setGenProgress(0.125);
+                            setActiveTab('simulation');
+                          },
+                        },
+                      ]
+            ).map((v, idx) => (
               <div
                 key={idx}
                 onClick={v.onApply}

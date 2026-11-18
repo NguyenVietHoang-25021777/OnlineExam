@@ -52,6 +52,8 @@ import {
 import {
   ACProblemModuleId,
   ChargedParticleModuleId,
+  MechanicalOscillationModuleId,
+  MechanicalWaveModuleId,
   SlidingRodFieldDirection,
   SlidingRodInductionInput,
   SlidingRodScenarioId,
@@ -63,6 +65,8 @@ import {
 } from './physicsEngine';
 import { ChargedParticleProblemLabWorkspaces } from './ChargedParticleProblemLabWorkspaces';
 import { ACProblemLabWorkspaces } from './ACProblemLabWorkspaces';
+import { MechanicalOscillationsProblemLabWorkspaces } from './MechanicalOscillationsProblemLabWorkspaces';
+import { MechanicalWavesProblemLabWorkspace } from './MechanicalWavesProblemLabWorkspaces';
 
 const AC_PROBLEM_MODULE_ID_SET = new Set<string>([
   'problem_g12_series_rlc_circuit',
@@ -70,6 +74,20 @@ const AC_PROBLEM_MODULE_ID_SET = new Set<string>([
   'problem_g12_ac_power_power_factor',
   'problem_g12_transformer_power_transmission',
   'problem_g12_ac_generator',
+]);
+
+const MECHANICAL_OSCILLATION_MODULE_ID_SET = new Set<string>([
+  'problem_g11_simple_harmonic_motion',
+  'problem_g11_simple_pendulum',
+  'problem_g11_damped_forced_oscillations',
+  'problem_g11_mechanical_resonance',
+]);
+
+const MECHANICAL_WAVE_MODULE_ID_SET = new Set<string>([
+  'problem_g11_mechanical_wave_propagation',
+  'problem_g11_wave_interference',
+  'problem_g11_standing_waves',
+  'problem_g11_sound_waves_acoustic_resonance',
 ]);
 
 // ============================================================================
@@ -356,8 +374,155 @@ export const THPTQG_PROBLEM_MODULES: readonly THPTQGProblemModuleMeta[] = [
   },
 
   // --------------------------------------------------------------------------
-  // GRADE 11 — PLANNED EXPANSION MODULES
+  // GRADE 11 — FOUR MECHANICAL OSCILLATIONS MODULES + PLANNED EXPANSION MODULES
   // --------------------------------------------------------------------------
+  {
+    id: 'problem_g11_simple_harmonic_motion',
+    code: 'THPTQG-11.OS1',
+    grade: 11,
+    categoryId: 'g11_oscillations_waves',
+    categoryTitleVi: 'Dao động cơ & Sóng',
+    categoryTitleEn: 'Mechanical Oscillations & Waves',
+    titleVi: 'Dao động điều hòa và con lắc lò xo',
+    titleEn: 'Simple Harmonic Motion and Spring Oscillators (Horizontal & Vertical)',
+    summaryVi:
+      'Khảo sát con lắc lò xo nằm ngang và thẳng đứng (độ giãn tĩnh Δl_0 = mg/k, gốc tọa độ tại VTCB): tần số góc ω = √(k/m), li độ x(t), vận tốc v(t), gia tốc a(t) = -ω²x, biến thiên động năng – thế năng – cơ năng W = ½kA², lực đàn hồi cực đại/cực tiểu, quãng đường S(t) và giản đồ không gian pha (x, v).',
+    examFrequencyBadgeVi: 'Module Đã kích hoạt • Trọng tâm Lớp 11 & THPTQG',
+    status: 'implemented',
+    linkedCanonicalExperimentIds: ['exp_planned_g11_harmonic_oscillations'],
+    knttLessonRefsVi: [
+      'Vật lí 11 KNTT • Chương I • Bài 1, Bài 2, Bài 3 & Bài 4: Dao động điều hòa, Động năng và Thế năng',
+    ],
+  },
+  {
+    id: 'problem_g11_simple_pendulum',
+    code: 'THPTQG-11.OS2',
+    grade: 11,
+    categoryId: 'g11_oscillations_waves',
+    categoryTitleVi: 'Dao động cơ & Sóng',
+    categoryTitleEn: 'Mechanical Oscillations & Waves',
+    titleVi: 'Con lắc đơn',
+    titleEn: 'Simple Pendulum — Small-Angle Approximation & Exact Nonlinear Dynamics',
+    summaryVi:
+      'Mô phỏng con lắc đơn chiều dài l trong trọng trường g: chu kỳ góc nhỏ T = 2π√(l/g) độc lập khối lượng m, đối chiếu trực tiếp xấp xỉ góc nhỏ sin θ ≈ θ với nghiệm vi phân phi tuyến chính xác RK4 θ\'\' + (g/l)sin θ = 0, thế năng W_t = mgl(1 - cos θ), lực căng dây τ(θ) và đồ thị T(l), T(g).',
+    examFrequencyBadgeVi: 'Module Đã kích hoạt • Trọng tâm Lớp 11 & THPTQG',
+    status: 'implemented',
+    linkedCanonicalExperimentIds: ['exp_planned_g11_harmonic_oscillations'],
+    knttLessonRefsVi: [
+      'Vật lí 11 KNTT • Chương I • Bài 2 & Bài 3: Con lắc đơn và Năng lượng trong dao động điều hòa',
+    ],
+  },
+  {
+    id: 'problem_g11_damped_forced_oscillations',
+    code: 'THPTQG-11.OS3',
+    grade: 11,
+    categoryId: 'g11_oscillations_waves',
+    categoryTitleVi: 'Dao động cơ & Sóng',
+    categoryTitleEn: 'Mechanical Oscillations & Waves',
+    titleVi: 'Dao động tắt dần và dao động cưỡng bức',
+    titleEn: 'Damped and Forced Mechanical Oscillations',
+    summaryVi:
+      'Giải phương trình vi phân tổng quát m·x\'\' + b·x\' + kx = F_0·cos(ω_d·t): phân loại 3 chế độ tắt dần theo b² so với 4mk (dưới tới hạn, tới hạn, quá tới hạn), phân biệt ω_0, ω_d^(natural) = √(ω_0² - β²) và ω_d, khảo sát giai đoạn chuyển tiếp và đáp ứng cưỡng bức ổn định A(ω_d).',
+    examFrequencyBadgeVi: 'Module Đã kích hoạt • Vận dụng & Vận dụng cao',
+    status: 'implemented',
+    linkedCanonicalExperimentIds: ['exp_g11_damped_forced_resonance'],
+    knttLessonRefsVi: [
+      'Vật lí 11 KNTT • Chương I • Bài 6: Dao động tắt dần và Dao động cưỡng bức',
+    ],
+  },
+  {
+    id: 'problem_g11_mechanical_resonance',
+    code: 'THPTQG-11.OS4',
+    grade: 11,
+    categoryId: 'g11_oscillations_waves',
+    categoryTitleVi: 'Dao động cơ & Sóng',
+    categoryTitleEn: 'Mechanical Oscillations & Waves',
+    titleVi: 'Hiện tượng cộng hưởng cơ',
+    titleEn: 'Mechanical Resonance & Frequency Response Curve',
+    summaryVi:
+      'Khảo sát chuyên sâu đường cong cộng hưởng cơ A(ω) = F_0 / √((k - mω²)² + (bω)²): xác định đỉnh cộng hưởng biên độ li độ thực ω_res = √(ω_0² - 2β²) khi ω_0² > 2β², trường hợp không có đỉnh dương khi ma sát lớn (ω_0² ≤ 2β²) và giới hạn không ma sát lý tưởng b → 0.',
+    examFrequencyBadgeVi: 'Module Đã kích hoạt • Cực trị Cộng hưởng cơ',
+    status: 'implemented',
+    linkedCanonicalExperimentIds: ['exp_g11_damped_forced_resonance'],
+    knttLessonRefsVi: [
+      'Vật lí 11 KNTT • Chương I • Bài 6: Hiện tượng cộng hưởng cơ học',
+    ],
+  },
+  // --------------------------------------------------------------------------
+  // GRADE 11 — FOUR MECHANICAL WAVES MODULES
+  // --------------------------------------------------------------------------
+  {
+    id: 'problem_g11_mechanical_wave_propagation',
+    code: 'THPTQG-11.MW1',
+    grade: 11,
+    categoryId: 'g11_oscillations_waves',
+    categoryTitleVi: 'Dao động cơ & Sóng',
+    categoryTitleEn: 'Mechanical Oscillations & Waves',
+    titleVi: 'Sự truyền sóng cơ và phương trình sóng',
+    titleEn: 'Mechanical Wave Propagation and Wave Equations',
+    summaryVi:
+      'Khảo sát phương trình sóng u(x,t) = A cos(ωt ∓ 2πx/λ + φ₀), tính tuần hoàn không gian (λ) và thời gian (T), độ lệch pha Δφ = 2π|x₂ - x₁|/λ và phân biệt tốc độ truyền sóng v = λf với vận tốc dao động phần tử v_u = ∂u/∂t.',
+    examFrequencyBadgeVi: 'Module Đã kích hoạt • Trọng tâm Lớp 11 & THPTQG',
+    status: 'implemented',
+    linkedCanonicalExperimentIds: ['exp_wave_interference_diffraction'],
+    knttLessonRefsVi: [
+      'Vật lí 11 KNTT • Chương II • Bài 8 & Bài 9: Mô tả sóng, Sóng ngang và Sóng dọc',
+    ],
+  },
+  {
+    id: 'problem_g11_wave_interference',
+    code: 'THPTQG-11.MW2',
+    grade: 11,
+    categoryId: 'g11_oscillations_waves',
+    categoryTitleVi: 'Dao động cơ & Sóng',
+    categoryTitleEn: 'Mechanical Oscillations & Waves',
+    titleVi: 'Giao thoa sóng cơ',
+    titleEn: 'Mechanical Wave Interference from Two Sources',
+    summaryVi:
+      'Khảo sát trường giao thoa hai nguồn kết hợp tổng quát (cùng pha, ngược pha, vuông pha, lệch pha bất kỳ hoặc khác biên độ A₁ ≠ A₂): hiệu đường đi Δd = d₂ - d₁, biên độ tổng hợp A_M = √(A₁² + A₂² + 2A₁A₂cos Δφ) và đếm số vân cực đại/cực tiểu trên đoạn S₁S₂.',
+    examFrequencyBadgeVi: 'Module Đã kích hoạt • Vận dụng & Vận dụng cao',
+    status: 'implemented',
+    linkedCanonicalExperimentIds: ['exp_wave_interference_diffraction'],
+    knttLessonRefsVi: [
+      'Vật lí 11 KNTT • Chương II • Bài 12: Giao thoa sóng',
+    ],
+  },
+  {
+    id: 'problem_g11_standing_waves',
+    code: 'THPTQG-11.MW3',
+    grade: 11,
+    categoryId: 'g11_oscillations_waves',
+    categoryTitleVi: 'Dao động cơ & Sóng',
+    categoryTitleEn: 'Mechanical Oscillations & Waves',
+    titleVi: 'Sóng dừng trên dây và trong cột khí',
+    titleEn: 'Standing Waves on Strings and in Air Columns',
+    summaryVi:
+      'Mô phỏng sự chồng chất sóng tới và sóng phản xạ tạo sóng dừng với 3 điều kiện biên: dây hai đầu cố định (L = nλ/2, v = √(T/μ)), ống khí hai đầu hở (L = nλ/2) và ống một kín – một hở (L = (2n - 1)λ/4); cấu trúc nút – bụng và phổ tần số họa âm.',
+    examFrequencyBadgeVi: 'Module Đã kích hoạt • Trọng tâm Lớp 11 & THPTQG',
+    status: 'implemented',
+    linkedCanonicalExperimentIds: ['exp_standing_waves_string'],
+    knttLessonRefsVi: [
+      'Vật lí 11 KNTT • Chương II • Bài 13: Sóng dừng',
+    ],
+  },
+  {
+    id: 'problem_g11_sound_waves_acoustic_resonance',
+    code: 'THPTQG-11.MW4',
+    grade: 11,
+    categoryId: 'g11_oscillations_waves',
+    categoryTitleVi: 'Dao động cơ & Sóng',
+    categoryTitleEn: 'Mechanical Oscillations & Waves',
+    titleVi: 'Sóng âm, cường độ âm và cộng hưởng âm',
+    titleEn: 'Sound Waves, Sound Intensity (dB), and Acoustic Resonance',
+    summaryVi:
+      'Khảo sát tốc độ truyền âm theo môi trường (không khí v = 331 + 0,6T_C, nước, thép, chân không v = 0), dải hạ âm/âm nghe được/siêu âm, quy luật giảm cường độ âm I = P/(4πr²), thang đo decibel L = 10 log₁₀(I/I₀) và cộng hưởng cột khí.',
+    examFrequencyBadgeVi: 'Module Đã kích hoạt • Trọng tâm Lớp 11 & THPTQG',
+    status: 'implemented',
+    linkedCanonicalExperimentIds: ['exp_planned_g11_sound_waves'],
+    knttLessonRefsVi: [
+      'Vật lí 11 KNTT • Chương II • Bài 9 & Bài 13: Sóng âm và Cộng hưởng âm',
+    ],
+  },
   {
     id: 'problem_g11_spring_pendulum_collision',
     code: 'THPTQG-11.01',
@@ -921,6 +1086,26 @@ export const THPTQGProblemLabView: React.FC<THPTQGProblemLabViewProps> = ({
         <ACProblemLabWorkspaces
           activeModuleId={selectedProblemId as ACProblemModuleId}
           onSelectModule={modId => setSelectedProblemId(modId)}
+          onOpenCanonicalExperiment={
+            onOpenCanonicalExperiment
+              ? expId => onOpenCanonicalExperiment(expId as PhysicsExperimentId)
+              : undefined
+          }
+        />
+      ) : MECHANICAL_OSCILLATION_MODULE_ID_SET.has(selectedProblemId) ? (
+        <MechanicalOscillationsProblemLabWorkspaces
+          activeModuleId={selectedProblemId as MechanicalOscillationModuleId}
+          onSelectModule={modId => setSelectedProblemId(modId)}
+          onOpenCanonicalExperiment={
+            onOpenCanonicalExperiment
+              ? expId => onOpenCanonicalExperiment(expId as PhysicsExperimentId)
+              : undefined
+          }
+        />
+      ) : MECHANICAL_WAVE_MODULE_ID_SET.has(selectedProblemId) ? (
+        <MechanicalWavesProblemLabWorkspace
+          moduleId={selectedProblemId as MechanicalWaveModuleId}
+          onBack={() => setSelectedProblemId('problem_g12_sliding_rod_induction')}
           onOpenCanonicalExperiment={
             onOpenCanonicalExperiment
               ? expId => onOpenCanonicalExperiment(expId as PhysicsExperimentId)

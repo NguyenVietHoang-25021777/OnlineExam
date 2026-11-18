@@ -94,6 +94,24 @@ import {
   calculateACGeneratorOutput,
   generateACProblemPracticeQuestions,
   generateACProblemGuidedSolution,
+  MechanicalOscillationModuleId,
+  calculateExactSHMDistanceTraveledMeters,
+  solveProblemSimpleHarmonicMotion,
+  computeExactPendulumPeriodRatio,
+  solveProblemSimplePendulum,
+  solveProblemDampedForcedOscillations,
+  solveProblemMechanicalResonance,
+  generateMechanicalOscillationPracticeQuestions,
+  generateMechanicalOscillationGuidedSolution,
+  validateMechanicalOscillationShortAnswer,
+  MechanicalWaveModuleId,
+  solveProblemMechanicalWavePropagation,
+  solveProblemWaveInterference,
+  solveProblemStandingWaves,
+  solveProblemSoundWavesResonance,
+  generateMechanicalWavePracticeQuestions,
+  generateMechanicalWaveGuidedSolution,
+  validateMechanicalWaveShortAnswer,
 } from './physicsEngine';
 import {
   LAB_AREAS,
@@ -140,6 +158,8 @@ import {
 } from './THPTQGProblemLabView';
 import { ChargedParticleProblemLabWorkspaces } from './ChargedParticleProblemLabWorkspaces';
 import { ACProblemLabWorkspaces } from './ACProblemLabWorkspaces';
+import { MechanicalOscillationsProblemLabWorkspaces } from './MechanicalOscillationsProblemLabWorkspaces';
+import { MechanicalWavesProblemLabWorkspace } from './MechanicalWavesProblemLabWorkspaces';
 
 export interface ReferenceTestRecord {
   id: string;
@@ -6666,13 +6686,1396 @@ export function runAllPhysicsReferenceTests(): ReferenceTestRecord[] {
   checkExact(
     'ACM-43',
     'Group 7 — Regression: 53 Canonical + 116 KNTT + 10 THPTQG Problem Modules Intact',
-    '44 core experiments, 9 specialized topics, 14 aliases, 116 KNTT lessons, 1 sliding rod + 4 charged-particle + 5 AC problem modules = 10 implemented THPTQG modules',
+    '44 core experiments, 9 specialized topics, 14 aliases, 116 KNTT lessons, 1 sliding rod + 4 charged-particle + 5 AC problem modules >= 10 implemented THPTQG modules',
     'Full SmartExam Virtual Physics Lab inventory check',
     IMPLEMENTED_CORE_EXPERIMENTS.length === 44 &&
       SPECIALIZED_LEARNING_TOPICS.length === 9 &&
       Object.keys(EXPERIMENT_ID_COMPATIBILITY_ALIASES).length === 14 &&
       KNTT_CURRICULUM_LESSONS.length === 116 &&
-      THPTQG_PROBLEM_MODULES.filter(m => m.status === 'implemented').length === 10,
+      THPTQG_PROBLEM_MODULES.filter(m => m.status === 'implemented').length >= 10,
+    true
+  );
+
+  // ==========================================================================
+  // THPTQG PROBLEM LAB — MECHANICAL OSCILLATIONS CLUSTER (MOS-01 to MOS-36)
+  // ==========================================================================
+
+  // --- GROUP 1: SIMPLE HARMONIC MOTION & SPRING OSCILLATORS (MOS-01 to MOS-08) ---
+
+  // MOS-01: Angular frequency, period, frequency, and energy frequency
+  const shmBase = solveProblemSimpleHarmonicMotion({
+    orientation: 'horizontal',
+    massKg: 0.4,
+    springConstantNPerM: 40,
+    inputMode: 'amplitude_phase',
+    amplitudeCm: 8,
+    initialPhaseDeg: 0,
+    evaluatedTimeSec: 0,
+  });
+  checkExact(
+    'MOS-01',
+    'Mechanical Oscillations — SHM: Angular Frequency, Period, Frequency & Energy Frequency',
+    'm = 0.4 kg, k = 40 N/m yields omega = 10 rad/s, T = 2*pi/10 s, f = 5/pi Hz, f_energy = 2*f',
+    'm = 0.4 kg, k = 40 N/m',
+    Math.abs(shmBase.angularFrequencyRadPerSec - 10) < 1e-9 &&
+      Math.abs(shmBase.periodSeconds - (2 * Math.PI) / 10) < 1e-9 &&
+      Math.abs(shmBase.frequencyHz - 10 / (2 * Math.PI)) < 1e-9 &&
+      Math.abs(shmBase.energyFrequencyHz - 2 * shmBase.frequencyHz) < 1e-9,
+    true
+  );
+
+  // MOS-02: Mass and stiffness scaling
+  const shmMass4x = solveProblemSimpleHarmonicMotion({
+    massKg: 1.6,
+    springConstantNPerM: 40,
+    amplitudeCm: 8,
+  });
+  const shmStiff4x = solveProblemSimpleHarmonicMotion({
+    massKg: 0.4,
+    springConstantNPerM: 160,
+    amplitudeCm: 8,
+  });
+  checkExact(
+    'MOS-02',
+    'Mechanical Oscillations — SHM: Mass & Stiffness Scaling Laws',
+    'Quadrupling mass doubles period T; quadrupling stiffness halves period T',
+    'm: 0.4 -> 1.6 kg (T -> 2T); k: 40 -> 160 N/m (T -> 0.5T)',
+    Math.abs(shmMass4x.periodSeconds / shmBase.periodSeconds - 2) < 1e-9 &&
+      Math.abs(shmStiff4x.periodSeconds / shmBase.periodSeconds - 0.5) < 1e-9,
+    true
+  );
+
+  // MOS-03: Initial-condition consistency between (x0, v0) and (A, phi)
+  const shmInitCond = solveProblemSimpleHarmonicMotion({
+    orientation: 'horizontal',
+    massKg: 0.2,
+    springConstantNPerM: 80, // omega = 20 rad/s
+    inputMode: 'initial_state',
+    initialDisplacementCm: 3,
+    initialVelocityCmPerS: 80, // v0/omega = 4 cm => A = 5 cm
+    evaluatedTimeSec: 0,
+  });
+  checkExact(
+    'MOS-03',
+    'Mechanical Oscillations — SHM: Initial-Condition Reconstruction (x0, v0) -> (A, phi)',
+    'x0 = 3 cm, v0 = +80 cm/s at omega = 20 rad/s reconstructs A = 5 cm, phi = -arccos(0.6), and reproduces x(0)=3 cm, v(0)=80 cm/s',
+    'm=0.2 kg, k=80 N/m, x0=3 cm, v0=80 cm/s',
+    Math.abs(shmInitCond.amplitudeCm - 5) < 1e-9 &&
+      Math.abs(shmInitCond.displacementCm - 3) < 1e-9 &&
+      Math.abs(shmInitCond.velocityCmPerS - 80) < 1e-9 &&
+      shmInitCond.initialPhaseRad < 0,
+    true
+  );
+
+  // MOS-04: Position, velocity, and acceleration phase relationships
+  const shmQuarterT = solveProblemSimpleHarmonicMotion({
+    massKg: 0.4,
+    springConstantNPerM: 40, // omega = 10, T = 0.2*pi
+    amplitudeCm: 8,
+    initialPhaseDeg: 0,
+    evaluatedTimeSec: Math.PI / 20, // T/4
+  });
+  const shmAllSamplesSatisfyAccel = shmBase.waveformSamples.every(
+    s =>
+      Math.abs(
+        s.accelerationMps2 +
+          shmBase.angularFrequencyRadPerSec *
+            shmBase.angularFrequencyRadPerSec *
+            s.displacementM
+      ) < 1e-3
+  );
+  checkExact(
+    'MOS-04',
+    'Mechanical Oscillations — SHM: Phase Relationships of x(t), v(t), and a(t)',
+    'At t=0 (phi=0): x=+A, v=0, a=-omega^2*A; at t=T/4: x=0, v=-omega*A, a=0; and a(t) = -omega^2*x(t) everywhere',
+    't = 0 and t = T/4',
+    Math.abs(shmBase.displacementCm - 8) < 1e-9 &&
+      Math.abs(shmBase.velocityCmPerS) < 1e-9 &&
+      Math.abs(shmBase.accelerationMps2 + 8) < 1e-9 &&
+      Math.abs(shmQuarterT.displacementCm) < 1e-6 &&
+      Math.abs(shmQuarterT.velocityCmPerS + 80) < 1e-6 &&
+      shmAllSamplesSatisfyAccel,
+    true
+  );
+
+  // MOS-05: Maximum speed, maximum acceleration, and exact total distance traveled S(t)
+  const dist1T = calculateExactSHMDistanceTraveledMeters(0.1, 4 * Math.PI, 0.73, 0.5); // T = 0.5 s => 4A = 0.4 m for ANY initial phase
+  const dist2_5T = calculateExactSHMDistanceTraveledMeters(0.1, 4 * Math.PI, 0, 1.25); // 2.5 T => 10A = 1.0 m
+  checkExact(
+    'MOS-05',
+    'Mechanical Oscillations — SHM: Extrema (v_max, a_max) & Total Distance Traveled S(t)',
+    'v_max = omega*A = 80 cm/s, a_max = omega^2*A = 8 m/s^2, S(T) = 4A regardless of phase, S(2.5T) = 10A',
+    'A = 8 cm, omega = 10 rad/s; S(T) & S(2.5T) for A = 10 cm',
+    Math.abs(shmBase.maxSpeedCmPerS - 80) < 1e-9 &&
+      Math.abs(shmBase.maxAccelerationMps2 - 8) < 1e-9 &&
+      Math.abs(dist1T - 0.4) < 1e-9 &&
+      Math.abs(dist2_5T - 1.0) < 1e-9,
+    true
+  );
+
+  // MOS-06: Mechanical energy conservation W = W_d + W_t = 0.5 * k * A^2
+  const expectedEnergyJ = 0.5 * 40 * 0.08 * 0.08; // 0.128 J
+  const energyConservedEverywhere = shmBase.waveformSamples.every(
+    s =>
+      Math.abs(s.kineticEnergyJ + s.potentialEnergyJ - expectedEnergyJ) < 1e-4 &&
+      Math.abs(s.totalMechanicalEnergyJ - expectedEnergyJ) < 1e-4
+  );
+  checkExact(
+    'MOS-06',
+    'Mechanical Oscillations — SHM: Mechanical Energy Conservation W = W_d + W_t = 0.5*k*A^2',
+    'Total energy W = 0.128 J is conserved at every sample over 2 full periods',
+    'k = 40 N/m, A = 0.08 m => W = 0.128 J',
+    Math.abs(shmBase.totalMechanicalEnergyJ - 0.128) < 1e-9 &&
+      energyConservedEverywhere,
+    true
+  );
+
+  // MOS-07: Vertical spring equilibrium treatment (A > Delta_l0 vs A < Delta_l0, no extra +g in a = -omega^2*x)
+  const shmVertCompressed = solveProblemSimpleHarmonicMotion({
+    orientation: 'vertical',
+    massKg: 0.4,
+    springConstantNPerM: 100,
+    gravityMps2: 10, // Delta_l0 = 4 cm
+    amplitudeCm: 6, // A = 6 cm > 4 cm
+    initialPhaseDeg: 0,
+    evaluatedTimeSec: 0,
+  });
+  const shmVertStretchedOnly = solveProblemSimpleHarmonicMotion({
+    orientation: 'vertical',
+    massKg: 0.4,
+    springConstantNPerM: 100,
+    gravityMps2: 10, // Delta_l0 = 4 cm
+    amplitudeCm: 2.5, // A = 2.5 cm < 4 cm
+    initialPhaseDeg: 0,
+    evaluatedTimeSec: 0,
+  });
+  checkExact(
+    'MOS-07',
+    'Mechanical Oscillations — SHM: Vertical Spring Static Extension & Elastic Force Extrema',
+    'Delta_l0 = mg/k = 4 cm; a(0) = -omega^2*x(0) without extra +g; F_dh,min = 0 when A=6cm > 4cm and F_dh,min = 1.5 N when A=2.5cm < 4cm',
+    'm=0.4 kg, k=100 N/m, g=10 m/s^2, A=6 cm vs A=2.5 cm',
+    Math.abs(shmVertCompressed.staticEquilibriumExtensionCm - 4) < 1e-9 &&
+      Math.abs(shmVertCompressed.maxElasticForceN - 10) < 1e-9 &&
+      Math.abs(shmVertCompressed.minElasticForceN - 0) < 1e-9 &&
+      Math.abs(
+        shmVertCompressed.accelerationMps2 +
+          shmVertCompressed.angularFrequencyRadPerSec ** 2 *
+            shmVertCompressed.displacementM
+      ) < 1e-9 &&
+      Math.abs(shmVertStretchedOnly.minElasticForceN - 1.5) < 1e-9 &&
+      shmVertStretchedOnly.compressionTimePerPeriodSec === 0,
+    true
+  );
+
+  // MOS-08: Unit consistency & invalid-input clamping
+  const shmClamped = solveProblemSimpleHarmonicMotion({
+    massKg: -5,
+    springConstantNPerM: -20,
+    amplitudeCm: -10,
+    evaluatedTimeSec: -3,
+  });
+  checkExact(
+    'MOS-08',
+    'Mechanical Oscillations — SHM: Unit Consistency & Invalid-Input Clamping',
+    'Negative mass, stiffness, amplitude, and time are safely clamped to valid physical domains without NaN/Infinity',
+    'massKg=-5, k=-20, A=-10, t=-3',
+    Number.isFinite(shmClamped.angularFrequencyRadPerSec) &&
+      shmClamped.massKg > 0 &&
+      shmClamped.springConstantNPerM > 0 &&
+      shmClamped.amplitudeCm === 0 &&
+      Math.abs(shmBase.amplitudeCm - shmBase.amplitudeM * 100) < 1e-9,
+    true
+  );
+
+  // --- GROUP 2: SIMPLE PENDULUM (MOS-09 to MOS-16) ---
+
+  // MOS-09: Small-angle period T0 = 2*pi*sqrt(l/g)
+  const pendSmall = solveProblemSimplePendulum({
+    lengthMeters: 0.98,
+    massKg: 0.2,
+    gravityMps2: 9.8,
+    initialAngleDeg: 5,
+    evaluatedTimeSec: 0,
+  });
+  const expectedOmegaPend = Math.sqrt(10);
+  const expectedT0Pend = (2 * Math.PI) / expectedOmegaPend;
+  checkExact(
+    'MOS-09',
+    'Mechanical Oscillations — Simple Pendulum: Small-Angle Angular Frequency & Period',
+    'l = 0.98 m, g = 9.8 m/s^2 yields omega_0 = sqrt(10) rad/s and T_0 = 2*pi/sqrt(10) s',
+    'l = 0.98 m, g = 9.8 m/s^2, theta_0 = 5 deg',
+    Math.abs(pendSmall.smallAngleAngularFrequencyRadPerS - expectedOmegaPend) < 1e-9 &&
+      Math.abs(pendSmall.smallAnglePeriodSeconds - expectedT0Pend) < 1e-9 &&
+      pendSmall.isSmallAngleApproximationValid === true,
+    true
+  );
+
+  // MOS-10: Length and gravity scaling of pendulum period
+  const pendLen4x = solveProblemSimplePendulum({
+    lengthMeters: 0.98 * 4,
+    massKg: 0.2,
+    gravityMps2: 9.8,
+    initialAngleDeg: 5,
+  });
+  const pendGrav4x = solveProblemSimplePendulum({
+    lengthMeters: 0.98,
+    massKg: 0.2,
+    gravityMps2: 9.8 * 4,
+    initialAngleDeg: 5,
+  });
+  checkExact(
+    'MOS-10',
+    'Mechanical Oscillations — Simple Pendulum: Length & Gravity Period Scaling',
+    'Quadrupling length l doubles T_0; quadrupling gravity g halves T_0',
+    'l -> 4l (T_0 -> 2T_0); g -> 4g (T_0 -> 0.5T_0)',
+    Math.abs(pendLen4x.smallAnglePeriodSeconds / pendSmall.smallAnglePeriodSeconds - 2) <
+      1e-9 &&
+      Math.abs(
+        pendGrav4x.smallAnglePeriodSeconds / pendSmall.smallAnglePeriodSeconds - 0.5
+      ) < 1e-9,
+    true
+  );
+
+  // MOS-11: Strict mass independence of ideal pendulum period
+  const pendHeavy = solveProblemSimplePendulum({
+    lengthMeters: 0.98,
+    massKg: 12.5,
+    gravityMps2: 9.8,
+    initialAngleDeg: 5,
+  });
+  checkExact(
+    'MOS-11',
+    'Mechanical Oscillations — Simple Pendulum: Mass Independence of Period',
+    'Changing bob mass from 0.2 kg to 12.5 kg leaves both T_0 and T_exact completely invariant',
+    'm = 0.2 kg vs m = 12.5 kg',
+    Math.abs(
+      pendHeavy.smallAnglePeriodSeconds - pendSmall.smallAnglePeriodSeconds
+    ) === 0 &&
+      Math.abs(
+        pendHeavy.exactNonlinearPeriodSeconds -
+          pendSmall.exactNonlinearPeriodSeconds
+      ) === 0,
+    true
+  );
+
+  // MOS-12: Nonlinear equation & exact gravitational potential energy at 60 deg
+  const pendLarge = solveProblemSimplePendulum({
+    lengthMeters: 1.0,
+    massKg: 0.5,
+    gravityMps2: 10.0,
+    initialAngleDeg: 60,
+    evaluatedTimeSec: 0,
+  });
+  checkExact(
+    'MOS-12',
+    'Mechanical Oscillations — Simple Pendulum: Exact Nonlinear Acceleration & Potential Energy',
+    'At theta_0 = 60 deg (l=1 m, m=0.5 kg, g=10 m/s^2): W_t = mgl(1 - cos 60) = 2.5 J and alpha(0) = -(g/l)sin 60 = -5*sqrt(3) rad/s^2',
+    'l=1 m, m=0.5 kg, g=10 m/s^2, theta_0=60 deg',
+    Math.abs(pendLarge.potentialEnergyExactJ - 2.5) < 1e-9 &&
+      Math.abs(
+        pendLarge.angularAccelerationExactRadPerS2 + 10 * Math.sin(Math.PI / 3)
+      ) < 1e-9,
+    true
+  );
+
+  // MOS-13: Energy conservation in the ideal nonlinear RK4 pendulum solver
+  checkExact(
+    'MOS-13',
+    'Mechanical Oscillations — Simple Pendulum: RK4 Nonlinear Energy Conservation',
+    'Relative mechanical energy drift across 2 full nonlinear periods at theta_0 = 60 deg is < 1e-6',
+    'theta_0 = 60 deg over 2*T_exact',
+    pendLarge.maxRelativeEnergyDrift < 1e-6,
+    true
+  );
+
+  // MOS-14: Difference between exact nonlinear period and small-angle approximation at large angles
+  const ratio60 = computeExactPendulumPeriodRatio(Math.PI / 3);
+  checkExact(
+    'MOS-14',
+    'Mechanical Oscillations — Simple Pendulum: Large-Angle Period lengthening (T_exact > T_0)',
+    'At theta_0 = 60 deg, T_exact / T_0 ≈ 1.073182 (> 7.3% increase) and isSmallAngleApproximationValid === false',
+    'theta_0 = 60 deg',
+    pendLarge.isSmallAngleApproximationValid === false &&
+      Math.abs(ratio60 - 1.073182) < 1e-4 &&
+      pendLarge.exactNonlinearPeriodSeconds >
+        1.07 * pendLarge.smallAnglePeriodSeconds,
+    true
+  );
+
+  // MOS-15: String tension extrema and maximum speed at equilibrium
+  checkExact(
+    'MOS-15',
+    'Mechanical Oscillations — Simple Pendulum: String Tension Extrema & Max Speed',
+    'For m=0.5 kg, g=10 m/s^2, l=1 m, theta_0=60 deg: v_max = sqrt(10) m/s, tau_max = 10 N, tau_min = 2.5 N',
+    'm=0.5 kg, g=10 m/s^2, theta_0=60 deg',
+    Math.abs(pendLarge.maxLinearSpeedExactMps - Math.sqrt(10)) < 1e-9 &&
+      Math.abs(pendLarge.maxStringTensionExactN - 10) < 1e-9 &&
+      Math.abs(pendLarge.minStringTensionExactN - 2.5) < 1e-9,
+    true
+  );
+
+  // MOS-16: Stable numerical integration at quarter period (t = T_exact / 4 -> theta_exact ≈ 0)
+  const pendAtQuarter = solveProblemSimplePendulum({
+    lengthMeters: 1.0,
+    massKg: 0.5,
+    gravityMps2: 10.0,
+    initialAngleDeg: 60,
+    evaluatedTimeSec: pendLarge.exactNonlinearPeriodSeconds / 4,
+  });
+  checkExact(
+    'MOS-16',
+    'Mechanical Oscillations — Simple Pendulum: Exact Quarter-Period Zero Crossing',
+    'At t = T_exact / 4, the nonlinear RK4 pendulum passes through equilibrium (|theta_exact| < 0.05 deg) with kinetic energy equal to W_0 = 2.5 J',
+    't = T_exact / 4',
+    Math.abs(pendAtQuarter.angleExactDeg) < 0.05 &&
+      Math.abs(pendAtQuarter.kineticEnergyExactJ - 2.5) < 1e-4,
+    true
+  );
+
+  // --- GROUP 3: DAMPED AND FORCED OSCILLATIONS (MOS-17 to MOS-25) ---
+
+  // MOS-17: Classification of all three damping regimes (b^2 < 4mk, b^2 = 4mk, b^2 > 4mk)
+  const dfUnder = solveProblemDampedForcedOscillations({
+    excitationMode: 'free_damped',
+    massKg: 1.0,
+    springConstantNPerM: 100, // 4mk = 400, b_crit = 20
+    dampingCoeffNsPerM: 12, // b^2 = 144 < 400
+  });
+  const dfCrit = solveProblemDampedForcedOscillations({
+    excitationMode: 'free_damped',
+    massKg: 1.0,
+    springConstantNPerM: 100,
+    dampingCoeffNsPerM: 20, // b^2 = 400 == 400
+  });
+  const dfOver = solveProblemDampedForcedOscillations({
+    excitationMode: 'free_damped',
+    massKg: 1.0,
+    springConstantNPerM: 100,
+    dampingCoeffNsPerM: 25, // b^2 = 625 > 400
+  });
+  checkExact(
+    'MOS-17',
+    'Mechanical Oscillations — Damped & Forced: Damping Regime Classification (b^2 vs 4mk)',
+    'b=12 (<20) is underdamped; b=20 (=2*sqrt(mk)) is critically_damped; b=25 (>20) is overdamped',
+    'm=1 kg, k=100 N/m (4mk=400): b = 12, 20, 25 N*s/m',
+    dfUnder.dampingRegime === 'underdamped' &&
+      dfCrit.dampingRegime === 'critically_damped' &&
+      dfOver.dampingRegime === 'overdamped',
+    true
+  );
+
+  // MOS-18: Critical damping boundary stability and monotonic decay without sign reversal for v0 = 0
+  const critMonotonicPositive = dfCrit.trajectory.every(
+    pt => pt.freeDampedCm >= -1e-6 && Number.isFinite(pt.freeDampedCm)
+  );
+  checkExact(
+    'MOS-18',
+    'Mechanical Oscillations — Damped & Forced: Critical Damping Boundary Stability',
+    'At b = b_crit = 20 N*s/m with x0 > 0, v0 = 0, displacement decays monotonically to 0 without crossing equilibrium',
+    'b = 20 N*s/m, x0 = 8 cm, v0 = 0',
+    critMonotonicPositive &&
+      Math.abs(dfCrit.criticalDampingCoeffNsPerM - 20) < 1e-9,
+    true
+  );
+
+  // MOS-19: Damped natural frequency omega_d^(natural) = sqrt(omega0^2 - beta^2) vs omega0 and driving omega_d
+  const dfFreqs = solveProblemDampedForcedOscillations({
+    excitationMode: 'forced_driven',
+    massKg: 1.0,
+    springConstantNPerM: 100, // omega0 = 10
+    dampingCoeffNsPerM: 12, // beta = 6 => omega_d^(nat) = 8
+    drivingAngularFrequencyRadPerS: 7,
+  });
+  checkExact(
+    'MOS-19',
+    'Mechanical Oscillations — Damped & Forced: Distinction Between omega0, omega_d^(natural), and Driving omega_d',
+    'omega0 = 10 rad/s, damped natural frequency omega_d^(natural) = sqrt(10^2 - 6^2) = 8 rad/s, and driving frequency omega_d = 7 rad/s are distinct',
+    'm=1 kg, k=100 N/m, b=12 N*s/m, omega_d=7 rad/s',
+    Math.abs(dfFreqs.naturalAngularFrequencyRadPerS - 10) < 1e-9 &&
+      Math.abs(dfFreqs.dampedNaturalAngularFrequencyRadPerS - 8) < 1e-9 &&
+      Math.abs(dfFreqs.drivingAngularFrequencyRadPerS - 7) < 1e-9,
+    true
+  );
+
+  // MOS-20: Exponential decay envelope in the underdamped regime
+  const dfUnderAt1s = solveProblemDampedForcedOscillations({
+    excitationMode: 'free_damped',
+    massKg: 1.0,
+    springConstantNPerM: 100,
+    dampingCoeffNsPerM: 4, // beta = 2 s^-1
+    initialDisplacementCm: 8,
+    initialVelocityCmPerS: 0,
+    evaluatedTimeSec: 1.0,
+  });
+  const amp0Under = Math.hypot(8, (2 * 8) / Math.sqrt(100 - 4));
+  const expectedEnvAt1s = amp0Under * Math.exp(-2 * 1.0);
+  checkExact(
+    'MOS-20',
+    'Mechanical Oscillations — Damped & Forced: Exponential Decay Envelope in Underdamped Regime',
+    'Envelope at t = 1 s matches A_0 * exp(-beta * t) and bounds |x(t)|',
+    'beta = 2 s^-1, t = 1 s',
+    Math.abs(dfUnderAt1s.currentEnvelopeCm - expectedEnvAt1s) < 1e-6 &&
+      Math.abs(dfUnderAt1s.currentDisplacementCm) <=
+        dfUnderAt1s.currentEnvelopeCm + 1e-6,
+    true
+  );
+
+  // MOS-21: Forced steady-state amplitude formula A(omega_d) = F0 / sqrt((k - m*omega_d^2)^2 + (b*omega_d)^2)
+  const dfForcedAt10 = solveProblemDampedForcedOscillations({
+    excitationMode: 'forced_driven',
+    massKg: 1.0,
+    springConstantNPerM: 100,
+    dampingCoeffNsPerM: 5,
+    drivingForceAmplitudeN: 10,
+    drivingAngularFrequencyRadPerS: 10, // k - m*omega_d^2 = 0 => A = 10 / (5*10) = 0.2 m = 20 cm
+  });
+  checkExact(
+    'MOS-21',
+    'Mechanical Oscillations — Damped & Forced: Forced Steady-State Amplitude A(omega_d)',
+    'With m=1 kg, k=100 N/m, b=5 N*s/m, F0=10 N, omega_d=10 rad/s: A = 20 cm',
+    'm=1, k=100, b=5, F0=10, omega_d=10',
+    Math.abs(dfForcedAt10.steadyStateAmplitudeCm - 20) < 1e-9,
+    true
+  );
+
+  // MOS-22: Forced steady-state phase behavior below, at, and above omega0
+  const dfLowOmega = solveProblemDampedForcedOscillations({
+    excitationMode: 'forced_driven',
+    massKg: 1.0,
+    springConstantNPerM: 100,
+    dampingCoeffNsPerM: 5,
+    drivingForceAmplitudeN: 10,
+    drivingAngularFrequencyRadPerS: 2,
+  });
+  const dfHighOmega = solveProblemDampedForcedOscillations({
+    excitationMode: 'forced_driven',
+    massKg: 1.0,
+    springConstantNPerM: 100,
+    dampingCoeffNsPerM: 5,
+    drivingForceAmplitudeN: 10,
+    drivingAngularFrequencyRadPerS: 20,
+  });
+  checkExact(
+    'MOS-22',
+    'Mechanical Oscillations — Damped & Forced: Steady-State Phase Lag Behavior',
+    'Phase lag phi is in (0, 90 deg) for omega_d < omega0, exactly 90 deg at omega_d = omega0, and in (90 deg, 180 deg) for omega_d > omega0',
+    'omega_d = 2 (<10), 10 (=omega0), 20 (>10)',
+    dfLowOmega.steadyStatePhaseLagDeg > 0 &&
+      dfLowOmega.steadyStatePhaseLagDeg < 90 &&
+      Math.abs(dfForcedAt10.steadyStatePhaseLagDeg - 90) < 1e-9 &&
+      dfHighOmega.steadyStatePhaseLagDeg > 90 &&
+      dfHighOmega.steadyStatePhaseLagDeg < 180,
+    true
+  );
+
+  // MOS-23: Zero-driving-force limit (F0 = 0)
+  const dfZeroForce = solveProblemDampedForcedOscillations({
+    excitationMode: 'forced_driven',
+    massKg: 1.0,
+    springConstantNPerM: 100,
+    dampingCoeffNsPerM: 4,
+    initialDisplacementCm: 8,
+    drivingForceAmplitudeN: 0,
+    evaluatedTimeSec: 1.0,
+  });
+  checkExact(
+    'MOS-23',
+    'Mechanical Oscillations — Damped & Forced: Zero-Driving-Force Limit (F0 = 0)',
+    'Forced solver with F0 = 0 matches free damped oscillation displacement identically',
+    'F0 = 0, t = 1.0 s',
+    Math.abs(
+      dfZeroForce.currentDisplacementCm - dfUnderAt1s.currentDisplacementCm
+    ) < 1e-9 && dfZeroForce.steadyStateAmplitudeCm === 0,
+    true
+  );
+
+  // MOS-24: Zero-damping limit (b = 0) off-resonance vs on-resonance secular growth
+  const dfZeroDampOffRes = solveProblemDampedForcedOscillations({
+    excitationMode: 'forced_driven',
+    massKg: 1.0,
+    springConstantNPerM: 100,
+    dampingCoeffNsPerM: 0,
+    drivingForceAmplitudeN: 18,
+    drivingAngularFrequencyRadPerS: 8, // |k - m*omega^2| = |100 - 64| = 36 => A = 18/36 = 0.5 m = 50 cm
+  });
+  const dfZeroDampOnRes = solveProblemDampedForcedOscillations({
+    excitationMode: 'forced_driven',
+    massKg: 1.0,
+    springConstantNPerM: 100,
+    dampingCoeffNsPerM: 0,
+    drivingForceAmplitudeN: 10,
+    drivingAngularFrequencyRadPerS: 10,
+    evaluatedTimeSec: 1.0,
+  });
+  checkExact(
+    'MOS-24',
+    'Mechanical Oscillations — Damped & Forced: Safe Zero-Damping Limit (b = 0)',
+    'With b = 0: off-resonance (omega_d=8) yields finite A = F0/|k-m*omega_d^2| = 50 cm; on-resonance (omega_d=10) flags isUndampedSecularResonance without NaN',
+    'b = 0 at omega_d = 8 rad/s vs omega_d = 10 rad/s',
+    Math.abs(dfZeroDampOffRes.steadyStateAmplitudeCm - 50) < 1e-9 &&
+      dfZeroDampOffRes.isUndampedSecularResonance === false &&
+      dfZeroDampOnRes.isUndampedSecularResonance === true &&
+      Number.isFinite(dfZeroDampOnRes.currentDisplacementCm),
+    true
+  );
+
+  // MOS-25: Transient versus steady-state decomposition satisfying initial condition x(0) = x0
+  const dfAtZero = solveProblemDampedForcedOscillations({
+    excitationMode: 'forced_driven',
+    massKg: 1.0,
+    springConstantNPerM: 100,
+    dampingCoeffNsPerM: 4,
+    initialDisplacementCm: 6,
+    initialVelocityCmPerS: -20,
+    drivingForceAmplitudeN: 12,
+    drivingAngularFrequencyRadPerS: 7,
+    evaluatedTimeSec: 0,
+  });
+  const dfAtLate = solveProblemDampedForcedOscillations({
+    excitationMode: 'forced_driven',
+    massKg: 1.0,
+    springConstantNPerM: 100,
+    dampingCoeffNsPerM: 4,
+    initialDisplacementCm: 6,
+    initialVelocityCmPerS: -20,
+    drivingForceAmplitudeN: 12,
+    drivingAngularFrequencyRadPerS: 7,
+    evaluatedTimeSec: 10, // exp(-2*10) = exp(-20) ~ 2e-9
+  });
+  checkExact(
+    'MOS-25',
+    'Mechanical Oscillations — Damped & Forced: Transient vs Steady-State Decomposition',
+    'At t=0: x_transient(0) + x_steady(0) = x0 = 6 cm; at large t=10 s: x_transient(10) -> 0 and x(10) = x_steady(10)',
+    't = 0 s vs t = 10 s',
+    Math.abs(
+      dfAtZero.currentTransientDisplacementCm +
+        dfAtZero.currentSteadyStateDisplacementCm -
+        6
+    ) < 1e-9 &&
+      Math.abs(dfAtZero.currentDisplacementCm - 6) < 1e-9 &&
+      Math.abs(dfAtLate.currentTransientDisplacementCm) < 1e-4 &&
+      Math.abs(
+        dfAtLate.currentDisplacementCm -
+          dfAtLate.currentSteadyStateDisplacementCm
+      ) < 1e-4,
+    true
+  );
+
+  // --- GROUP 4: MECHANICAL RESONANCE (MOS-26 to MOS-31) ---
+
+  // MOS-26: True damped resonance frequency omega_res = sqrt(omega0^2 - 2*beta^2) < omega0 and A(omega_res) > A(omega0)
+  const mechResStandard = solveProblemMechanicalResonance({
+    massKg: 1.0,
+    springConstantNPerM: 100, // omega0 = 10
+    dampingCoeffNsPerM: 4, // beta = 2 => omega_res = sqrt(100 - 8) = sqrt(92)
+    drivingForceAmplitudeN: 10,
+    drivingAngularFrequencyRadPerS: Math.sqrt(92),
+  });
+  checkExact(
+    'MOS-26',
+    'Mechanical Oscillations — Mechanical Resonance: Damped Peak omega_res = sqrt(omega0^2 - 2*beta^2)',
+    'For m=1, k=100, b=4 (beta=2): omega_res = sqrt(92) ≈ 9.5917 rad/s < omega0 = 10 rad/s and A(omega_res) ≈ 25.516 cm > A(omega0) = 25.00 cm',
+    'm=1 kg, k=100 N/m, b=4 N*s/m, F0=10 N',
+    mechResStandard.hasPositiveResonancePeak === true &&
+      Math.abs(
+        mechResStandard.resonancePeakAngularFrequencyRadPerS - Math.sqrt(92)
+      ) < 1e-9 &&
+      mechResStandard.resonancePeakAmplitudeCm >
+        mechResStandard.amplitudeAtNaturalFrequencyCm &&
+      Math.abs(mechResStandard.amplitudeAtNaturalFrequencyCm - 25) < 1e-9,
+    true
+  );
+
+  // MOS-27: Negligible damping convergence (omega_res -> omega0) and ideal undamped limit
+  const mechResVeryLight = solveProblemMechanicalResonance({
+    massKg: 1.0,
+    springConstantNPerM: 100,
+    dampingCoeffNsPerM: 0.02, // beta = 0.01 => omega_res = sqrt(100 - 0.0002) ≈ 9.99999
+    drivingForceAmplitudeN: 10,
+  });
+  const mechResUndamped = solveProblemMechanicalResonance({
+    massKg: 1.0,
+    springConstantNPerM: 100,
+    dampingCoeffNsPerM: 0,
+    drivingForceAmplitudeN: 10,
+    drivingAngularFrequencyRadPerS: 10,
+  });
+  checkExact(
+    'MOS-27',
+    'Mechanical Oscillations — Mechanical Resonance: Negligible Damping Convergence & Ideal Undamped Limit',
+    'As b -> 0+, omega_res converges to omega0 = 10 rad/s; at b = 0, isIdealUndampedLimit === true',
+    'b = 0.02 N*s/m and b = 0 N*s/m',
+    Math.abs(
+      mechResVeryLight.resonancePeakAngularFrequencyRadPerS -
+        mechResVeryLight.naturalAngularFrequencyRadPerS
+    ) < 1e-4 && mechResUndamped.isIdealUndampedLimit === true,
+    true
+  );
+
+  // MOS-28: Heavy damping case (omega0^2 <= 2*beta^2) where no positive resonance peak exists
+  const mechResHeavy = solveProblemMechanicalResonance({
+    massKg: 1.0,
+    springConstantNPerM: 100, // max b for positive peak = sqrt(200) ≈ 14.142
+    dampingCoeffNsPerM: 16, // beta = 8 => 2*beta^2 = 128 > 100
+    drivingForceAmplitudeN: 10,
+  });
+  checkExact(
+    'MOS-28',
+    'Mechanical Oscillations — Mechanical Resonance: No Positive Peak When omega0^2 <= 2*beta^2',
+    'When b = 16 >= sqrt(2mk) ≈ 14.14 N*s/m, hasPositiveResonancePeak === false, omega_res = 0, and peak amplitude is static deflection F0/k = 10 cm',
+    'm=1 kg, k=100 N/m, b=16 N*s/m',
+    mechResHeavy.hasPositiveResonancePeak === false &&
+      mechResHeavy.resonancePeakAngularFrequencyRadPerS === 0 &&
+      Math.abs(mechResHeavy.resonancePeakAmplitudeCm - 10) < 1e-9,
+    true
+  );
+
+  // MOS-29: Effect of damping on maximum resonance amplitude
+  const mechResLowB = solveProblemMechanicalResonance({
+    massKg: 1.0,
+    springConstantNPerM: 100,
+    dampingCoeffNsPerM: 2,
+    drivingForceAmplitudeN: 10,
+  });
+  const mechResMedB = solveProblemMechanicalResonance({
+    massKg: 1.0,
+    springConstantNPerM: 100,
+    dampingCoeffNsPerM: 6,
+    drivingForceAmplitudeN: 10,
+  });
+  checkExact(
+    'MOS-29',
+    'Mechanical Oscillations — Mechanical Resonance: Effect of Damping on Peak Amplitude',
+    'Increasing damping b from 2 -> 4 -> 6 N*s/m strictly decreases peak amplitude A_max and shifts omega_res lower',
+    'b = 2, 4, 6 N*s/m',
+    mechResLowB.resonancePeakAmplitudeCm >
+      mechResStandard.resonancePeakAmplitudeCm &&
+      mechResStandard.resonancePeakAmplitudeCm >
+        mechResMedB.resonancePeakAmplitudeCm &&
+      mechResLowB.resonancePeakAngularFrequencyRadPerS >
+        mechResStandard.resonancePeakAngularFrequencyRadPerS &&
+      mechResStandard.resonancePeakAngularFrequencyRadPerS >
+        mechResMedB.resonancePeakAngularFrequencyRadPerS,
+    true
+  );
+
+  // MOS-30: Frequency sweep curve correctness
+  checkExact(
+    'MOS-30',
+    'Mechanical Oscillations — Mechanical Resonance: Frequency Sweep Curve Integrity',
+    'Response curve has >= 100 points spanning [0.02*omega0, 2.2*omega0] with low-damping amplitude > medium-damping > high-damping at omega0',
+    '101 frequency sweep points',
+    mechResStandard.responseCurve.length >= 100 &&
+      mechResStandard.responseCurve.some(
+        pt =>
+          Math.abs(pt.frequencyRatio - 1.0) < 0.03 &&
+          pt.amplitudeLowDampingCm > pt.amplitudeMediumDampingCm &&
+          pt.amplitudeMediumDampingCm > pt.amplitudeHighDampingCm
+      ),
+    true
+  );
+
+  // MOS-31: Solver reuse consistency with Module 3 (solveProblemDampedForcedOscillations)
+  checkExact(
+    'MOS-31',
+    'Mechanical Oscillations — Mechanical Resonance: Direct Solver Reuse Consistency with Module 3',
+    'solveProblemMechanicalResonance directly reuses solveProblemDampedForcedOscillations with identical steady-state amplitude and resonance peak outputs',
+    'Module 4 <-> Module 3 shared forced-oscillation solver output',
+    mechResStandard.reusedForcedSolverOutput.steadyStateAmplitudeCm ===
+      mechResStandard.currentSteadyAmplitudeCm &&
+      mechResStandard.reusedForcedSolverOutput
+        .displacementResonanceOmegaRadPerS ===
+        mechResStandard.resonancePeakAngularFrequencyRadPerS,
+    true
+  );
+
+  // --- GROUP 5: INTEGRATION, QUESTIONS, GUIDED SOLUTIONS, SSR KATEX & REGRESSION (MOS-32 to MOS-36) ---
+
+  const required4MechOscModuleIds: MechanicalOscillationModuleId[] = [
+    'problem_g11_simple_harmonic_motion',
+    'problem_g11_simple_pendulum',
+    'problem_g11_damped_forced_oscillations',
+    'problem_g11_mechanical_resonance',
+  ];
+
+  // MOS-32: All 4 new module IDs registered and routable in THPTQG_PROBLEM_MODULES
+  const all4MechOscRegistered = required4MechOscModuleIds.every(modId =>
+    THPTQG_PROBLEM_MODULES.some(
+      m => m.id === modId && m.status === 'implemented' && m.grade === 11
+    )
+  );
+  checkExact(
+    'MOS-32',
+    'Mechanical Oscillations — Integration: All 4 Module IDs Registered in THPTQG_PROBLEM_MODULES',
+    'problem_g11_simple_harmonic_motion, problem_g11_simple_pendulum, problem_g11_damped_forced_oscillations, and problem_g11_mechanical_resonance are registered with status === "implemented"',
+    required4MechOscModuleIds.join(', '),
+    all4MechOscRegistered,
+    true
+  );
+
+  // MOS-33: All 32 practice questions (3 Mode A, 2 Mode B x 4 statements, 3 Mode C per module) & comma/dot decimal validator
+  const all32MechOscQuestionsValid = required4MechOscModuleIds.every(modId => {
+    const qSet = generateMechanicalOscillationPracticeQuestions(modId);
+    const total =
+      qSet.modeAQuestions.length +
+      qSet.modeBQuestions.length +
+      qSet.modeCQuestions.length;
+    return (
+      total === 8 &&
+      qSet.modeAQuestions.length === 3 &&
+      qSet.modeAQuestions.every(q => q.options.length === 4) &&
+      qSet.modeBQuestions.length === 2 &&
+      qSet.modeBQuestions.every(q => q.statements.length === 4) &&
+      qSet.modeCQuestions.length === 3 &&
+      qSet.modeCQuestions.every(
+        q => Number.isFinite(q.expectedValue) && q.tolerance > 0
+      )
+    );
+  });
+  const commaCheck = validateMechanicalOscillationShortAnswer('25,52', 25.52, 0.08);
+  const dotCheck = validateMechanicalOscillationShortAnswer('25.52', 25.52, 0.08);
+  checkExact(
+    'MOS-33',
+    'Mechanical Oscillations — Integration: 32 Verified Practice Questions (Modes A/B/C) & Comma/Dot Decimal Validator',
+    'Every module has 8 verified questions (3 Mode A, 2 Mode B with 4 statements, 3 Mode C) = 32 questions total; short-answer validator accepts both comma and dot decimals',
+    '4 modules x 8 questions = 32 questions; "25,52" and "25.52"',
+    all32MechOscQuestionsValid && commaCheck.isCorrect && dotCheck.isCorrect,
+    true
+  );
+
+  // MOS-34: All 4 modules have 8-step guided solutions and common exam mistakes
+  const all4MechOscGuidedValid = required4MechOscModuleIds.every(modId => {
+    const guided = generateMechanicalOscillationGuidedSolution(modId, {});
+    return (
+      guided.steps.length === 8 &&
+      guided.steps.every(
+        (st, idx) =>
+          st.stepNumber === idx + 1 &&
+          st.titleVi.length > 10 &&
+          st.contentVi.length > 15 &&
+          st.formulaLatex.length > 3
+      ) &&
+      guided.commonMistakes.length >= 2
+    );
+  });
+  checkExact(
+    'MOS-34',
+    'Mechanical Oscillations — Integration: 8-Step Guided Solutions Across All 4 Modules',
+    'Every Mechanical Oscillations module generates 8 meaningful guided solution steps with LaTeX formulas and common mistake warnings',
+    '4 modules x 8 steps',
+    all4MechOscGuidedValid,
+    true
+  );
+
+  // MOS-35: SSR & KaTeX verification across all 4 Mechanical Oscillations workspaces
+  const all4MechOscSsrClean = required4MechOscModuleIds.every(modId => {
+    const html = ReactDOMServer.renderToStaticMarkup(
+      React.createElement(MechanicalOscillationsProblemLabWorkspaces, {
+        activeModuleId: modId,
+        onSelectModule: () => {},
+      })
+    );
+    const vis = stripKatexMathMl(html);
+    return (
+      html.includes('katex') &&
+      html.includes(modId) &&
+      !vis.includes('\\frac') &&
+      !vis.includes('\\sqrt') &&
+      !vis.includes('\\omega')
+    );
+  });
+  checkExact(
+    'MOS-35',
+    'Mechanical Oscillations — Integration: KaTeX SSR Rendering Across All 4 Workspaces',
+    'All 4 Mechanical Oscillations workspaces render KaTeX formulas cleanly with zero raw LaTeX leakage in visible text',
+    'SSR render of MechanicalOscillationsProblemLabWorkspaces for all 4 module IDs',
+    all4MechOscSsrClean,
+    true
+  );
+
+  // MOS-36: Complete regression protection across all 53 canonical entries, 116 KNTT lessons, and 14 THPTQG modules
+  checkExact(
+    'MOS-36',
+    'Mechanical Oscillations — Regression: 44 Core + 9 Specialized + 14 Aliases + 116 KNTT + 14 THPTQG Modules Intact',
+    '44 core experiments, 9 specialized topics, 53 canonical total, 14 aliases, 116 KNTT lessons, and 14 implemented THPTQG modules (1 sliding rod + 4 charged-particle + 5 AC + 4 mechanical oscillations)',
+    'Full SmartExam Virtual Physics Lab regression check',
+    IMPLEMENTED_CORE_EXPERIMENTS.length === 44 &&
+      SPECIALIZED_LEARNING_TOPICS.length === 9 &&
+      TARGET_53_CANONICAL_CATALOG_IDS.length === 53 &&
+      Object.keys(EXPERIMENT_ID_COMPATIBILITY_ALIASES).length === 14 &&
+      KNTT_CURRICULUM_LESSONS.length === 116 &&
+      THPTQG_PROBLEM_MODULES.filter(m => m.status === 'implemented').length >= 14,
+    true
+  );
+
+  // =========================================================================
+  // SECTION 33: THPTQG PROBLEM LAB — MECHANICAL WAVES CLUSTER (MW-01..MW-32)
+  // =========================================================================
+
+  // MW-01: Wave Propagation — v = lambda * f, T = 1/f, omega = 2*pi*f, k = 2*pi/lambda
+  const mwProp1 = solveProblemMechanicalWavePropagation({
+    amplitudeCm: 4,
+    frequencyHz: 5,
+    waveSpeedMps: 10,
+    initialPhaseDeg: 0,
+    direction: 'positive_x',
+    point1XMeters: 1.0,
+    point2XMeters: 2.0,
+    evaluatedTimeSec: 0.2,
+  });
+  checkExact(
+    'MW-01',
+    'Mechanical Waves Module 1 (Propagation): v = λf, T = 1/f, ω = 2πf, k = 2π/λ',
+    'For f = 5 Hz and v = 10 m/s: T = 0.2 s, λ = 2.0 m, ω = 10π rad/s, k = π rad/m',
+    'A=4cm, f=5Hz, v=10m/s',
+    Math.abs(mwProp1.periodSec - 0.2) < 1e-12 &&
+      Math.abs(mwProp1.wavelengthMeters - 2.0) < 1e-12 &&
+      Math.abs(mwProp1.angularFrequencyRadPerS - 10 * Math.PI) < 1e-12 &&
+      Math.abs(mwProp1.waveNumberRadPerM - Math.PI) < 1e-12,
+    true
+  );
+
+  // MW-02: Wave Propagation — Traveling wave displacement u(x, t) along +Ox and -Ox
+  const mwPropNeg = solveProblemMechanicalWavePropagation({
+    amplitudeCm: 6,
+    frequencyHz: 2,
+    waveSpeedMps: 4, // lambda = 2 m, k = pi, omega = 4*pi
+    initialPhaseDeg: 0,
+    direction: 'negative_x',
+    point1XMeters: 0.5, // kx = pi/2
+    point2XMeters: 1.5,
+    evaluatedTimeSec: 0.125, // omega*t = pi/2 => along -Ox: phase = pi/2 + pi/2 = pi => u = -6 cm
+  });
+  checkNumeric(
+    'MW-02',
+    'Mechanical Waves Module 1 (Propagation): Wave Equation u(x, t) for -Ox Direction',
+    'At x1 = 0.5 m, t = 0.125 s along -Ox (u = A cos(ωt + kx)), phase = π rad and u = -6.0 cm',
+    'A=6cm, f=2Hz, v=4m/s, dir=-Ox, x1=0.5m, t=0.125s',
+    mwPropNeg.uPoint1Cm,
+    -6.0,
+    1e-9
+  );
+
+  // MW-03: Wave Propagation — Particle oscillation velocity v_u = ∂u/∂t vs wave propagation speed v
+  checkExact(
+    'MW-03',
+    'Mechanical Waves Module 1 (Propagation): Particle Oscillation Velocity v_u vs Wave Speed v',
+    'v_{u,max} = ωA = 0.4π m/s ≈ 1.2566 m/s is distinct from wave speed v = 10 m/s, with ratio v_{u,max}/v = 2πA/λ',
+    'A=0.04m, f=5Hz, v=10m/s, λ=2m',
+    Math.abs(mwProp1.maxParticleVelocityMps - 0.4 * Math.PI) < 1e-12 &&
+      mwProp1.maxParticleVelocityMps !== mwProp1.waveSpeedMps &&
+      Math.abs(
+        mwProp1.particleToWaveSpeedRatio -
+          (2 * Math.PI * mwProp1.amplitudeMeters) / mwProp1.wavelengthMeters
+      ) < 1e-12,
+    true
+  );
+
+  // MW-04: Wave Propagation — Phase difference Δφ = 2π|x2 - x1|/λ and anti-phase detection (Δd = λ/2)
+  checkExact(
+    'MW-04',
+    'Mechanical Waves Module 1 (Propagation): Anti-Phase Points Separated by Δd = λ/2',
+    'For λ = 2.0 m and |x2 - x1| = 1.0 m = λ/2, Δφ = π rad, phaseRelationType === "anti_phase", and u(x1,t) = -u(x2,t)',
+    'λ=2.0m, x1=1.0m, x2=2.0m',
+    Math.abs(mwProp1.phaseDifferenceRad - Math.PI) < 1e-12 &&
+      mwProp1.phaseRelationType === 'anti_phase' &&
+      Math.abs(mwProp1.uPoint1Cm + mwProp1.uPoint2Cm) < 1e-12,
+    true
+  );
+
+  // MW-05: Wave Propagation — In-phase points (Δd = kλ) and Quadrature points (Δd = (2k+1)λ/4)
+  const mwPropInPhase = solveProblemMechanicalWavePropagation({
+    amplitudeCm: 4,
+    frequencyHz: 2,
+    waveSpeedMps: 4, // lambda = 2 m
+    initialPhaseDeg: 30,
+    direction: 'positive_x',
+    point1XMeters: 0.5,
+    point2XMeters: 2.5, // delta d = 2.0 m = lambda
+    evaluatedTimeSec: 0.17,
+  });
+  const mwPropQuad = solveProblemMechanicalWavePropagation({
+    amplitudeCm: 4,
+    frequencyHz: 2,
+    waveSpeedMps: 4, // lambda = 2 m
+    initialPhaseDeg: 0,
+    direction: 'positive_x',
+    point1XMeters: 0.5,
+    point2XMeters: 1.0, // delta d = 0.5 m = lambda/4
+    evaluatedTimeSec: 0.17,
+  });
+  checkExact(
+    'MW-05',
+    'Mechanical Waves Module 1 (Propagation): In-Phase (Δd = kλ) and Quadrature (Δd = λ/4) Classification',
+    'At Δd = λ, points are in_phase with u(x1,t) = u(x2,t); at Δd = λ/4, points are in quadrature (Δφ = π/2)',
+    'Δd = 2.0 m (λ) and Δd = 0.5 m (λ/4)',
+    mwPropInPhase.phaseRelationType === 'in_phase' &&
+      Math.abs(mwPropInPhase.uPoint1Cm - mwPropInPhase.uPoint2Cm) < 1e-12 &&
+      mwPropQuad.phaseRelationType === 'quadrature' &&
+      Math.abs(mwPropQuad.phaseDifferenceRad - Math.PI / 2) < 1e-12,
+    true
+  );
+
+  // MW-06: Wave Interference — Distances d1, d2, path difference Δd = d2 - d1, and baseline canonical reuse
+  const mwIntInPhase = solveProblemWaveInterference({
+    sourceSeparationCm: 16,
+    frequencyHz: 10,
+    waveSpeedCmPerS: 40, // lambda = 4 cm
+    amplitude1Cm: 2,
+    amplitude2Cm: 2,
+    initialPhase1Deg: 0,
+    initialPhase2Deg: 0,
+    isCoherent: true,
+    pointXCm: 0,
+    pointYCm: 6, // d1 = sqrt(8^2 + 6^2) = 10 cm, d2 = 10 cm => delta d = 0
+    evaluatedTimeSec: 0.1,
+  });
+  checkExact(
+    'MW-06',
+    'Mechanical Waves Module 2 (Interference): Path Distances d1, d2 & Perpendicular Bisector for In-Phase Sources',
+    'At M(0, 6) with d = 16 cm: d1 = d2 = 10 cm, Δd = 0, perpendicular bisector is constructive maximum with A_M = 2A = 4 cm',
+    'd=16cm, λ=4cm, M=(0,6), Δφ0=0',
+    Math.abs(mwIntInPhase.d1Cm - 10) < 1e-12 &&
+      Math.abs(mwIntInPhase.d2Cm - 10) < 1e-12 &&
+      Math.abs(mwIntInPhase.signedPathDifferenceCm) < 1e-12 &&
+      Math.abs(mwIntInPhase.resultantAmplitudeCm - 4) < 1e-12 &&
+      mwIntInPhase.pointInterferenceType === 'constructive',
+    true
+  );
+
+  // MW-07: Wave Interference — Count of constructive and destructive points on open segment S1S2 for in-phase sources
+  // d = 16 cm, lambda = 4 cm => -4 < k < 4 => k in {-3,-2,-1,0,1,2,3} => 7 constructive; destructive k+0.5 in {-3.5..3.5} => 8 destructive
+  checkExact(
+    'MW-07',
+    'Mechanical Waves Module 2 (Interference): In-Phase Constructive & Destructive Count on Open Segment S1S2',
+    'For d = 16 cm, λ = 4 cm (d/λ = 4) and in-phase sources: 7 constructive orders (k = -3..3) and 8 destructive orders on open segment S1S2',
+    'd=16cm, λ=4cm, Δφ0=0',
+    mwIntInPhase.totalConstructiveLinesOnSegment === 7 &&
+      mwIntInPhase.totalDestructiveLinesOnSegment === 8,
+    true
+  );
+
+  // MW-08: Wave Interference — Anti-phase sources (Δφ0 = π) swap constructive and destructive loci
+  const mwIntAntiPhase = solveProblemWaveInterference({
+    sourceSeparationCm: 16,
+    frequencyHz: 10,
+    waveSpeedCmPerS: 40, // lambda = 4 cm
+    amplitude1Cm: 2,
+    amplitude2Cm: 2,
+    initialPhase1Deg: 0,
+    initialPhase2Deg: 180, // anti-phase
+    isCoherent: true,
+    pointXCm: 0,
+    pointYCm: 6, // perpendicular bisector Δd = 0
+    evaluatedTimeSec: 0.1,
+  });
+  checkExact(
+    'MW-08',
+    'Mechanical Waves Module 2 (Interference): Anti-Phase Sources (Δφ0 = π) Swap Constructive/Destructive Loci',
+    'For anti-phase sources (Δφ0 = π), perpendicular bisector (Δd = 0) is destructive with A_M = 0, and open segment S1S2 has 8 constructive and 7 destructive lines',
+    'd=16cm, λ=4cm, φ1=0°, φ2=180°',
+    mwIntAntiPhase.sourcePhaseRegime === 'anti_phase' &&
+      Math.abs(mwIntAntiPhase.perpendicularBisectorAmplitudeCm) < 1e-12 &&
+      mwIntAntiPhase.pointInterferenceType === 'destructive' &&
+      mwIntAntiPhase.totalConstructiveLinesOnSegment === 8 &&
+      mwIntAntiPhase.totalDestructiveLinesOnSegment === 7,
+    true
+  );
+
+  // MW-09: Wave Interference — Arbitrary phase difference (quadrature Δφ0 = π/2)
+  const mwIntQuad = solveProblemWaveInterference({
+    sourceSeparationCm: 18, // d/lambda = 4.5
+    frequencyHz: 10,
+    waveSpeedCmPerS: 40, // lambda = 4 cm
+    amplitude1Cm: 2,
+    amplitude2Cm: 2,
+    initialPhase1Deg: 0,
+    initialPhase2Deg: 90,
+    isCoherent: true,
+    pointXCm: 0,
+    pointYCm: 0,
+    evaluatedTimeSec: 0.1,
+  });
+  checkExact(
+    'MW-09',
+    'Mechanical Waves Module 2 (Interference): Quadrature Sources (Δφ0 = π/2) Superposition Amplitude',
+    'For quadrature sources (Δφ0 = π/2) with A1 = A2 = 2 cm, perpendicular bisector (Δd = 0) has amplitude A√2 = 2√2 cm',
+    'A1=A2=2cm, Δφ0=90°, Δd=0',
+    mwIntQuad.sourcePhaseRegime === 'quadrature' &&
+      Math.abs(mwIntQuad.perpendicularBisectorAmplitudeCm - 2 * Math.SQRT2) < 1e-12,
+    true
+  );
+
+  // MW-10: Wave Interference — Unequal source amplitudes (A1 != A2) yield incomplete destructive cancellation A_min = |A1 - A2| > 0
+  const mwIntUnequal = solveProblemWaveInterference({
+    sourceSeparationCm: 16,
+    frequencyHz: 10,
+    waveSpeedCmPerS: 40, // lambda = 4 cm
+    amplitude1Cm: 5,
+    amplitude2Cm: 2,
+    initialPhase1Deg: 0,
+    initialPhase2Deg: 0,
+    isCoherent: true,
+    pointXCm: -1, // on S1S2: d1 = 7, d2 = 9 => Δd = 2 cm = 0.5*lambda (destructive)
+    pointYCm: 0,
+    evaluatedTimeSec: 0.1,
+  });
+  checkExact(
+    'MW-10',
+    'Mechanical Waves Module 2 (Interference): Unequal Amplitudes (A1 ≠ A2) Give A_min = |A1 - A2| > 0 at Destructive Minima',
+    'With A1 = 5 cm, A2 = 2 cm at Δd = λ/2, resultant amplitude is A_min = |5 - 2| = 3 cm > 0 and A_max = 7 cm',
+    'A1=5cm, A2=2cm, Δd=0.5λ',
+    Math.abs(mwIntUnequal.maxPossibleAmplitudeCm - 7) < 1e-12 &&
+      Math.abs(mwIntUnequal.minPossibleAmplitudeCm - 3) < 1e-12 &&
+      mwIntUnequal.hasCompleteDestructiveCancellation === false &&
+      Math.abs(mwIntUnequal.resultantAmplitudeCm - 3) < 1e-12 &&
+      mwIntUnequal.pointInterferenceType === 'destructive',
+    true
+  );
+
+  // MW-11: Wave Interference — Non-coherent sources do not produce stationary interference fringes
+  const mwIntNonCoherent = solveProblemWaveInterference({
+    sourceSeparationCm: 16,
+    frequencyHz: 10,
+    waveSpeedCmPerS: 40,
+    amplitude1Cm: 2,
+    amplitude2Cm: 2,
+    initialPhase1Deg: 0,
+    initialPhase2Deg: 0,
+    isCoherent: false,
+    pointXCm: 0,
+    pointYCm: 6,
+    evaluatedTimeSec: 0.1,
+  });
+  checkExact(
+    'MW-11',
+    'Mechanical Waves Module 2 (Interference): Non-Coherent Sources Produce Zero Stationary Fringes',
+    'When isCoherent is false, hasStationaryPattern is false and totalConstructiveLinesOnSegment === 0',
+    'isCoherent = false',
+    mwIntNonCoherent.hasStationaryPattern === false &&
+      mwIntNonCoherent.totalConstructiveLinesOnSegment === 0 &&
+      mwIntNonCoherent.totalDestructiveLinesOnSegment === 0 &&
+      mwIntNonCoherent.pointInterferenceType === 'non_stationary',
+    true
+  );
+
+  // MW-12: Standing Waves — String wave speed v = sqrt(T / mu) and fixed-fixed harmonics
+  const mwSwString = solveProblemStandingWaves({
+    lengthMeters: 1.2,
+    boundaryMode: 'string_both_fixed',
+    modeIndexN: 3,
+    incidentAmplitudeCm: 2,
+    useStringTensionModel: true,
+    tensionNewton: 36,
+    linearMassDensityKgPerM: 0.01, // v = sqrt(36 / 0.01) = 60 m/s
+    directWaveSpeedMps: 60,
+    evaluatedTimeSec: 0,
+  });
+  checkExact(
+    'MW-12',
+    'Mechanical Waves Module 3 (Standing Waves): String Speed v = √(T/μ) & Fixed-Fixed Harmonics',
+    'For T = 36 N, μ = 0.01 kg/m, L = 1.2 m, n = 3: v = 60 m/s, λ_3 = 0.8 m, f_1 = 25 Hz, f_3 = 75 Hz, 4 nodes, 3 antinodes',
+    'L=1.2m, T=36N, μ=0.01kg/m, n=3',
+    Math.abs(mwSwString.waveSpeedMps - 60) < 1e-12 &&
+      Math.abs(mwSwString.wavelengthMeters - 0.8) < 1e-12 &&
+      Math.abs(mwSwString.fundamentalFrequencyHz - 25) < 1e-12 &&
+      Math.abs(mwSwString.resonantFrequencyHz - 75) < 1e-12 &&
+      mwSwString.nodesCount === 4 &&
+      mwSwString.antinodesCount === 3,
+    true
+  );
+
+  // MW-13: Standing Waves — Adjacent node spacing λ/2, node-to-antinode spacing λ/4, and antinode amplitude 2A
+  checkExact(
+    'MW-13',
+    'Mechanical Waves Module 3 (Standing Waves): Node-Node (λ/2) and Node-Antinode (λ/4) Spacings & 2A Envelope',
+    'For λ = 0.8 m and incident A = 2 cm: node-to-node = 0.4 m, node-to-antinode = 0.2 m, and antinode max amplitude = 4 cm',
+    'λ=0.8m, A=2cm',
+    Math.abs(mwSwString.nodeToNodeDistanceMeters - 0.4) < 1e-12 &&
+      Math.abs(mwSwString.nodeToAntinodeDistanceMeters - 0.2) < 1e-12 &&
+      Math.abs(mwSwString.antinodeMaxAmplitudeCm - 4) < 1e-12 &&
+      Math.abs(mwSwString.nodePositionsMeters[0] - 0) < 1e-12 &&
+      Math.abs(mwSwString.nodePositionsMeters[3] - 1.2) < 1e-12,
+    true
+  );
+
+  // MW-14: Standing Waves — Open-open pipe (antinodes at both ends, all integer harmonics)
+  const mwSwOpenOpen = solveProblemStandingWaves({
+    lengthMeters: 0.85,
+    boundaryMode: 'pipe_open_open',
+    modeIndexN: 2,
+    incidentAmplitudeCm: 2,
+    useStringTensionModel: false,
+    tensionNewton: 36,
+    linearMassDensityKgPerM: 0.01,
+    directWaveSpeedMps: 340,
+    evaluatedTimeSec: 0,
+  });
+  checkExact(
+    'MW-14',
+    'Mechanical Waves Module 3 (Standing Waves): Open-Open Pipe Boundary Conditions (Antinodes at Both Ends)',
+    'For open-open pipe L = 0.85 m, v = 340 m/s, n = 2: f_1 = 200 Hz, f_2 = 400 Hz, 3 antinodes (including x=0 and x=L) and 2 nodes',
+    'pipe_open_open, L=0.85m, v=340m/s, n=2',
+    Math.abs(mwSwOpenOpen.fundamentalFrequencyHz - 200) < 1e-9 &&
+      Math.abs(mwSwOpenOpen.resonantFrequencyHz - 400) < 1e-9 &&
+      mwSwOpenOpen.antinodesCount === 3 &&
+      mwSwOpenOpen.nodesCount === 2 &&
+      Math.abs(mwSwOpenOpen.antinodePositionsMeters[0] - 0) < 1e-9 &&
+      Math.abs(mwSwOpenOpen.antinodePositionsMeters[2] - 0.85) < 1e-9,
+    true
+  );
+
+  // MW-15: Standing Waves — Open-closed pipe (node at closed end, antinode at open end, odd harmonics m = 2n - 1 only)
+  const mwSwOpenClosed = solveProblemStandingWaves({
+    lengthMeters: 0.75,
+    boundaryMode: 'pipe_open_closed',
+    modeIndexN: 2, // 2nd mode => odd harmonic m = 3
+    incidentAmplitudeCm: 2,
+    useStringTensionModel: false,
+    tensionNewton: 36,
+    linearMassDensityKgPerM: 0.01,
+    directWaveSpeedMps: 345,
+    evaluatedTimeSec: 0,
+  });
+  checkExact(
+    'MW-15',
+    'Mechanical Waves Module 3 (Standing Waves): Open-Closed Pipe Odd Harmonics m = 2n - 1',
+    'For open-closed pipe L = 0.75 m, v = 345 m/s, n = 2: m = 3, λ = 4L/3 = 1.0 m, f_1 = 115 Hz, f_3 = 345 Hz, 2 nodes, 2 antinodes',
+    'pipe_open_closed, L=0.75m, v=345m/s, n=2',
+    mwSwOpenClosed.harmonicNumberM === 3 &&
+      Math.abs(mwSwOpenClosed.wavelengthMeters - 1.0) < 1e-9 &&
+      Math.abs(mwSwOpenClosed.fundamentalFrequencyHz - 115) < 1e-9 &&
+      Math.abs(mwSwOpenClosed.resonantFrequencyHz - 345) < 1e-9 &&
+      mwSwOpenClosed.nodesCount === 2 &&
+      mwSwOpenClosed.antinodesCount === 2 &&
+      mwSwOpenClosed.allowedHarmonicsListHz.every(h => h.harmonicM % 2 === 1),
+    true
+  );
+
+  // MW-16: Sound Waves — Air temperature speed formula v = 331 + 0.6 * T_C and inverse-square intensity I = P/(4*pi*r^2)
+  const mwSoundAir = solveProblemSoundWavesResonance({
+    medium: 'air',
+    airTemperatureCelsius: 20, // v = 343 m/s
+    frequencyHz: 686, // lambda = 0.5 m
+    sourcePowerWatts: 4 * Math.PI * 1e-2, // at r1 = 10 m => I1 = 1e-4 W/m^2 => L1 = 80 dB
+    distance1Meters: 10,
+    distance2Meters: 100, // 10x distance => I2 = 1e-6 W/m^2 => L2 = 60 dB
+    tubeBoundaryCondition: 'pipe_open_closed',
+    tubeLengthMeters: 0.75,
+    modeIndexN: 1,
+  });
+  checkExact(
+    'MW-16',
+    'Mechanical Waves Module 4 (Sound Waves): Air Speed v = 331 + 0.6 T_C & Inverse-Square Law',
+    'At T_C = 20°C: v = 343 m/s; for P = 0.04π W at r1 = 10 m and r2 = 100 m: I1 = 10^-4 W/m², I2 = 10^-6 W/m², I1/I2 = 100',
+    'T_C=20°C, P=0.04π W, r1=10m, r2=100m',
+    Math.abs(mwSoundAir.waveSpeedMps - 343) < 1e-9 &&
+      Math.abs(mwSoundAir.wavelengthMeters - 0.5) < 1e-9 &&
+      Math.abs(mwSoundAir.intensity1Wm2 - 1e-4) < 1e-10 &&
+      Math.abs(mwSoundAir.intensity2Wm2 - 1e-6) < 1e-12 &&
+      Math.abs(mwSoundAir.intensityRatioI1OverI2 - 100) < 1e-6,
+    true
+  );
+
+  // MW-17: Sound Waves — Decibel level L = 10 log10(I/I0) and -20 dB drop for 10x distance increase
+  checkExact(
+    'MW-17',
+    'Mechanical Waves Module 4 (Sound Waves): Decibel Level L = 10 log10(I/I0) & -20 dB per 10x Distance',
+    'At I1 = 10^-4 W/m²: L1 = 80 dB; at I2 = 10^-6 W/m² (r2 = 10 r1): L2 = 60 dB and ΔL = L2 - L1 = -20 dB',
+    'I0 = 10^-12 W/m², r1 = 10 m, r2 = 100 m',
+    Math.abs(mwSoundAir.level1Db - 80) < 1e-6 &&
+      Math.abs(mwSoundAir.level2Db - 60) < 1e-6 &&
+      Math.abs(mwSoundAir.levelDifferenceDb - -20) < 1e-6,
+    true
+  );
+
+  // MW-18: Sound Waves — Medium propagation hierarchy (v_steel > v_water > v_air) and Vacuum non-propagation (v = 0)
+  const mwSoundWater = solveProblemSoundWavesResonance({
+    medium: 'water',
+    airTemperatureCelsius: 20,
+    frequencyHz: 1000,
+    sourcePowerWatts: 0.1,
+    distance1Meters: 10,
+    distance2Meters: 20,
+    tubeBoundaryCondition: 'pipe_open_open',
+    tubeLengthMeters: 0.5,
+    modeIndexN: 1,
+  });
+  const mwSoundSteel = solveProblemSoundWavesResonance({
+    medium: 'steel',
+    airTemperatureCelsius: 20,
+    frequencyHz: 1000,
+    sourcePowerWatts: 0.1,
+    distance1Meters: 10,
+    distance2Meters: 20,
+    tubeBoundaryCondition: 'pipe_open_open',
+    tubeLengthMeters: 0.5,
+    modeIndexN: 1,
+  });
+  const mwSoundVacuum = solveProblemSoundWavesResonance({
+    medium: 'vacuum',
+    airTemperatureCelsius: 20,
+    frequencyHz: 1000,
+    sourcePowerWatts: 0.1,
+    distance1Meters: 10,
+    distance2Meters: 20,
+    tubeBoundaryCondition: 'pipe_open_open',
+    tubeLengthMeters: 0.5,
+    modeIndexN: 1,
+  });
+  checkExact(
+    'MW-18',
+    'Mechanical Waves Module 4 (Sound Waves): Medium Speed Hierarchy & Vacuum Non-Propagation',
+    'v_steel (5960 m/s) > v_water (1480 m/s) > v_air (343 m/s), and in vacuum canPropagate === false with v = 0, I = 0',
+    'steel vs water vs air vs vacuum',
+    mwSoundSteel.waveSpeedMps > mwSoundWater.waveSpeedMps &&
+      mwSoundWater.waveSpeedMps > mwSoundAir.waveSpeedMps &&
+      mwSoundVacuum.canPropagate === false &&
+      mwSoundVacuum.waveSpeedMps === 0 &&
+      mwSoundVacuum.intensity1Wm2 === 0 &&
+      mwSoundVacuum.level1Db === 0,
+    true
+  );
+
+  // MW-19: Sound Waves — Frequency classification: infrasound (< 20 Hz), audible (20..20000 Hz), ultrasound (> 20000 Hz)
+  const mwInfra = solveProblemSoundWavesResonance({
+    medium: 'air',
+    airTemperatureCelsius: 20,
+    frequencyHz: 12,
+    sourcePowerWatts: 0.1,
+    distance1Meters: 10,
+    distance2Meters: 20,
+    tubeBoundaryCondition: 'pipe_open_closed',
+    tubeLengthMeters: 0.5,
+    modeIndexN: 1,
+  });
+  const mwUltra = solveProblemSoundWavesResonance({
+    medium: 'air',
+    airTemperatureCelsius: 20,
+    frequencyHz: 25000,
+    sourcePowerWatts: 0.1,
+    distance1Meters: 10,
+    distance2Meters: 20,
+    tubeBoundaryCondition: 'pipe_open_closed',
+    tubeLengthMeters: 0.5,
+    modeIndexN: 1,
+  });
+  checkExact(
+    'MW-19',
+    'Mechanical Waves Module 4 (Sound Waves): Infrasound, Audible, and Ultrasound Frequency Classification',
+    '12 Hz is classified as infrasound, 686 Hz as audible, and 25000 Hz as ultrasound',
+    'f = 12 Hz, 686 Hz, 25000 Hz',
+    mwInfra.frequencyBand === 'infrasound' &&
+      mwSoundAir.frequencyBand === 'audible' &&
+      mwUltra.frequencyBand === 'ultrasound',
+    true
+  );
+
+  // MW-20: Integration — All 4 Mechanical Waves module IDs registered in THPTQG_PROBLEM_MODULES with status === 'implemented'
+  const required4MechanicalWaveModuleIds: MechanicalWaveModuleId[] = [
+    'problem_g11_mechanical_wave_propagation',
+    'problem_g11_wave_interference',
+    'problem_g11_standing_waves',
+    'problem_g11_sound_waves_acoustic_resonance',
+  ];
+  const all4MechanicalWavesRegistered = required4MechanicalWaveModuleIds.every(id =>
+    THPTQG_PROBLEM_MODULES.some(m => m.id === id && m.status === 'implemented' && m.grade === 11)
+  );
+  checkExact(
+    'MW-20',
+    'Mechanical Waves — Integration: All 4 Module IDs Registered in THPTQG_PROBLEM_MODULES',
+    'problem_g11_mechanical_wave_propagation, problem_g11_wave_interference, problem_g11_standing_waves, and problem_g11_sound_waves_acoustic_resonance are registered with status === "implemented"',
+    required4MechanicalWaveModuleIds.join(', '),
+    all4MechanicalWavesRegistered,
+    true
+  );
+
+  // MW-21: Integration — All 32 practice questions (8 per module: 3 Mode A, 2 Mode B x 4 statements, 3 Mode C) & comma/dot decimal validator
+  const all32MechanicalWaveQuestionsValid = required4MechanicalWaveModuleIds.every(modId => {
+    const qSet = generateMechanicalWavePracticeQuestions(modId);
+    const total = qSet.modeA.length + qSet.modeB.length + qSet.modeC.length;
+    return (
+      total === 8 &&
+      qSet.modeA.length === 3 &&
+      qSet.modeA.every(q => q.optionsVi.length === 4 && q.correctIndex >= 0 && q.correctIndex <= 3) &&
+      qSet.modeB.length === 2 &&
+      qSet.modeB.every(q => q.statements.length === 4) &&
+      qSet.modeC.length === 3 &&
+      qSet.modeC.every(q => Number.isFinite(q.expectedValue) && q.relativeTolerance > 0)
+    );
+  });
+  const mwCommaVal = validateMechanicalWaveShortAnswer('2,4', 2.4, 0.02, 0.02);
+  const mwDotVal = validateMechanicalWaveShortAnswer('2.4', 2.4, 0.02, 0.02);
+  checkExact(
+    'MW-21',
+    'Mechanical Waves — Integration: 32 Verified Practice Questions (Modes A/B/C) & Comma/Dot Decimal Validator',
+    'Every Mechanical Waves module has 8 verified questions (3 Mode A, 2 Mode B x 4 statements, 3 Mode C) = 32 questions total; short-answer validator accepts both comma and dot decimals',
+    '4 modules x 8 questions = 32 questions; "2,4" and "2.4"',
+    all32MechanicalWaveQuestionsValid && mwCommaVal.isCorrect && mwDotVal.isCorrect,
+    true
+  );
+
+  // MW-22: Integration — All 4 Mechanical Waves modules generate 8-step guided solutions with LaTeX formulas and common exam mistakes
+  const all4MechanicalWaveGuidedValid = required4MechanicalWaveModuleIds.every(modId => {
+    const guided = generateMechanicalWaveGuidedSolution(modId, {});
+    return (
+      guided.steps.length === 8 &&
+      guided.steps.every(
+        (st, idx) =>
+          st.stepNumber === idx + 1 &&
+          st.titleVi.length > 10 &&
+          st.contentVi.length > 15 &&
+          st.formulaLatex.length > 3
+      ) &&
+      guided.commonMistakes.length >= 2
+    );
+  });
+  checkExact(
+    'MW-22',
+    'Mechanical Waves — Integration: 8-Step Guided Solutions Across All 4 Modules',
+    'Every Mechanical Waves module generates 8 meaningful guided solution steps with LaTeX formulas and common exam mistakes',
+    '4 modules x 8 steps',
+    all4MechanicalWaveGuidedValid,
+    true
+  );
+
+  // MW-23: Integration — SSR & KaTeX verification across all 4 Mechanical Waves workspaces
+  const all4MechanicalWaveSsrClean = required4MechanicalWaveModuleIds.every(modId => {
+    const html = ReactDOMServer.renderToStaticMarkup(
+      React.createElement(MechanicalWavesProblemLabWorkspace, {
+        moduleId: modId,
+        onBack: () => {},
+      })
+    );
+    const vis = stripKatexMathMl(html);
+    return (
+      html.includes('katex') &&
+      !vis.includes('\\frac') &&
+      !vis.includes('\\sqrt') &&
+      !vis.includes('\\lambda')
+    );
+  });
+  checkExact(
+    'MW-23',
+    'Mechanical Waves — Integration: KaTeX SSR Rendering Across All 4 Workspaces',
+    'All 4 Mechanical Waves workspaces render KaTeX formulas cleanly with zero raw LaTeX leakage in visible text',
+    'SSR render of MechanicalWavesProblemLabWorkspace for all 4 module IDs',
+    all4MechanicalWaveSsrClean,
+    true
+  );
+
+  // MW-24: Full System Regression Check — 44 Core + 9 Specialized + 14 Aliases + 116 KNTT + 18 Implemented THPTQG Modules
+  checkExact(
+    'MW-24',
+    'Mechanical Waves — Full Regression: 44 Core + 9 Specialized + 14 Aliases + 116 KNTT + 18 THPTQG Modules Intact',
+    '44 core experiments, 9 specialized topics, 53 canonical total, 14 aliases, 116 KNTT lessons, and 18 implemented THPTQG modules (1 sliding rod + 4 charged-particle + 5 AC + 4 mechanical oscillations + 4 mechanical waves)',
+    'Full SmartExam Virtual Physics Lab regression check',
+    IMPLEMENTED_CORE_EXPERIMENTS.length === 44 &&
+      SPECIALIZED_LEARNING_TOPICS.length === 9 &&
+      TARGET_53_CANONICAL_CATALOG_IDS.length === 53 &&
+      Object.keys(EXPERIMENT_ID_COMPATIBILITY_ALIASES).length === 14 &&
+      KNTT_CURRICULUM_LESSONS.length === 116 &&
+      THPTQG_PROBLEM_MODULES.filter(m => m.status === 'implemented').length === 18,
     true
   );
 
