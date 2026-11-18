@@ -50,6 +50,8 @@ import {
   PhysicsGrade,
 } from './physicsCatalog';
 import {
+  ACProblemModuleId,
+  ChargedParticleModuleId,
   SlidingRodFieldDirection,
   SlidingRodInductionInput,
   SlidingRodScenarioId,
@@ -59,6 +61,16 @@ import {
   generateSlidingRodProblemVariations,
   validateSlidingRodShortAnswer,
 } from './physicsEngine';
+import { ChargedParticleProblemLabWorkspaces } from './ChargedParticleProblemLabWorkspaces';
+import { ACProblemLabWorkspaces } from './ACProblemLabWorkspaces';
+
+const AC_PROBLEM_MODULE_ID_SET = new Set<string>([
+  'problem_g12_series_rlc_circuit',
+  'problem_g12_electrical_resonance',
+  'problem_g12_ac_power_power_factor',
+  'problem_g12_transformer_power_transmission',
+  'problem_g12_ac_generator',
+]);
 
 // ============================================================================
 // EXTENSIBLE THPTQG PROBLEM LAB REGISTRY (GRADES 10, 11, 12)
@@ -116,20 +128,187 @@ export const THPTQG_PROBLEM_MODULES: readonly THPTQGProblemModuleMeta[] = [
     ],
   },
   {
-    id: 'problem_g12_ac_rotating_coil_generator',
-    code: 'THPTQG-12.02',
-    grade: 12,
-    categoryId: 'g12_electromagnetic_induction',
-    categoryTitleVi: 'Từ trường & Cảm ứng điện từ',
-    categoryTitleEn: 'Magnetism & Electromagnetic Induction',
-    titleVi: 'Khung dây quay đều trong từ trường & Truyền tải điện năng xoay chiều',
-    titleEn: 'Rotating Coil in Uniform Magnetic Field & AC Power Transmission',
+    id: 'problem_g11_charged_particle_uniform_electric_field',
+    code: 'THPTQG-11.E1',
+    grade: 11,
+    categoryId: 'charged_particles_em_fields',
+    categoryTitleVi: 'Hạt mang điện trong Điện trường và Từ trường',
+    categoryTitleEn: 'Charged Particles in Electric & Magnetic Fields',
+    titleVi: 'Chuyển động của hạt mang điện trong điện trường đều (Quỹ đạo Parabol)',
+    titleEn: 'Charged Particle Motion in a Uniform Electric Field',
     summaryVi:
-      'Bài toán từ thông Φ(t) = N·B·S·cos(ωt + φ), suất điện động xoay chiều e(t) và bài toán cực trị hao phí truyền tải điện năng.',
-    examFrequencyBadgeVi: 'Quy hoạch Module 02 (Lớp 12)',
-    status: 'planned',
+      'Khảo sát chuyển động của electron/ion giữa hai bản phẳng tích điện trái dấu E = U/d: tách chuyển động Ox – Oy, quỹ đạo Parabol, định lý động năng ΔK = W_E = qEΔy và chuyển động thẳng đều sau khi ra khỏi vùng tụ (x > L).',
+    examFrequencyBadgeVi: 'Module Đã kích hoạt • Lớp 11 & THPTQG',
+    status: 'implemented',
+    linkedCanonicalExperimentIds: [
+      'exp_g11_uniform_electric_field_deflection',
+      'exp_charged_particle_electric_field',
+    ],
+    knttLessonRefsVi: [
+      'Vật lí 11 KNTT • Chương III • Bài 18: Điện trường đều',
+      'Vật lí 11 KNTT • Chương III • Bài 19: Thế năng điện & Công của lực điện',
+    ],
+  },
+  {
+    id: 'problem_g12_velocity_selector',
+    code: 'THPTQG-12.EB1',
+    grade: 12,
+    categoryId: 'charged_particles_em_fields',
+    categoryTitleVi: 'Hạt mang điện trong Điện trường và Từ trường',
+    categoryTitleEn: 'Charged Particles in Electric & Magnetic Fields',
+    titleVi: 'Bộ chọn vận tốc — Trường điện từ vuông góc (Velocity Selector)',
+    titleEn: 'Velocity Selector — Crossed Electric and Magnetic Fields',
+    summaryVi:
+      'Phân tích hợp lực Lorentz tổng quát F = q(E + v × B) trong vùng trường E ⊥ B: điều kiện cân bằng lực chọn lọc vận tốc v = E/B độc lập với khối lượng m và điện tích q, khảo sát lệch quỹ đạo khi v ≠ E/B.',
+    examFrequencyBadgeVi: 'Module Đã kích hoạt • Vận dụng cao THPTQG',
+    status: 'implemented',
+    linkedCanonicalExperimentIds: [
+      'exp_lorentz_force_magnetic',
+      'exp_g11_uniform_electric_field_deflection',
+    ],
+    knttLessonRefsVi: [
+      'Vật lí 12 KNTT • Chương III • Bài 15: Lực từ & Lực Lorentz',
+      'Vật lí 11 KNTT • Chương III • Bài 18: Điện trường đều',
+    ],
+  },
+  {
+    id: 'problem_g12_cyclotron_accelerator',
+    code: 'THPTQG-12.EB2',
+    grade: 12,
+    categoryId: 'charged_particles_em_fields',
+    categoryTitleVi: 'Hạt mang điện trong Điện trường và Từ trường',
+    categoryTitleEn: 'Charged Particles in Electric & Magnetic Fields',
+    titleVi: 'Máy gia tốc hạt Cyclotron (Gia tốc cộng hưởng & Quỹ đạo xoắn cực D)',
+    titleEn: 'Cyclotron Particle Accelerator',
+    summaryVi:
+      'Mô phỏng nguyên lý gia tốc hạt trong hai cực chữ D (Dees): chu kỳ đồng bộ T = 2πm/(|q|B) độc lập với bán kính, độ tăng động năng ΔK = |q|U·cosφ tại mỗi lần vượt khe hẹp, bán kính r = mv/(|q|B) và giới hạn phi tương đối tính.',
+    examFrequencyBadgeVi: 'Module Đã kích hoạt • Đánh giá tư duy & THPTQG',
+    status: 'implemented',
+    linkedCanonicalExperimentIds: ['exp_lorentz_force_magnetic'],
+    knttLessonRefsVi: [
+      'Vật lí 12 KNTT • Chương III & Chuyên đề: Chuyển động của hạt mang điện trong từ trường',
+    ],
+  },
+  {
+    id: 'problem_g12_charged_particle_uniform_magnetic_field',
+    code: 'THPTQG-12.B1',
+    grade: 12,
+    categoryId: 'charged_particles_em_fields',
+    categoryTitleVi: 'Hạt mang điện trong Điện trường và Từ trường',
+    categoryTitleEn: 'Charged Particles in Electric & Magnetic Fields',
+    titleVi: 'Lực Lorentz & Chuyển động của hạt mang điện trong từ trường đều (2D & 3D Helix)',
+    titleEn: 'Charged Particle Motion in a Uniform Magnetic Field — Lorentz Force',
+    summaryVi:
+      'Khảo sát toàn diện lực Lorentz |F_B| = |q|vB·sinα ở mọi góc bắn α = (v, B): quỹ đạo tròn đều (α = 90°), đường thẳng đều (α = 0°, 180°) và đường xoắn ốc 3D (0° < α < 90°) với bán kính r, chu kỳ T, bước xoắn p và bảo toàn động năng W_B = 0.',
+    examFrequencyBadgeVi: 'Module Đã kích hoạt • Trọng tâm Lớp 12',
+    status: 'implemented',
+    linkedCanonicalExperimentIds: [
+      'exp_lorentz_force_magnetic',
+      'exp_g12_magnetic_force_current_balance',
+    ],
+    knttLessonRefsVi: [
+      'Vật lí 12 KNTT • Chương III • Bài 15: Lực từ tác dụng lên dây dẫn và hạt mang điện',
+    ],
+  },
+  // --------------------------------------------------------------------------
+  // GRADE 12 — FIVE AC CIRCUITS & ELECTROMAGNETIC APPLICATION MODULES
+  // Group: MẠCH ĐIỆN XOAY CHIỀU VÀ ỨNG DỤNG ĐIỆN TỪ (AC CIRCUITS AND ELECTROMAGNETIC APPLICATIONS)
+  // --------------------------------------------------------------------------
+  {
+    id: 'problem_g12_series_rlc_circuit',
+    code: 'THPTQG-12.AC1',
+    grade: 12,
+    categoryId: 'ac_circuits_em_applications',
+    categoryTitleVi: 'MẠCH ĐIỆN XOAY CHIỀU VÀ ỨNG DỤNG ĐIỆN TỪ',
+    categoryTitleEn: 'AC CIRCUITS AND ELECTROMAGNETIC APPLICATIONS',
+    titleVi: 'Mạch điện xoay chiều RLC mắc nối tiếp',
+    titleEn: 'Series RLC AC Circuit',
+    summaryVi:
+      'Khảo sát đoạn mạch RLC mắc nối tiếp: cảm kháng X_L = ωL, dung kháng X_C = 1/(ωC), tổng trở Z = √(R² + (X_L - X_C)²), độ lệch pha tan φ = (X_L - X_C)/R, giản đồ vectơ quay Fresnel và đồ thị u(t), i(t) đồng bộ.',
+    examFrequencyBadgeVi: 'Module Đã kích hoạt • Trọng tâm Lớp 12 & THPTQG',
+    status: 'implemented',
+    linkedCanonicalExperimentIds: ['exp_planned_g12_ac_rlc_circuit'],
+    knttLessonRefsVi: [
+      'Vật lí 12 KNTT • Chuyên đề 1: Dòng điện xoay chiều (Đặc trưng mạch RLC nối tiếp)',
+    ],
+  },
+  {
+    id: 'problem_g12_electrical_resonance',
+    code: 'THPTQG-12.AC2',
+    grade: 12,
+    categoryId: 'ac_circuits_em_applications',
+    categoryTitleVi: 'MẠCH ĐIỆN XOAY CHIỀU VÀ ỨNG DỤNG ĐIỆN TỪ',
+    categoryTitleEn: 'AC CIRCUITS AND ELECTROMAGNETIC APPLICATIONS',
+    titleVi: 'Hiện tượng cộng hưởng điện trong mạch RLC nối tiếp',
+    titleEn: 'Electrical Resonance in a Series RLC Circuit',
+    summaryVi:
+      'Khảo sát điều kiện cộng hưởng X_L = X_C ⇔ f_0 = 1/(2π√(LC)): tổng trở cực tiểu Z_min = R, dòng cực đại I_max = U/R, u cùng pha i (φ = 0), hệ số phẩm chất Q và hiện tượng quá áp U_L = U_C = Q·U trên L, C.',
+    examFrequencyBadgeVi: 'Module Đã kích hoạt • Cực trị Cộng hưởng THPTQG',
+    status: 'implemented',
+    linkedCanonicalExperimentIds: [
+      'exp_planned_g12_ac_rlc_circuit',
+      'exp_g11_damped_forced_resonance',
+    ],
+    knttLessonRefsVi: [
+      'Vật lí 12 KNTT • Chuyên đề 1: Cộng hưởng điện trong mạch RLC nối tiếp',
+    ],
+  },
+  {
+    id: 'problem_g12_ac_power_power_factor',
+    code: 'THPTQG-12.AC3',
+    grade: 12,
+    categoryId: 'ac_circuits_em_applications',
+    categoryTitleVi: 'MẠCH ĐIỆN XOAY CHIỀU VÀ ỨNG DỤNG ĐIỆN TỪ',
+    categoryTitleEn: 'AC CIRCUITS AND ELECTROMAGNETIC APPLICATIONS',
+    titleVi: 'Công suất điện xoay chiều và hệ số công suất',
+    titleEn: 'AC Power, Power Triangle and Power Factor Correction',
+    summaryVi:
+      'Phân tích công suất tác dụng P = UI·cos φ, công suất phản kháng có dấu Q = UI·sin φ, công suất biểu kiến S = UI (S² = P² + Q²) và bài toán mắc tụ điện song song bù hệ số công suất C = P(tan φ_1 - tan φ_2)/(ωU²).',
+    examFrequencyBadgeVi: 'Module Đã kích hoạt • Ứng dụng Kỹ thuật & THPTQG',
+    status: 'implemented',
+    linkedCanonicalExperimentIds: [
+      'exp_planned_g12_ac_rlc_circuit',
+      'spec_12_1_ac_applications',
+    ],
+    knttLessonRefsVi: [
+      'Vật lí 12 KNTT • Chuyên đề 1: Công suất dòng điện xoay chiều & Hệ số công suất cos φ',
+    ],
+  },
+  {
+    id: 'problem_g12_transformer_power_transmission',
+    code: 'THPTQG-12.AC4',
+    grade: 12,
+    categoryId: 'ac_circuits_em_applications',
+    categoryTitleVi: 'MẠCH ĐIỆN XOAY CHIỀU VÀ ỨNG DỤNG ĐIỆN TỪ',
+    categoryTitleEn: 'AC CIRCUITS AND ELECTROMAGNETIC APPLICATIONS',
+    titleVi: 'Máy biến áp và truyền tải điện năng',
+    titleEn: 'Transformers and High-Voltage Electrical Power Transmission',
+    summaryVi:
+      'Mô hình máy biến áp lý tưởng & thực tế (U_2/U_1 = N_2/N_1, η = P_2/P_1) kết hợp bài toán truyền tải điện năng đi xa: dòng truyền tải I = P/(U·cos φ), công suất hao phí P_loss = I²R_line và giảm hao phí theo U².',
+    examFrequencyBadgeVi: 'Module Đã kích hoạt • Chuyên đề 12.1 & THPTQG',
+    status: 'implemented',
+    linkedCanonicalExperimentIds: ['spec_12_1_ac_applications'],
+    knttLessonRefsVi: [
+      'Vật lí 12 KNTT • Chuyên đề 1 • Bài 2 & Bài 3: Máy biến áp & Truyền tải điện năng',
+    ],
+  },
+  {
+    id: 'problem_g12_ac_generator',
+    code: 'THPTQG-12.AC5',
+    grade: 12,
+    categoryId: 'ac_circuits_em_applications',
+    categoryTitleVi: 'MẠCH ĐIỆN XOAY CHIỀU VÀ ỨNG DỤNG ĐIỆN TỪ',
+    categoryTitleEn: 'AC CIRCUITS AND ELECTROMAGNETIC APPLICATIONS',
+    titleVi: 'Máy phát điện xoay chiều',
+    titleEn: 'AC Generator — Rotating Coil in Uniform Magnetic Field',
+    summaryVi:
+      'Mô phỏng khung dây N vòng quay đều trong từ trường đều B: từ thông Φ(t) = NBA·cos(ωt + θ_0), suất điện động cảm ứng Faraday e(t) = -dΦ/dt = NBAω·sin(ωt + θ_0), quy đổi tốc độ quay rpm và kiểm chứng số.',
+    examFrequencyBadgeVi: 'Module Đã kích hoạt • Chương III Vật lí 12 KNTT',
+    status: 'implemented',
     linkedCanonicalExperimentIds: ['exp_planned_g12_faraday_induction'],
-    knttLessonRefsVi: ['Vật lí 12 KNTT • Chương III • Bài 17: Máy phát điện xoay chiều'],
+    knttLessonRefsVi: [
+      'Vật lí 12 KNTT • Chương III • Bài 16 & Bài 17: Từ thông & Máy phát điện xoay chiều',
+    ],
   },
   {
     id: 'problem_g12_piston_gas_thermodynamics',
@@ -710,7 +889,7 @@ export const THPTQGProblemLabView: React.FC<THPTQGProblemLabViewProps> = ({
                           : 'bg-slate-800 text-slate-400 border border-slate-700'
                       }`}
                     >
-                      {isImpl ? 'Module 01 • Đã kích hoạt' : mod.examFrequencyBadgeVi}
+                      {isImpl ? 'Module Đã kích hoạt' : mod.examFrequencyBadgeVi}
                     </span>
                   </div>
                   <div className="text-[11px] font-bold text-amber-300">
@@ -727,7 +906,7 @@ export const THPTQGProblemLabView: React.FC<THPTQGProblemLabViewProps> = ({
                 <div className="pt-2 border-t border-slate-700/60 flex items-center justify-between text-[11px] font-bold">
                   <span className={isImpl ? 'text-sky-300' : 'text-slate-400'}>
                     {isImpl
-                      ? '4 Chế độ: Mô phỏng • 10 Dạng bài • Luyện đề • Giải chi tiết'
+                      ? '4 Chế độ: Mô phỏng • Kịch bản • Luyện đề • Giải chi tiết'
                       : 'Đã đăng ký khung chương trình'}
                   </span>
                   {isImpl && <ChevronRight className="w-4 h-4 text-sky-400 shrink-0" />}
@@ -738,6 +917,28 @@ export const THPTQGProblemLabView: React.FC<THPTQGProblemLabViewProps> = ({
         </div>
       </div>
 
+      {AC_PROBLEM_MODULE_ID_SET.has(selectedProblemId) ? (
+        <ACProblemLabWorkspaces
+          activeModuleId={selectedProblemId as ACProblemModuleId}
+          onSelectModule={modId => setSelectedProblemId(modId)}
+          onOpenCanonicalExperiment={
+            onOpenCanonicalExperiment
+              ? expId => onOpenCanonicalExperiment(expId as PhysicsExperimentId)
+              : undefined
+          }
+        />
+      ) : selectedProblemId !== 'problem_g12_sliding_rod_induction' ? (
+        <ChargedParticleProblemLabWorkspaces
+          activeModuleId={selectedProblemId as ChargedParticleModuleId}
+          onSelectModule={modId => setSelectedProblemId(modId)}
+          onOpenCanonicalExperiment={
+            onOpenCanonicalExperiment
+              ? expId => onOpenCanonicalExperiment(expId as PhysicsExperimentId)
+              : undefined
+          }
+        />
+      ) : (
+      <>
       {/* =====================================================================
           ACTIVE PROBLEM MODULE 01 HEADER & 4 WORKSPACE TABS
          ===================================================================== */}
@@ -2905,6 +3106,8 @@ export const THPTQGProblemLabView: React.FC<THPTQGProblemLabViewProps> = ({
             </div>
           </div>
         </div>
+      )}
+      </>
       )}
     </div>
   );

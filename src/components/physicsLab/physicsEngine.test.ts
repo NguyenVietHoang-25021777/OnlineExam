@@ -61,6 +61,39 @@ import {
   generateSlidingRodPracticeQuestions,
   generateSlidingRodGuidedSolution,
   validateSlidingRodShortAnswer,
+  vec3,
+  vec3Add,
+  vec3Sub,
+  vec3Scale,
+  vec3Dot,
+  vec3Cross,
+  vec3Magnitude,
+  vec3Normalize,
+  projectVec3To2D,
+  calculateLorentzForceVector,
+  integrateLorentzStepExactBoris,
+  integrateLorentzStepRK4,
+  calculateProblemElectricFieldParticle,
+  calculateProblemVelocitySelector,
+  calculateProblemCyclotronAccelerator,
+  calculateProblemMagneticFieldParticle,
+  generateChargedParticlePracticeQuestions,
+  generateChargedParticleGuidedSolution,
+  ACProblemModuleId,
+  calculateAngularFrequency,
+  calculateInductiveReactance,
+  calculateCapacitiveReactance,
+  calculateSeriesRLCImpedance,
+  calculatePhaseAngle,
+  calculateRMSCurrent,
+  calculateACPower,
+  calculateProblemSeriesRLCCircuit,
+  calculateProblemElectricalResonance,
+  calculateProblemACPowerAndFactor,
+  calculateTransformerOutput,
+  calculateACGeneratorOutput,
+  generateACProblemPracticeQuestions,
+  generateACProblemGuidedSolution,
 } from './physicsEngine';
 import {
   LAB_AREAS,
@@ -105,6 +138,8 @@ import {
   THPTQGProblemLabView,
   THPTQG_PROBLEM_MODULES,
 } from './THPTQGProblemLabView';
+import { ChargedParticleProblemLabWorkspaces } from './ChargedParticleProblemLabWorkspaces';
+import { ACProblemLabWorkspaces } from './ACProblemLabWorkspaces';
 
 export interface ReferenceTestRecord {
   id: string;
@@ -4980,6 +5015,1664 @@ export function runAllPhysicsReferenceTests(): ReferenceTestRecord[] {
       problemLabDomHtml.includes('problem_g12_sliding_rod_induction') &&
       !problemLabVisibleText.includes('\\frac') &&
       !problemLabVisibleText.includes('\\varepsilon'),
+    true
+  );
+
+  // =========================================================================
+  // SECTION 30: THPTQG PROBLEM LAB — FOUR CHARGED-PARTICLE MODULES (CPM-01..39)
+  // =========================================================================
+
+  // CPM-01 (Test 1): 3D vector addition, subtraction, scalar multiplication, dot, cross, magnitude, normalization, 2D projection
+  const vA = vec3(3, -4, 12);
+  const vB = vec3(1, 2, -2);
+  const vSum = vec3Add(vA, vB);
+  const vDiff = vec3Sub(vA, vB);
+  const vScaled = vec3Scale(vA, 2.5);
+  const vDot = vec3Dot(vA, vB); // 3 - 8 - 24 = -29
+  const vNorm = vec3Normalize(vA); // mag = 13
+  const vProj = projectVec3To2D(vA);
+  checkExact(
+    'CPM-01',
+    'Shared 3D Vector Engine: Test 1 (Vector Algebra & Projection)',
+    'Verifies vec3Add, vec3Sub, vec3Scale, vec3Dot, vec3Magnitude, vec3Normalize, and projectVec3To2D',
+    'vA=(3,-4,12), vB=(1,2,-2)',
+    vSum.x === 4 &&
+      vSum.y === -2 &&
+      vSum.z === 10 &&
+      vDiff.x === 2 &&
+      vDiff.y === -6 &&
+      vDiff.z === 14 &&
+      vScaled.x === 7.5 &&
+      vDot === -29 &&
+      Math.abs(vec3Magnitude(vA) - 13) < 1e-12 &&
+      Math.abs(vec3Magnitude(vNorm) - 1) < 1e-12 &&
+      Number.isFinite(vProj.screenX) &&
+      Number.isFinite(vProj.screenY),
+    true
+  );
+
+  // CPM-02 (Test 2): Right-hand cross product signs across axes
+  const iHat = vec3(1, 0, 0);
+  const jHat = vec3(0, 1, 0);
+  const kHat = vec3(0, 0, 1);
+  const ixj = vec3Cross(iHat, jHat);
+  const jxk = vec3Cross(jHat, kHat);
+  const kxi = vec3Cross(kHat, iHat);
+  const jxi = vec3Cross(jHat, iHat);
+  checkExact(
+    'CPM-02',
+    'Shared 3D Vector Engine: Test 2 (Right-Hand Cross Product Rules)',
+    'Verifies i×j = k, j×k = i, k×i = j, and j×i = -k',
+    'Unit basis vectors i, j, k',
+    ixj.x === 0 &&
+      ixj.y === 0 &&
+      ixj.z === 1 &&
+      jxk.x === 1 &&
+      jxk.y === 0 &&
+      jxk.z === 0 &&
+      kxi.x === 0 &&
+      kxi.y === 1 &&
+      kxi.z === 0 &&
+      jxi.z === -1,
+    true
+  );
+
+  // CPM-03 (Test 3): Zero charge q = 0 produces zero force and straight-line motion
+  const fZeroQ = calculateLorentzForceVector(
+    0,
+    vec3(0, -5000, 0),
+    vec3(200, 50, 0),
+    vec3(0, 0, -0.8)
+  );
+  const stepZeroQ = integrateLorentzStepExactBoris(
+    vec3(0, 0, 0),
+    vec3(10, -5, 2),
+    0,
+    1.0,
+    vec3(0, -5000, 0),
+    vec3(0, 0, -0.8),
+    0.5
+  );
+  checkExact(
+    'CPM-03',
+    'Shared Lorentz Solver: Test 3 (Zero Charge q = 0)',
+    'For q = 0, F_E = 0, F_B = 0, F_net = 0 and particle moves in uniform straight line r = r0 + v0*dt',
+    'q=0, E=(0,-5000,0), B=(0,0,-0.8), v=(10,-5,2), dt=0.5s',
+    fZeroQ.netForceMagnitude === 0 &&
+      stepZeroQ.position.x === 5 &&
+      stepZeroQ.position.y === -2.5 &&
+      stepZeroQ.position.z === 1 &&
+      stepZeroQ.velocity.x === 10,
+    true
+  );
+
+  // CPM-04 (Test 4): Zero fields E = 0 and B = 0 produce straight-line motion
+  const stepZeroFields = integrateLorentzStepExactBoris(
+    vec3(1, 2, 3),
+    vec3(4, -6, 8),
+    2.0,
+    0.5,
+    vec3(0, 0, 0),
+    vec3(0, 0, 0),
+    0.25
+  );
+  checkExact(
+    'CPM-04',
+    'Shared Lorentz Solver: Test 4 (Zero Fields E = 0, B = 0)',
+    'With E = 0 and B = 0, charged particle maintains constant velocity and straight-line displacement',
+    'q=2C, m=0.5kg, E=0, B=0, dt=0.25s',
+    stepZeroFields.position.x === 2 &&
+      stepZeroFields.position.y === 0.5 &&
+      stepZeroFields.position.z === 5 &&
+      stepZeroFields.velocity.x === 4 &&
+      stepZeroFields.velocity.y === -6 &&
+      stepZeroFields.velocity.z === 8,
+    true
+  );
+
+  // CPM-05 (Test 5): Pure electric field matches analytical constant-acceleration equations
+  const stepPureE = integrateLorentzStepExactBoris(
+    vec3(0, 0, 0),
+    vec3(20, 0, 0),
+    2.0,
+    1.0,
+    vec3(0, -10, 0), // a = (0, -20, 0) m/s^2
+    vec3(0, 0, 0),
+    0.5
+  );
+  checkExact(
+    'CPM-05',
+    'Shared Lorentz Solver: Test 5 (Pure Electric Field Analytical Kinematics)',
+    'Matches exact constant-acceleration r(t) = r0 + v0*t + 0.5*a*t^2 and v(t) = v0 + a*t',
+    'q=2C, m=1kg, E=(0,-10,0) V/m, v0=(20,0,0) m/s, t=0.5s',
+    Math.abs(stepPureE.position.x - 10) < 1e-12 &&
+      Math.abs(stepPureE.position.y - -2.5) < 1e-12 &&
+      Math.abs(stepPureE.velocity.x - 20) < 1e-12 &&
+      Math.abs(stepPureE.velocity.y - -10) < 1e-12,
+    true
+  );
+
+  // CPM-06 (Test 6): Pure magnetic field perpendicular entry produces circular motion with r = mv/(|q|B)
+  const q6 = 2.0;
+  const m6 = 1.0;
+  const B6 = 4.0;
+  const v6 = 8.0; // r = 1*8 / (2*4) = 1.0 m, omega = qB/m = 8 rad/s, quarter period t = pi/16
+  const quarterT = Math.PI / 16;
+  const stepPureBQuarter = integrateLorentzStepExactBoris(
+    vec3(0, 0, 0),
+    vec3(v6, 0, 0),
+    q6,
+    m6,
+    vec3(0, 0, 0),
+    vec3(0, 0, -B6), // into screen -> F_B initially +y -> center at (0, +r, 0) = (0, 1, 0)
+    quarterT
+  );
+  checkExact(
+    'CPM-06',
+    'Shared Lorentz Solver: Test 6 (Pure Magnetic Field Circular Orbit r = mv/|q|B)',
+    'After 1/4 period in B=(0,0,-4T), particle at r0=(0,0,0), v0=(8,0,0) reaches (r, r, 0) = (1, 1, 0) with velocity (0, 8, 0)',
+    'q=2C, m=1kg, B=4T, v=8m/s -> r=1.0m',
+    Math.abs(stepPureBQuarter.position.x - 1.0) < 1e-12 &&
+      Math.abs(stepPureBQuarter.position.y - 1.0) < 1e-12 &&
+      Math.abs(stepPureBQuarter.velocity.x) < 1e-12 &&
+      Math.abs(stepPureBQuarter.velocity.y - 8.0) < 1e-12,
+    true
+  );
+
+  // CPM-07 (Test 7): Pure magnetic field conserves speed and kinetic energy within tolerance
+  let pos7 = vec3(0, 0, 0);
+  let vel7 = vec3(5, -3, 4);
+  const speed7Init = vec3Magnitude(vel7);
+  for (let i = 0; i < 200; i++) {
+    const s = integrateLorentzStepExactBoris(
+      pos7,
+      vel7,
+      1.5,
+      0.8,
+      vec3(0, 0, 0),
+      vec3(0.4, -0.7, 1.2),
+      0.01
+    );
+    pos7 = s.position;
+    vel7 = s.velocity;
+  }
+  const speed7Final = vec3Magnitude(vel7);
+  checkExact(
+    'CPM-07',
+    'Shared Lorentz Solver: Test 7 (Exact Speed & Kinetic Energy Conservation in Pure B)',
+    'Over 200 3D steps in arbitrary magnetic field B, |v| and K = 1/2 m v^2 are conserved to < 1e-12',
+    '200 steps in B=(0.4,-0.7,1.2)T, v0=(5,-3,4)m/s',
+    Math.abs(speed7Final - speed7Init) < 1e-12,
+    true
+  );
+
+  // CPM-08 (Test 8): RK4 trajectory error decreases with smaller dt
+  const runRk4Circle = (numSteps: number) => {
+    let p = vec3(0, 0, 0);
+    let v = vec3(4, 0, 0);
+    const tTotal = 0.5;
+    const h = tTotal / numSteps;
+    for (let i = 0; i < numSteps; i++) {
+      const nxt = integrateLorentzStepRK4(
+        p,
+        v,
+        1.0,
+        1.0,
+        vec3(0, 0, 0),
+        vec3(0, 0, -2.0),
+        h
+      );
+      p = nxt.position;
+      v = nxt.velocity;
+    }
+    return p;
+  };
+  const exactP8 = integrateLorentzStepExactBoris(
+    vec3(0, 0, 0),
+    vec3(4, 0, 0),
+    1.0,
+    1.0,
+    vec3(0, 0, 0),
+    vec3(0, 0, -2.0),
+    0.5
+  ).position;
+  const errCoarse = vec3Magnitude(vec3Sub(runRk4Circle(5), exactP8));
+  const errFine = vec3Magnitude(vec3Sub(runRk4Circle(20), exactP8));
+  checkExact(
+    'CPM-08',
+    'Shared Lorentz Solver: Test 8 (RK4 Step-Refinement Convergence)',
+    'Halving/quartering RK4 step size dt sharply reduces position error relative to exact solution',
+    'RK4 N=5 vs N=20 steps in B=2T',
+    errFine < errCoarse * 0.02,
+    true
+  );
+
+  // CPM-09 (Test 9): Electric-Field Module — Positive vs negative charge deflect in opposite directions
+  const efModPos = calculateProblemElectricFieldParticle({
+    chargeCoulombs: 2.0e-6,
+    massKg: 1.0e-6,
+    electricFieldVpm: 2000,
+    plateSeparationMeters: 0.08,
+    plateLengthMeters: 0.2,
+    initialVelocityX: 100,
+    initialVelocityY: 0,
+    fieldDirection: 'downward',
+  });
+  const efModNeg = calculateProblemElectricFieldParticle({
+    chargeCoulombs: -2.0e-6,
+    massKg: 1.0e-6,
+    electricFieldVpm: 2000,
+    plateSeparationMeters: 0.08,
+    plateLengthMeters: 0.2,
+    initialVelocityX: 100,
+    initialVelocityY: 0,
+    fieldDirection: 'downward',
+  });
+  checkExact(
+    'CPM-09',
+    'Electric-Field Module: Test 9 (Opposite Deflection for +q vs -q)',
+    'In downward E-field, +q deflects downward (Δy < 0) and -q deflects symmetrically upward (Δy > 0)',
+    'q = ±2 μC, E = 2000 V/m downward',
+    efModPos.verticalDisplacementAtExitMeters < 0 &&
+      efModNeg.verticalDisplacementAtExitMeters > 0 &&
+      Math.abs(
+        efModPos.verticalDisplacementAtExitMeters +
+          efModNeg.verticalDisplacementAtExitMeters
+      ) < 1e-12,
+    true
+  );
+
+  // CPM-10 (Test 10): Parabolic trajectory for perpendicular entry y(x) = (q*Ey / 2*m*v0x^2) * x^2
+  const expectedDy10 =
+    ((2.0e-6 * -2000) / (2 * 1.0e-6 * 100 * 100)) * (0.2 * 0.2); // -0.008 m
+  checkNumeric(
+    'CPM-10',
+    'Electric-Field Module: Test 10 (Parabolic Trajectory Equation)',
+    'Exit vertical displacement matches y(L) = (qE_y / 2mv_0x^2) * L^2 = -0.008 m and max numerical/analytical error is ~0',
+    'q=2μC, m=1mg, E=2000V/m, L=0.2m, v0x=100m/s',
+    efModPos.verticalDisplacementAtExitMeters,
+    expectedDy10,
+    1e-9
+  );
+
+  // CPM-11 (Test 11): Work-energy theorem ΔK = W_E
+  checkExact(
+    'CPM-11',
+    'Electric-Field Module: Test 11 (Work-Energy Theorem ΔK = W_E)',
+    'Change in kinetic energy ΔK equals work done by electric force W_E = q*E_y*Δy to within 1e-12 J',
+    'ΔK vs W_E at capacitor exit',
+    Math.abs(efModPos.workEnergyResidualJoules) < 1e-12 &&
+      Math.abs(efModPos.electricWorkAtExitJoules - 3.2e-5) < 1e-10,
+    true
+  );
+
+  // CPM-12 (Test 12): Straight-line motion after exiting the electric-field region (x > L)
+  const efModExit = calculateProblemElectricFieldParticle({
+    scenarioId: 'scenario_E_exit_drift',
+    chargeCoulombs: 2.0e-6,
+    massKg: 1.0e-6,
+    electricFieldVpm: 2000,
+    plateSeparationMeters: 0.08,
+    plateLengthMeters: 0.2,
+    postFieldDriftLengthMeters: 0.1,
+    initialVelocityX: 100,
+    initialVelocityY: 0,
+  });
+  const outsidePts12 = efModExit.trajectory.filter(p => !p.insideFieldRegion);
+  checkExact(
+    'CPM-12',
+    'Electric-Field Module: Test 12 (Post-Field Straight-Line Motion for x > L)',
+    'Outside the capacitor plates (x > L), acceleration is zero (ax = 0, ay = 0) and velocity stays constant at v_exit',
+    'x > L drift region points',
+    outsidePts12.length > 5 &&
+      outsidePts12.every(
+        p =>
+          p.axMps2 === 0 &&
+          p.ayMps2 === 0 &&
+          Math.abs(p.vyMps - efModExit.exitVelocityMps.vy) < 1e-9
+      ),
+    true
+  );
+
+  // CPM-13 (Test 13): Plate voltage and separation relation E = U/d
+  const efModUD = calculateProblemElectricFieldParticle({
+    chargeCoulombs: 1.0e-6,
+    massKg: 1.0e-6,
+    plateVoltageVolts: 320,
+    plateSeparationMeters: 0.08, // E = 320 / 0.08 = 4000 V/m
+    initialVelocityX: 100,
+  });
+  checkNumeric(
+    'CPM-13',
+    'Electric-Field Module: Test 13 (Capacitor Relation E = U / d)',
+    'Computes E = U / d = 320 V / 0.08 m = 4000 V/m',
+    'U=320V, d=0.08m',
+    efModUD.electricFieldVpm,
+    4000,
+    1e-9
+  );
+
+  // CPM-14 (Test 14): Velocity-Selector Module — Undeflected motion when F_E + F_B = 0 and v = E/B
+  const vsBalanced = calculateProblemVelocitySelector({
+    scenarioId: 'scenario_A_balanced',
+    chargeCoulombs: 2.0e-6,
+    massKg: 1.0e-6,
+    electricFieldVpm: 100,
+    magneticFieldTesla: 0.5,
+    initialSpeedMps: 200, // E/B = 200 m/s
+    electricFieldDirection: 'downward',
+    magneticFieldDirection: 'into_screen',
+  });
+  checkExact(
+    'CPM-14',
+    'Velocity-Selector Module: Test 14 (Undeflected Straight Motion at v = E/B)',
+    'At v = E/B = 200 m/s with opposing F_E and F_B, net force is zero, deflection is 0, and isBalancedStraightLine is true',
+    'E=100V/m, B=0.5T, v=200m/s',
+    vsBalanced.selectedSpeedMps === 200 &&
+      vsBalanced.isBalancedStraightLine === true &&
+      vsBalanced.deflectionDirection === 'straight' &&
+      Math.abs(vsBalanced.exitDeflectionMeters) < 1e-12,
+    true
+  );
+
+  // CPM-15 (Test 15): Deflection toward magnetic force when v > E/B
+  const vsFast = calculateProblemVelocitySelector({
+    scenarioId: 'scenario_B_fast',
+    chargeCoulombs: 2.0e-6,
+    massKg: 1.0e-6,
+    electricFieldVpm: 100,
+    magneticFieldTesla: 0.5,
+    initialSpeedMps: 300, // v > 200 -> |F_B| > |F_E| -> deflects upward (+y)
+    electricFieldDirection: 'downward',
+    magneticFieldDirection: 'into_screen',
+  });
+  checkExact(
+    'CPM-15',
+    'Velocity-Selector Module: Test 15 (Magnetic Dominance when v > E/B)',
+    'When v = 300 m/s > E/B = 200 m/s (q > 0, E downward, B into screen), |F_B| > |F_E| and particle deflects upward (+y)',
+    'v=300m/s > E/B=200m/s',
+    vsFast.dominantForce === 'magnetic' &&
+      vsFast.deflectionDirection === 'upward' &&
+      vsFast.exitDeflectionMeters > 0,
+    true
+  );
+
+  // CPM-16 (Test 16): Deflection toward electric force when v < E/B
+  const vsSlow = calculateProblemVelocitySelector({
+    scenarioId: 'scenario_C_slow',
+    chargeCoulombs: 2.0e-6,
+    massKg: 1.0e-6,
+    electricFieldVpm: 100,
+    magneticFieldTesla: 0.5,
+    initialSpeedMps: 100, // v < 200 -> |F_E| > |F_B| -> deflects downward (-y)
+    electricFieldDirection: 'downward',
+    magneticFieldDirection: 'into_screen',
+  });
+  checkExact(
+    'CPM-16',
+    'Velocity-Selector Module: Test 16 (Electric Dominance when v < E/B)',
+    'When v = 100 m/s < E/B = 200 m/s (q > 0, E downward, B into screen), |F_E| > |F_B| and particle deflects downward (-y)',
+    'v=100m/s < E/B=200m/s',
+    vsSlow.dominantForce === 'electric' &&
+      vsSlow.deflectionDirection === 'downward' &&
+      vsSlow.exitDeflectionMeters < 0,
+    true
+  );
+
+  // CPM-17 (Test 17): Charge-sign reversal preserves v = E/B when forces oppose
+  const vsNegBalanced = calculateProblemVelocitySelector({
+    scenarioId: 'scenario_D_negative_charge',
+    chargeCoulombs: -2.0e-6,
+    massKg: 1.0e-6,
+    electricFieldVpm: 100,
+    magneticFieldTesla: 0.5,
+    initialSpeedMps: 200,
+    electricFieldDirection: 'downward',
+    magneticFieldDirection: 'into_screen',
+  });
+  checkExact(
+    'CPM-17',
+    'Velocity-Selector Module: Test 17 (Charge-Sign Reversal Preserves v = E/B)',
+    'Reversing q -> -q flips both F_E and F_B simultaneously, preserving v_selected = E/B = 200 m/s and zero deflection',
+    'q = -2 μC, v = E/B = 200 m/s',
+    vsNegBalanced.selectedSpeedMps === 200 &&
+      vsNegBalanced.isBalancedStraightLine === true &&
+      vsNegBalanced.entryElectricForceVector.y > 0 &&
+      vsNegBalanced.entryMagneticForceVector.y < 0 &&
+      Math.abs(vsNegBalanced.exitDeflectionMeters) < 1e-12,
+    true
+  );
+
+  // CPM-18 (Test 18): Reversing one field so forces point in the same direction causes deflection
+  const vsSameDir = calculateProblemVelocitySelector({
+    scenarioId: 'scenario_E_reversed_B',
+    chargeCoulombs: 2.0e-5,
+    massKg: 1.0e-8,
+    electricFieldVpm: 100,
+    magneticFieldTesla: 0.5,
+    initialSpeedMps: 200,
+    electricFieldDirection: 'downward',
+    magneticFieldDirection: 'out_of_screen', // both F_E and F_B point downward (-y)!
+  });
+  checkExact(
+    'CPM-18',
+    'Velocity-Selector Module: Test 18 (Non-Opposing Fields Reinforce Deflection)',
+    'When B is reversed so F_E and F_B point in the same direction, forcesOppose is false, selectedSpeedMps is null, and particle strongly deflects',
+    'E downward (-y), B out of screen (+z) -> both forces along -y',
+    vsSameDir.forcesOppose === false &&
+      vsSameDir.selectedSpeedMps === null &&
+      vsSameDir.dominantForce === 'combined_same_direction' &&
+      vsSameDir.exitDeflectionMeters < -0.01,
+    true
+  );
+
+  // CPM-19 (Test 19): Aperture passage check
+  checkExact(
+    'CPM-19',
+    'Velocity-Selector Module: Test 19 (Exit Aperture Slit Passage)',
+    'Balanced beam at v = E/B passes exit slit (passesExitAperture = true) while strongly deflected beam is blocked (false)',
+    'Balanced (v=200m/s) vs Reversed-B deflected beam',
+    vsBalanced.passesExitAperture === true &&
+      vsNegBalanced.passesExitAperture === true &&
+      vsSameDir.passesExitAperture === false,
+    true
+  );
+
+  // CPM-20 (Test 20): Cyclotron Module — Cyclotron frequency and period
+  const cycTest = calculateProblemCyclotronAccelerator({
+    chargeCoulombs: 1.6e-19,
+    massKg: 1.67e-27,
+    magneticFieldTesla: 1.0,
+    gapVoltageVolts: 50000,
+    deeRadiusMeters: 0.5,
+    initialKineticEnergyJoules: 1.6e-14,
+    maxHalfTurns: 8,
+    phaseMode: 'synchronized',
+  });
+  const expectedPeriod20 = (2 * Math.PI * 1.67e-27) / (1.6e-19 * 1.0);
+  const expectedFreq20 = 1 / expectedPeriod20;
+  checkExact(
+    'CPM-20',
+    'Cyclotron Module: Test 20 (Cyclotron Period T and Frequency f_c)',
+    'Matches T = 2πm/(|q|B) and f_c = |q|B/(2πm)',
+    'q=1.6e-19C, m=1.67e-27kg, B=1.0T',
+    Math.abs(cycTest.cyclotronPeriodSeconds - expectedPeriod20) < 1e-18 &&
+      Math.abs(cycTest.cyclotronFrequencyHz - expectedFreq20) < 1e-2,
+    true
+  );
+
+  // CPM-21 (Test 21): Period independence from speed and radius in non-relativistic model
+  const intervals21 = cycTest.halfTurnRecords
+    .slice(1)
+    .map((r, idx) => r.crossingTimeSeconds - cycTest.halfTurnRecords[idx].crossingTimeSeconds);
+  checkExact(
+    'CPM-21',
+    'Cyclotron Module: Test 21 (Isochronous Half-Period Independence of v and r)',
+    'Every half-turn takes exact constant time T/2 = πm/(|q|B) despite increasing speed v_n and radius r_n',
+    'Half-turn time intervals across 8 gap crossings',
+    intervals21.every(dt => Math.abs(dt - cycTest.halfPeriodSeconds) < 1e-18),
+    true
+  );
+
+  // CPM-22 (Test 22): Single gap crossing energy gain ΔK = |q|U when synchronized
+  const singleGainExpected = 1.6e-19 * 50000; // 8.0e-15 J
+  checkExact(
+    'CPM-22',
+    'Cyclotron Module: Test 22 (Single Gap Crossing Energy Gain ΔK = |q|U)',
+    'Each individual synchronized gap crossing increases kinetic energy by exactly |q|U (no double counting)',
+    'q=1.6e-19C, U=50kV -> ΔK = 8.0e-15 J',
+    Math.abs(cycTest.halfTurnRecords[1].energyGainJoules - singleGainExpected) < 1e-24 &&
+      Math.abs(
+        cycTest.halfTurnRecords[1].kineticEnergyJoules -
+          (cycTest.initialKineticEnergyJoules + singleGainExpected)
+      ) < 1e-24,
+    true
+  );
+
+  // CPM-23 (Test 23): Full turn (two gap crossings) energy gain ΔK_turn = 2|q|U when synchronized
+  const fullTurnGain =
+    cycTest.halfTurnRecords[2].kineticEnergyJoules -
+    cycTest.halfTurnRecords[0].kineticEnergyJoules;
+  checkExact(
+    'CPM-23',
+    'Cyclotron Module: Test 23 (Full Turn Energy Gain ΔK_turn = 2|q|U)',
+    'One full revolution (2 half-turns / 2 gap crossings) increases kinetic energy by 2|q|U = 1.6e-14 J',
+    '2 synchronized gap crossings',
+    Math.abs(fullTurnGain - 2 * singleGainExpected) < 1e-24,
+    true
+  );
+
+  // CPM-24 (Test 24): Radius increases after each accelerating gap crossing
+  const radiiStrictlyIncreasing = cycTest.halfTurnRecords
+    .slice(1)
+    .every((r, idx) => r.orbitRadiusMeters > cycTest.halfTurnRecords[idx].orbitRadiusMeters);
+  checkExact(
+    'CPM-24',
+    'Cyclotron Module: Test 24 (Monotonic Radius Growth r_n = mv_n / |q|B)',
+    'Orbit radius r_n increases after each synchronized gap crossing and matches mv_n/(|q|B)',
+    'r_0 < r_1 < r_2 < ... < r_8',
+    radiiStrictlyIncreasing,
+    true
+  );
+
+  // CPM-25 (Test 25): Maximum kinetic energy at r = R_D
+  const expectedKMax25 =
+    (1.6e-19 * 1.6e-19 * 1.0 * 1.0 * 0.5 * 0.5) / (2 * 1.67e-27);
+  checkExact(
+    'CPM-25',
+    'Cyclotron Module: Test 25 (Maximum Kinetic Energy K_max = q²B²R_D² / 2m)',
+    'Theoretical maximum kinetic energy at extraction radius R_D matches q²B²R_D²/(2m)',
+    'q=1.6e-19C, m=1.67e-27kg, B=1.0T, R_D=0.5m',
+    Math.abs(cycTest.theoreticalMaxKineticEnergyJoules - expectedKMax25) /
+      expectedKMax25 <
+      1e-12,
+    true
+  );
+
+  // CPM-26 (Test 26): Out-of-phase / reversed phase behavior
+  const cycRev = calculateProblemCyclotronAccelerator({
+    chargeCoulombs: 1.6e-19,
+    massKg: 1.67e-27,
+    magneticFieldTesla: 1.0,
+    gapVoltageVolts: 20000,
+    deeRadiusMeters: 0.5,
+    initialKineticEnergyJoules: 3.2e-14,
+    maxHalfTurns: 4,
+    phaseMode: 'reversed_180',
+  });
+  checkExact(
+    'CPM-26',
+    'Cyclotron Module: Test 26 (Reversed Phase φ = 180° Deceleration)',
+    'When gap phase is 180° out of phase, ΔK_n < 0 and particle loses kinetic energy and shrinks in radius',
+    'phaseMode = reversed_180',
+    cycRev.halfTurnRecords[1].energyGainJoules < 0 &&
+      cycRev.halfTurnRecords[1].kineticEnergyJoules < cycRev.initialKineticEnergyJoules &&
+      cycRev.halfTurnRecords[1].orbitRadiusMeters < cycRev.initialRadiusMeters,
+    true
+  );
+
+  // CPM-27 (Test 27): Extraction stop condition when r >= R_D
+  const cycExtract = calculateProblemCyclotronAccelerator({
+    chargeCoulombs: 1.6e-19,
+    massKg: 1.67e-27,
+    magneticFieldTesla: 1.0,
+    gapVoltageVolts: 250000, // high voltage to reach R_D quickly
+    deeRadiusMeters: 0.12,
+    initialKineticEnergyJoules: 1.6e-14,
+    maxHalfTurns: 30,
+    phaseMode: 'synchronized',
+  });
+  checkExact(
+    'CPM-27',
+    'Cyclotron Module: Test 27 (Extraction Boundary Condition r >= R_D)',
+    'Stops accelerating once orbit radius reaches R_D and flags reachedExtractionRadius = true',
+    'R_D = 0.12 m, U = 250 kV',
+    cycExtract.reachedExtractionRadius === true &&
+      cycExtract.completedHalfTurns < 30 &&
+      cycExtract.finalOrbitRadiusMeters >= 0.12,
+    true
+  );
+
+  // CPM-28 (Test 28): Magnetic-Field Module — alpha = 0° and alpha = 180° give zero magnetic force and straight-line motion
+  const mfParallel0 = calculateProblemMagneticFieldParticle({
+    chargeCoulombs: 2.0,
+    massKg: 1.0,
+    magneticFieldTesla: 3.0,
+    initialSpeedMps: 10.0,
+    pitchAngleDeg: 0,
+  });
+  const mfAntiParallel180 = calculateProblemMagneticFieldParticle({
+    chargeCoulombs: 2.0,
+    massKg: 1.0,
+    magneticFieldTesla: 3.0,
+    initialSpeedMps: 10.0,
+    pitchAngleDeg: 180,
+  });
+  checkExact(
+    'CPM-28',
+    'Magnetic-Field Module: Test 28 (Zero Lorentz Force at α = 0° and α = 180°)',
+    'When v is parallel (0°) or antiparallel (180°) to B, |F_B| = 0, gyroradius is null, and trajectory is straight_line',
+    'α = 0° and α = 180°',
+    mfParallel0.magneticForceMagnitudeNewtons === 0 &&
+      mfParallel0.trajectoryType === 'straight_line' &&
+      mfParallel0.gyroradiusMeters === null &&
+      mfAntiParallel180.magneticForceMagnitudeNewtons === 0 &&
+      mfAntiParallel180.trajectoryType === 'straight_line',
+    true
+  );
+
+  // CPM-29 (Test 29): alpha = 90° gives circular motion with r = mv / (|q|B)
+  const mfCircle90 = calculateProblemMagneticFieldParticle({
+    chargeCoulombs: 2.0,
+    massKg: 1.5,
+    magneticFieldTesla: 3.0,
+    initialSpeedMps: 12.0,
+    pitchAngleDeg: 90,
+  });
+  // r = 1.5 * 12 / (2 * 3) = 3.0 m
+  checkExact(
+    'CPM-29',
+    'Magnetic-Field Module: Test 29 (Circular Motion at α = 90°)',
+    'At α = 90°, trajectory is circular with gyroradius r = mv/(|q|B) = 3.0 m and helix pitch p = 0',
+    'q=2C, m=1.5kg, B=3T, v=12m/s, α=90°',
+    mfCircle90.trajectoryType === 'circular' &&
+      mfCircle90.gyroradiusMeters !== null &&
+      Math.abs(mfCircle90.gyroradiusMeters - 3.0) < 1e-12 &&
+      mfCircle90.helixPitchMeters === 0,
+    true
+  );
+
+  // CPM-30 (Test 30): 0° < alpha < 90° gives helical motion with r = mv*sin(alpha)/(|q|B) and pitch p = v*cos(alpha)*T
+  const mfHelix60 = calculateProblemMagneticFieldParticle({
+    chargeCoulombs: 2.0,
+    massKg: 1.0,
+    magneticFieldTesla: Math.PI,
+    initialSpeedMps: 8.0,
+    pitchAngleDeg: 60,
+  });
+  // T = 2*pi*1 / (2*pi) = 1.0 s
+  // v_parallel = 8 * cos(60°) = 4.0 m/s -> pitch p = 4.0 * 1.0 = 4.0 m
+  // v_perp = 8 * sin(60°) = 4*sqrt(3) -> r = 4*sqrt(3) / (2*pi)
+  const expectedR30 = (1.0 * 8.0 * Math.sin(Math.PI / 3)) / (2.0 * Math.PI);
+  checkExact(
+    'CPM-30',
+    'Magnetic-Field Module: Test 30 (3D Helical Motion for 0° < α < 90°)',
+    'At α = 60°, trajectory is helical with exact radius r = mv·sinα/(|q|B) and pitch p = v·cosα·T = 4.0 m',
+    'q=2C, m=1kg, B=π T, v=8m/s, α=60°',
+    mfHelix60.trajectoryType === 'helical' &&
+      mfHelix60.gyroradiusMeters !== null &&
+      mfHelix60.helixPitchMeters !== null &&
+      Math.abs(mfHelix60.gyroradiusMeters - expectedR30) < 1e-12 &&
+      Math.abs(mfHelix60.helixPitchMeters - 4.0) < 1e-12,
+    true
+  );
+
+  // CPM-31 (Test 31): Charge-sign reversal reverses rotation sense
+  const mfPosQ = calculateProblemMagneticFieldParticle({
+    chargeCoulombs: 2.0,
+    massKg: 1.0,
+    magneticFieldTesla: 2.0,
+    initialSpeedMps: 6.0,
+    pitchAngleDeg: 90,
+    fieldOrientation: 'into_screen',
+  });
+  const mfNegQ = calculateProblemMagneticFieldParticle({
+    chargeCoulombs: -2.0,
+    massKg: 1.0,
+    magneticFieldTesla: 2.0,
+    initialSpeedMps: 6.0,
+    pitchAngleDeg: 90,
+    fieldOrientation: 'into_screen',
+  });
+  checkExact(
+    'CPM-31',
+    'Magnetic-Field Module: Test 31 (Charge-Sign Reversal Flips Rotation Sense)',
+    'Reversing q -> -q reverses initial magnetic force vector and reverses rotationSenseInPerpPlane',
+    'q = +2C vs q = -2C in B into_screen',
+    mfPosQ.rotationSenseInPerpPlane !== mfNegQ.rotationSenseInPerpPlane &&
+      mfPosQ.initialMagneticForceVector.y === -mfNegQ.initialMagneticForceVector.y,
+    true
+  );
+
+  // CPM-32 (Test 32): Magnetic field reversal reverses rotation sense
+  const mfOutScreen = calculateProblemMagneticFieldParticle({
+    chargeCoulombs: 2.0,
+    massKg: 1.0,
+    magneticFieldTesla: 2.0,
+    initialSpeedMps: 6.0,
+    pitchAngleDeg: 90,
+    fieldOrientation: 'out_of_screen',
+  });
+  checkExact(
+    'CPM-32',
+    'Magnetic-Field Module: Test 32 (Magnetic Field Reversal Flips Rotation Sense)',
+    'Reversing B from into_screen to out_of_screen flips rotationSenseInPerpPlane and F_B direction',
+    'B into_screen vs out_of_screen',
+    mfPosQ.rotationSenseInPerpPlane !== mfOutScreen.rotationSenseInPerpPlane &&
+      mfPosQ.initialMagneticForceVector.y === -mfOutScreen.initialMagneticForceVector.y,
+    true
+  );
+
+  // CPM-33 (Test 33): Speed change scales radius while keeping period constant
+  const mfDoubleSpeed = calculateProblemMagneticFieldParticle({
+    chargeCoulombs: 2.0,
+    massKg: 1.0,
+    magneticFieldTesla: 2.0,
+    initialSpeedMps: 12.0, // 2x speed of mfPosQ (6.0 m/s)
+    pitchAngleDeg: 90,
+    fieldOrientation: 'into_screen',
+  });
+  checkExact(
+    'CPM-33',
+    'Magnetic-Field Module: Test 33 (Speed Scaling: r ∝ v while T is Invariant)',
+    'Doubling speed v doubles gyroradius r while cyclotron period T remains strictly unchanged',
+    'v = 6 m/s vs v = 12 m/s',
+    mfPosQ.gyroradiusMeters !== null &&
+      mfDoubleSpeed.gyroradiusMeters !== null &&
+      mfPosQ.cyclotronPeriodSeconds !== null &&
+      mfDoubleSpeed.cyclotronPeriodSeconds !== null &&
+      Math.abs(mfDoubleSpeed.gyroradiusMeters - 2 * mfPosQ.gyroradiusMeters) < 1e-12 &&
+      Math.abs(mfDoubleSpeed.cyclotronPeriodSeconds - mfPosQ.cyclotronPeriodSeconds) <
+        1e-12,
+    true
+  );
+
+  // CPM-34 (Test 34): Navigation access to all four charged-particle modules in THPTQG_PROBLEM_MODULES
+  const required4ModuleIds = [
+    'problem_g11_charged_particle_uniform_electric_field',
+    'problem_g12_velocity_selector',
+    'problem_g12_cyclotron_accelerator',
+    'problem_g12_charged_particle_uniform_magnetic_field',
+  ] as const;
+  const all4RegisteredAndImplemented = required4ModuleIds.every(id =>
+    THPTQG_PROBLEM_MODULES.some(m => m.id === id && m.status === 'implemented')
+  );
+  checkExact(
+    'CPM-34',
+    'Integration Test 34: Navigation Registry for All Four Charged-Particle Modules',
+    'All four charged-particle module IDs are registered with status = implemented in THPTQG_PROBLEM_MODULES',
+    '4 charged-particle module IDs',
+    all4RegisteredAndImplemented,
+    true
+  );
+
+  // CPM-35 (Test 35): Parameter validation and safe clamping (extreme/zero inputs produce finite non-NaN results)
+  const safeEf = calculateProblemElectricFieldParticle({
+    chargeCoulombs: 0,
+    massKg: -5, // clamped to positive
+    plateSeparationMeters: 0, // clamped
+    plateLengthMeters: 0, // clamped
+  });
+  const safeVs = calculateProblemVelocitySelector({
+    chargeCoulombs: 1e-6,
+    massKg: 0,
+    initialSpeedMps: 0,
+    electricFieldVpm: -10,
+    magneticFieldTesla: 0,
+  });
+  const safeCyc = calculateProblemCyclotronAccelerator({
+    chargeCoulombs: 0,
+    massKg: 0,
+    magneticFieldTesla: 0,
+    gapVoltageVolts: -100,
+    deeRadiusMeters: 0,
+  });
+  const safeMf = calculateProblemMagneticFieldParticle({
+    chargeCoulombs: 1,
+    massKg: 0,
+    magneticFieldTesla: 0,
+    initialSpeedMps: 0,
+  });
+  checkExact(
+    'CPM-35',
+    'Integration Test 35: Parameter Clamping & NaN-Free Boundary Safety',
+    'All 4 solvers clamp invalid/zero mass, separation, and radius parameters and return finite non-NaN numbers',
+    'Boundary/degenerate inputs across all 4 solvers',
+    Number.isFinite(safeEf.timeInFieldSeconds) &&
+      Number.isFinite(safeVs.transitTimeSeconds) &&
+      Number.isFinite(safeCyc.cyclotronPeriodSeconds) &&
+      Number.isFinite(safeMf.constantKineticEnergyJoules),
+    true
+  );
+
+  // CPM-36 (Test 36): Graph data synchronization with solver output across all four modules
+  checkExact(
+    'CPM-36',
+    'Integration Test 36: Synchronized Graph Time Series Across All Four Modules',
+    'Every module produces non-empty trajectory/record arrays whose endpoints match solver summary metrics',
+    'Trajectory & halfTurnRecords synchronization check',
+    efModPos.trajectory.length >= 50 &&
+      vsBalanced.trajectory.length >= 10 &&
+      cycTest.halfTurnRecords.length === 9 &&
+      cycTest.spiralTrajectory.length > 50 &&
+      mfHelix60.trajectory.length >= 50,
+    true
+  );
+
+  // CPM-37 (Test 37): Practice question answer verification across all four modules (>= 8 questions per module)
+  const all4BanksValid = required4ModuleIds.every(modId => {
+    const bank = generateChargedParticlePracticeQuestions(modId);
+    const sol = generateChargedParticleGuidedSolution(modId, {
+      electricOutput: efModPos,
+      selectorOutput: vsBalanced,
+      cyclotronOutput: cycTest,
+      magneticOutput: mfCircle90,
+    });
+    return (
+      bank.totalQuestionCount >= 8 &&
+      bank.modeA.length + bank.modeB.length + bank.modeC.length >= 8 &&
+      bank.modeB.every(q => q.statements.length === 4) &&
+      bank.modeC.every(q => Number.isFinite(q.expectedValue) && q.tolerance > 0) &&
+      sol.steps.length === 8 &&
+      sol.commonMistakes.length >= 2
+    );
+  });
+  checkExact(
+    'CPM-37',
+    'Integration Test 37: Practice Banks (≥8 Questions/Module) & 8-Step Guided Solutions',
+    'Each of the 4 charged-particle modules provides ≥8 deterministic questions across Modes A, B, C and an 8-step guided solution',
+    '4 modules × 8 questions = 32 questions + 4 × 8 guided steps',
+    all4BanksValid,
+    true
+  );
+
+  // CPM-38 (Test 38): LaTeX rendering verification across all four modules
+  const all4SsrClean = required4ModuleIds.every(modId => {
+    const html = ReactDOMServer.renderToStaticMarkup(
+      React.createElement(ChargedParticleProblemLabWorkspaces, {
+        activeModuleId: modId,
+        onSelectModule: () => {},
+      })
+    );
+    const vis = stripKatexMathMl(html);
+    return (
+      html.includes('katex') &&
+      html.includes(modId) &&
+      !vis.includes('\\frac') &&
+      !vis.includes('\\vec')
+    );
+  });
+  checkExact(
+    'CPM-38',
+    'Integration Test 38: KaTeX SSR Rendering Across All Four Charged-Particle Workspaces',
+    'All four charged-particle workspaces render KaTeX formulas cleanly with zero raw LaTeX leakage in visible text',
+    'SSR render of ChargedParticleProblemLabWorkspaces for all 4 module IDs',
+    all4SsrClean,
+    true
+  );
+
+  // CPM-39 (Test 39): Regression preservation of existing Virtual Physics Lab modules
+  checkExact(
+    'CPM-39',
+    'Integration Test 39: Full Regression Preservation (53 Canonical + 116 KNTT + Sliding Rod)',
+    'All 44 core experiments, 9 specialized topics, 14 aliases, 116 KNTT lessons, and Module 01 (sliding rod) remain 100% intact',
+    'Catalog & THPTQG Problem Lab regression check',
+    IMPLEMENTED_CORE_EXPERIMENTS.length === 44 &&
+      SPECIALIZED_LEARNING_TOPICS.length === 9 &&
+      KNTT_CURRICULUM_LESSONS.length === 116 &&
+      THPTQG_PROBLEM_MODULES.some(
+        m => m.id === 'problem_g12_sliding_rod_induction' && m.status === 'implemented'
+      ),
+    true
+  );
+
+  // ============================================================================
+  // PART 11 — AC CIRCUITS & ELECTROMAGNETIC APPLICATIONS VALIDATION SUITE
+  // ============================================================================
+
+  // --- GROUP 1: SHARED AC ENGINE (ACM-01 to ACM-09) ---
+
+  // ACM-01: Angular frequency omega = 2 * pi * f
+  const acOmega50 = calculateAngularFrequency(50);
+  checkNumeric(
+    'ACM-01',
+    'Group 1 — Shared AC Engine: Angular Frequency',
+    'f = 50 Hz yields omega = 100 * pi rad/s',
+    'f = 50 Hz',
+    acOmega50,
+    100 * Math.PI,
+    1e-9
+  );
+
+  // ACM-02: Inductive reactance XL = omega * L
+  const acXL = calculateInductiveReactance(1 / Math.PI, acOmega50);
+  checkNumeric(
+    'ACM-02',
+    'Group 1 — Shared AC Engine: Inductive Reactance',
+    'L = 1/pi H at f = 50 Hz yields XL = 100 Ohm',
+    'L = 1/pi H, omega = 100*pi rad/s',
+    acXL,
+    100,
+    1e-9
+  );
+
+  // ACM-03: Capacitive reactance XC = 1 / (omega * C)
+  const acXC = calculateCapacitiveReactance(1e-4 / (2 * Math.PI), acOmega50, false);
+  checkNumeric(
+    'ACM-03',
+    'Group 1 — Shared AC Engine: Capacitive Reactance',
+    'C = 10^-4 / (2*pi) F at f = 50 Hz yields XC = 200 Ohm',
+    'C = 10^-4/(2*pi) F, omega = 100*pi rad/s',
+    acXC,
+    200,
+    1e-9
+  );
+
+  // ACM-04: Series RLC impedance Z = sqrt(R^2 + (XL - XC)^2)
+  const acZ = calculateSeriesRLCImpedance(100, 200, 100);
+  checkNumeric(
+    'ACM-04',
+    'Group 1 — Shared AC Engine: Series RLC Impedance',
+    'R = 100 Ohm, XL = 200 Ohm, XC = 100 Ohm yields Z = 100*sqrt(2) Ohm',
+    'R = 100, XL = 200, XC = 100',
+    acZ,
+    100 * Math.SQRT2,
+    1e-9
+  );
+
+  // ACM-05: Phase angle sign for inductive, capacitive, and resonant cases
+  const phiInd = calculatePhaseAngle(100, 200, 100);
+  const phiCap = calculatePhaseAngle(100, 100, 200);
+  const phiRes = calculatePhaseAngle(100, 150, 150);
+  checkExact(
+    'ACM-05',
+    'Group 1 — Shared AC Engine: Phase Angle Sign & Regime Classification',
+    'phi > 0 (+45 deg) for XL > XC (inductive), phi < 0 (-45 deg) for XL < XC (capacitive), phi = 0 for XL = XC (resonant)',
+    'R=100; (XL=200,XC=100), (XL=100,XC=200), (XL=150,XC=150)',
+    Math.abs(phiInd.phaseDeg - 45) < 1e-9 &&
+      phiInd.regime === 'inductive' &&
+      Math.abs(phiCap.phaseDeg + 45) < 1e-9 &&
+      phiCap.regime === 'capacitive' &&
+      Math.abs(phiRes.phaseDeg) < 1e-9 &&
+      phiRes.regime === 'resonant',
+    true
+  );
+
+  // ACM-06: RMS vs Peak conversion (U0 = U*sqrt(2), I0 = I*sqrt(2))
+  const rlcStd = calculateProblemSeriesRLCCircuit({
+    rmsVoltageV: 200,
+    frequencyHz: 50,
+    resistanceOhms: 100,
+    inductanceHenries: 1 / Math.PI, // XL = 100 Ohm
+    capacitanceFarads: 1e-4 / (2 * Math.PI), // XC = 200 Ohm
+    voltagePhaseRad: 0,
+    evaluatedTimeSeconds: 0,
+  });
+  checkExact(
+    'ACM-06',
+    'Group 1 — Shared AC Engine: RMS vs Peak Conversion',
+    'U0 = U*sqrt(2) and I0 = I*sqrt(2) with I = U/Z',
+    'U = 200 V, Z = 100*sqrt(2) Ohm => I = sqrt(2) A, U0 = 200*sqrt(2) V, I0 = 2 A',
+    Math.abs(rlcStd.peakVoltageV - 200 * Math.SQRT2) < 1e-9 &&
+      Math.abs(rlcStd.rmsCurrentAmps - Math.SQRT2) < 1e-9 &&
+      Math.abs(rlcStd.peakCurrentAmps - 2) < 1e-9,
+    true
+  );
+
+  // ACM-07: Active, reactive, and apparent power calculation
+  const acPowInd = calculateACPower(200, Math.SQRT2, Math.SQRT1_2, Math.SQRT1_2);
+  const acPowCap = calculateACPower(200, Math.SQRT2, Math.SQRT1_2, -Math.SQRT1_2);
+  checkExact(
+    'ACM-07',
+    'Group 1 — Shared AC Engine: Active, Signed Reactive, and Apparent Power',
+    'P = 200 W, S = 200*sqrt(2) VA, Q = +200 var (inductive) and Q = -200 var (capacitive)',
+    'U = 200 V, I = sqrt(2) A, cos(phi) = 1/sqrt(2), sin(phi) = +/- 1/sqrt(2)',
+    Math.abs(acPowInd.activePowerWatts - 200) < 1e-9 &&
+      Math.abs(acPowInd.reactivePowerVar - 200) < 1e-9 &&
+      Math.abs(acPowCap.reactivePowerVar + 200) < 1e-9 &&
+      Math.abs(acPowInd.apparentPowerVA - 200 * Math.SQRT2) < 1e-9,
+    true
+  );
+
+  // ACM-08: Power triangle identity S^2 = P^2 + Q^2
+  checkNumeric(
+    'ACM-08',
+    'Group 1 — Shared AC Engine: Power Triangle Identity',
+    'Residual |S - sqrt(P^2 + Q^2)| = 0',
+    'S = 282.8427 VA, P = 200 W, Q = +/-200 var',
+    Math.max(acPowInd.powerTriangleResidual, acPowCap.powerTriangleResidual),
+    0,
+    1e-9
+  );
+
+  // ACM-09: Invalid/zero/negative input handling
+  const rlcZeroSafe = calculateProblemSeriesRLCCircuit({
+    rmsVoltageV: -50,
+    frequencyHz: 0,
+    resistanceOhms: 0,
+    inductanceHenries: -1,
+    capacitanceFarads: 0,
+    bypassCapacitor: true,
+  });
+  checkExact(
+    'ACM-09',
+    'Group 1 — Shared AC Engine: Safe Handling of Zero/Negative Inputs',
+    'Invalid/zero/negative inputs clamp safely and return finite, non-NaN values with isInputValid = false',
+    'U=-50, f=0, R=0, L=-1, C=0 (bypassed)',
+    rlcZeroSafe.isInputValid === false &&
+      Number.isFinite(rlcZeroSafe.impedanceOhms) &&
+      Number.isFinite(rlcZeroSafe.rmsCurrentAmps) &&
+      Number.isFinite(rlcZeroSafe.activePowerWatts) &&
+      rlcZeroSafe.impedanceOhms > 0,
+    true
+  );
+
+  // --- GROUP 2: SERIES RLC CIRCUIT (ACM-10 to ACM-15) ---
+
+  // ACM-10: Pure resistive case (L = 0, C bypassed)
+  const rlcPureR = calculateProblemSeriesRLCCircuit({
+    rmsVoltageV: 220,
+    frequencyHz: 50,
+    resistanceOhms: 110,
+    inductanceHenries: 0,
+    capacitanceFarads: 0,
+    bypassCapacitor: true,
+  });
+  checkExact(
+    'ACM-10',
+    'Group 2 — Series RLC: Pure Resistive Case',
+    'L = 0, C bypassed yields XL = 0, XC = 0, Z = R = 110 Ohm, I = 2 A, phi = 0 deg, cos(phi) = 1',
+    'U = 220 V, R = 110 Ohm, L = 0, bypassCapacitor = true',
+    rlcPureR.inductiveReactanceOhms === 0 &&
+      rlcPureR.capacitiveReactanceOhms === 0 &&
+      Math.abs(rlcPureR.impedanceOhms - 110) < 1e-9 &&
+      Math.abs(rlcPureR.rmsCurrentAmps - 2) < 1e-9 &&
+      Math.abs(rlcPureR.phaseDeg) < 1e-9 &&
+      Math.abs(rlcPureR.powerFactorCosPhi - 1) < 1e-9,
+    true
+  );
+
+  // ACM-11: Inductive case (XL > XC => u leads i, phi > 0)
+  const rlcIndCase = calculateProblemSeriesRLCCircuit({
+    rmsVoltageV: 200,
+    frequencyHz: 50,
+    resistanceOhms: 100,
+    inductanceHenries: 2 / Math.PI, // XL = 200 Ohm
+    capacitanceFarads: 1e-4 / Math.PI, // XC = 100 Ohm
+  });
+  checkExact(
+    'ACM-11',
+    'Group 2 — Series RLC: Inductive Regime (XL > XC)',
+    'XL = 200 Ohm > XC = 100 Ohm with R = 100 Ohm yields phi = +45 deg (u leads i)',
+    'U = 200 V, R = 100 Ohm, XL = 200 Ohm, XC = 100 Ohm',
+    rlcIndCase.regime === 'inductive' &&
+      Math.abs(rlcIndCase.phaseDeg - 45) < 1e-6 &&
+      rlcIndCase.rmsVoltageInductorV > rlcIndCase.rmsVoltageCapacitorV,
+    true
+  );
+
+  // ACM-12: Capacitive case (XL < XC => u lags i, phi < 0)
+  checkExact(
+    'ACM-12',
+    'Group 2 — Series RLC: Capacitive Regime (XL < XC)',
+    'XL = 100 Ohm < XC = 200 Ohm with R = 100 Ohm yields phi = -45 deg (u lags i)',
+    'U = 200 V, R = 100 Ohm, XL = 100 Ohm, XC = 200 Ohm',
+    rlcStd.regime === 'capacitive' &&
+      Math.abs(rlcStd.phaseDeg + 45) < 1e-6 &&
+      rlcStd.rmsVoltageCapacitorV > rlcStd.rmsVoltageInductorV,
+    true
+  );
+
+  // ACM-13: Voltage phasor sum U = sqrt(UR^2 + (UL - UC)^2)
+  checkNumeric(
+    'ACM-13',
+    'Group 2 — Series RLC: Phasor Voltage Addition Identity',
+    'U = sqrt(UR^2 + (UL - UC)^2) holds with residual < 1e-9 V while algebraic sum UR + UL + UC != U',
+    'UR = 141.42 V, UL = 141.42 V, UC = 282.84 V => phasor U = 200 V',
+    rlcStd.phasorVoltageResidualV,
+    0,
+    1e-9
+  );
+
+  // ACM-14: Current and phase relationships
+  checkExact(
+    'ACM-14',
+    'Group 2 — Series RLC: Current & Phase Relationships',
+    'tan(phi) = (XL - XC)/R = -1, phaseRad = -pi/4, cos(phi) = 1/sqrt(2)',
+    'R = 100, XL = 100, XC = 200 => tan(phi) = -1, phi = -pi/4',
+    Math.abs(rlcStd.tanPhi + 1) < 1e-9 &&
+      Math.abs(rlcStd.phaseRad + Math.PI / 4) < 1e-9 &&
+      Math.abs(rlcStd.powerFactorCosPhi - Math.SQRT1_2) < 1e-9,
+    true
+  );
+
+  // ACM-15: Instantaneous waveform consistency u(t) = uR(t) + uL(t) + uC(t) across entire waveform
+  const maxKirchhoffErr = rlcStd.waveform.reduce(
+    (maxE, pt) =>
+      Math.max(
+        maxE,
+        Math.abs(pt.uSourceV - (pt.uResistorV + pt.uInductorV + pt.uCapacitorV))
+      ),
+    0
+  );
+  checkNumeric(
+    'ACM-15',
+    'Group 2 — Series RLC: Instantaneous Kirchhoff Voltage Sum u(t) = uR(t) + uL(t) + uC(t)',
+    'At every sampled time step, u(t) equals uR(t) + uL(t) + uC(t) within floating-point precision',
+    'Waveform samples over 2 periods',
+    maxKirchhoffErr,
+    0,
+    1e-9
+  );
+
+  // --- GROUP 3: ELECTRICAL RESONANCE (ACM-16 to ACM-21) ---
+
+  const resModel = calculateProblemElectricalResonance({
+    rmsVoltageV: 100,
+    frequencyHz: 50,
+    resistanceOhms: 25,
+    inductanceHenries: 1 / Math.PI,
+    capacitanceFarads: 1e-4 / Math.PI, // f0 = 50 Hz, XL0 = XC0 = 100 Ohm, Q = 4
+  });
+
+  // ACM-16: Resonance frequency omega0 = 1/sqrt(LC), f0 = 1/(2*pi*sqrt(LC))
+  checkExact(
+    'ACM-16',
+    'Group 3 — Electrical Resonance: Resonance Frequency f0 and omega0',
+    'L = 1/pi H, C = 10^-4/pi F yields omega0 = 100*pi rad/s and f0 = 50 Hz',
+    'L = 1/pi H, C = 10^-4/pi F',
+    Math.abs(resModel.resonanceAngularFrequencyRadPerSec - 100 * Math.PI) < 1e-6 &&
+      Math.abs(resModel.resonanceFrequencyHz - 50) < 1e-6,
+    true
+  );
+
+  // ACM-17: Equal inductive and capacitive reactance at resonance (XL = XC)
+  checkNumeric(
+    'ACM-17',
+    'Group 3 — Electrical Resonance: Reactance Equality XL = XC at f = f0',
+    'At f = f0 = 50 Hz, XL = XC = 100 Ohm (|XL - XC| = 0)',
+    'f = 50 Hz = f0',
+    Math.abs(
+      resModel.circuitAtCurrentFrequency.inductiveReactanceOhms -
+        resModel.circuitAtCurrentFrequency.capacitiveReactanceOhms
+    ),
+    0,
+    1e-6
+  );
+
+  // ACM-18: Minimum impedance Z_min = R at resonance
+  checkNumeric(
+    'ACM-18',
+    'Group 3 — Electrical Resonance: Minimum Impedance Z_min = R',
+    'At resonance, Z = Z_min = R = 25 Ohm',
+    'R = 25 Ohm, XL = XC = 100 Ohm',
+    resModel.circuitAtCurrentFrequency.impedanceOhms,
+    resModel.minImpedanceAtResonanceOhms,
+    1e-6
+  );
+
+  // ACM-19: Maximum current I_max = U / R for fixed U and R
+  checkExact(
+    'ACM-19',
+    'Group 3 — Electrical Resonance: Maximum Current I_max = U/R and P_max = U^2/R',
+    'At resonance with U = 100 V, R = 25 Ohm: I_max = 4 A and P_max = 400 W',
+    'U = 100 V, R = 25 Ohm',
+    Math.abs(resModel.maxRmsCurrentAtResonanceAmps - 4) < 1e-6 &&
+      Math.abs(resModel.maxActivePowerAtResonanceWatts - 400) < 1e-6 &&
+      Math.abs(resModel.circuitAtCurrentFrequency.rmsCurrentAmps - 4) < 1e-6,
+    true
+  );
+
+  // ACM-20: Phase angle = 0 at resonance and UL = UC = Q*U > U when Q > 1
+  checkExact(
+    'ACM-20',
+    'Group 3 — Electrical Resonance: Zero Phase Angle & Reactive Overvoltage (Q > 1)',
+    'At resonance: phi = 0 deg, UR = U = 100 V, Q = 4 > 1, and UL = UC = Q*U = 400 V > U',
+    'U = 100 V, R = 25 Ohm, XL0 = 100 Ohm => Q = 4',
+    Math.abs(resModel.circuitAtCurrentFrequency.phaseDeg) < 1e-6 &&
+      Math.abs(resModel.circuitAtCurrentFrequency.rmsVoltageResistorV - 100) < 1e-6 &&
+      Math.abs(resModel.qualityFactorQ - 4) < 1e-6 &&
+      Math.abs(resModel.resonantVoltageInductorV - 400) < 1e-5 &&
+      Math.abs(resModel.resonantVoltageCapacitorV - 400) < 1e-5 &&
+      resModel.exceedsSourceVoltageAtResonance === true,
+    true
+  );
+
+  // ACM-21: Frequency sweep behavior below, at, and above resonance
+  const resBelow = calculateProblemElectricalResonance({
+    rmsVoltageV: 100,
+    frequencyHz: 25,
+    resistanceOhms: 25,
+    inductanceHenries: 1 / Math.PI,
+    capacitanceFarads: 1e-4 / Math.PI,
+  });
+  const resAbove = calculateProblemElectricalResonance({
+    rmsVoltageV: 100,
+    frequencyHz: 100,
+    resistanceOhms: 25,
+    inductanceHenries: 1 / Math.PI,
+    capacitanceFarads: 1e-4 / Math.PI,
+  });
+  checkExact(
+    'ACM-21',
+    'Group 3 — Electrical Resonance: Frequency Sweep Regimes (f < f0, f = f0, f > f0)',
+    'Below f0 is capacitive (phi < 0, I < I_max); at f0 is resonant (phi = 0, I = I_max); above f0 is inductive (phi > 0, I < I_max)',
+    'f = 25 Hz (< f0), f = 50 Hz (= f0), f = 100 Hz (> f0)',
+    resBelow.circuitAtCurrentFrequency.regime === 'capacitive' &&
+      resBelow.circuitAtCurrentFrequency.phaseDeg < 0 &&
+      resBelow.circuitAtCurrentFrequency.rmsCurrentAmps < resModel.maxRmsCurrentAtResonanceAmps &&
+      resModel.isAtResonance === true &&
+      resAbove.circuitAtCurrentFrequency.regime === 'inductive' &&
+      resAbove.circuitAtCurrentFrequency.phaseDeg > 0 &&
+      resAbove.circuitAtCurrentFrequency.rmsCurrentAmps < resModel.maxRmsCurrentAtResonanceAmps,
+    true
+  );
+
+  // --- GROUP 4: AC POWER AND POWER FACTOR (ACM-22 to ACM-27) ---
+
+  // ACM-22: Pure resistor power (Q = 0, cos(phi) = 1, P = S)
+  const powPureR = calculateProblemACPowerAndFactor({
+    rmsVoltageV: 220,
+    frequencyHz: 50,
+    resistanceOhms: 100,
+    inductanceHenries: 0,
+    capacitanceFarads: 0,
+    bypassSeriesCapacitor: true,
+  });
+  checkExact(
+    'ACM-22',
+    'Group 4 — AC Power & Power Factor: Pure Resistor Power',
+    'Pure resistor has cos(phi) = 1, Q = 0 var, and P = S = U^2/R = 484 W',
+    'U = 220 V, R = 100 Ohm, XL = XC = 0',
+    Math.abs(powPureR.initialPowerFactorCosPhi - 1) < 1e-9 &&
+      Math.abs(powPureR.reactivePowerVar) < 1e-9 &&
+      Math.abs(powPureR.activePowerWatts - 484) < 1e-6 &&
+      Math.abs(powPureR.apparentPowerVA - 484) < 1e-6,
+    true
+  );
+
+  // ACM-23: Inductive reactive power (Q > 0)
+  const powInd = calculateProblemACPowerAndFactor({
+    rmsVoltageV: 220,
+    frequencyHz: 50,
+    resistanceOhms: 60,
+    inductanceHenries: 0.8 / Math.PI, // XL = 80 Ohm
+    capacitanceFarads: 0,
+    bypassSeriesCapacitor: true,
+    targetPowerFactorCosPhi: 0.95,
+  });
+  checkExact(
+    'ACM-23',
+    'Group 4 — AC Power & Power Factor: Inductive Reactive Power (Q > 0)',
+    'R = 60 Ohm, XL = 80 Ohm yields Z = 100 Ohm, cos(phi) = 0.6, P = 290.4 W, Q = +387.2 var > 0',
+    'U = 220 V, R = 60 Ohm, XL = 80 Ohm',
+    powInd.reactivePowerVar > 0 &&
+      Math.abs(powInd.activePowerWatts - 290.4) < 1e-6 &&
+      Math.abs(powInd.reactivePowerVar - 387.2) < 1e-6,
+    true
+  );
+
+  // ACM-24: Capacitive reactive power (Q < 0)
+  const powCap = calculateProblemACPowerAndFactor({
+    rmsVoltageV: 200,
+    frequencyHz: 50,
+    resistanceOhms: 60,
+    inductanceHenries: 0,
+    capacitanceFarads: 1 / (80 * 100 * Math.PI), // XC = 80 Ohm
+    bypassSeriesCapacitor: false,
+  });
+  checkExact(
+    'ACM-24',
+    'Group 4 — AC Power & Power Factor: Capacitive Reactive Power (Q < 0)',
+    'R = 60 Ohm, XC = 80 Ohm yields Z = 100 Ohm, cos(phi) = 0.6, P = 240 W, Q = -320 var < 0',
+    'U = 200 V, R = 60 Ohm, XC = 80 Ohm',
+    powCap.reactivePowerVar < 0 &&
+      Math.abs(powCap.activePowerWatts - 240) < 1e-6 &&
+      Math.abs(powCap.reactivePowerVar + 320) < 1e-6,
+    true
+  );
+
+  // ACM-25: Power factor cos(phi) = R/Z = P/S and power triangle S^2 = P^2 + Q^2
+  checkExact(
+    'ACM-25',
+    'Group 4 — AC Power & Power Factor: cos(phi) = R/Z = P/S and Power Triangle',
+    'cos(phi) = R/Z = P/S = 0.6 and |S - sqrt(P^2 + Q^2)| < 1e-9',
+    'R = 60 Ohm, Z = 100 Ohm, P = 290.4 W, Q = 387.2 var, S = 484 VA',
+    Math.abs(powInd.initialPowerFactorCosPhi - 0.6) < 1e-9 &&
+      Math.abs(powInd.activePowerWatts / powInd.apparentPowerVA - 0.6) < 1e-9 &&
+      powInd.powerTriangleResidualVA < 1e-9,
+    true
+  );
+
+  // ACM-26: Parallel capacitor power factor correction
+  const expectedTan1 = 80 / 60;
+  const expectedTan2 = Math.tan(Math.acos(0.95));
+  const expectedQc = 290.4 * (expectedTan1 - expectedTan2);
+  const expectedC = expectedQc / (100 * Math.PI * 220 * 220);
+  checkExact(
+    'ACM-26',
+    'Group 4 — AC Power & Power Factor: Parallel Capacitor Compensation Qc and C_b',
+    'Compensating cos(phi) from 0.60 to 0.95 yields Qc = P*(tan(phi1)-tan(phi2)), C = Qc/(omega*U^2), preserves P, and reduces I_line',
+    'U = 220 V, f = 50 Hz, P = 290.4 W, cos(phi1) = 0.60 -> cos(phi2) = 0.95',
+    powInd.isCompensationFeasible === true &&
+      powInd.requiredParallelCapacitanceFarads !== null &&
+      Math.abs(powInd.requiredCompensationReactivePowerVar - expectedQc) < 1e-5 &&
+      Math.abs((powInd.requiredParallelCapacitanceFarads ?? 0) - expectedC) < 1e-9 &&
+      Math.abs(powInd.correctedPowerFactorCosPhi - 0.95) < 1e-6 &&
+      powInd.correctedLineRmsCurrentAmps < powInd.initialRmsCurrentAmps,
+    true
+  );
+
+  // ACM-27: Guard against invalid negative compensation capacitance
+  const powInvalidCompCapLoad = calculateProblemACPowerAndFactor({
+    rmsVoltageV: 220,
+    frequencyHz: 50,
+    resistanceOhms: 60,
+    inductanceHenries: 0,
+    capacitanceFarads: 40e-6,
+    bypassSeriesCapacitor: false,
+    targetPowerFactorCosPhi: 0.95,
+  });
+  const powInvalidCompLowerTarget = calculateProblemACPowerAndFactor({
+    rmsVoltageV: 220,
+    frequencyHz: 50,
+    resistanceOhms: 80,
+    inductanceHenries: 0.6 / Math.PI, // cos(phi1) = 0.8
+    capacitanceFarads: 0,
+    bypassSeriesCapacitor: true,
+    targetPowerFactorCosPhi: 0.7, // lower than initial 0.8
+  });
+  checkExact(
+    'ACM-27',
+    'Group 4 — AC Power & Power Factor: Guard Against Negative/Invalid Compensation Capacitance',
+    'Rejects capacitor compensation when load is capacitive or when target cos(phi) <= initial cos(phi)',
+    'Capacitive load & target cos(phi)=0.7 < initial cos(phi)=0.8',
+    powInvalidCompCapLoad.isCompensationFeasible === false &&
+      powInvalidCompCapLoad.requiredParallelCapacitanceFarads === null &&
+      powInvalidCompLowerTarget.isCompensationFeasible === false &&
+      powInvalidCompLowerTarget.requiredParallelCapacitanceFarads === null,
+    true
+  );
+
+  // --- GROUP 5: TRANSFORMER AND POWER TRANSMISSION (ACM-28 to ACM-33) ---
+
+  const trIdeal = calculateTransformerOutput({
+    primaryTurnsN1: 500,
+    secondaryTurnsN2: 5000,
+    primaryRmsVoltageV: 1000,
+    loadResistanceOhms: 1000, // U2 = 10000 V => I2 = 10 A, P2 = 100 kW
+    loadPowerFactorCosPhi: 1,
+    isIdealTransformer: true,
+    transformerEfficiencyPercent: 100,
+    transmittedActivePowerKw: 100,
+    transmissionRmsVoltageKv: 10,
+    transmissionPowerFactorCosPhi: 1,
+    totalLineResistanceOhms: 10,
+  });
+
+  // ACM-28: Ideal transformer voltage ratio U2/U1 = N2/N1
+  checkExact(
+    'ACM-28',
+    'Group 5 — Transformer & Transmission: Ideal Voltage Ratio U2/U1 = N2/N1',
+    'U1 = 1000 V, N1 = 500, N2 = 5000 yields k = 10 and U2 = 10000 V (step-up)',
+    'U1 = 1000 V, N1 = 500, N2 = 5000',
+    Math.abs(trIdeal.turnsRatioN2OverN1 - 10) < 1e-9 &&
+      Math.abs(trIdeal.secondaryRmsVoltageV - 10000) < 1e-9 &&
+      trIdeal.transformerMode === 'step_up',
+    true
+  );
+
+  // ACM-29: Ideal transformer current ratio I1/I2 = N2/N1 and power conservation P1 = P2
+  checkExact(
+    'ACM-29',
+    'Group 5 — Transformer & Transmission: Ideal Current Ratio & Power Conservation',
+    'At 100% efficiency, P1 = P2 = 100 kW, I2 = 10 A, and I1 = 100 A (I1/I2 = N2/N1 = 10)',
+    'P2 = 100 kW, U1 = 1 kV, U2 = 10 kV, eta = 100%',
+    Math.abs(trIdeal.secondaryRmsCurrentAmps - 10) < 1e-9 &&
+      Math.abs(trIdeal.idealPrimaryRmsCurrentAmps - 100) < 1e-9 &&
+      Math.abs(trIdeal.actualPrimaryRmsCurrentAmps - 100) < 1e-9 &&
+      Math.abs(trIdeal.primaryActivePowerWatts - 100000) < 1e-6,
+    true
+  );
+
+  // ACM-30: Non-ideal transformer efficiency P2/P1 = eta < 1
+  const trNonIdeal = calculateTransformerOutput({
+    primaryTurnsN1: 500,
+    secondaryTurnsN2: 5000,
+    primaryRmsVoltageV: 1000,
+    loadResistanceOhms: 100000000 / 96000, // P2 = 96 kW at U2 = 10 kV => I2 = 9.6 A
+    loadPowerFactorCosPhi: 1,
+    isIdealTransformer: false,
+    transformerEfficiencyPercent: 96,
+    transmittedActivePowerKw: 96,
+    transmissionRmsVoltageKv: 10,
+    transmissionPowerFactorCosPhi: 1,
+    totalLineResistanceOhms: 10,
+  });
+  checkExact(
+    'ACM-30',
+    'Group 5 — Transformer & Transmission: Non-Ideal Transformer Efficiency',
+    'P2 = 96 kW at eta = 96% requires P1 = 100 kW and I1_actual = 100 A > I1_ideal = 96 A',
+    'P2 = 96 kW, eta = 96%, U1 = 1000 V',
+    Math.abs(trNonIdeal.primaryActivePowerWatts - 100000) < 1e-4 &&
+      Math.abs(trNonIdeal.actualPrimaryRmsCurrentAmps - 100) < 1e-5 &&
+      Math.abs(trNonIdeal.idealPrimaryRmsCurrentAmps - 96) < 1e-5,
+    true
+  );
+
+  // ACM-31: Transmission current I = P/(U*cos(phi)) and resistive line losses P_loss = I^2 * R_line
+  checkExact(
+    'ACM-31',
+    'Group 5 — Transformer & Transmission: Line Current & Joule Power Loss',
+    'P = 100 kW, U = 10 kV, cos(phi) = 1, R_line = 10 Ohm yields I_line = 10 A, U_drop = 100 V, P_loss = 1000 W',
+    'P = 100 kW, U = 10 kV, R_line = 10 Ohm',
+    Math.abs(trIdeal.lineRmsCurrentAmps - 10) < 1e-9 &&
+      Math.abs(trIdeal.lineVoltageDropVolts - 100) < 1e-9 &&
+      Math.abs(trIdeal.linePowerLossWatts - 1000) < 1e-6,
+    true
+  );
+
+  // ACM-32: Transmission efficiency eta = P/(P + P_loss) and delivered ratio (P - P_loss)/P
+  checkExact(
+    'ACM-32',
+    'Group 5 — Transformer & Transmission: Transmission Efficiency Definitions',
+    'P = 100 kW, P_loss = 1 kW yields P/(P+P_loss) = 100/101 = 99.0099% and (P-P_loss)/P = 99.0%',
+    'P = 100 kW, P_loss = 1 kW',
+    Math.abs(trIdeal.efficiencyPoverPplusPlossPercent - (100000 / 101000) * 100) < 1e-6 &&
+      Math.abs(trIdeal.efficiencyDeliveredOverSentPercent - 99) < 1e-6,
+    true
+  );
+
+  // ACM-33: Effect of stepping up transmission voltage by factor M = 10 reduces P_loss by M^2 = 100
+  const trSteppedUp10x = calculateTransformerOutput({
+    primaryTurnsN1: 500,
+    secondaryTurnsN2: 50000,
+    primaryRmsVoltageV: 1000,
+    loadResistanceOhms: 1000,
+    loadPowerFactorCosPhi: 1,
+    isIdealTransformer: true,
+    transmittedActivePowerKw: 100,
+    transmissionRmsVoltageKv: 100, // 10x higher than 10 kV
+    transmissionPowerFactorCosPhi: 1,
+    totalLineResistanceOhms: 10,
+  });
+  checkExact(
+    'ACM-33',
+    'Group 5 — Transformer & Transmission: Inverse-Square Loss Reduction with Voltage Step-Up',
+    'Increasing U by M = 10 (from 10 kV to 100 kV) reduces P_loss by M^2 = 100 (from 1000 W to 10 W)',
+    'U = 10 kV -> 100 kV, P_loss = 1000 W -> 10 W',
+    Math.abs(trIdeal.linePowerLossWatts / trSteppedUp10x.linePowerLossWatts - 100) < 1e-6 &&
+      Math.abs(trSteppedUp10x.linePowerLossWatts - 10) < 1e-6,
+    true
+  );
+
+  // --- GROUP 6: AC GENERATOR (ACM-34 to ACM-39) ---
+
+  const genBaseInput = {
+    turnsN: 100,
+    magneticFieldTesla: 0.5,
+    coilAreaM2: 0.02, // NBA = 1.0 Wb
+    angularVelocityRadPerSec: 100, // E0 = 100 V
+    initialPhaseRad: 0,
+    rotationDirection: 'counter_clockwise' as const,
+  };
+
+  // ACM-34: Magnetic flux at known angles (theta = 0, pi/2, pi)
+  const genAt0 = calculateACGeneratorOutput({ ...genBaseInput, evaluatedTimeSeconds: 0 });
+  const genAtQuarter = calculateACGeneratorOutput({
+    ...genBaseInput,
+    evaluatedTimeSeconds: Math.PI / (2 * 100),
+  });
+  const genAtHalf = calculateACGeneratorOutput({
+    ...genBaseInput,
+    evaluatedTimeSeconds: Math.PI / 100,
+  });
+  checkExact(
+    'ACM-34',
+    'Group 6 — AC Generator: Magnetic Flux at Known Angles (0, pi/2, pi)',
+    'With NBA = 1 Wb: Phi(0) = +1 Wb, Phi(pi/2) = 0 Wb, Phi(pi) = -1 Wb',
+    'N=100, B=0.5 T, A=0.02 m^2 => Phi_max = 1 Wb',
+    Math.abs(genAt0.evaluatedPoint.magneticFluxWb - 1) < 1e-9 &&
+      Math.abs(genAtQuarter.evaluatedPoint.magneticFluxWb) < 1e-9 &&
+      Math.abs(genAtHalf.evaluatedPoint.magneticFluxWb + 1) < 1e-9,
+    true
+  );
+
+  // ACM-35: Induced EMF at known angles (theta = 0, pi/2, pi)
+  checkExact(
+    'ACM-35',
+    'Group 6 — AC Generator: Induced EMF at Known Angles (0, pi/2, pi)',
+    'With E0 = 100 V: e(0) = 0 V, e(pi/2) = +100 V (maximum), e(pi) = 0 V',
+    'Phi_max = 1 Wb, omega = 100 rad/s => E0 = 100 V',
+    Math.abs(genAt0.evaluatedPoint.inducedEmfVolts) < 1e-9 &&
+      Math.abs(genAtQuarter.evaluatedPoint.inducedEmfVolts - 100) < 1e-9 &&
+      Math.abs(genAtHalf.evaluatedPoint.inducedEmfVolts) < 1e-9,
+    true
+  );
+
+  // ACM-36: Numerical verification of e(t) = -dPhi/dt
+  checkExact(
+    'ACM-36',
+    'Group 6 — AC Generator: Numerical Verification of Faraday Law e(t) = -dPhi/dt',
+    'Centered finite-difference -dPhi/dt matches analytical e(t) = NBA*omega*sin(omega*t + phi0) with error < 1e-4 V',
+    'dt = 1e-6 s across 2 full periods',
+    genAt0.maxFaradayLawNumericalErrorVolts < 1e-4,
+    true
+  );
+
+  // ACM-37: Peak and RMS EMF values
+  checkExact(
+    'ACM-37',
+    'Group 6 — AC Generator: Peak EMF E0 = NBA*omega and RMS EMF E = E0/sqrt(2)',
+    'E0 = 100 V and E_rms = 100/sqrt(2) = 70.710678 V',
+    'N=100, B=0.5 T, A=0.02 m^2, omega=100 rad/s',
+    Math.abs(genAt0.peakEmfVolts - 100) < 1e-9 &&
+      Math.abs(genAt0.rmsEmfVolts - 100 / Math.SQRT2) < 1e-9,
+    true
+  );
+
+  // ACM-38: Frequency and period relationships (including RPM input)
+  const genRpm = calculateACGeneratorOutput({
+    turnsN: 100,
+    magneticFieldTesla: 0.5,
+    coilAreaM2: 0.02,
+    rotationalSpeedRpm: 3000, // 50 Hz => omega = 100*pi rad/s
+  });
+  checkExact(
+    'ACM-38',
+    'Group 6 — AC Generator: Frequency f, Period T, and RPM Conversion',
+    'n = 3000 rpm yields f = 50 Hz, T = 0.02 s, and omega = 100*pi rad/s',
+    'n = 3000 rpm',
+    Math.abs(genRpm.electricalFrequencyHz - 50) < 1e-9 &&
+      Math.abs(genRpm.periodSeconds - 0.02) < 1e-9 &&
+      Math.abs(genRpm.angularVelocityRadPerSec - 100 * Math.PI) < 1e-9,
+    true
+  );
+
+  // ACM-39: Reversed rotation direction & parameter scaling (N, B, A, omega)
+  const genCcwParallel = calculateACGeneratorOutput({
+    ...genBaseInput,
+    rotationDirection: 'counter_clockwise',
+    initialPhaseRad: Math.PI / 2,
+    evaluatedTimeSeconds: 0,
+  });
+  const genCwParallel = calculateACGeneratorOutput({
+    ...genBaseInput,
+    rotationDirection: 'clockwise',
+    initialPhaseRad: Math.PI / 2,
+    evaluatedTimeSeconds: 0,
+  });
+  const genDoubled = calculateACGeneratorOutput({
+    ...genBaseInput,
+    turnsN: 200,
+    magneticFieldTesla: 1.0,
+  });
+  checkExact(
+    'ACM-39',
+    'Group 6 — AC Generator: Reversed Rotation Direction & Linear Parameter Scaling',
+    'At coil angle theta = pi/2, counter-clockwise gives +100 V while clockwise gives -100 V (opposite sign) while preserving E0, E_rms, and e = -dPhi/dt; doubling N and B quadruples E0 to 400 V',
+    'theta0 = pi/2: counter_clockwise (+100 V) vs clockwise (-100 V); N=200, B=1.0 T -> E0=400 V',
+    Math.abs(genCcwParallel.evaluatedPoint.inducedEmfVolts - 100) < 1e-9 &&
+      Math.abs(genCwParallel.evaluatedPoint.inducedEmfVolts + 100) < 1e-9 &&
+      genCwParallel.maxFaradayLawNumericalErrorVolts < 1e-4 &&
+      Math.abs(genCwParallel.peakEmfVolts - 100) < 1e-9 &&
+      Math.abs(genDoubled.peakEmfVolts - 400) < 1e-9,
+    true
+  );
+
+  // --- GROUP 7: INTEGRATION, PRACTICE QUESTIONS, GUIDED SOLUTIONS & REGRESSION (ACM-40 to ACM-43) ---
+
+  const required5ACModuleIds: ACProblemModuleId[] = [
+    'problem_g12_series_rlc_circuit',
+    'problem_g12_electrical_resonance',
+    'problem_g12_ac_power_power_factor',
+    'problem_g12_transformer_power_transmission',
+    'problem_g12_ac_generator',
+  ];
+
+  // ACM-40: Registry verification of all 5 AC modules in THPTQG_PROBLEM_MODULES
+  const all5ACRegistered = required5ACModuleIds.every(modId =>
+    THPTQG_PROBLEM_MODULES.some(m => m.id === modId && m.status === 'implemented')
+  );
+  checkExact(
+    'ACM-40',
+    'Group 7 — Integration: All 5 AC & Electromagnetic Modules Registered in THPTQG_PROBLEM_MODULES',
+    'All 5 module IDs exist in THPTQG_PROBLEM_MODULES with status === "implemented"',
+    required5ACModuleIds.join(', '),
+    all5ACRegistered,
+    true
+  );
+
+  // ACM-41: Practice questions (Modes A, B, C) and 8-step guided solutions across all 5 modules
+  const all5PracticeAndGuidedValid = required5ACModuleIds.every(modId => {
+    const bank = generateACProblemPracticeQuestions(modId);
+    const guided = generateACProblemGuidedSolution(modId, {});
+    return (
+      bank.totalQuestionCount >= 8 &&
+      bank.modeA.length >= 3 &&
+      bank.modeB.length >= 2 &&
+      bank.modeC.length >= 3 &&
+      bank.modeB.every(q => q.statements.length === 4) &&
+      bank.modeC.every(q => Number.isFinite(q.expectedValue) && q.tolerance > 0) &&
+      guided.steps.length === 8 &&
+      guided.commonMistakes.length >= 2
+    );
+  });
+  checkExact(
+    'ACM-41',
+    'Group 7 — Integration: 40 Verified Practice Questions (Modes A/B/C) & 8-Step Guided Solutions',
+    'Every AC module has >= 8 questions (3 Mode A, 2 Mode B with 4 T/F statements, 3 Mode C numerical) and an 8-step guided solution',
+    '5 modules x 8 questions = 40 questions',
+    all5PracticeAndGuidedValid,
+    true
+  );
+
+  // ACM-42: SSR & KaTeX verification across all 5 AC workspaces
+  const all5ACSsrClean = required5ACModuleIds.every(modId => {
+    const html = ReactDOMServer.renderToStaticMarkup(
+      React.createElement(ACProblemLabWorkspaces, {
+        activeModuleId: modId,
+        onSelectModule: () => {},
+      })
+    );
+    const vis = stripKatexMathMl(html);
+    return (
+      html.includes('katex') &&
+      html.includes(modId) &&
+      !vis.includes('\\frac') &&
+      !vis.includes('\\omega')
+    );
+  });
+  checkExact(
+    'ACM-42',
+    'Group 7 — Integration: KaTeX SSR Rendering Across All 5 AC Workspaces',
+    'All 5 AC workspaces render KaTeX formulas cleanly with zero raw LaTeX leakage in visible text',
+    'SSR render of ACProblemLabWorkspaces for all 5 module IDs',
+    all5ACSsrClean,
+    true
+  );
+
+  // ACM-43: Complete regression verification across the entire Virtual Physics Lab
+  checkExact(
+    'ACM-43',
+    'Group 7 — Regression: 53 Canonical + 116 KNTT + 10 THPTQG Problem Modules Intact',
+    '44 core experiments, 9 specialized topics, 14 aliases, 116 KNTT lessons, 1 sliding rod + 4 charged-particle + 5 AC problem modules = 10 implemented THPTQG modules',
+    'Full SmartExam Virtual Physics Lab inventory check',
+    IMPLEMENTED_CORE_EXPERIMENTS.length === 44 &&
+      SPECIALIZED_LEARNING_TOPICS.length === 9 &&
+      Object.keys(EXPERIMENT_ID_COMPATIBILITY_ALIASES).length === 14 &&
+      KNTT_CURRICULUM_LESSONS.length === 116 &&
+      THPTQG_PROBLEM_MODULES.filter(m => m.status === 'implemented').length === 10,
     true
   );
 

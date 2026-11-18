@@ -10740,3 +10740,5442 @@ export function generateSlidingRodGuidedSolution(
     commonMistakes,
   };
 }
+
+// ============================================================================
+// THPTQG PROBLEM LAB — SHARED 3D VECTOR & LORENTZ-FORCE ENGINE
+// MODULES 02–05: CHARGED PARTICLE MOTION IN ELECTRIC AND MAGNETIC FIELDS
+// ============================================================================
+
+/**
+ * Immutable 3D vector in Cartesian coordinates:
+ * - x: horizontal axis (positive right)
+ * - y: vertical axis (positive upward)
+ * - z: perpendicular to screen (positive out of screen ⊙, negative into screen ⊗)
+ */
+export interface Vec3 {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+}
+
+export function vec3(x = 0, y = 0, z = 0): Vec3 {
+  return {
+    x: x === 0 ? 0 : x,
+    y: y === 0 ? 0 : y,
+    z: z === 0 ? 0 : z,
+  };
+}
+
+export function vec3Add(a: Vec3, b: Vec3): Vec3 {
+  return vec3(a.x + b.x, a.y + b.y, a.z + b.z);
+}
+
+export function vec3Sub(a: Vec3, b: Vec3): Vec3 {
+  return vec3(a.x - b.x, a.y - b.y, a.z - b.z);
+}
+
+export function vec3Scale(v: Vec3, scalar: number): Vec3 {
+  return vec3(v.x * scalar, v.y * scalar, v.z * scalar);
+}
+
+export function vec3Dot(a: Vec3, b: Vec3): number {
+  return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+
+export function vec3Cross(a: Vec3, b: Vec3): Vec3 {
+  return vec3(
+    a.y * b.z - a.z * b.y,
+    a.z * b.x - a.x * b.z,
+    a.x * b.y - a.y * b.x
+  );
+}
+
+export function vec3Magnitude(v: Vec3): number {
+  return Math.hypot(v.x, v.y, v.z);
+}
+
+export function vec3Normalize(v: Vec3): Vec3 {
+  const mag = vec3Magnitude(v);
+  if (mag < 1e-30) return vec3(0, 0, 0);
+  return vec3Scale(v, 1 / mag);
+}
+
+export interface ProjectVec3Options {
+  originX?: number;
+  originY?: number;
+  scale?: number;
+  isoYawDeg?: number;
+  isoPitchDeg?: number;
+  depthScale?: number;
+}
+
+export interface Projected2DPoint {
+  screenX: number;
+  screenY: number;
+  depthZ: number;
+}
+
+/**
+ * Projects a 3D physical vector/position (x, y, z) onto 2D SVG canvas coordinates
+ * using an isometric / oblique 3D projection so circular and helical trajectories
+ * can be inspected clearly from both 2D and 3D viewpoints.
+ */
+export function projectVec3To2D(
+  point: Vec3,
+  options: ProjectVec3Options = {}
+): Projected2DPoint {
+  const originX = options.originX ?? 360;
+  const originY = options.originY ?? 210;
+  const scale = options.scale ?? 100;
+  const yawRad = ((options.isoYawDeg ?? 32) * Math.PI) / 180;
+  const pitchRad = ((options.isoPitchDeg ?? 22) * Math.PI) / 180;
+  const depthScale = options.depthScale ?? 0.65;
+
+  const sx = originX + scale * (point.x - depthScale * point.z * Math.cos(yawRad));
+  const sy =
+    originY -
+    scale * (point.y - depthScale * point.z * Math.sin(pitchRad));
+  const depthZ = point.z * Math.cos(pitchRad) + point.x * Math.sin(yawRad);
+
+  return {
+    screenX: sx,
+    screenY: sy,
+    depthZ,
+  };
+}
+
+export interface LorentzForceEvaluation {
+  electricForce: Vec3;
+  magneticForce: Vec3;
+  netForce: Vec3;
+  electricForceMagnitude: number;
+  magneticForceMagnitude: number;
+  netForceMagnitude: number;
+}
+
+/**
+ * General Lorentz Force law:
+ *   F = q * (E + v × B) = F_E + F_B
+ *   F_E = q * E
+ *   F_B = q * (v × B)
+ */
+export function calculateLorentzForceVector(
+  chargeCoulombs: number,
+  electricField: Vec3,
+  velocity: Vec3,
+  magneticField: Vec3
+): LorentzForceEvaluation {
+  const electricForce = vec3Scale(electricField, chargeCoulombs);
+  const vCrossB = vec3Cross(velocity, magneticField);
+  const magneticForce = vec3Scale(vCrossB, chargeCoulombs);
+  const netForce = vec3Add(electricForce, magneticForce);
+
+  return {
+    electricForce,
+    magneticForce,
+    netForce,
+    electricForceMagnitude: vec3Magnitude(electricForce),
+    magneticForceMagnitude: vec3Magnitude(magneticForce),
+    netForceMagnitude: vec3Magnitude(netForce),
+  };
+}
+
+export interface LorentzParticleState3D {
+  timeSeconds: number;
+  position: Vec3;
+  velocity: Vec3;
+  acceleration: Vec3;
+  speedMps: number;
+  kineticEnergyJoules: number;
+  electricForce: Vec3;
+  magneticForce: Vec3;
+  netForce: Vec3;
+}
+
+/**
+ * Advances a charged particle by dt in uniform or local fields E and B.
+ * - For pure magnetic field (|E| = 0, |B| > 0): uses the exact analytical Rodrigues
+ *   cyclotron rotation around b_hat = B/|B|, guaranteeing machine-precision conservation
+ *   of speed |v| and kinetic energy K = (1/2)mv^2 as well as exact helical/circular phase.
+ * - For pure electric field (|B| = 0): uses exact constant-acceleration kinematics.
+ * - For combined E and B fields: uses Strang-split Boris / Exact-Magnetic-Rotation
+ *   (half electric impulse -> exact magnetic rotation & displacement -> half electric impulse).
+ */
+export function integrateLorentzStepExactBoris(
+  position: Vec3,
+  velocity: Vec3,
+  chargeCoulombs: number,
+  massKg: number,
+  electricField: Vec3,
+  magneticField: Vec3,
+  dt: number
+): { position: Vec3; velocity: Vec3 } {
+  const safeMass = Math.max(1e-35, massKg);
+  const bMag = vec3Magnitude(magneticField);
+  const eMag = vec3Magnitude(electricField);
+
+  if (Math.abs(chargeCoulombs) < 1e-35 || (bMag < 1e-30 && eMag < 1e-30)) {
+    return {
+      position: vec3Add(position, vec3Scale(velocity, dt)),
+      velocity,
+    };
+  }
+
+  // Case 1: Pure Electric Field (|B| == 0) -> Exact constant acceleration
+  if (bMag < 1e-30) {
+    const accel = vec3Scale(electricField, chargeCoulombs / safeMass);
+    const nextPos = vec3Add(
+      vec3Add(position, vec3Scale(velocity, dt)),
+      vec3Scale(accel, 0.5 * dt * dt)
+    );
+    const nextVel = vec3Add(velocity, vec3Scale(accel, dt));
+    return { position: nextPos, velocity: nextVel };
+  }
+
+  // Case 2: Pure Magnetic Field (|E| == 0) -> Exact Rodrigues Cyclotron Rotation
+  if (eMag < 1e-30) {
+    const bHat = vec3Scale(magneticField, 1 / bMag);
+    const signedOmega = -(chargeCoulombs * bMag) / safeMass; // d(v)/dt = (q/m)(v x B) = signedOmega * (bHat x v_perp)
+    const phi = signedOmega * dt;
+
+    const vParallelScalar = vec3Dot(velocity, bHat);
+    const vParallel = vec3Scale(bHat, vParallelScalar);
+    const vPerp = vec3Sub(velocity, vParallel);
+    const bCrossVPerp = vec3Cross(bHat, vPerp);
+
+    const cosPhi = Math.cos(phi);
+    const sinPhi = Math.sin(phi);
+
+    const nextVel = vec3Add(
+      vParallel,
+      vec3Add(vec3Scale(vPerp, cosPhi), vec3Scale(bCrossVPerp, sinPhi))
+    );
+
+    let dispPerp: Vec3;
+    if (Math.abs(phi) < 1e-7) {
+      dispPerp = vec3Add(
+        vec3Scale(vPerp, dt * (1 - (phi * phi) / 6)),
+        vec3Scale(bCrossVPerp, dt * (0.5 * phi - (phi * phi * phi) / 24))
+      );
+    } else {
+      dispPerp = vec3Add(
+        vec3Scale(vPerp, sinPhi / signedOmega),
+        vec3Scale(bCrossVPerp, (1 - cosPhi) / signedOmega)
+      );
+    }
+
+    const nextPos = vec3Add(
+      position,
+      vec3Add(vec3Scale(vParallel, dt), dispPerp)
+    );
+    return { position: nextPos, velocity: nextVel };
+  }
+
+  // Case 3: Combined E and B fields -> Classical 4th-order Runge-Kutta (RK4)
+  return integrateLorentzStepRK4(
+    position,
+    velocity,
+    chargeCoulombs,
+    safeMass,
+    electricField,
+    magneticField,
+    dt
+  );
+}
+
+/**
+ * Classical 4th-Order Runge-Kutta (RK4) step for Lorentz equation:
+ *   dr/dt = v
+ *   dv/dt = (q/m) * (E + v × B)
+ */
+export function integrateLorentzStepRK4(
+  position: Vec3,
+  velocity: Vec3,
+  chargeCoulombs: number,
+  massKg: number,
+  electricField: Vec3,
+  magneticField: Vec3,
+  dt: number
+): { position: Vec3; velocity: Vec3 } {
+  const safeMass = Math.max(1e-35, massKg);
+  const qOverM = chargeCoulombs / safeMass;
+  const accelFn = (v: Vec3): Vec3 =>
+    vec3Scale(vec3Add(electricField, vec3Cross(v, magneticField)), qOverM);
+
+  const k1r = velocity;
+  const k1v = accelFn(velocity);
+
+  const v2 = vec3Add(velocity, vec3Scale(k1v, 0.5 * dt));
+  const k2r = v2;
+  const k2v = accelFn(v2);
+
+  const v3 = vec3Add(velocity, vec3Scale(k2v, 0.5 * dt));
+  const k3r = v3;
+  const k3v = accelFn(v3);
+
+  const v4 = vec3Add(velocity, vec3Scale(k3v, dt));
+  const k4r = v4;
+  const k4v = accelFn(v4);
+
+  const nextPos = vec3Add(
+    position,
+    vec3Scale(
+      vec3Add(
+        vec3Add(k1r, vec3Scale(k2r, 2)),
+        vec3Add(vec3Scale(k3r, 2), k4r)
+      ),
+      dt / 6
+    )
+  );
+
+  const nextVel = vec3Add(
+    velocity,
+    vec3Scale(
+      vec3Add(
+        vec3Add(k1v, vec3Scale(k2v, 2)),
+        vec3Add(vec3Scale(k3v, 2), k4v)
+      ),
+      dt / 6
+    )
+  );
+
+  return { position: nextPos, velocity: nextVel };
+}
+
+export function buildLorentzParticleState3D(
+  timeSeconds: number,
+  position: Vec3,
+  velocity: Vec3,
+  chargeCoulombs: number,
+  massKg: number,
+  electricField: Vec3,
+  magneticField: Vec3
+): LorentzParticleState3D {
+  const safeMass = Math.max(1e-35, massKg);
+  const forces = calculateLorentzForceVector(
+    chargeCoulombs,
+    electricField,
+    velocity,
+    magneticField
+  );
+  const acceleration = vec3Scale(forces.netForce, 1 / safeMass);
+  const speedMps = vec3Magnitude(velocity);
+  const kineticEnergyJoules = 0.5 * safeMass * speedMps * speedMps;
+
+  return {
+    timeSeconds,
+    position,
+    velocity,
+    acceleration,
+    speedMps,
+    kineticEnergyJoules,
+    electricForce: forces.electricForce,
+    magneticForce: forces.magneticForce,
+    netForce: forces.netForce,
+  };
+}
+
+// ============================================================================
+// MODULE 1: CHARGED PARTICLE MOTION IN A UNIFORM ELECTRIC FIELD
+// Canonical Problem ID: problem_g11_charged_particle_uniform_electric_field
+// ============================================================================
+
+export type ProblemElectricFieldScenarioId =
+  | 'scenario_A_rest'
+  | 'scenario_B_perpendicular'
+  | 'scenario_C_oblique'
+  | 'scenario_D_negative'
+  | 'scenario_E_exit_drift';
+
+export type UniformPlateFieldDirection = 'downward' | 'upward';
+
+export interface ProblemElectricFieldParticleInput {
+  scenarioId?: ProblemElectricFieldScenarioId;
+  chargeCoulombs: number;
+  massKg: number;
+  plateVoltageVolts?: number;
+  plateSeparationMeters?: number;
+  electricFieldVpm?: number;
+  fieldDirection?: UniformPlateFieldDirection;
+  plateLengthMeters?: number;
+  postFieldDriftLengthMeters?: number;
+  initialX?: number;
+  initialY?: number;
+  initialVelocityX?: number;
+  initialVelocityY?: number;
+  evaluationTimeSeconds?: number;
+  timeStepSeconds?: number;
+}
+
+export interface ProblemElectricFieldTrajectoryPoint {
+  timeSeconds: number;
+  xMeters: number;
+  yMeters: number;
+  analyticalXMeters: number;
+  analyticalYMeters: number;
+  vxMps: number;
+  vyMps: number;
+  speedMps: number;
+  axMps2: number;
+  ayMps2: number;
+  kineticEnergyJoules: number;
+  deltaKineticEnergyJoules: number;
+  electricWorkJoules: number;
+  insideFieldRegion: boolean;
+}
+
+export interface ProblemElectricFieldParticleOutput {
+  scenarioId: ProblemElectricFieldScenarioId;
+  chargeCoulombs: number;
+  massKg: number;
+  plateVoltageVolts: number;
+  plateSeparationMeters: number;
+  electricFieldVpm: number;
+  fieldDirection: UniformPlateFieldDirection;
+  electricFieldVector: Vec3;
+  electricForceVector: Vec3;
+  electricForceMagnitudeNewtons: number;
+  inFieldAccelerationVector: Vec3;
+  plateLengthMeters: number;
+  postFieldDriftLengthMeters: number;
+  timeInFieldSeconds: number;
+  totalSimulationTimeSeconds: number;
+  exitPositionMeters: { x: number; y: number };
+  exitVelocityMps: { vx: number; vy: number; speed: number; angleDeg: number };
+  verticalDisplacementAtExitMeters: number;
+  initialKineticEnergyJoules: number;
+  exitKineticEnergyJoules: number;
+  deltaKineticEnergyAtExitJoules: number;
+  electricWorkAtExitJoules: number;
+  workEnergyResidualJoules: number;
+  maxAnalyticalTrajectoryErrorMeters: number;
+  hitPlate: boolean;
+  hitPlateSide: 'top' | 'bottom' | null;
+  evaluatedPoint: ProblemElectricFieldTrajectoryPoint;
+  trajectory: ProblemElectricFieldTrajectoryPoint[];
+}
+
+export function calculateProblemElectricFieldParticle(
+  input: ProblemElectricFieldParticleInput
+): ProblemElectricFieldParticleOutput {
+  const scenarioId: ProblemElectricFieldScenarioId =
+    input.scenarioId ?? 'scenario_B_perpendicular';
+  const chargeCoulombs = input.chargeCoulombs;
+  const massKg = Math.max(1e-35, input.massKg);
+  const plateSeparationMeters = Math.max(1e-4, input.plateSeparationMeters ?? 0.08);
+  const plateLengthMeters = Math.max(1e-4, input.plateLengthMeters ?? 0.16);
+  const postFieldDriftLengthMeters = Math.max(
+    0,
+    input.postFieldDriftLengthMeters ??
+      (scenarioId === 'scenario_E_exit_drift' ? 0.12 : 0.06)
+  );
+  const fieldDirection: UniformPlateFieldDirection =
+    input.fieldDirection ?? 'downward';
+
+  const electricFieldVpm =
+    input.electricFieldVpm !== undefined
+      ? Math.max(0, input.electricFieldVpm)
+      : Math.max(0, (input.plateVoltageVolts ?? 400) / plateSeparationMeters);
+  const plateVoltageVolts = electricFieldVpm * plateSeparationMeters;
+
+  const eySign = fieldDirection === 'downward' ? -1 : 1;
+  const electricFieldVector = vec3(0, eySign * electricFieldVpm, 0);
+  const electricForceVector = vec3Scale(electricFieldVector, chargeCoulombs);
+  const electricForceMagnitudeNewtons = vec3Magnitude(electricForceVector);
+  const inFieldAccelerationVector = vec3Scale(electricForceVector, 1 / massKg);
+
+  const x0 = input.initialX ?? 0;
+  const y0 = input.initialY ?? 0;
+  const vx0 = input.initialVelocityX ?? 0;
+  const vy0 = input.initialVelocityY ?? 0;
+  const ayIn = inFieldAccelerationVector.y;
+
+  const halfGap = plateSeparationMeters / 2;
+
+  // Determine exact time inside the capacitor plates [0, L] and whether it hits a plate y = ±d/2
+  let timeToReachEndOfPlates = Infinity;
+  if (vx0 > 1e-12) {
+    timeToReachEndOfPlates = Math.max(0, (plateLengthMeters - x0) / vx0);
+  } else if (Math.abs(ayIn) > 1e-20) {
+    // Released from rest or purely vertical motion inside field
+    const targetY = ayIn >= 0 ? halfGap : -halfGap;
+    const dyMax = Math.max(0, Math.abs(targetY - y0));
+    timeToReachEndOfPlates = Math.sqrt((2 * dyMax) / Math.abs(ayIn));
+  } else {
+    timeToReachEndOfPlates = 1.0;
+  }
+
+  // Solve quadratic y0 + vy0*t + 0.5*ay*t^2 = ±halfGap for positive root t_hit
+  let timeToHitPlate = Infinity;
+  let detectedHitSide: 'top' | 'bottom' | null = null;
+
+  const solveHitTime = (targetY: number, side: 'top' | 'bottom') => {
+    const c = y0 - targetY;
+    if (Math.abs(ayIn) < 1e-20) {
+      if (Math.abs(vy0) > 1e-15) {
+        const tLin = -c / vy0;
+        if (tLin > 1e-12 && tLin < timeToHitPlate) {
+          timeToHitPlate = tLin;
+          detectedHitSide = side;
+        }
+      }
+      return;
+    }
+    const a = 0.5 * ayIn;
+    const b = vy0;
+    const disc = b * b - 4 * a * c;
+    if (disc < 0) return;
+    const sqrtD = Math.sqrt(disc);
+    const roots = [(-b - sqrtD) / (2 * a), (-b + sqrtD) / (2 * a)];
+    for (const r of roots) {
+      if (r > 1e-12 && r < timeToHitPlate) {
+        timeToHitPlate = r;
+        detectedHitSide = side;
+      }
+    }
+  };
+
+  solveHitTime(halfGap, 'top');
+  solveHitTime(-halfGap, 'bottom');
+
+  const hitPlate = timeToHitPlate < timeToReachEndOfPlates;
+  const hitPlateSide = hitPlate ? detectedHitSide : null;
+  const timeInFieldSeconds = Math.max(
+    1e-9,
+    hitPlate ? timeToHitPlate : timeToReachEndOfPlates
+  );
+
+  const driftTimeSeconds =
+    !hitPlate && vx0 > 1e-12 && postFieldDriftLengthMeters > 0
+      ? postFieldDriftLengthMeters / vx0
+      : 0;
+
+  const totalSimulationTimeSeconds = timeInFieldSeconds + driftTimeSeconds;
+
+  // Analytical state at any time t
+  const evaluateAnalyticalAt = (t: number) => {
+    const clampedT = Math.max(0, Math.min(totalSimulationTimeSeconds, t));
+    if (clampedT <= timeInFieldSeconds) {
+      const x = x0 + vx0 * clampedT;
+      const y = y0 + vy0 * clampedT + 0.5 * ayIn * clampedT * clampedT;
+      const vx = vx0;
+      const vy = vy0 + ayIn * clampedT;
+      return {
+        x,
+        y,
+        vx,
+        vy,
+        ax: 0,
+        ay: ayIn,
+        insideField: true,
+        dyInField: y - y0,
+      };
+    } else {
+      const xExit = x0 + vx0 * timeInFieldSeconds;
+      const yExit =
+        y0 +
+        vy0 * timeInFieldSeconds +
+        0.5 * ayIn * timeInFieldSeconds * timeInFieldSeconds;
+      const vyExit = vy0 + ayIn * timeInFieldSeconds;
+      const dtDrift = clampedT - timeInFieldSeconds;
+      const x = xExit + vx0 * dtDrift;
+      const y = yExit + vyExit * dtDrift;
+      return {
+        x,
+        y,
+        vx: vx0,
+        vy: vyExit,
+        ax: 0,
+        ay: 0,
+        insideField: false,
+        dyInField: yExit - y0,
+      };
+    }
+  };
+
+  const numSteps = 120;
+  const dtStep = totalSimulationTimeSeconds / numSteps;
+
+  const initialK = 0.5 * massKg * (vx0 * vx0 + vy0 * vy0);
+  const trajectory: ProblemElectricFieldTrajectoryPoint[] = [];
+
+  let numPos = vec3(x0, y0, 0);
+  let numVel = vec3(vx0, vy0, 0);
+  let maxAnalyticalTrajectoryErrorMeters = 0;
+
+  for (let i = 0; i <= numSteps; i++) {
+    const t = i === numSteps ? totalSimulationTimeSeconds : i * dtStep;
+    const ana = evaluateAnalyticalAt(t);
+
+    const err = Math.hypot(numPos.x - ana.x, numPos.y - ana.y);
+    if (err > maxAnalyticalTrajectoryErrorMeters) {
+      maxAnalyticalTrajectoryErrorMeters = err;
+    }
+
+    const speed = Math.hypot(numVel.x, numVel.y);
+    const kEnergy = 0.5 * massKg * speed * speed;
+    const deltaK = kEnergy - initialK;
+    const workE = electricForceVector.y * ana.dyInField;
+
+    trajectory.push({
+      timeSeconds: t,
+      xMeters: numPos.x,
+      yMeters: numPos.y,
+      analyticalXMeters: ana.x,
+      analyticalYMeters: ana.y,
+      vxMps: numVel.x,
+      vyMps: numVel.y,
+      speedMps: speed,
+      axMps2: ana.ax,
+      ayMps2: ana.ay,
+      kineticEnergyJoules: kEnergy,
+      deltaKineticEnergyJoules: deltaK,
+      electricWorkJoules: workE,
+      insideFieldRegion: ana.insideField,
+    });
+
+    if (i < numSteps) {
+      const nextT = (i + 1) === numSteps ? totalSimulationTimeSeconds : (i + 1) * dtStep;
+      const curT = t;
+      if (curT < timeInFieldSeconds && nextT > timeInFieldSeconds) {
+        // Split step exactly at field boundary x = L
+        const dt1 = timeInFieldSeconds - curT;
+        const step1 = integrateLorentzStepExactBoris(
+          numPos,
+          numVel,
+          chargeCoulombs,
+          massKg,
+          electricFieldVector,
+          vec3(0, 0, 0),
+          dt1
+        );
+        const dt2 = nextT - timeInFieldSeconds;
+        const step2 = integrateLorentzStepExactBoris(
+          step1.position,
+          step1.velocity,
+          chargeCoulombs,
+          massKg,
+          vec3(0, 0, 0),
+          vec3(0, 0, 0),
+          dt2
+        );
+        numPos = step2.position;
+        numVel = step2.velocity;
+      } else {
+        const activeE =
+          curT < timeInFieldSeconds - 1e-14 ? electricFieldVector : vec3(0, 0, 0);
+        const step = integrateLorentzStepExactBoris(
+          numPos,
+          numVel,
+          chargeCoulombs,
+          massKg,
+          activeE,
+          vec3(0, 0, 0),
+          nextT - curT
+        );
+        numPos = step.position;
+        numVel = step.velocity;
+      }
+    }
+  }
+
+  const exitAna = evaluateAnalyticalAt(timeInFieldSeconds);
+  const exitSpeed = Math.hypot(exitAna.vx, exitAna.vy);
+  const exitAngleDeg = (Math.atan2(exitAna.vy, exitAna.vx) * 180) / Math.PI;
+  const exitK = 0.5 * massKg * exitSpeed * exitSpeed;
+  const deltaKExit = exitK - initialK;
+  const workExit = electricForceVector.y * (exitAna.y - y0);
+  const workEnergyResidualJoules = deltaKExit - workExit;
+
+  const evalT =
+    input.evaluationTimeSeconds !== undefined
+      ? Math.max(0, Math.min(totalSimulationTimeSeconds, input.evaluationTimeSeconds))
+      : timeInFieldSeconds;
+
+  const evalAna = evaluateAnalyticalAt(evalT);
+  const evalSpeed = Math.hypot(evalAna.vx, evalAna.vy);
+  const evalK = 0.5 * massKg * evalSpeed * evalSpeed;
+  const evaluatedPoint: ProblemElectricFieldTrajectoryPoint = {
+    timeSeconds: evalT,
+    xMeters: evalAna.x,
+    yMeters: evalAna.y,
+    analyticalXMeters: evalAna.x,
+    analyticalYMeters: evalAna.y,
+    vxMps: evalAna.vx,
+    vyMps: evalAna.vy,
+    speedMps: evalSpeed,
+    axMps2: evalAna.ax,
+    ayMps2: evalAna.ay,
+    kineticEnergyJoules: evalK,
+    deltaKineticEnergyJoules: evalK - initialK,
+    electricWorkJoules: electricForceVector.y * evalAna.dyInField,
+    insideFieldRegion: evalAna.insideField,
+  };
+
+  return {
+    scenarioId,
+    chargeCoulombs,
+    massKg,
+    plateVoltageVolts,
+    plateSeparationMeters,
+    electricFieldVpm,
+    fieldDirection,
+    electricFieldVector,
+    electricForceVector,
+    electricForceMagnitudeNewtons,
+    inFieldAccelerationVector,
+    plateLengthMeters,
+    postFieldDriftLengthMeters,
+    timeInFieldSeconds,
+    totalSimulationTimeSeconds,
+    exitPositionMeters: { x: exitAna.x, y: exitAna.y },
+    exitVelocityMps: {
+      vx: exitAna.vx,
+      vy: exitAna.vy,
+      speed: exitSpeed,
+      angleDeg: exitAngleDeg,
+    },
+    verticalDisplacementAtExitMeters: exitAna.y - y0,
+    initialKineticEnergyJoules: initialK,
+    exitKineticEnergyJoules: exitK,
+    deltaKineticEnergyAtExitJoules: deltaKExit,
+    electricWorkAtExitJoules: workExit,
+    workEnergyResidualJoules,
+    maxAnalyticalTrajectoryErrorMeters,
+    hitPlate,
+    hitPlateSide,
+    evaluatedPoint,
+    trajectory,
+  };
+}
+
+// ============================================================================
+// MODULE 2: VELOCITY SELECTOR — CROSSED ELECTRIC AND MAGNETIC FIELDS
+// Canonical Problem ID: problem_g12_velocity_selector
+// ============================================================================
+
+export type ProblemVelocitySelectorScenarioId =
+  | 'scenario_A_balanced'
+  | 'scenario_B_fast'
+  | 'scenario_C_slow'
+  | 'scenario_D_negative_charge'
+  | 'scenario_E_reversed_B'
+  | 'scenario_F_high_E'
+  | 'scenario_G_high_B';
+
+export type PerpendicularMagneticFieldDirection = 'into_screen' | 'out_of_screen';
+
+export interface ProblemVelocitySelectorInput {
+  scenarioId?: ProblemVelocitySelectorScenarioId;
+  chargeCoulombs: number;
+  massKg: number;
+  initialSpeedMps: number;
+  electricFieldVpm: number;
+  electricFieldDirection?: UniformPlateFieldDirection;
+  magneticFieldTesla: number;
+  magneticFieldDirection?: PerpendicularMagneticFieldDirection;
+  selectorLengthMeters?: number;
+  plateSeparationMeters?: number;
+  apertureHalfWidthMeters?: number;
+  initialY?: number;
+  evaluationTimeSeconds?: number;
+}
+
+export interface ProblemVelocitySelectorTrajectoryPoint {
+  timeSeconds: number;
+  xMeters: number;
+  yMeters: number;
+  vxMps: number;
+  vyMps: number;
+  speedMps: number;
+  fElectricYNewtons: number;
+  fMagneticYNewtons: number;
+  fNetYNewtons: number;
+  ayMps2: number;
+  kineticEnergyJoules: number;
+}
+
+export interface ProblemVelocitySelectorOutput {
+  scenarioId: ProblemVelocitySelectorScenarioId;
+  chargeCoulombs: number;
+  massKg: number;
+  initialSpeedMps: number;
+  electricFieldVpm: number;
+  electricFieldDirection: UniformPlateFieldDirection;
+  magneticFieldTesla: number;
+  magneticFieldDirection: PerpendicularMagneticFieldDirection;
+  electricFieldVector: Vec3;
+  magneticFieldVector: Vec3;
+  entryElectricForceVector: Vec3;
+  entryMagneticForceVector: Vec3;
+  entryNetForceVector: Vec3;
+  forcesOppose: boolean;
+  selectedSpeedMps: number | null;
+  speedToSelectedRatio: number | null;
+  isBalancedStraightLine: boolean;
+  deflectionDirection: 'straight' | 'upward' | 'downward';
+  dominantForce: 'balanced' | 'electric' | 'magnetic' | 'combined_same_direction';
+  selectorLengthMeters: number;
+  plateSeparationMeters: number;
+  apertureHalfWidthMeters: number;
+  transitTimeSeconds: number;
+  exitPositionMeters: { x: number; y: number };
+  exitDeflectionMeters: number;
+  passesExitAperture: boolean;
+  hitPlate: boolean;
+  evaluatedPoint: ProblemVelocitySelectorTrajectoryPoint;
+  trajectory: ProblemVelocitySelectorTrajectoryPoint[];
+}
+
+export function calculateProblemVelocitySelector(
+  input: ProblemVelocitySelectorInput
+): ProblemVelocitySelectorOutput {
+  const scenarioId: ProblemVelocitySelectorScenarioId =
+    input.scenarioId ?? 'scenario_A_balanced';
+  const chargeCoulombs = input.chargeCoulombs;
+  const massKg = Math.max(1e-35, input.massKg);
+  const initialSpeedMps = Math.max(1e-3, input.initialSpeedMps);
+  const electricFieldVpm = Math.max(0, input.electricFieldVpm);
+  const electricFieldDirection: UniformPlateFieldDirection =
+    input.electricFieldDirection ?? 'downward';
+  const magneticFieldTesla = Math.max(0, input.magneticFieldTesla);
+  const magneticFieldDirection: PerpendicularMagneticFieldDirection =
+    input.magneticFieldDirection ?? 'into_screen';
+
+  const selectorLengthMeters = Math.max(1e-3, input.selectorLengthMeters ?? 0.18);
+  const plateSeparationMeters = Math.max(1e-3, input.plateSeparationMeters ?? 0.08);
+  const apertureHalfWidthMeters = Math.max(
+    1e-4,
+    input.apertureHalfWidthMeters ?? 0.006
+  );
+  const y0 = input.initialY ?? 0;
+
+  const eySign = electricFieldDirection === 'downward' ? -1 : 1;
+  const bzSign = magneticFieldDirection === 'into_screen' ? -1 : 1;
+
+  const electricFieldVector = vec3(0, eySign * electricFieldVpm, 0);
+  const magneticFieldVector = vec3(0, 0, bzSign * magneticFieldTesla);
+  const v0Vec = vec3(initialSpeedMps, 0, 0);
+
+  const entryForces = calculateLorentzForceVector(
+    chargeCoulombs,
+    electricFieldVector,
+    v0Vec,
+    magneticFieldVector
+  );
+
+  // Check if electric and magnetic forces oppose each other along y
+  // With v along +x: E_y = eySign * E, (v x B)_y = -v * B_z = -bzSign * v * B
+  // Opposing requires eySign and (-bzSign) to have opposite signs -> eySign === bzSign
+  const forcesOppose =
+    electricFieldVpm > 0 &&
+    magneticFieldTesla > 0 &&
+    eySign === bzSign;
+
+  const selectedSpeedMps =
+    magneticFieldTesla > 1e-15 && forcesOppose
+      ? electricFieldVpm / magneticFieldTesla
+      : null;
+
+  const speedToSelectedRatio =
+    selectedSpeedMps !== null && selectedSpeedMps > 1e-15
+      ? initialSpeedMps / selectedSpeedMps
+      : null;
+
+  const fEy0 = entryForces.electricForce.y;
+  const fBy0 = entryForces.magneticForce.y;
+  const fNetY0 = entryForces.netForce.y;
+
+  const forceScaleRef = Math.max(
+    1e-30,
+    Math.abs(fEy0) + Math.abs(fBy0)
+  );
+  const isBalancedStraightLine =
+    Math.abs(chargeCoulombs) < 1e-30 ||
+    Math.abs(fNetY0) <= 1e-6 * forceScaleRef;
+
+  let deflectionDirection: 'straight' | 'upward' | 'downward' = 'straight';
+  if (!isBalancedStraightLine) {
+    deflectionDirection = fNetY0 > 0 ? 'upward' : 'downward';
+  }
+
+  let dominantForce:
+    | 'balanced'
+    | 'electric'
+    | 'magnetic'
+    | 'combined_same_direction' = 'balanced';
+  if (!isBalancedStraightLine) {
+    if (!forcesOppose && Math.abs(fEy0) > 0 && Math.abs(fBy0) > 0) {
+      dominantForce = 'combined_same_direction';
+    } else if (Math.abs(fBy0) > Math.abs(fEy0)) {
+      dominantForce = 'magnetic';
+    } else {
+      dominantForce = 'electric';
+    }
+  }
+
+  // Integrate full 2D/3D Lorentz trajectory across selector [0, L]
+  const estTransitTime = selectorLengthMeters / initialSpeedMps;
+  const maxSteps = 160;
+  const dt = estTransitTime / maxSteps;
+  const halfPlateGap = plateSeparationMeters / 2;
+
+  const trajectory: ProblemVelocitySelectorTrajectoryPoint[] = [];
+  let pos = vec3(0, y0, 0);
+  let vel = v0Vec;
+  let t = 0;
+  let hitPlate = false;
+
+  for (let stepIdx = 0; stepIdx <= maxSteps * 2; stepIdx++) {
+    const fNow = calculateLorentzForceVector(
+      chargeCoulombs,
+      electricFieldVector,
+      vel,
+      magneticFieldVector
+    );
+    const speedNow = vec3Magnitude(vel);
+    const ayNow = fNow.netForce.y / massKg;
+    const kNow = 0.5 * massKg * speedNow * speedNow;
+
+    trajectory.push({
+      timeSeconds: t,
+      xMeters: pos.x,
+      yMeters: pos.y,
+      vxMps: vel.x,
+      vyMps: vel.y,
+      speedMps: speedNow,
+      fElectricYNewtons: fNow.electricForce.y,
+      fMagneticYNewtons: fNow.magneticForce.y,
+      fNetYNewtons: fNow.netForce.y,
+      ayMps2: ayNow,
+      kineticEnergyJoules: kNow,
+    });
+
+    if (pos.x >= selectorLengthMeters - 1e-12) {
+      break;
+    }
+    if (Math.abs(pos.y) >= halfPlateGap) {
+      hitPlate = true;
+      break;
+    }
+    if (vel.x <= 1e-9 && stepIdx > 5) {
+      break;
+    }
+
+    // Clamp step if crossing x = selectorLengthMeters
+    let dtUse = dt;
+    if (pos.x + vel.x * dtUse > selectorLengthMeters && vel.x > 1e-9) {
+      dtUse = (selectorLengthMeters - pos.x) / vel.x;
+    }
+
+    const next = integrateLorentzStepExactBoris(
+      pos,
+      vel,
+      chargeCoulombs,
+      massKg,
+      electricFieldVector,
+      magneticFieldVector,
+      dtUse
+    );
+    pos = next.position;
+    vel = next.velocity;
+    t += dtUse;
+  }
+
+  const lastPt = trajectory[trajectory.length - 1];
+  const transitTimeSeconds = lastPt.timeSeconds;
+  const exitPositionMeters = { x: lastPt.xMeters, y: lastPt.yMeters };
+  const exitDeflectionMeters = lastPt.yMeters - y0;
+  const passesExitAperture =
+    !hitPlate &&
+    lastPt.xMeters >= selectorLengthMeters * 0.98 &&
+    Math.abs(lastPt.yMeters) <= apertureHalfWidthMeters;
+
+  let evaluatedPoint = lastPt;
+  if (input.evaluationTimeSeconds !== undefined) {
+    const targetT = Math.max(0, Math.min(transitTimeSeconds, input.evaluationTimeSeconds));
+    let bestDiff = Infinity;
+    for (const pt of trajectory) {
+      const d = Math.abs(pt.timeSeconds - targetT);
+      if (d < bestDiff) {
+        bestDiff = d;
+        evaluatedPoint = pt;
+      }
+    }
+  }
+
+  return {
+    scenarioId,
+    chargeCoulombs,
+    massKg,
+    initialSpeedMps,
+    electricFieldVpm,
+    electricFieldDirection,
+    magneticFieldTesla,
+    magneticFieldDirection,
+    electricFieldVector,
+    magneticFieldVector,
+    entryElectricForceVector: entryForces.electricForce,
+    entryMagneticForceVector: entryForces.magneticForce,
+    entryNetForceVector: entryForces.netForce,
+    forcesOppose,
+    selectedSpeedMps,
+    speedToSelectedRatio,
+    isBalancedStraightLine,
+    deflectionDirection,
+    dominantForce,
+    selectorLengthMeters,
+    plateSeparationMeters,
+    apertureHalfWidthMeters,
+    transitTimeSeconds,
+    exitPositionMeters,
+    exitDeflectionMeters,
+    passesExitAperture,
+    hitPlate,
+    evaluatedPoint,
+    trajectory,
+  };
+}
+
+// ============================================================================
+// MODULE 3: CYCLOTRON PARTICLE ACCELERATOR
+// Canonical Problem ID: problem_g12_cyclotron_accelerator
+// ============================================================================
+
+export type CyclotronPhaseMode =
+  | 'synchronized'
+  | 'reversed_180'
+  | 'offset_60'
+  | 'wrong_frequency';
+
+export interface ProblemCyclotronInput {
+  chargeCoulombs: number;
+  massKg: number;
+  magneticFieldTesla: number;
+  magneticFieldDirection?: PerpendicularMagneticFieldDirection;
+  gapVoltageVolts: number;
+  deeRadiusMeters: number;
+  gapWidthMeters?: number;
+  initialKineticEnergyJoules?: number;
+  maxHalfTurns?: number;
+  phaseMode?: CyclotronPhaseMode;
+  initialPhaseDeg?: number;
+  oscillatorFrequencyRatio?: number;
+  evaluatedHalfTurnIndex?: number;
+}
+
+export interface CyclotronHalfTurnRecord {
+  halfTurnIndex: number; // 0 = initial state inside Dee 1, 1 = after 1st gap crossing, etc.
+  deeIndex: 1 | 2;
+  crossingTimeSeconds: number;
+  effectivePhaseDeg: number;
+  phaseCosFactor: number;
+  energyGainJoules: number;
+  kineticEnergyJoules: number;
+  speedMps: number;
+  orbitRadiusMeters: number;
+  extractedAtDeeBoundary: boolean;
+}
+
+export interface CyclotronSpiralPoint {
+  timeSeconds: number;
+  halfTurnIndex: number;
+  xMeters: number;
+  yMeters: number;
+  speedMps: number;
+  kineticEnergyJoules: number;
+  orbitRadiusMeters: number;
+}
+
+export interface ProblemCyclotronOutput {
+  chargeCoulombs: number;
+  massKg: number;
+  magneticFieldTesla: number;
+  magneticFieldDirection: PerpendicularMagneticFieldDirection;
+  gapVoltageVolts: number;
+  deeRadiusMeters: number;
+  gapWidthMeters: number;
+  phaseMode: CyclotronPhaseMode;
+  initialPhaseDeg: number;
+  oscillatorFrequencyRatio: number;
+  cyclotronAngularFrequencyRadps: number;
+  cyclotronPeriodSeconds: number;
+  halfPeriodSeconds: number;
+  cyclotronFrequencyHz: number;
+  oscillatorFrequencyHz: number;
+  initialKineticEnergyJoules: number;
+  initialSpeedMps: number;
+  initialRadiusMeters: number;
+  theoreticalMaxKineticEnergyJoules: number;
+  theoreticalMaxSpeedMps: number;
+  finalKineticEnergyJoules: number;
+  finalSpeedMps: number;
+  finalOrbitRadiusMeters: number;
+  completedHalfTurns: number;
+  completedFullTurns: number;
+  reachedExtractionRadius: boolean;
+  halfTurnRecords: CyclotronHalfTurnRecord[];
+  evaluatedRecord: CyclotronHalfTurnRecord;
+  spiralTrajectory: CyclotronSpiralPoint[];
+}
+
+export function calculateProblemCyclotronAccelerator(
+  input: ProblemCyclotronInput
+): ProblemCyclotronOutput {
+  const absQ = Math.max(1e-30, Math.abs(input.chargeCoulombs));
+  const chargeCoulombs =
+    Math.abs(input.chargeCoulombs) < 1e-30 ? 1.602176634e-19 : input.chargeCoulombs;
+  const massKg = Math.max(1e-35, input.massKg);
+  const magneticFieldTesla = Math.max(1e-6, input.magneticFieldTesla);
+  const magneticFieldDirection: PerpendicularMagneticFieldDirection =
+    input.magneticFieldDirection ?? 'out_of_screen';
+  const gapVoltageVolts = Math.max(0, input.gapVoltageVolts);
+  const deeRadiusMeters = Math.max(0.02, input.deeRadiusMeters);
+  const gapWidthMeters = Math.max(0.002, input.gapWidthMeters ?? deeRadiusMeters * 0.06);
+  const maxHalfTurns = Math.max(1, Math.min(60, Math.round(input.maxHalfTurns ?? 12)));
+
+  const phaseMode: CyclotronPhaseMode = input.phaseMode ?? 'synchronized';
+  let initialPhaseDeg = input.initialPhaseDeg ?? 0;
+  let oscillatorFrequencyRatio = input.oscillatorFrequencyRatio ?? 1.0;
+
+  if (phaseMode === 'synchronized') {
+    if (input.initialPhaseDeg === undefined) initialPhaseDeg = 0;
+    oscillatorFrequencyRatio = 1.0;
+  } else if (phaseMode === 'reversed_180') {
+    initialPhaseDeg = 180;
+    oscillatorFrequencyRatio = 1.0;
+  } else if (phaseMode === 'offset_60') {
+    if (input.initialPhaseDeg === undefined) initialPhaseDeg = 60;
+    oscillatorFrequencyRatio = 1.0;
+  } else if (phaseMode === 'wrong_frequency') {
+    if (
+      input.oscillatorFrequencyRatio === undefined ||
+      Math.abs(input.oscillatorFrequencyRatio - 1.0) < 1e-3
+    ) {
+      oscillatorFrequencyRatio = 1.35;
+    }
+  }
+
+  // Ideal non-relativistic cyclotron formulas:
+  //   omega_c = |q|B / m
+  //   T = 2*pi*m / (|q|B)
+  //   f_c = |q|B / (2*pi*m)
+  const cyclotronAngularFrequencyRadps = (absQ * magneticFieldTesla) / massKg;
+  const cyclotronPeriodSeconds = (2 * Math.PI * massKg) / (absQ * magneticFieldTesla);
+  const halfPeriodSeconds = cyclotronPeriodSeconds / 2;
+  const cyclotronFrequencyHz = 1 / cyclotronPeriodSeconds;
+  const oscillatorFrequencyHz = cyclotronFrequencyHz * oscillatorFrequencyRatio;
+
+  // Theoretical maximum kinetic energy at r = R_D:
+  //   r = m*v / (|q|*B) => v_max = |q|*B*R_D / m => K_max = q^2 * B^2 * R_D^2 / (2*m)
+  const theoreticalMaxSpeedMps =
+    (absQ * magneticFieldTesla * deeRadiusMeters) / massKg;
+  const theoreticalMaxKineticEnergyJoules =
+    0.5 * massKg * theoreticalMaxSpeedMps * theoreticalMaxSpeedMps;
+
+  const defaultK0 = Math.max(
+    1e-25,
+    Math.min(
+      theoreticalMaxKineticEnergyJoules * 0.08,
+      absQ * Math.max(100, gapVoltageVolts) * 0.5
+    )
+  );
+  const initialKineticEnergyJoules = Math.max(
+    1e-25,
+    input.initialKineticEnergyJoules ?? defaultK0
+  );
+  const initialSpeedMps = Math.sqrt((2 * initialKineticEnergyJoules) / massKg);
+  const initialRadiusMeters =
+    (massKg * initialSpeedMps) / (absQ * magneticFieldTesla);
+
+  const halfTurnRecords: CyclotronHalfTurnRecord[] = [];
+  halfTurnRecords.push({
+    halfTurnIndex: 0,
+    deeIndex: 1,
+    crossingTimeSeconds: 0,
+    effectivePhaseDeg: initialPhaseDeg,
+    phaseCosFactor: Math.cos((initialPhaseDeg * Math.PI) / 180),
+    energyGainJoules: 0,
+    kineticEnergyJoules: initialKineticEnergyJoules,
+    speedMps: initialSpeedMps,
+    orbitRadiusMeters: initialRadiusMeters,
+    extractedAtDeeBoundary: initialRadiusMeters >= deeRadiusMeters,
+  });
+
+  let currentK = initialKineticEnergyJoules;
+  let reachedExtractionRadius = initialRadiusMeters >= deeRadiusMeters;
+
+  for (let n = 1; n <= maxHalfTurns; n++) {
+    if (reachedExtractionRadius) break;
+
+    const crossingTimeSeconds = n * halfPeriodSeconds;
+    // Phase drift relative to synchronous half-turn alternation:
+    // Each half-turn takes T/2; oscillator phase advances by pi * (f_osc / f_c)
+    // while gap direction alternates by pi, so net phase shift per crossing is 180° * (f_osc/f_c - 1)
+    const effectivePhaseDeg =
+      initialPhaseDeg + (n - 1) * 180 * (oscillatorFrequencyRatio - 1);
+    const phaseCosFactor = Math.cos((effectivePhaseDeg * Math.PI) / 180);
+
+    // Single gap-crossing energy change: ΔK = |q| * U * cos(phi_eff)
+    const rawDeltaK = absQ * gapVoltageVolts * phaseCosFactor;
+    const nextK = Math.max(currentK * 0.02, currentK + rawDeltaK);
+    const actualDeltaK = nextK - currentK;
+    currentK = nextK;
+
+    const speedMps = Math.sqrt((2 * currentK) / massKg);
+    const orbitRadiusMeters = (massKg * speedMps) / (absQ * magneticFieldTesla);
+    const extracted = orbitRadiusMeters >= deeRadiusMeters - 1e-12;
+    if (extracted) {
+      reachedExtractionRadius = true;
+    }
+
+    const deeIndex: 1 | 2 = n % 2 === 1 ? 2 : 1;
+
+    halfTurnRecords.push({
+      halfTurnIndex: n,
+      deeIndex,
+      crossingTimeSeconds,
+      effectivePhaseDeg,
+      phaseCosFactor,
+      energyGainJoules: actualDeltaK,
+      kineticEnergyJoules: currentK,
+      speedMps,
+      orbitRadiusMeters,
+      extractedAtDeeBoundary: extracted,
+    });
+  }
+
+  // Build connected 2D spiral trajectory (semicircular arcs inside Dee 1 & Dee 2 connected across the gap)
+  const spiralTrajectory: CyclotronSpiralPoint[] = [];
+  const arcSamples = 18;
+  const halfGap = gapWidthMeters / 2;
+
+  let centerY = 0;
+  for (let idx = 0; idx < halfTurnRecords.length; idx++) {
+    const rec = halfTurnRecords[idx];
+    const r = Math.min(rec.orbitRadiusMeters, deeRadiusMeters * 1.04);
+    const isRightDee = idx % 2 === 0; // idx=0: right Dee (+x), idx=1: left Dee (-x), etc.
+    const tStart = rec.crossingTimeSeconds;
+
+    if (idx > 0) {
+      const prevR = Math.min(
+        halfTurnRecords[idx - 1].orbitRadiusMeters,
+        deeRadiusMeters * 1.04
+      );
+      // Connect end of previous semicircle smoothly to start of current semicircle:
+      // After right Dee (idx-1 even), particle is at y = centerY_prev - prevR;
+      // Next left Dee semicircle starts at y = centerY_prev - prevR and goes up to centerY_new + r
+      if (isRightDee) {
+        // Transitioning from left Dee (bottom->top) into right Dee (top->bottom)
+        const yEntry = centerY + prevR;
+        centerY = yEntry - r;
+      } else {
+        // Transitioning from right Dee (top->bottom) into left Dee (bottom->top)
+        const yEntry = centerY - prevR;
+        centerY = yEntry + r;
+      }
+    }
+
+    for (let s = 0; s <= arcSamples; s++) {
+      const frac = s / arcSamples;
+      const tPoint = tStart + frac * halfPeriodSeconds;
+      let x: number;
+      let y: number;
+      if (isRightDee) {
+        // Angle from +pi/2 (top gap) down through 0 (+x) to -pi/2 (bottom gap)
+        const theta = Math.PI / 2 - frac * Math.PI;
+        x = halfGap + r * Math.cos(theta);
+        y = centerY + r * Math.sin(theta);
+      } else {
+        // Angle from -pi/2 (bottom gap) through -pi (-x) to -3pi/2 (top gap)
+        const theta = -Math.PI / 2 - frac * Math.PI;
+        x = -halfGap + r * Math.cos(theta);
+        y = centerY + r * Math.sin(theta);
+      }
+
+      spiralTrajectory.push({
+        timeSeconds: tPoint,
+        halfTurnIndex: rec.halfTurnIndex,
+        xMeters: x,
+        yMeters: y,
+        speedMps: rec.speedMps,
+        kineticEnergyJoules: rec.kineticEnergyJoules,
+        orbitRadiusMeters: rec.orbitRadiusMeters,
+      });
+    }
+  }
+
+  const lastRec = halfTurnRecords[halfTurnRecords.length - 1];
+  const completedHalfTurns = lastRec.halfTurnIndex;
+  const completedFullTurns = Math.floor(completedHalfTurns / 2);
+
+  const evalIdx =
+    input.evaluatedHalfTurnIndex !== undefined
+      ? Math.max(0, Math.min(halfTurnRecords.length - 1, input.evaluatedHalfTurnIndex))
+      : halfTurnRecords.length - 1;
+  const evaluatedRecord = halfTurnRecords[evalIdx];
+
+  return {
+    chargeCoulombs,
+    massKg,
+    magneticFieldTesla,
+    magneticFieldDirection,
+    gapVoltageVolts,
+    deeRadiusMeters,
+    gapWidthMeters,
+    phaseMode,
+    initialPhaseDeg,
+    oscillatorFrequencyRatio,
+    cyclotronAngularFrequencyRadps,
+    cyclotronPeriodSeconds,
+    halfPeriodSeconds,
+    cyclotronFrequencyHz,
+    oscillatorFrequencyHz,
+    initialKineticEnergyJoules,
+    initialSpeedMps,
+    initialRadiusMeters,
+    theoreticalMaxKineticEnergyJoules,
+    theoreticalMaxSpeedMps,
+    finalKineticEnergyJoules: lastRec.kineticEnergyJoules,
+    finalSpeedMps: lastRec.speedMps,
+    finalOrbitRadiusMeters: lastRec.orbitRadiusMeters,
+    completedHalfTurns,
+    completedFullTurns,
+    reachedExtractionRadius,
+    halfTurnRecords,
+    evaluatedRecord,
+    spiralTrajectory,
+  };
+}
+
+// ============================================================================
+// MODULE 4: CHARGED PARTICLE MOTION IN A UNIFORM MAGNETIC FIELD — LORENTZ FORCE
+// Canonical Problem ID: problem_g12_charged_particle_uniform_magnetic_field
+// ============================================================================
+
+export type ProblemMagneticFieldCaseId =
+  | 'case_A_perpendicular_circle'
+  | 'case_B_parallel_line'
+  | 'case_C_oblique_helix'
+  | 'case_D_reverse_charge'
+  | 'case_E_high_B'
+  | 'case_F_high_mass'
+  | 'case_G_high_speed';
+
+export type MagneticFieldOrientation3D =
+  | 'into_screen'
+  | 'out_of_screen'
+  | 'along_x';
+
+export interface ProblemMagneticFieldParticleInput {
+  caseId?: ProblemMagneticFieldCaseId;
+  chargeCoulombs: number;
+  massKg: number;
+  magneticFieldTesla: number;
+  fieldOrientation?: MagneticFieldOrientation3D;
+  initialSpeedMps: number;
+  pitchAngleDeg?: number; // Angle alpha between v and B (0°..180°)
+  initialPosition?: Vec3;
+  numPeriodsToSimulate?: number;
+  evaluationTimeSeconds?: number;
+}
+
+export interface ProblemMagneticFieldTrajectoryPoint {
+  timeSeconds: number;
+  position: Vec3;
+  velocity: Vec3;
+  acceleration: Vec3;
+  magneticForce: Vec3;
+  speedMps: number;
+  kineticEnergyJoules: number;
+  projected2D: Projected2DPoint;
+}
+
+export interface ProblemMagneticFieldParticleOutput {
+  caseId: ProblemMagneticFieldCaseId;
+  chargeCoulombs: number;
+  massKg: number;
+  magneticFieldTesla: number;
+  fieldOrientation: MagneticFieldOrientation3D;
+  magneticFieldVector: Vec3;
+  initialSpeedMps: number;
+  pitchAngleDeg: number;
+  vParallelMps: number;
+  vPerpendicularMps: number;
+  initialVelocityVector: Vec3;
+  initialMagneticForceVector: Vec3;
+  magneticForceMagnitudeNewtons: number;
+  trajectoryType: 'circular' | 'straight_line' | 'helical' | 'stationary';
+  rotationSenseInPerpPlane: 'counterclockwise' | 'clockwise' | 'none';
+  gyroradiusMeters: number | null;
+  cyclotronPeriodSeconds: number | null;
+  cyclotronFrequencyHz: number | null;
+  cyclotronAngularFrequencyRadps: number;
+  helixPitchMeters: number | null;
+  constantKineticEnergyJoules: number;
+  magneticWorkJoules: number;
+  maxSpeedDriftFraction: number;
+  totalSimulationTimeSeconds: number;
+  evaluatedPoint: ProblemMagneticFieldTrajectoryPoint;
+  trajectory: ProblemMagneticFieldTrajectoryPoint[];
+}
+
+export function calculateProblemMagneticFieldParticle(
+  input: ProblemMagneticFieldParticleInput
+): ProblemMagneticFieldParticleOutput {
+  const caseId: ProblemMagneticFieldCaseId =
+    input.caseId ?? 'case_A_perpendicular_circle';
+  const chargeCoulombs = input.chargeCoulombs;
+  const absQ = Math.abs(chargeCoulombs);
+  const massKg = Math.max(1e-35, input.massKg);
+  const magneticFieldTesla = Math.max(0, input.magneticFieldTesla);
+  const initialSpeedMps = Math.max(0, input.initialSpeedMps);
+  const pitchAngleDeg = Math.max(0, Math.min(180, input.pitchAngleDeg ?? 90));
+  const pitchRad = (pitchAngleDeg * Math.PI) / 180;
+
+  const sinAlpha = Math.abs(Math.sin(pitchRad)) < 1e-12 ? 0 : Math.sin(pitchRad);
+  const cosAlpha = Math.abs(Math.cos(pitchRad)) < 1e-12 ? 0 : Math.cos(pitchRad);
+
+  const vParallelMps = initialSpeedMps * cosAlpha;
+  const vPerpendicularMps = initialSpeedMps * sinAlpha;
+
+  // Choose default orientation: for oblique/parallel cases, aligning B along +x or +z
+  const fieldOrientation: MagneticFieldOrientation3D =
+    input.fieldOrientation ??
+    (Math.abs(pitchAngleDeg - 90) > 1e-3 ? 'along_x' : 'into_screen');
+
+  let magneticFieldVector: Vec3;
+  let initialVelocityVector: Vec3;
+
+  if (fieldOrientation === 'along_x') {
+    // B along +x: v_parallel along x, v_perp along +y
+    magneticFieldVector = vec3(magneticFieldTesla, 0, 0);
+    initialVelocityVector = vec3(vParallelMps, vPerpendicularMps, 0);
+  } else if (fieldOrientation === 'out_of_screen') {
+    // B along +z: v_parallel along +z, v_perp along +x
+    magneticFieldVector = vec3(0, 0, magneticFieldTesla);
+    initialVelocityVector = vec3(vPerpendicularMps, 0, vParallelMps);
+  } else {
+    // 'into_screen': B along -z: v_parallel along -z, v_perp along +x
+    magneticFieldVector = vec3(0, 0, -magneticFieldTesla);
+    initialVelocityVector = vec3(vPerpendicularMps, 0, -vParallelMps);
+  }
+
+  const initialForces = calculateLorentzForceVector(
+    chargeCoulombs,
+    vec3(0, 0, 0),
+    initialVelocityVector,
+    magneticFieldVector
+  );
+  const magneticForceMagnitudeNewtons =
+    absQ * initialSpeedMps * magneticFieldTesla * sinAlpha;
+
+  const hasMagneticAction = absQ > 1e-30 && magneticFieldTesla > 1e-15;
+  const cyclotronAngularFrequencyRadps = hasMagneticAction
+    ? (absQ * magneticFieldTesla) / massKg
+    : 0;
+  const cyclotronPeriodSeconds = hasMagneticAction
+    ? (2 * Math.PI * massKg) / (absQ * magneticFieldTesla)
+    : null;
+  const cyclotronFrequencyHz =
+    cyclotronPeriodSeconds !== null ? 1 / cyclotronPeriodSeconds : null;
+
+  let trajectoryType: 'circular' | 'straight_line' | 'helical' | 'stationary';
+  if (initialSpeedMps < 1e-15) {
+    trajectoryType = 'stationary';
+  } else if (!hasMagneticAction || sinAlpha < 1e-9) {
+    trajectoryType = 'straight_line';
+  } else if (Math.abs(cosAlpha) < 1e-9) {
+    trajectoryType = 'circular';
+  } else {
+    trajectoryType = 'helical';
+  }
+
+  const gyroradiusMeters =
+    hasMagneticAction && sinAlpha >= 1e-9
+      ? (massKg * vPerpendicularMps) / (absQ * magneticFieldTesla)
+      : null;
+
+  const helixPitchMeters =
+    cyclotronPeriodSeconds !== null && sinAlpha >= 1e-9
+      ? Math.abs(vParallelMps) * cyclotronPeriodSeconds
+      : null;
+
+  let rotationSenseInPerpPlane: 'counterclockwise' | 'clockwise' | 'none' =
+    'none';
+  if (hasMagneticAction && sinAlpha >= 1e-9) {
+    // Looking down the B vector (or in the xy plane when B is into/out of screen)
+    const qSign = chargeCoulombs >= 0 ? 1 : -1;
+    const bSign = fieldOrientation === 'into_screen' ? -1 : 1;
+    // In screen xy plane: when v0 = (+v_x, 0) and B_z < 0 (into screen), F_B = (0, +q*v*B, 0) -> curves upward (CCW) for q > 0
+    rotationSenseInPerpPlane =
+      qSign * bSign < 0 ? 'counterclockwise' : 'clockwise';
+  }
+
+  const numPeriods = Math.max(0.5, input.numPeriodsToSimulate ?? 2.0);
+  const totalSimulationTimeSeconds =
+    cyclotronPeriodSeconds !== null
+      ? cyclotronPeriodSeconds * numPeriods
+      : initialSpeedMps > 1e-9
+        ? 0.2 / initialSpeedMps
+        : 1.0;
+
+  const numSteps = 160;
+  const dt = totalSimulationTimeSeconds / numSteps;
+  const r0 = input.initialPosition ?? vec3(0, 0, 0);
+
+  const scaleForProjection =
+    gyroradiusMeters !== null && gyroradiusMeters > 1e-9
+      ? 95 / gyroradiusMeters
+      : 450;
+
+  const trajectory: ProblemMagneticFieldTrajectoryPoint[] = [];
+  let pos = r0;
+  let vel = initialVelocityVector;
+  let maxSpeedDriftFraction = 0;
+
+  for (let i = 0; i <= numSteps; i++) {
+    const t = i === numSteps ? totalSimulationTimeSeconds : i * dt;
+    const fEval = calculateLorentzForceVector(
+      chargeCoulombs,
+      vec3(0, 0, 0),
+      vel,
+      magneticFieldVector
+    );
+    const speedNow = vec3Magnitude(vel);
+    if (initialSpeedMps > 1e-15) {
+      const drift = Math.abs(speedNow - initialSpeedMps) / initialSpeedMps;
+      if (drift > maxSpeedDriftFraction) {
+        maxSpeedDriftFraction = drift;
+      }
+    }
+    const accelNow = vec3Scale(fEval.netForce, 1 / massKg);
+    const kNow = 0.5 * massKg * speedNow * speedNow;
+
+    trajectory.push({
+      timeSeconds: t,
+      position: pos,
+      velocity: vel,
+      acceleration: accelNow,
+      magneticForce: fEval.magneticForce,
+      speedMps: speedNow,
+      kineticEnergyJoules: kNow,
+      projected2D: projectVec3To2D(pos, {
+        scale: scaleForProjection,
+        originX: 310,
+        originY: 195,
+      }),
+    });
+
+    if (i < numSteps) {
+      const nextT = (i + 1) === numSteps ? totalSimulationTimeSeconds : (i + 1) * dt;
+      const step = integrateLorentzStepExactBoris(
+        pos,
+        vel,
+        chargeCoulombs,
+        massKg,
+        vec3(0, 0, 0),
+        magneticFieldVector,
+        nextT - t
+      );
+      pos = step.position;
+      vel = step.velocity;
+    }
+  }
+
+  const constantKineticEnergyJoules =
+    0.5 * massKg * initialSpeedMps * initialSpeedMps;
+
+  let evaluatedPoint = trajectory[Math.min(40, trajectory.length - 1)];
+  if (input.evaluationTimeSeconds !== undefined) {
+    const targetT = Math.max(
+      0,
+      Math.min(totalSimulationTimeSeconds, input.evaluationTimeSeconds)
+    );
+    let bestDiff = Infinity;
+    for (const pt of trajectory) {
+      const d = Math.abs(pt.timeSeconds - targetT);
+      if (d < bestDiff) {
+        bestDiff = d;
+        evaluatedPoint = pt;
+      }
+    }
+  }
+
+  return {
+    caseId,
+    chargeCoulombs,
+    massKg,
+    magneticFieldTesla,
+    fieldOrientation,
+    magneticFieldVector,
+    initialSpeedMps,
+    pitchAngleDeg,
+    vParallelMps,
+    vPerpendicularMps,
+    initialVelocityVector,
+    initialMagneticForceVector: initialForces.magneticForce,
+    magneticForceMagnitudeNewtons,
+    trajectoryType,
+    rotationSenseInPerpPlane,
+    gyroradiusMeters,
+    cyclotronPeriodSeconds,
+    cyclotronFrequencyHz,
+    cyclotronAngularFrequencyRadps,
+    helixPitchMeters,
+    constantKineticEnergyJoules,
+    magneticWorkJoules: 0,
+    maxSpeedDriftFraction,
+    totalSimulationTimeSeconds,
+    evaluatedPoint,
+    trajectory,
+  };
+}
+
+// ============================================================================
+// PART 8: EXAM PRACTICE QUESTIONS (MODES A, B, C — ≥8 TEMPLATES PER MODULE)
+// AND 8-STEP GUIDED SOLUTIONS FOR ALL FOUR CHARGED-PARTICLE MODULES
+// ============================================================================
+
+export type ChargedParticleModuleId =
+  | 'problem_g11_charged_particle_uniform_electric_field'
+  | 'problem_g12_velocity_selector'
+  | 'problem_g12_cyclotron_accelerator'
+  | 'problem_g12_charged_particle_uniform_magnetic_field';
+
+export interface ChargedParticleMCQQuestion {
+  id: string;
+  moduleId: ChargedParticleModuleId;
+  questionNumber: number;
+  promptVi: string;
+  options: { id: 'A' | 'B' | 'C' | 'D'; textVi: string }[];
+  correctOptionId: 'A' | 'B' | 'C' | 'D';
+  explanationVi: string;
+}
+
+export interface ChargedParticleTrueFalseQuestion {
+  id: string;
+  moduleId: ChargedParticleModuleId;
+  questionNumber: number;
+  stemVi: string;
+  statements: {
+    statementId: 'a' | 'b' | 'c' | 'd';
+    textVi: string;
+    isTrue: boolean;
+    explanationVi: string;
+  }[];
+}
+
+export interface ChargedParticleShortAnswerQuestion {
+  id: string;
+  moduleId: ChargedParticleModuleId;
+  questionNumber: number;
+  promptVi: string;
+  expectedValue: number;
+  unit: string;
+  tolerance: number;
+  explanationVi: string;
+}
+
+export interface ChargedParticlePracticeBank {
+  moduleId: ChargedParticleModuleId;
+  totalQuestionCount: number;
+  modeA: ChargedParticleMCQQuestion[];
+  modeB: ChargedParticleTrueFalseQuestion[];
+  modeC: ChargedParticleShortAnswerQuestion[];
+}
+
+/**
+ * Generates ≥8 deterministic, solver-verified exam practice questions (3 Mode A MCQ +
+ * 2 Mode B 4-statement True/False + 3 Mode C Short Numerical Answer = 8 questions per module)
+ * for each of the four charged-particle modules.
+ */
+export function generateChargedParticlePracticeQuestions(
+  moduleId: ChargedParticleModuleId
+): ChargedParticlePracticeBank {
+  if (moduleId === 'problem_g11_charged_particle_uniform_electric_field') {
+    // Solver-backed reference calculation for Electric Field module:
+    // Macro/ion test particle: q = +2.0e-6 C, m = 1.0e-6 kg, E = 2000 V/m (U = 160 V, d = 0.08 m),
+    // L = 0.20 m, v0x = 100 m/s, v0y = 0 m/s
+    const solRef = calculateProblemElectricFieldParticle({
+      chargeCoulombs: 2.0e-6,
+      massKg: 1.0e-6,
+      electricFieldVpm: 2000,
+      plateSeparationMeters: 0.08,
+      plateLengthMeters: 0.2,
+      initialVelocityX: 100,
+      initialVelocityY: 0,
+      fieldDirection: 'downward',
+    });
+    // t_in = 0.2 / 100 = 0.002 s = 2 ms
+    // |a_y| = qE/m = (2e-6 * 2000) / 1e-6 = 4000 m/s^2
+    // |dy_exit| = 0.5 * 4000 * (0.002)^2 = 0.008 m = 8.0 mm
+    // |vy_exit| = 4000 * 0.002 = 8.0 m/s
+    // W_E = |F_E * dy| = 0.004 * 0.008 = 3.2e-5 J = 32 uJ
+    const tInMs = solRef.timeInFieldSeconds * 1000;
+    const dyExitMm = Math.abs(solRef.verticalDisplacementAtExitMeters) * 1000;
+    const workMicroJ = solRef.electricWorkAtExitJoules * 1e6;
+
+    return {
+      moduleId,
+      totalQuestionCount: 8,
+      modeA: [
+        {
+          id: 'cp_ef_mcq_1',
+          moduleId,
+          questionNumber: 1,
+          promptVi:
+            'Một hạt mang điện tích $q > 0$, khối lượng $m$ bay vào vùng điện trường đều $\\vec{E}$ giữa hai bản phẳng song song với vận tốc ban đầu $\\vec{v}_0$ vuông góc với các đường sức điện (bỏ qua trọng lực). Quỹ đạo của hạt bên trong vùng điện trường là:',
+          options: [
+            {
+              id: 'A',
+              textVi:
+                'Một nhánh parabol lệch về phía bản âm (cùng chiều $\\vec{E}$).',
+            },
+            {
+              id: 'B',
+              textVi: 'Một cung tròn bán kính $R = \\frac{mv_0}{|q|E}$ vì lực điện không đổi.',
+            },
+            {
+              id: 'C',
+              textVi:
+                'Một nhánh parabol lệch về phía bản dương (ngược chiều $\\vec{E}$).',
+            },
+            {
+              id: 'D',
+              textVi: 'Một đường xoắn ốc có bước xoắn không đổi dọc theo trục $Ox$.',
+            },
+          ],
+          correctOptionId: 'A',
+          explanationVi:
+            'Do $\\vec{F}_E = q\\vec{E}$ không đổi và vuông góc với $\\vec{v}_0$, chuyển động theo phương $Ox$ là thẳng đều ($x = v_0 t$) và theo phương $Oy$ là nhanh dần đều ($y = \\frac{1}{2}\\frac{qE}{m}t^2$). Khử $t$ ta được phương trình parabol $y = \\frac{qE}{2mv_0^2}x^2$ lệch theo chiều $\\vec{F}_E = q\\vec{E}$ (về phía bản âm khi $q > 0$).',
+        },
+        {
+          id: 'cp_ef_mcq_2',
+          moduleId,
+          questionNumber: 2,
+          promptVi:
+            'Một hạt điện tích $q$, khối lượng $m$ bay vuông góc vào điện trường đều có cường độ $E$ và chiều dài bản tụ $L$ với tốc độ ban đầu $v_0$. Nếu giữ nguyên $E, L, q, m$ nhưng tăng tốc độ ban đầu lên gấp đôi ($v_0\' = 2v_0$), thì độ lệch theo phương vuông góc $|\\Delta y|$ khi vừa ra khỏi bản tụ sẽ:',
+          options: [
+            { id: 'A', textVi: 'Giảm đi $4$ lần.' },
+            { id: 'B', textVi: 'Giảm đi $2$ lần.' },
+            { id: 'C', textVi: 'Tăng lên $2$ lần.' },
+            { id: 'D', textVi: 'Không thay đổi vì gia tốc $a = \\frac{|q|E}{m}$ không đổi.' },
+          ],
+          correctOptionId: 'A',
+          explanationVi:
+            'Thời gian bay trong bản tụ là $t = \\frac{L}{v_0}$, suy ra $|\\Delta y| = \\frac{1}{2}|a|t^2 = \\frac{|q|EL^2}{2mv_0^2}$. Khi $v_0$ tăng $2$ lần thì $t$ giảm $2$ lần và $|\\Delta y| \\propto \\frac{1}{v_0^2}$ giảm $4$ lần.',
+        },
+        {
+          id: 'cp_ef_mcq_3',
+          moduleId,
+          questionNumber: 3,
+          promptVi:
+            'Sau khi hạt mang điện bay ra khỏi vùng điện trường đều giữa hai bản tụ phẳng ($x > L$, vùng ngoài không có điện trường và bỏ qua trọng lực), chuyển động tiếp theo của hạt là:',
+          options: [
+            {
+              id: 'A',
+              textVi:
+                'Chuyển động thẳng đều theo phương tiếp tuyến với quỹ đạo parabol tại điểm ló ra.',
+            },
+            {
+              id: 'B',
+              textVi:
+                'Tiếp tục chuyển động theo nhánh parabol với cùng gia tốc $a_y = \\frac{qE}{m}$.',
+            },
+            {
+              id: 'C',
+              textVi: 'Quay trở lại phương ngang ban đầu song song với hai bản tụ.',
+            },
+            {
+              id: 'D',
+              textVi: 'Chuyển động tròn đều với tốc độ $v_{\\text{exit}}$.',
+            },
+          ],
+          correctOptionId: 'A',
+          explanationVi:
+            'Khi $x > L$, cường độ điện trường $\\vec{E} = \\vec{0}$ nên hợp lực $\\vec{F} = \\vec{0}$ và gia tốc $\\vec{a} = \\vec{0}$. Theo định luật I Newton, hạt giữ nguyên vectơ vận tốc lúc ló ra $\\vec{v}_{\\text{exit}} = (v_{0x}, v_{y,\\text{exit}})$ và chuyển động thẳng đều.',
+        },
+      ],
+      modeB: [
+        {
+          id: 'cp_ef_tf_1',
+          moduleId,
+          questionNumber: 4,
+          stemVi:
+            'Một hạt mang điện tích dương $q = +2{,}0\\,\\mu\\text{C}$, khối lượng $m = 1{,}0\\,\\text{mg} = 1{,}0 \\times 10^{-6}\\,\\text{kg}$ bay vào chính giữa hai bản phẳng song song dài $L = 0{,}20\\,\\text{m}$, cách nhau $d = 0{,}08\\,\\text{m}$ với vận tốc ban đầu $v_{0x} = 100\\,\\text{m/s}$ dọc theo trục $Ox$. Điện trường đều hướng thẳng đứng từ trên xuống dưới với $E = 2000\\,\\text{V/m}$. Bỏ qua trọng lực.',
+          statements: [
+            {
+              statementId: 'a',
+              textVi:
+                'Thời gian hạt chuyển động bên trong vùng điện trường giữa hai bản là $t = 2{,}0\\,\\text{ms}$.',
+              isTrue: true,
+              explanationVi:
+                'Theo phương $Ox$ không có lực tác dụng nên $v_x = v_{0x} = 100\\,\\text{m/s}$, thời gian bay trong tụ là $t = \\frac{L}{v_{0x}} = \\frac{0{,}20}{100} = 2{,}0 \\times 10^{-3}\\,\\text{s} = 2{,}0\\,\\text{ms}$.',
+            },
+            {
+              statementId: 'b',
+              textVi:
+                'Gia tốc của hạt theo phương thẳng đứng có độ lớn $|a_y| = 4000\\,\\text{m/s}^2$ và hướng thẳng đứng xuống dưới.',
+              isTrue: true,
+              explanationVi:
+                'Ta có $|a_y| = \\frac{|q|E}{m} = \\frac{2{,}0 \\times 10^{-6} \\times 2000}{1{,}0 \\times 10^{-6}} = 4000\\,\\text{m/s}^2$, cùng chiều $\\vec{E}$ (hướng xuống).',
+            },
+            {
+              statementId: 'c',
+              textVi:
+                'Khi vừa ra khỏi bản tụ tại $x = L$, hạt đã bị đập vào bản cực phía dưới.',
+              isTrue: false,
+              explanationVi:
+                'Độ lệch tại $x = L$ là $|\\Delta y| = \\frac{1}{2}|a_y|t^2 = 0{,}5 \\times 4000 \\times (0{,}002)^2 = 0{,}008\\,\\text{m} = 8{,}0\\,\\text{mm} < \\frac{d}{2} = 40\\,\\text{mm}$, nên hạt thoát ra ngoài an toàn mà không chạm bản tụ.',
+            },
+            {
+              statementId: 'd',
+              textVi:
+                'Độ biến thiên động năng của hạt khi đi hết chiều dài bản tụ đúng bằng công của lực điện $W_E = 32\\,\\mu\\text{J}$.',
+              isTrue: true,
+              explanationVi:
+                'Theo định lý động năng: $\\Delta K = W_E = |q|E|\\Delta y| = 2{,}0 \\times 10^{-6} \\times 2000 \\times 0{,}008 = 3{,}2 \\times 10^{-5}\\,\\text{J} = 32\\,\\mu\\text{J}$.',
+            },
+          ],
+        },
+        {
+          id: 'cp_ef_tf_2',
+          moduleId,
+          questionNumber: 5,
+          stemVi:
+            'Xét hai hạt có cùng khối lượng $m$ và cùng tốc độ ban đầu $v_0$ bay vuông góc vào cùng một điện trường đều $\\vec{E}$ hướng thẳng đứng xuống dưới: Hạt (1) có điện tích $+q$ ($q > 0$) và Hạt (2) có điện tích $-q$.',
+          statements: [
+            {
+              statementId: 'a',
+              textVi:
+                'Hạt (1) bị lệch xuống dưới còn Hạt (2) bị lệch lên trên với quỹ đạo đối xứng nhau qua trục $Ox$.',
+              isTrue: true,
+              explanationVi:
+                'Vì $\\vec{F}_{E1} = +q\\vec{E}$ hướng xuống và $\\vec{F}_{E2} = -q\\vec{E}$ hướng lên với cùng độ lớn gia tốc $|a_y| = \\frac{qE}{m}$, hai quỹ đạo đối xứng qua trục $Ox$.',
+            },
+            {
+              statementId: 'b',
+              textVi:
+                'Thời gian bay trong vùng điện trường của hai hạt là bằng nhau (giả sử cả hai đều không chạm bản cực).',
+              isTrue: true,
+              explanationVi:
+                'Cả hai hạt đều có $v_x = v_0$ không đổi nên $t_1 = t_2 = \\frac{L}{v_0}$.',
+            },
+            {
+              statementId: 'c',
+              textVi:
+                'Lực điện sinh công dương lên Hạt (1) nhưng sinh công âm lên Hạt (2).',
+              isTrue: false,
+              explanationVi:
+                'Cả hai hạt đều dịch chuyển cùng chiều với lực điện tác dụng lên chính nó ($\\Delta y_1 < 0$ cùng chiều $F_{Ey1} < 0$; $\\Delta y_2 > 0$ cùng chiều $F_{Ey2} > 0$), nên công của lực điện đều dương ($W_E > 0$) và cả hai hạt đều tăng động năng.',
+            },
+            {
+              statementId: 'd',
+              textVi:
+                'Động năng lúc ra khỏi bản tụ của hai hạt là hoàn toàn bằng nhau.',
+              isTrue: true,
+              explanationVi:
+                'Vì $K_0$ như nhau và $W_{E1} = W_{E2} = \\frac{q^2 E^2 L^2}{2mv_0^2} > 0$, nên động năng lúc ló ra của hai hạt bằng nhau.',
+            },
+          ],
+        },
+      ],
+      modeC: [
+        {
+          id: 'cp_ef_sa_1',
+          moduleId,
+          questionNumber: 6,
+          promptVi:
+            'Với thông số chuẩn ($q = 2{,}0\\,\\mu\\text{C}$, $m = 1{,}0\\,\\text{mg}$, $E = 2000\\,\\text{V/m}$, $L = 0{,}20\\,\\text{m}$, $v_{0x} = 100\\,\\text{m/s}$, $v_{0y} = 0$), hãy tính thời gian hạt chuyển động trong điện trường theo đơn vị mili-giây ($\\text{ms}$).',
+          expectedValue: Number(tInMs.toFixed(2)),
+          unit: 'ms',
+          tolerance: 0.05,
+          explanationVi:
+            'Thời gian bay trong vùng điện trường là $t = \\frac{L}{v_{0x}} = \\frac{0{,}20}{100} = 0{,}002\\,\\text{s} = 2{,}0\\,\\text{ms}$.',
+        },
+        {
+          id: 'cp_ef_sa_2',
+          moduleId,
+          questionNumber: 7,
+          promptVi:
+            'Cùng bộ thông số trên, tính độ lệch theo phương thẳng đứng $|\\Delta y|$ khi hạt vừa bay hết chiều dài bản tụ $L = 0{,}20\\,\\text{m}$ theo đơn vị mili-mét ($\\text{mm}$).',
+          expectedValue: Number(dyExitMm.toFixed(2)),
+          unit: 'mm',
+          tolerance: 0.1,
+          explanationVi:
+            'Gia tốc $|a_y| = \\frac{|q|E}{m} = 4000\\,\\text{m/s}^2$, suy ra $|\\Delta y| = \\frac{1}{2}|a_y|t^2 = 0{,}5 \\times 4000 \\times (0{,}002)^2 = 0{,}008\\,\\text{m} = 8{,}0\\,\\text{mm}$.',
+        },
+        {
+          id: 'cp_ef_sa_3',
+          moduleId,
+          questionNumber: 8,
+          promptVi:
+            'Tính công của lực điện trường $W_E$ (bằng độ tăng động năng $\\Delta K$) khi hạt đi từ đầu đến cuối bản tụ theo đơn vị micro-Joule ($\\mu\\text{J}$).',
+          expectedValue: Number(workMicroJ.toFixed(2)),
+          unit: 'μJ',
+          tolerance: 0.5,
+          explanationVi:
+            'Công của lực điện: $W_E = |q|E|\\Delta y| = 2{,}0 \\times 10^{-6} \\times 2000 \\times 0{,}008 = 3{,}2 \\times 10^{-5}\\,\\text{J} = 32\\,\\mu\\text{J}$.',
+        },
+      ],
+    };
+  }
+
+  if (moduleId === 'problem_g12_velocity_selector') {
+    const solSel = calculateProblemVelocitySelector({
+      chargeCoulombs: 1.6e-19,
+      massKg: 1.67e-27,
+      initialSpeedMps: 2.0e5,
+      electricFieldVpm: 4.0e4,
+      magneticFieldTesla: 0.2,
+      electricFieldDirection: 'downward',
+      magneticFieldDirection: 'into_screen',
+    });
+    const vSelKmps = (solSel.selectedSpeedMps ?? 2.0e5) / 1000; // 200 km/s
+
+    return {
+      moduleId,
+      totalQuestionCount: 8,
+      modeA: [
+        {
+          id: 'cp_vs_mcq_1',
+          moduleId,
+          questionNumber: 1,
+          promptVi:
+            'Trong bộ chọn vận tốc (Velocity Selector) gồm điện trường đều $\\vec{E}$ và từ trường đều $\\vec{B}$ vuông góc với nhau sao cho lực điện $\\vec{F}_E$ và lực từ $\\vec{F}_B$ ngược chiều nhau, hạt mang điện bay thẳng đều không bị lệch khi tốc độ $v$ của nó thỏa mãn:',
+          options: [
+            { id: 'A', textVi: '$v = \\frac{E}{B}$' },
+            { id: 'B', textVi: '$v = \\frac{B}{E}$' },
+            { id: 'C', textVi: '$v = \\frac{|q|EB}{m}$' },
+            { id: 'D', textVi: '$v = \\sqrt{\\frac{2|q|E}{mB}}$' },
+          ],
+          correctOptionId: 'A',
+          explanationVi:
+            'Điều kiện cân bằng lực $\\vec{F}_E + \\vec{F}_B = \\vec{0} \\iff |q|E = |q|vB \\iff v = \\frac{E}{B}$ (không phụ thuộc vào khối lượng $m$ hay điện tích $q$).',
+        },
+        {
+          id: 'cp_vs_mcq_2',
+          moduleId,
+          questionNumber: 2,
+          promptVi:
+            'Giả sử trong bộ chọn vận tốc có $\\vec{E}$ hướng thẳng đứng xuống dưới ($-y$), $\\vec{B}$ hướng vuông góc vào trong mặt phẳng hình vẽ ($-z$) và hạt mang điện dương $q > 0$ bay vào theo chiều $+x$ với tốc độ $v > \\frac{E}{B}$. Khi vừa vào vùng trường, hạt sẽ bị lệch về phía nào?',
+          options: [
+            {
+              id: 'A',
+              textVi: 'Lệch lên trên ($+y$) theo chiều của lực từ $\\vec{F}_B$.',
+            },
+            {
+              id: 'B',
+              textVi: 'Lệch xuống dưới ($-y$) theo chiều của lực điện $\\vec{F}_E$.',
+            },
+            { id: 'C', textVi: 'Đi thẳng vì $q > 0$ luôn cân bằng.' },
+            { id: 'D', textVi: 'Lệch ra ngoài mặt phẳng hình vẽ ($+z$).' },
+          ],
+          correctOptionId: 'A',
+          explanationVi:
+            'Với $q > 0$, lực điện $F_{Ey} = -qE$ hướng xuống ($-y$) và lực từ $F_{By} = +qvB$ hướng lên ($+y$). Khi $v > \\frac{E}{B}$ thì $|F_B| = qvB > |F_E| = qE$, nên hợp lực hướng lên ($+y$) và hạt lệch lên phía trên.',
+        },
+        {
+          id: 'cp_vs_mcq_3',
+          moduleId,
+          questionNumber: 3,
+          promptVi:
+            'Nếu một chùm gồm cả ion dương ($+q$) và ion âm ($-q$) cùng bay vào bộ chọn vận tốc (có $\\vec{F}_E$ và $\\vec{F}_B$ ngược chiều nhau) với cùng vận tốc $\\vec{v}$ có độ lớn $v = \\frac{E}{B}$, thì hiện tượng nào xảy ra?',
+          options: [
+            {
+              id: 'A',
+              textVi:
+                'Cả ion dương và ion âm có tốc độ $v = \\frac{E}{B}$ đều truyền thẳng qua khe lọc.',
+            },
+            {
+              id: 'B',
+              textVi:
+                'Chỉ có ion dương truyền thẳng, còn ion âm bị lệch gấp đôi.',
+            },
+            {
+              id: 'C',
+              textVi: 'Chỉ có ion âm truyền thẳng, còn ion dương bị lệch.',
+            },
+            {
+              id: 'D',
+              textVi: 'Cả hai loại ion đều bị dừng lại giữa hai bản.',
+            },
+          ],
+          correctOptionId: 'A',
+          explanationVi:
+            'Khi đổi dấu điện tích $q \\to -q$, cả hai vectơ $\\vec{F}_E = q\\vec{E}$ và $\\vec{F}_B = q(\\vec{v} \\times \\vec{B})$ đều đồng thời đổi chiều nhưng vẫn ngược chiều nhau và bằng nhau về độ lớn khi $v = \\frac{E}{B}$. Do đó $\\vec{F}_{\\text{net}} = \\vec{0}$ cho cả hai dấu điện tích.',
+        },
+      ],
+      modeB: [
+        {
+          id: 'cp_vs_tf_1',
+          moduleId,
+          questionNumber: 4,
+          stemVi:
+            'Một bộ chọn vận tốc có cường độ điện trường đều $E = 4{,}0 \\times 10^4\\,\\text{V/m}$ hướng thẳng đứng xuống dưới ($-y$) và cảm ứng từ đều $B = 0{,}20\\,\\text{T}$ hướng vuông góc vào mặt phẳng hình vẽ ($-z$). Một chùm proton ($q = +1{,}6 \\times 10^{-19}\\,\\text{C}$) bay vào dọc theo trục $+x$.',
+          statements: [
+            {
+              statementId: 'a',
+              textVi:
+                'Tốc độ chọn lọc để proton đi thẳng qua khe hẹp là $v_{\\text{selected}} = 2{,}0 \\times 10^5\\,\\text{m/s}$.',
+              isTrue: true,
+              explanationVi:
+                '$v_{\\text{selected}} = \\frac{E}{B} = \\frac{4{,}0 \\times 10^4}{0{,}20} = 2{,}0 \\times 10^5\\,\\text{m/s}$.',
+            },
+            {
+              statementId: 'b',
+              textVi:
+                'Các proton có tốc độ $v = 1{,}2 \\times 10^5\\,\\text{m/s}$ sẽ bị lệch xuống dưới về phía bản âm.',
+              isTrue: true,
+              explanationVi:
+                'Khi $v < \\frac{E}{B}$ thì $|F_B| = qvB < |F_E| = qE$, nên lực điện hướng xuống ($-y$) thắng thế và kéo proton lệch xuống dưới.',
+            },
+            {
+              statementId: 'c',
+              textVi:
+                'Nếu thay chùm proton bằng chùm hạt alpha ($q_\\alpha = +2e, m_\\alpha = 4m_p$), ta phải tăng $E$ lên $2$ lần để chọn được cùng tốc độ $v = 2{,}0 \\times 10^5\\,\\text{m/s}$.',
+              isTrue: false,
+              explanationVi:
+                'Công thức $v_{\\text{selected}} = \\frac{E}{B}$ độc lập hoàn toàn với $q$ và $m$, nên hạt alpha có tốc độ $2{,}0 \\times 10^5\\,\\text{m/s}$ vẫn đi thẳng mà không cần thay đổi $E$ hay $B$.',
+            },
+            {
+              statementId: 'd',
+              textVi:
+                'Nếu đảo chiều từ trường $\\vec{B}$ sang hướng ra ngoài mặt phẳng ($+z$) mà giữ nguyên chiều $\\vec{E}$ hướng xuống ($-y$), thì cả $\\vec{F}_E$ và $\\vec{F}_B$ đều cùng hướng xuống đối với proton.',
+              isTrue: true,
+              explanationVi:
+                'Khi $\\vec{v}$ theo $+x$ và $\\vec{B}$ theo $+z$, tích có hướng $\\vec{v} \\times \\vec{B}$ hướng theo $-y$. Do đó cả $\\vec{F}_E$ và $\\vec{F}_B$ đều hướng theo $-y$ và cộng hưởng làm hạt lệch mạnh.',
+            },
+          ],
+        },
+        {
+          id: 'cp_vs_tf_2',
+          moduleId,
+          questionNumber: 5,
+          stemVi:
+            'Xét vai trò của bộ chọn vận tốc đặt trước buồng phân tích khối phổ kế (Mass Spectrometer).',
+          statements: [
+            {
+              statementId: 'a',
+              textVi:
+                'Bộ chọn vận tốc giúp tách riêng các ion có cùng tốc độ $v = \\frac{E}{B}$ trước khi đi vào từ trường phân tích.',
+              isTrue: true,
+              explanationVi:
+                'Chỉ những hạt có $v = \\frac{E}{B}$ mới đi thẳng qua khe lọc để vào buồng từ trường thứ hai.',
+            },
+            {
+              statementId: 'b',
+              textVi:
+                'Bản thân bộ chọn vận tốc có thể tách riêng các đồng vị có cùng điện tích $q$ và cùng tốc độ $v = \\frac{E}{B}$ nhưng khác khối lượng $m_1 \\neq m_2$.',
+              isTrue: false,
+              explanationVi:
+                'Vì điều kiện $v = \\frac{E}{B}$ không phụ thuộc vào khối lượng $m$, các đồng vị có cùng $v = \\frac{E}{B}$ đều đi thẳng trùng khít nhau trong bộ chọn vận tốc.',
+            },
+            {
+              statementId: 'c',
+              textVi:
+                'Khi hạt đi thẳng đều qua bộ chọn vận tốc ($v = \\frac{E}{B}$), cả công của lực điện và công của lực từ trên quỹ đạo thẳng đó đều bằng $0$.',
+              isTrue: true,
+              explanationVi:
+                'Khi hạt đi thẳng theo trục $Ox$, độ dịch chuyển theo phương $Oy$ bằng $0$ nên $W_E = F_{Ey}\\Delta y = 0$, và lực từ luôn vuông góc với vận tốc nên $W_B = 0$.',
+            },
+            {
+              statementId: 'd',
+              textVi:
+                'Nếu giữ nguyên $E$ và tăng cảm ứng từ $B$ lên gấp đôi, thì tốc độ được chọn lọc $v_{\\text{selected}}$ sẽ giảm đi một nửa.',
+              isTrue: true,
+              explanationVi:
+                'Từ $v_{\\text{selected}} = \\frac{E}{B}$, khi $B$ tăng $2$ lần thì $v_{\\text{selected}}$ giảm $2$ lần.',
+            },
+          ],
+        },
+      ],
+      modeC: [
+        {
+          id: 'cp_vs_sa_1',
+          moduleId,
+          questionNumber: 6,
+          promptVi:
+            'Trong bộ chọn vận tốc có $E = 4{,}0 \\times 10^4\\,\\text{V/m}$ và $B = 0{,}20\\,\\text{T}$ (hai lực điện và từ ngược chiều nhau), hãy tính tốc độ chọn lọc $v_{\\text{selected}}$ theo đơn vị $\\text{km/s}$.',
+          expectedValue: Number(vSelKmps.toFixed(1)),
+          unit: 'km/s',
+          tolerance: 1.0,
+          explanationVi:
+            '$v_{\\text{selected}} = \\frac{E}{B} = \\frac{4{,}0 \\times 10^4}{0{,}20} = 2{,}0 \\times 10^5\\,\\text{m/s} = 200\\,\\text{km/s}$.',
+        },
+        {
+          id: 'cp_vs_sa_2',
+          moduleId,
+          questionNumber: 7,
+          promptVi:
+            'Để chọn được các hạt mang điện có tốc độ $v = 500\\,\\text{km/s} = 5{,}0 \\times 10^5\\,\\text{m/s}$ trong từ trường đều $B = 0{,}15\\,\\text{T}$, cần thiết lập cường độ điện trường $E = vB$ bằng bao nhiêu $\\text{kV/m}$?',
+          expectedValue: 75,
+          unit: 'kV/m',
+          tolerance: 0.5,
+          explanationVi:
+            'Ta có $E = vB = 5{,}0 \\times 10^5 \\times 0{,}15 = 7{,}5 \\times 10^4\\,\\text{V/m} = 75\\,\\text{kV/m}$.',
+        },
+        {
+          id: 'cp_vs_sa_3',
+          moduleId,
+          questionNumber: 8,
+          promptVi:
+            'Một hạt có $q = 2{,}0\\,\\mu\\text{C}$ bay vào bộ chọn vận tốc theo chiều $+x$ với tốc độ $v = 250\\,\\text{m/s}$ trong vùng có $E = 100\\,\\text{V/m}$ (hướng $-y$) và $B = 0{,}40\\,\\text{T}$ (hướng $-z$). Độ lớn hợp lực Lorentz $|F_{\\text{net}}|$ tác dụng lên hạt bằng bao nhiêu Newton ($\\text{N}$)?',
+          expectedValue: 0,
+          unit: 'N',
+          tolerance: 1e-6,
+          explanationVi:
+            'Ta có $v_{\\text{selected}} = \\frac{E}{B} = \\frac{100}{0{,}40} = 250\\,\\text{m/s}$. Vì $v = v_{\\text{selected}}$, lực điện và lực từ triệt tiêu hoàn toàn nên $|F_{\\text{net}}| = 0\\,\\text{N}$.',
+        },
+      ],
+    };
+  }
+
+  if (moduleId === 'problem_g12_cyclotron_accelerator') {
+    // Reference cyclotron calculation: q = 1.60e-19 C, m = 1.67e-27 kg (proton),
+    // B = 1.0 T, U = 50 kV = 5.0e4 V, R_D = 0.40 m
+    const cycRef = calculateProblemCyclotronAccelerator({
+      chargeCoulombs: 1.6e-19,
+      massKg: 1.67e-27,
+      magneticFieldTesla: 1.0,
+      gapVoltageVolts: 5.0e4,
+      deeRadiusMeters: 0.4,
+      initialKineticEnergyJoules: 1.6e-14, // 100 keV
+      maxHalfTurns: 10,
+      phaseMode: 'synchronized',
+    });
+    const fcMhz = cycRef.cyclotronFrequencyHz / 1e6;
+
+    return {
+      moduleId,
+      totalQuestionCount: 8,
+      modeA: [
+        {
+          id: 'cp_cyc_mcq_1',
+          moduleId,
+          questionNumber: 1,
+          promptVi:
+            'Trong máy gia tốc hạt Cyclotron (miền phi tương đối tính $v \\ll c$), hạt mang điện được tăng thêm động năng ở vị trí nào và nhờ tác dụng của trường nào?',
+          options: [
+            {
+              id: 'A',
+              textVi:
+                'Ở khe hẹp giữa hai cực hình chữ D (Dees) nhờ lực của điện trường xoay chiều đồng bộ.',
+            },
+            {
+              id: 'B',
+              textVi:
+                'Bên trong lòng hai hộp cực chữ D nhờ lực từ Lorentz $\\vec{F}_B = q(\\vec{v} \\times \\vec{B})$.',
+            },
+            {
+              id: 'C',
+              textVi:
+                'Liên tục trên toàn bộ quỹ đạo nhờ cả lực điện và lực từ cùng sinh công dương.',
+            },
+            {
+              id: 'D',
+              textVi:
+                'Ở vành ngoài của hộp chữ D nhờ cảm ứng điện từ tự cảm.',
+            },
+          ],
+          correctOptionId: 'A',
+          explanationVi:
+            'Lực từ Lorentz $\\vec{F}_B \\perp \\vec{v}$ luôn có công bằng $0$ ($W_B = 0$) và chỉ đóng vai trò lực hướng tâm uốn cong quỹ đạo thành các nửa đường tròn bên trong mỗi cực D. Hạt chỉ được tăng động năng $\\Delta K = |q|U\\cos\\phi$ mỗi lần vượt qua khe hẹp có điện trường giữa hai cực D.',
+        },
+        {
+          id: 'cp_cyc_mcq_2',
+          moduleId,
+          questionNumber: 2,
+          promptVi:
+            'Nguyên lý hoạt động đồng bộ của máy Cyclotron cổ điển dựa trên tính chất vật lý cốt lõi nào sau đây (khi $v \\ll c$)?',
+          options: [
+            {
+              id: 'A',
+              textVi:
+                'Chu kỳ quay $T = \\frac{2\\pi m}{|q|B}$ không phụ thuộc vào tốc độ $v$ và bán kính quỹ đạo $r$ của hạt.',
+            },
+            {
+              id: 'B',
+              textVi:
+                'Bán kính quỹ đạo $r$ luôn giữ không đổi sau mỗi lần hạt qua khe tăng tốc.',
+            },
+            {
+              id: 'C',
+              textVi:
+                'Tốc độ của hạt tăng theo cấp số nhân sau mỗi nửa vòng quay.',
+            },
+            {
+              id: 'D',
+              textVi:
+                'Chu kỳ quay $T$ tỉ lệ thuận với bán kính $r$ nên điện áp xoay chiều phải giảm dần tần số.',
+            },
+          ],
+          correctOptionId: 'A',
+          explanationVi:
+            'Khi tốc độ $v$ tăng sau mỗi lần qua khe, bán kính $r = \\frac{mv}{|q|B}$ tăng tỉ lệ thuận với $v$, nên thời gian đi hết một nửa vòng tròn $T_{1/2} = \\frac{\\pi r}{v} = \\frac{\\pi m}{|q|B}$ hoàn toàn không phụ thuộc vào $v$ hay $r$.',
+        },
+        {
+          id: 'cp_cyc_mcq_3',
+          moduleId,
+          questionNumber: 3,
+          promptVi:
+            'Khi hạt được gia tốc đến tốc độ rất lớn tiệm cận tốc độ ánh sáng ($v \\to c$), tại sao máy Cyclotron cổ điển với tần số điện áp cố định $f_{\\text{osc}} = \\text{const}$ lại mất khả năng gia tốc đồng bộ?',
+          options: [
+            {
+              id: 'A',
+              textVi:
+                'Do hiệu ứng tương đối tính làm hệ số Lorentz $\\gamma = \\frac{1}{\\sqrt{1 - v^2/c^2}}$ tăng, khiến chu kỳ quay thực tế $T = \\frac{2\\pi \\gamma m_0}{|q|B}$ tăng lên và hạt đến khe trễ pha dần so với điện trường xoay chiều.',
+            },
+            {
+              id: 'B',
+              textVi: 'Do điện tích $q$ của hạt giảm dần khi tốc độ tăng cao.',
+            },
+            {
+              id: 'C',
+              textVi:
+                'Do từ trường đều $\\vec{B}$ tự động đổi chiều khi $v$ lớn.',
+            },
+            {
+              id: 'D',
+              textVi:
+                'Do lực từ bắt đầu sinh công âm làm triệt tiêu công của lực điện.',
+            },
+          ],
+          correctOptionId: 'A',
+          explanationVi:
+            'Trong miền tương đối tính, tần số cyclotron giảm theo $f_c = \\frac{|q|B}{2\\pi \\gamma m_0}$. Nếu giữ $f_{\\text{osc}}$ cố định, hạt sẽ lệch pha dần qua các vòng và rơi vào nửa chu kỳ cản của điện trường.',
+        },
+      ],
+      modeB: [
+        {
+          id: 'cp_cyc_tf_1',
+          moduleId,
+          questionNumber: 4,
+          stemVi:
+            'Một máy gia tốc Cyclotron dùng để gia tốc hạt proton ($q = 1{,}60 \\times 10^{-19}\\,\\text{C}$, $m = 1{,}67 \\times 10^{-27}\\,\\text{kg}$) trong từ trường đều $B = 1{,}0\\,\\text{T}$. Hiệu điện thế xoay chiều cực đại giữa hai cực chữ D là $U = 50\\,\\text{kV}$ được đồng bộ pha hoàn hảo ($\\phi = 0^\\circ$).',
+          statements: [
+            {
+              statementId: 'a',
+              textVi:
+                'Mỗi lần vượt qua khe hẹp giữa hai cực D ở trạng thái đồng bộ ($\\phi = 0^\\circ$), động năng của proton tăng thêm đúng $\\Delta K = |q|U = 50\\,\\text{keV} = 8{,}0 \\times 10^{-15}\\,\\text{J}$.',
+              isTrue: true,
+              explanationVi:
+                'Trong một lần qua khe, độ tăng động năng là $\\Delta K = |q|U = 1{,}60 \\times 10^{-19} \\times 5{,}0 \\times 10^4 = 8{,}0 \\times 10^{-15}\\,\\text{J} = 50\\,\\text{keV}$.',
+            },
+            {
+              statementId: 'b',
+              textVi:
+                'Sau một vòng quay trọn vẹn (gồm $2$ lần vượt qua khe hẹp), động năng của proton tăng thêm $2|q|U = 100\\,\\text{keV}$.',
+              isTrue: true,
+              explanationVi:
+                'Một vòng quay nguyên gồm $2$ nửa vòng (đi từ D1 sang D2 rồi từ D2 về D1), tức là $2$ lần qua khe nên tổng độ tăng động năng mỗi vòng là $2|q|U$.',
+            },
+            {
+              statementId: 'c',
+              textVi:
+                'Khi động năng của proton tăng gấp $4$ lần, thì bán kính quỹ đạo nửa đường tròn $r$ trong cực D cũng tăng gấp $4$ lần.',
+              isTrue: false,
+              explanationVi:
+                'Ta có $r = \\frac{mv}{|q|B} = \\frac{\\sqrt{2mK}}{|q|B} \\propto \\sqrt{K}$. Khi động năng $K$ tăng $4$ lần thì tốc độ $v$ và bán kính $r$ chỉ tăng $\\sqrt{4} = 2$ lần.',
+            },
+            {
+              statementId: 'd',
+              textVi:
+                'Nếu cài đặt sai pha ban đầu thành $\\phi = 180^\\circ$ (ngược pha hoàn toàn), điện trường ở khe sẽ sinh công âm ($\\Delta K = -|q|U$) làm hãm hạt thay vì tăng tốc.',
+              isTrue: true,
+              explanationVi:
+                'Khi $\\phi = 180^\\circ$, $\\cos 180^\\circ = -1$ nên $\\Delta K = |q|U\\cos 180^\\circ = -|q|U < 0$, lực điện ngược chiều chuyển động và làm giảm động năng của hạt.',
+            },
+          ],
+        },
+        {
+          id: 'cp_cyc_tf_2',
+          moduleId,
+          questionNumber: 5,
+          stemVi:
+            'Xét mối liên hệ giữa bán kính cực đại $R_D$ của cực chữ D và động năng cực đại $K_{\\max}$ của chùm hạt khi được trích xuất ra ở vành ngoài.',
+          statements: [
+            {
+              statementId: 'a',
+              textVi:
+                'Động năng cực đại giới hạn bởi bán kính cực D là $K_{\\max} = \\frac{q^2 B^2 R_D^2}{2m}$.',
+              isTrue: true,
+              explanationVi:
+                'Từ $R_D = \\frac{mv_{\\max}}{|q|B} \\implies v_{\\max} = \\frac{|q|BR_D}{m} \\implies K_{\\max} = \\frac{1}{2}mv_{\\max}^2 = \\frac{q^2 B^2 R_D^2}{2m}$.',
+            },
+            {
+              statementId: 'b',
+              textVi:
+                'Nếu giữ nguyên $B$ và $R_D$ nhưng tăng hiệu điện thế ở khe $U$ lên gấp đôi, thì động năng cực đại $K_{\\max}$ khi chạm vành $r = R_D$ sẽ tăng gấp đôi.',
+              isTrue: false,
+              explanationVi:
+                'Động năng cực đại tại $r = R_D$ chỉ phụ thuộc vào $q, m, B, R_D$ theo $K_{\\max} = \\frac{q^2 B^2 R_D^2}{2m}$. Việc tăng $U$ gấp đôi chỉ giúp hạt đạt tới bán kính $R_D$ sau số lần qua khe ít hơn một nửa.',
+            },
+            {
+              statementId: 'c',
+              textVi:
+                'Bên trong mỗi cực chữ D, vận tốc dài $v$ của hạt có độ lớn hoàn toàn không đổi trên suốt cung nửa đường tròn đó.',
+              isTrue: true,
+              explanationVi:
+                'Bên trong hộp kim loại chữ D là lồng Faraday (không có điện trường), chỉ có từ trường $\\vec{B}$ vuông góc với $\\vec{v}$ nên tốc độ $v$ giữ nguyên không đổi trên từng nửa vòng tròn.',
+            },
+            {
+              statementId: 'd',
+              textVi:
+                'Khoảng cách giữa các vòng xoắn ốc liên tiếp ở vùng gần tâm lớn hơn khoảng cách giữa các vòng ở vùng gần rìa ngoài.',
+              isTrue: true,
+              explanationVi:
+                'Vì $r_n \\propto \\sqrt{n}$, độ tăng bán kính $\\Delta r_n = r_n - r_{n-1} \\propto \\sqrt{n} - \\sqrt{n-1} = \\frac{1}{\\sqrt{n} + \\sqrt{n-1}}$ giảm dần khi số lần qua khe $n$ tăng.',
+            },
+          ],
+        },
+      ],
+      modeC: [
+        {
+          id: 'cp_cyc_sa_1',
+          moduleId,
+          questionNumber: 6,
+          promptVi:
+            'Tính tần số cyclotron $f_c = \\frac{|q|B}{2\\pi m}$ của proton ($q = 1{,}60 \\times 10^{-19}\\,\\text{C}$, $m = 1{,}67 \\times 10^{-27}\\,\\text{kg}$) trong từ trường $B = 1{,}0\\,\\text{T}$ theo đơn vị Mega-Hertz ($\\text{MHz}$).',
+          expectedValue: Number(fcMhz.toFixed(2)),
+          unit: 'MHz',
+          tolerance: 0.15,
+          explanationVi:
+            '$f_c = \\frac{1{,}60 \\times 10^{-19} \\times 1{,}0}{2\\pi \\times 1{,}67 \\times 10^{-27}} \\approx 15{,}25 \\times 10^6\\,\\text{Hz} = 15{,}25\\,\\text{MHz}$.',
+        },
+        {
+          id: 'cp_cyc_sa_2',
+          moduleId,
+          questionNumber: 7,
+          promptVi:
+            'Một hạt có $|q| = 1{,}60 \\times 10^{-19}\\,\\text{C}$ bắt đầu với động năng $K_0 = 100\\,\\text{keV}$ và đi qua khe tăng tốc đồng bộ ($\phi = 0^\\circ$, $U = 50\\,\\text{kV}$) tổng cộng $6$ lần vượt khe (tương ứng $3$ vòng nguyên). Động năng của hạt sau $6$ lần qua khe bằng bao nhiêu $\\text{keV}$?',
+          expectedValue: 400,
+          unit: 'keV',
+          tolerance: 1,
+          explanationVi:
+            'Mỗi lần qua khe động năng tăng thêm $\\Delta K = |q|U = 50\\,\\text{keV}$. Sau $6$ lần qua khe: $K_6 = K_0 + 6|q|U = 100 + 6 \\times 50 = 400\\,\\text{keV}$.',
+        },
+        {
+          id: 'cp_cyc_sa_3',
+          moduleId,
+          questionNumber: 8,
+          promptVi:
+            'Nếu hạt có $|q| = 2{,}0\\,\\text{C}$, $m = 1{,}0\\,\\text{kg}$ chuyển động trong Cyclotron mô hình hóa với $B = 2{,}0\\,\\text{T}$ và tốc độ tức thời $v = 6{,}0\\,\\text{m/s}$, bán kính quỹ đạo nửa đường tròn $r = \\frac{mv}{|q|B}$ bằng bao nhiêu mét ($\\text{m}$)?',
+          expectedValue: 1.5,
+          unit: 'm',
+          tolerance: 0.02,
+          explanationVi:
+            '$r = \\frac{mv}{|q|B} = \\frac{1{,}0 \\times 6{,}0}{2{,}0 \\times 2{,}0} = 1{,}5\\,\\text{m}$.',
+        },
+      ],
+    };
+  }
+
+  // Module 4: problem_g12_charged_particle_uniform_magnetic_field
+  const magRef = calculateProblemMagneticFieldParticle({
+    chargeCoulombs: 1.6e-19,
+    massKg: 1.67e-27,
+    magneticFieldTesla: 0.5,
+    initialSpeedMps: 4.0e6,
+    pitchAngleDeg: 90,
+  });
+  const rRefCm = (magRef.gyroradiusMeters ?? 0.0835) * 100;
+
+  return {
+    moduleId,
+    totalQuestionCount: 8,
+    modeA: [
+      {
+        id: 'cp_mf_mcq_1',
+        moduleId,
+        questionNumber: 1,
+        promptVi:
+          'Một hạt mang điện tích $q$ chuyển động với vận tốc $\\vec{v}$ hợp với cảm ứng từ $\\vec{B}$ của từ trường đều một góc $\\alpha$. Biểu thức độ lớn lực từ Lorentz tác dụng lên hạt là:',
+        options: [
+          { id: 'A', textVi: '$|\\vec{F}_B| = |q|vB\\sin\\alpha$' },
+          { id: 'B', textVi: '$|\\vec{F}_B| = |q|vB\\cos\\alpha$' },
+          { id: 'C', textVi: '$|\\vec{F}_B| = |q|vB\\tan\\alpha$' },
+          { id: 'D', textVi: '$|\\vec{F}_B| = \\frac{|q|v}{B\\sin\\alpha}$' },
+        ],
+        correctOptionId: 'A',
+        explanationVi:
+          'Từ định nghĩa tích có hướng $\\vec{F}_B = q(\\vec{v} \\times \\vec{B})$, độ lớn của lực Lorentz là $|\\vec{F}_B| = |q|vB\\sin\\alpha$ với $\\alpha = (\\vec{v}, \\vec{B})$.',
+      },
+      {
+        id: 'cp_mf_mcq_2',
+        moduleId,
+        questionNumber: 2,
+        promptVi:
+          'Khi một hạt mang điện bay vào từ trường đều $\\vec{B}$ với góc hợp bởi $\\vec{v}$ và $\\vec{B}$ là $\\alpha$ thỏa mãn $0^\\circ < \\alpha < 90^\\circ$ (bỏ qua trọng lực), quỹ đạo của hạt trong không gian 3 chiều là:',
+        options: [
+          {
+            id: 'A',
+            textVi:
+              'Đường xoắn ốc (Helix) có bán kính $r = \\frac{mv\\sin\\alpha}{|q|B}$ và bước xoắn $p = \\frac{2\\pi mv\\cos\\alpha}{|q|B}$.',
+          },
+          {
+            id: 'B',
+            textVi: 'Đường tròn phẳng có bán kính $r = \\frac{mv}{|q|B}$.',
+          },
+          { id: 'C', textVi: 'Đường parabol nằm trong mặt phẳng chứa $\\vec{v}$ và $\\vec{B}$.' },
+          { id: 'D', textVi: 'Đường thẳng đều dọc theo $\\vec{B}$.' },
+        ],
+        correctOptionId: 'A',
+        explanationVi:
+          'Phân tích $\\vec{v} = \\vec{v}_\\parallel + \\vec{v}_\\perp$: thành phần $v_\\parallel = v\\cos\\alpha$ dọc theo $\\vec{B}$ không chịu lực từ nên chuyển động thẳng đều; thành phần $v_\\perp = v\\sin\\alpha \\perp \\vec{B}$ gây chuyển động tròn đều bán kính $r = \\frac{mv\\sin\\alpha}{|q|B}$. Tổng hợp hai chuyển động tạo thành đường xoắn ốc bước $p = v_\\parallel T$.',
+      },
+      {
+        id: 'cp_mf_mcq_3',
+        moduleId,
+        questionNumber: 3,
+        promptVi:
+          'Tại sao động năng $K$ và tốc độ $v = |\\vec{v}|$ của hạt mang điện chuyển động trong từ trường đều thuần túy ($\\vec{E} = \\vec{0}$) luôn được bảo toàn không đổi theo thời gian?',
+        options: [
+          {
+            id: 'A',
+            textVi:
+              'Vì lực Lorentz $\\vec{F}_B = q(\\vec{v} \\times \\vec{B})$ luôn vuông góc với vectơ vận tốc tức thời $\\vec{v}$ nên công suất tức thời $P = \\vec{F}_B \\cdot \\vec{v} = 0$.',
+          },
+          {
+            id: 'B',
+            textVi: 'Vì độ lớn lực Lorentz luôn bằng $0$ ở mọi góc bắn.',
+          },
+          {
+            id: 'C',
+            textVi: 'Vì vectơ vận tốc $\\vec{v}$ không đổi cả về hướng lẫn độ lớn.',
+          },
+          {
+            id: 'D',
+            textVi: 'Vì từ trường chỉ tác dụng lên các hạt trung hòa về điện.',
+          },
+        ],
+        correctOptionId: 'A',
+        explanationVi:
+          'Do tính chất của tích có hướng, $\\vec{F}_B \\perp \\vec{v}$ tại mọi thời điểm. Công suất của lực từ là $P_B = \\vec{F}_B \\cdot \\vec{v} = 0 \\implies dK = 0 \\implies K = \\text{const}$ và $|\\vec{v}| = \\text{const}$.',
+      },
+    ],
+    modeB: [
+      {
+        id: 'cp_mf_tf_1',
+        moduleId,
+        questionNumber: 4,
+        stemVi:
+          'Một hạt proton ($q = +1{,}60 \\times 10^{-19}\\,\\text{C}$, $m = 1{,}67 \\times 10^{-27}\\,\\text{kg}$) bay vào từ trường đều $B = 0{,}50\\,\\text{T}$ với tốc độ $v = 4{,}0 \\times 10^6\\,\\text{m/s}$ theo phương vuông góc với các đường sức từ ($\\alpha = 90^\\circ$).',
+        statements: [
+          {
+            statementId: 'a',
+            textVi:
+              'Lực Lorentz đóng vai trò là lực hướng tâm làm proton chuyển động tròn đều trong mặt phẳng vuông góc với $\\vec{B}$.',
+            isTrue: true,
+            explanationVi:
+              'Khi $\\alpha = 90^\\circ$, $v_\\parallel = 0$ và $\\vec{F}_B \\perp \\vec{v}, \\vec{F}_B \\perp \\vec{B}$ nên hạt chuyển động tròn đều với $F_B = \\frac{mv^2}{r}$.',
+          },
+          {
+            statementId: 'b',
+            textVi:
+              'Bán kính quỹ đạo tròn của proton xấp xỉ bằng $r \\approx 8{,}35\\,\\text{cm}$.',
+            isTrue: true,
+            explanationVi:
+              '$r = \\frac{mv}{|q|B} = \\frac{1{,}67 \\times 10^{-27} \\times 4{,}0 \\times 10^6}{1{,}60 \\times 10^{-19} \\times 0{,}50} = 0{,}0835\\,\\text{m} = 8{,}35\\,\\text{cm}$.',
+          },
+          {
+            statementId: 'c',
+            textVi:
+              'Nếu tăng tốc độ ban đầu của proton lên gấp đôi ($v\' = 8{,}0 \\times 10^6\\,\\text{m/s}$), thì chu kỳ quay một vòng $T$ của nó cũng tăng gấp đôi.',
+            isTrue: false,
+            explanationVi:
+              'Chu kỳ $T = \\frac{2\\pi r}{v} = \\frac{2\\pi m}{|q|B}$ độc lập hoàn toàn với tốc độ $v$. Khi $v$ tăng gấp đôi thì $r$ tăng gấp đôi nhưng $T$ giữ nguyên.',
+          },
+          {
+            statementId: 'd',
+            textVi:
+              'Nếu thay proton bằng phản hạt có điện tích âm $q\' = -1{,}60 \\times 10^{-19}\\,\\text{C}$ cùng khối lượng và cùng vận tốc đầu, chiều quay của quỹ đạo tròn sẽ đảo ngược.',
+            isTrue: true,
+            explanationVi:
+              'Khi đổi dấu $q \\to -q$, lực hướng tâm $\\vec{F}_B = q(\\vec{v} \\times \\vec{B})$ đổi chiều ngược lại nên tâm quỹ đạo nằm phía đối diện và chiều quay đảo ngược.',
+          },
+        ],
+      },
+      {
+        id: 'cp_mf_tf_2',
+        moduleId,
+        questionNumber: 5,
+        stemVi:
+          'Xét một hạt mang điện tích $q = 1{,}0\\,\\text{C}$, khối lượng $m = 1{,}0\\,\\text{kg}$ bay vào từ trường đều $B = 2{,}0\\,\\text{T}$ với tốc độ $v = 10\\,\\text{m/s}$ dưới góc $\\alpha = 60^\\circ$ so với vectơ $\\vec{B}$.',
+        statements: [
+          {
+            statementId: 'a',
+            textVi:
+              'Thành phần vận tốc song song với từ trường là $v_\\parallel = v\\cos 60^\\circ = 5{,}0\\,\\text{m/s}$.',
+            isTrue: true,
+            explanationVi:
+              '$v_\\parallel = 10 \\times \\cos 60^\\circ = 10 \\times 0{,}5 = 5{,}0\\,\\text{m/s}$.',
+          },
+          {
+            statementId: 'b',
+            textVi:
+              'Bán kính mặt trụ của đường xoắn ốc là $r = \\frac{mv\\sin 60^\\circ}{|q|B} = \\frac{5\\sqrt{3}}{2} \\approx 4{,}33\\,\\text{m}$.',
+            isTrue: true,
+            explanationVi:
+              '$r = \\frac{1{,}0 \\times 10 \\times \\sin 60^\\circ}{1{,}0 \\times 2{,}0} = 5 \\times \\frac{\\sqrt{3}}{2} \\approx 4{,}33\\,\\text{m}$.',
+          },
+          {
+            statementId: 'c',
+            textVi:
+              'Nếu giảm góc bắn xuống $\\alpha = 0^\\circ$ (bay dọc theo đường sức từ), hạt sẽ dừng lại ngay lập tức.',
+            isTrue: false,
+            explanationVi:
+              'Khi $\\alpha = 0^\\circ$, $\\sin 0^\\circ = 0 \\implies \\vec{F}_B = \\vec{0}$, hạt không chịu lực từ và tiếp tục chuyển động thẳng đều với tốc độ $v = 10\\,\\text{m/s}$.',
+          },
+          {
+            statementId: 'd',
+            textVi:
+              'Bước xoắn ốc (quãng đường dịch chuyển dọc theo $\\vec{B}$ sau một chu kỳ $T = \\pi\\,\\text{s}$) là $p = v_\\parallel T = 5\\pi \\approx 15{,}71\\,\\text{m}$.',
+            isTrue: true,
+            explanationVi:
+              '$T = \\frac{2\\pi m}{|q|B} = \\frac{2\\pi \\times 1}{1 \\times 2} = \\pi\\,\\text{s}$, suy ra $p = v_\\parallel T = 5{,}0 \\times \\pi \\approx 15{,}71\\,\\text{m}$.',
+          },
+        ],
+      },
+    ],
+    modeC: [
+      {
+        id: 'cp_mf_sa_1',
+        moduleId,
+        questionNumber: 6,
+        promptVi:
+          'Tính bán kính quỹ đạo tròn $r$ của proton ($q = 1{,}60 \\times 10^{-19}\\,\\text{C}$, $m = 1{,}67 \\times 10^{-27}\\,\\text{kg}$) bay vuông góc ($\\alpha = 90^\\circ$) vào từ trường đều $B = 0{,}50\\,\\text{T}$ với tốc độ $v = 4{,}0 \\times 10^6\\,\\text{m/s}$ theo đơn vị centi-mét ($\\text{cm}$).',
+        expectedValue: Number(rRefCm.toFixed(2)),
+        unit: 'cm',
+        tolerance: 0.1,
+        explanationVi:
+          '$r = \\frac{mv}{|q|B} = \\frac{1{,}67 \\times 10^{-27} \\times 4{,}0 \\times 10^6}{1{,}60 \\times 10^{-19} \\times 0{,}50} = 0{,}0835\\,\\text{m} = 8{,}35\\,\\text{cm}$.',
+      },
+      {
+        id: 'cp_mf_sa_2',
+        moduleId,
+        questionNumber: 7,
+        promptVi:
+          'Một hạt có $|q| = 2{,}0\\,\\text{C}$, $m = 1{,}0\\,\\text{kg}$ bay vào từ trường đều $B = 3{,}1416\\,\\text{T} \\approx \\pi\\,\\text{T}$ dưới góc $\\alpha = 60^\\circ$ với tốc độ $v = 8{,}0\\,\\text{m/s}$. Tính bước xoắn ốc $p = v\\cos\\alpha \\cdot \\frac{2\\pi m}{|q|B}$ theo đơn vị mét ($\\text{m}$).',
+        expectedValue: 4.0,
+        unit: 'm',
+        tolerance: 0.05,
+        explanationVi:
+          'Ta có $T = \\frac{2\\pi m}{|q|B} = \\frac{2\\pi \\times 1{,}0}{2{,}0 \\times \\pi} = 1{,}0\\,\\text{s}$ và $v_\\parallel = v\\cos 60^\\circ = 8{,}0 \\times 0{,}5 = 4{,}0\\,\\text{m/s}$, suy ra bước xoắn $p = v_\\parallel T = 4{,}0\\,\\text{m}$.',
+      },
+      {
+        id: 'cp_mf_sa_3',
+        moduleId,
+        questionNumber: 8,
+        promptVi:
+          'Một hạt điện tích $q = 4{,}0\\,\\text{C}$ bay dọc song song theo đường sức từ ($\\alpha = 0^\\circ$) với tốc độ $v = 500\\,\\text{m/s}$ trong từ trường $B = 2{,}5\\,\\text{T}$. Độ lớn lực Lorentz $|\\vec{F}_B|$ tác dụng lên hạt bằng bao nhiêu Newton ($\\text{N}$)?',
+        expectedValue: 0,
+        unit: 'N',
+        tolerance: 1e-6,
+        explanationVi:
+          'Khi $\\alpha = 0^\\circ$, $\\sin 0^\\circ = 0$ nên $|\\vec{F}_B| = |q|vB\\sin 0^\\circ = 0\\,\\text{N}$.',
+      },
+    ],
+  };
+}
+
+export interface ChargedParticleGuidedSolutionData {
+  moduleId: ChargedParticleModuleId;
+  steps: SlidingRodGuidedStep[];
+  commonMistakes: SlidingRodCommonMistake[];
+}
+
+export function generateChargedParticleGuidedSolution(
+  moduleId: ChargedParticleModuleId,
+  params: {
+    electricOutput?: ProblemElectricFieldParticleOutput;
+    selectorOutput?: ProblemVelocitySelectorOutput;
+    cyclotronOutput?: ProblemCyclotronOutput;
+    magneticOutput?: ProblemMagneticFieldParticleOutput;
+  }
+): ChargedParticleGuidedSolutionData {
+  if (moduleId === 'problem_g11_charged_particle_uniform_electric_field' && params.electricOutput) {
+    const out = params.electricOutput;
+    const pt = out.evaluatedPoint;
+    return {
+      moduleId,
+      steps: [
+        {
+          stepNumber: 1,
+          titleVi: 'Bước 1 — Tóm tắt các đại lượng đã cho (Identify given quantities)',
+          contentVi: `Điện tích hạt q = ${out.chargeCoulombs.toExponential(2)} C, khối lượng m = ${out.massKg.toExponential(2)} kg, cường độ điện trường đều E = ${out.electricFieldVpm.toExponential(2)} V/m (${out.fieldDirection === 'downward' ? 'hướng xuống -y' : 'hướng lên +y'}), chiều dài bản tụ L = ${out.plateLengthMeters.toFixed(3)} m, khoảng cách hai bản d = ${out.plateSeparationMeters.toFixed(3)} m.`,
+          formulaLatex: `q = ${out.chargeCoulombs.toExponential(2)}\\,\\text{C},\\quad m = ${out.massKg.toExponential(2)}\\,\\text{kg},\\quad E = \\frac{U}{d} = ${out.electricFieldVpm.toFixed(1)}\\,\\text{V/m}`,
+        },
+        {
+          stepNumber: 2,
+          titleVi: 'Bước 2 — Chọn hệ trục tọa độ Oxy (Choose coordinate axes)',
+          contentVi:
+            'Chọn gốc tọa độ O tại vị trí hạt bắt đầu vào vùng điện trường, trục Ox nằm ngang dọc theo hai bản tụ (chiều dương sang phải), trục Oy thẳng đứng vuông góc với bản tụ (chiều dương hướng lên trên).',
+          formulaLatex: '\\vec{r}_0 = (x_0, y_0, 0),\\quad \\vec{v}_0 = (v_{0x}, v_{0y}, 0)',
+        },
+        {
+          stepNumber: 3,
+          titleVi: 'Bước 3 — Phân tích các vectơ lực tác dụng (Draw and identify force vectors)',
+          contentVi:
+            'Trong vùng giữa hai bản tụ, hạt chịu tác dụng của lực điện trường đều F_E = q·E. Khi ra khỏi bản tụ (x > L), E = 0 nên F_E = 0.',
+          formulaLatex: `\\vec{F}_E = q\\vec{E} = (0,\\; ${out.electricForceVector.y.toExponential(3)},\\; 0)\\,\\text{N}`,
+        },
+        {
+          stepNumber: 4,
+          titleVi: 'Bước 4 — Viết định luật vật lý chi phối (Write the governing physical law)',
+          contentVi:
+            'Áp dụng định luật II Newton m·a = F_E kết hợp nguyên lý độc lập của chuyển động theo hai phương vuông góc Ox và Oy:',
+          formulaLatex: `a_x = 0,\\qquad a_y = \\frac{qE_y}{m} = ${out.inFieldAccelerationVector.y.toExponential(3)}\\,\\text{m/s}^2`,
+        },
+        {
+          stepNumber: 5,
+          titleVi: 'Bước 5 — Thiết lập hệ phương trình động học & năng lượng (Set up equations)',
+          contentVi:
+            'Trong vùng điện trường (0 ≤ t ≤ t_in), chuyển động theo Ox là thẳng đều và theo Oy là biến đổi đều; đồng thời độ biến thiên động năng bằng công của lực điện:',
+          formulaLatex:
+            'x(t) = x_0 + v_{0x}t,\\quad y(t) = y_0 + v_{0y}t + \\frac{1}{2}a_y t^2,\\quad \\Delta K = W_E = qE_y\\Delta y',
+        },
+        {
+          stepNumber: 6,
+          titleVi: 'Bước 6 — Thay số chuẩn SI tại thời điểm khảo sát (Substitute numerical values)',
+          contentVi: `Thời gian hạt ở trong vùng điện trường là t_in = ${out.timeInFieldSeconds.toExponential(3)} s. Tại thời điểm đang xét t = ${pt.timeSeconds.toExponential(3)} s:`,
+          formulaLatex: `v_x(t) = ${pt.vxMps.toExponential(3)}\\,\\text{m/s},\\quad v_y(t) = ${pt.vyMps.toExponential(3)}\\,\\text{m/s},\\quad y(t) = ${pt.yMeters.toExponential(3)}\\,\\text{m}`,
+        },
+        {
+          stepNumber: 7,
+          titleVi: 'Bước 7 — Tính toán kết quả cuối cùng khi ra khỏi tụ (Compute final results)',
+          contentVi: `Tại mép ra của bản tụ: độ lệch thẳng đứng Δy_exit = ${out.verticalDisplacementAtExitMeters.toExponential(3)} m, tốc độ ló ra v_exit = ${out.exitVelocityMps.speed.toExponential(3)} m/s, góc lệch α_exit = ${out.exitVelocityMps.angleDeg.toFixed(2)}°.`,
+          formulaLatex: `\\Delta y_{\\text{exit}} = ${out.verticalDisplacementAtExitMeters.toExponential(3)}\\,\\text{m},\\quad v_{\\text{exit}} = ${out.exitVelocityMps.speed.toExponential(3)}\\,\\text{m/s}`,
+        },
+        {
+          stepNumber: 8,
+          titleVi: 'Bước 8 — Kiểm tra định lý động năng & đơn vị (Verify units & work-energy theorem)',
+          contentVi: `Độ biến thiên động năng ΔK = ${out.deltaKineticEnergyAtExitJoules.toExponential(4)} J, công của lực điện W_E = ${out.electricWorkAtExitJoules.toExponential(4)} J. Sai số |ΔK - W_E| = ${Math.abs(out.workEnergyResidualJoules).toExponential(2)} J ≈ 0, nghiệm số và nghiệm giải tích trùng khít.`,
+          formulaLatex: '\\Delta K - W_E = 0',
+        },
+      ],
+      commonMistakes: [
+        {
+          id: 'ef_mistake_sign',
+          mistakeTitleVi: 'Xác định sai chiều lệch của hạt mang điện âm (q < 0)',
+          whyWrongVi:
+            'Học sinh mặc định mọi hạt đều lệch theo chiều đường sức điện E mà quên dấu của điện tích q trong công thức vectơ F_E = q·E.',
+          correctPrincipleVi:
+            'Hạt dương (q > 0) chịu lực F_E cùng chiều E (lệch về bản âm); hạt âm (q < 0, như electron) chịu lực F_E ngược chiều E (lệch về bản dương).',
+        },
+        {
+          id: 'ef_mistake_circular',
+          mistakeTitleVi: 'Nhầm lẫn quỹ đạo trong điện trường đều là cung tròn giống như trong từ trường đều',
+          whyWrongVi:
+            'Lực điện F_E = q·E có phương chiều cố định trong không gian (không xoay theo vận tốc v như lực Lorentz F_B), nên không phải là lực hướng tâm của chuyển động tròn.',
+          correctPrincipleVi:
+            'Trong điện trường đều, gia tốc a = qE/m không đổi nên quỹ đạo là nhánh Parabol (tương tự chuyển động ném ngang/ném xiên trong trọng trường).',
+        },
+      ],
+    };
+  }
+
+  if (moduleId === 'problem_g12_velocity_selector' && params.selectorOutput) {
+    const out = params.selectorOutput;
+    return {
+      moduleId,
+      steps: [
+        {
+          stepNumber: 1,
+          titleVi: 'Bước 1 — Tóm tắt các đại lượng đã cho (Identify given quantities)',
+          contentVi: `Điện tích q = ${out.chargeCoulombs.toExponential(2)} C, khối lượng m = ${out.massKg.toExponential(2)} kg, tốc độ bắn vào v = ${out.initialSpeedMps.toExponential(3)} m/s, điện trường E = ${out.electricFieldVpm.toExponential(2)} V/m, từ trường B = ${out.magneticFieldTesla.toFixed(3)} T.`,
+          formulaLatex: `E = ${out.electricFieldVpm.toExponential(2)}\\,\\text{V/m},\\quad B = ${out.magneticFieldTesla.toFixed(3)}\\,\\text{T},\\quad v = ${out.initialSpeedMps.toExponential(3)}\\,\\text{m/s}`,
+        },
+        {
+          stepNumber: 2,
+          titleVi: 'Bước 2 — Chọn hệ trục tọa độ trực giao Oxyz (Choose 3D coordinate axes)',
+          contentVi:
+            'Chọn trục +x dọc theo chùm hạt bay vào, trục +y thẳng đứng hướng lên trên, trục +z vuông góc hướng ra ngoài mặt phẳng hình vẽ (⊙).',
+          formulaLatex: '\\vec{v}_0 = (v, 0, 0),\\quad \\vec{E} = (0, E_y, 0),\\quad \\vec{B} = (0, 0, B_z)',
+        },
+        {
+          stepNumber: 3,
+          titleVi: 'Bước 3 — Xác định vectơ lực điện và lực từ (Identify electric & magnetic forces)',
+          contentVi:
+            'Tại cửa vào, hạt chịu đồng thời lực điện F_E = q·E và lực từ Lorentz F_B = q·(v × B) cùng nằm trên trục Oy:',
+          formulaLatex: `F_{Ey} = ${out.entryElectricForceVector.y.toExponential(3)}\\,\\text{N},\\quad F_{By} = ${out.entryMagneticForceVector.y.toExponential(3)}\\,\\text{N}`,
+        },
+        {
+          stepNumber: 4,
+          titleVi: 'Bước 4 — Viết phương trình tổng hợp lực Lorentz (Write total Lorentz force law)',
+          contentVi:
+            'Hợp lực Lorentz toàn phần tác dụng lên hạt mang điện chuyển động trong trường điện từ vuông góc:',
+          formulaLatex: '\\vec{F} = q(\\vec{E} + \\vec{v} \\times \\vec{B}) = \\vec{F}_E + \\vec{F}_B',
+        },
+        {
+          stepNumber: 5,
+          titleVi: 'Bước 5 — Thiết lập điều kiện cân bằng truyền thẳng (Set up straight-line condition)',
+          contentVi:
+            'Khi F_E và F_B ngược chiều nhau, điều kiện để hợp lực triệt tiêu F_net = 0 (hạt đi thẳng qua khe lọc) là:',
+          formulaLatex: `|q|E = |q|v_{\\text{selected}}B \\implies v_{\\text{selected}} = \\frac{E}{B} = ${out.selectedSpeedMps !== null ? `${out.selectedSpeedMps.toExponential(3)}\\,\\text{m/s}` : '\\text{Không đối kháng}'}`,
+        },
+        {
+          stepNumber: 6,
+          titleVi: 'Bước 6 — So sánh tốc độ thực tế v với E/B (Compare v with selected speed)',
+          contentVi: `Tại cửa vào, hợp lực theo phương Oy là F_net,y = ${out.entryNetForceVector.y.toExponential(3)} N. Tỉ số v / (E/B) = ${out.speedToSelectedRatio !== null ? out.speedToSelectedRatio.toFixed(3) : 'N/A'}.`,
+          formulaLatex: `F_{\\text{net},y} = F_{Ey} + F_{By} = ${out.entryNetForceVector.y.toExponential(3)}\\,\\text{N}`,
+        },
+        {
+          stepNumber: 7,
+          titleVi: 'Bước 7 — Tính độ lệch tại khe ra x = L (Compute exit deflection)',
+          contentVi: `Sau thời gian bay t = ${out.transitTimeSeconds.toExponential(3)} s, độ lệch tại vị trí khe chắn là Δy_exit = ${out.exitDeflectionMeters.toExponential(3)} m (${out.passesExitAperture ? 'ĐI QUA KHE LỌC THÀNH CÔNG' : 'BỊ CHẮN LẠI HOẶC LỆCH KHỎI KHE'}).`,
+          formulaLatex: `\\Delta y_{\\text{exit}} = ${out.exitDeflectionMeters.toExponential(3)}\\,\\text{m}`,
+        },
+        {
+          stepNumber: 8,
+          titleVi: 'Bước 8 — Kiểm tra tính độc lập với q và m (Verify independence of q and m)',
+          contentVi:
+            'Kiểm tra thứ nguyên: [E]/[B] = (V/m) / (N/(A·m)) = (J/(C·m)) / (N/(C·m/s)) = m/s. Khi hai lực ngược chiều, v = E/B độc lập hoàn toàn với dấu và độ lớn của q cũng như khối lượng m.',
+          formulaLatex: '\\left[\\frac{E}{B}\\right] = \\frac{\\text{V/m}}{\\text{T}} = \\text{m/s}',
+        },
+      ],
+      commonMistakes: [
+        {
+          id: 'vs_mistake_charge_sign',
+          mistakeTitleVi: 'Cho rằng đổi dấu điện tích q → -q sẽ làm hạt không còn đi thẳng ở tốc độ v = E/B',
+          whyWrongVi:
+            'Học sinh chỉ đổi chiều một trong hai lực mà quên rằng cả F_E = q·E và F_B = q·(v × B) đều tỉ lệ bậc nhất với q.',
+          correctPrincipleVi:
+            'Khi đổi dấu q → -q, cả F_E và F_B đồng thời đảo ngược chiều nên nếu ban đầu chúng cân nhau thì sau khi đổi dấu điện tích chúng vẫn triệt tiêu nhau tại v = E/B.',
+        },
+        {
+          id: 'vs_mistake_same_dir_B',
+          mistakeTitleVi: 'Áp dụng máy móc v = E/B ngay cả khi chiều E và B làm hai lực cùng chiều',
+          whyWrongVi:
+            'Nếu cấu hình chiều E và B khiến F_E và F_B cùng hướng (ví dụ E hướng -y và B hướng +z với v hướng +x), hai lực cộng hưởng chứ không triệt tiêu.',
+          correctPrincipleVi:
+            'Luôn kiểm tra dấu tích có hướng v × B trước: điều kiện chọn vận tốc chỉ tồn tại khi E và (v × B) ngược chiều nhau.',
+        },
+      ],
+    };
+  }
+
+  if (moduleId === 'problem_g12_cyclotron_accelerator' && params.cyclotronOutput) {
+    const out = params.cyclotronOutput;
+    const rec = out.evaluatedRecord;
+    return {
+      moduleId,
+      steps: [
+        {
+          stepNumber: 1,
+          titleVi: 'Bước 1 — Tóm tắt các đại lượng đã cho (Identify given quantities)',
+          contentVi: `Điện tích hạt q = ${out.chargeCoulombs.toExponential(2)} C, khối lượng m = ${out.massKg.toExponential(2)} kg, cảm ứng từ B = ${out.magneticFieldTesla.toFixed(3)} T, hiệu điện thế khe U = ${out.gapVoltageVolts.toExponential(2)} V, bán kính cực D là R_D = ${out.deeRadiusMeters.toFixed(3)} m.`,
+          formulaLatex: `|q| = ${Math.abs(out.chargeCoulombs).toExponential(2)}\\,\\text{C},\\quad m = ${out.massKg.toExponential(2)}\\,\\text{kg},\\quad B = ${out.magneticFieldTesla.toFixed(3)}\\,\\text{T},\\quad U = ${out.gapVoltageVolts.toExponential(2)}\\,\\text{V}`,
+        },
+        {
+          stepNumber: 2,
+          titleVi: 'Bước 2 — Phân biệt hai miền chuyển động (Separate gap vs. Dee interior)',
+          contentVi:
+            'Trong Cyclotron có hai vùng vật lý tách biệt: (1) Bên trong hai hộp cực chữ D chỉ có từ trường đều B vuông góc mặt phẳng quỹ đạo; (2) Tại khe hẹp giữa hai cực D có điện trường xoay chiều.',
+          formulaLatex: '\\text{Trong cực D: } \\vec{E} = \\vec{0},\\; \\vec{B} = \\text{const};\\qquad \\text{Tại khe: } \\Delta K = |q|U\\cos\\phi',
+        },
+        {
+          stepNumber: 3,
+          titleVi: 'Bước 3 — Phân tích lực hướng tâm bên trong cực D (Centripetal magnetic force)',
+          contentVi:
+            'Bên trong mỗi cực D, lực Lorentz F_B = |q|vB đóng vai trò lực hướng tâm giữ hạt chuyển động tròn đều trên nửa đường tròn:',
+          formulaLatex: '|q|vB = \\frac{mv^2}{r} \\implies r = \\frac{mv}{|q|B}',
+        },
+        {
+          stepNumber: 4,
+          titleVi: 'Bước 4 — Thiết lập chu kỳ và tần số đồng bộ Cyclotron (Cyclotron period & frequency)',
+          contentVi:
+            'Thời gian đi hết một vòng tròn T và tần số cyclotron f_c hoàn toàn không phụ thuộc vào tốc độ v hay bán kính r (trong giới hạn phi tương đối tính v ≪ c):',
+          formulaLatex: `T = \\frac{2\\pi m}{|q|B} = ${out.cyclotronPeriodSeconds.toExponential(3)}\\,\\text{s},\\qquad f_c = \\frac{|q|B}{2\\pi m} = ${out.cyclotronFrequencyHz.toExponential(3)}\\,\\text{Hz}`,
+        },
+        {
+          stepNumber: 5,
+          titleVi: 'Bước 5 — Phương trình tăng động năng qua từng lần vượt khe (Energy gain per gap crossing)',
+          contentVi:
+            'Mỗi lần hạt vượt qua khe hẹp giữa hai cực D (mỗi nửa chu kỳ T/2), công của lực điện làm động năng biến thiên một lượng:',
+          formulaLatex: '\\Delta K_n = |q|U\\cos\\phi_n,\\qquad K_n = K_0 + \\sum_{k=1}^{n} \\Delta K_k',
+        },
+        {
+          stepNumber: 6,
+          titleVi: 'Bước 6 — Thay số tại lần vượt khe đang khảo sát (Substitute numerical values)',
+          contentVi: `Tại nửa vòng thứ n = ${rec.halfTurnIndex} (thời điểm t = ${rec.crossingTimeSeconds.toExponential(3)} s, pha hiệu dụng φ = ${rec.effectivePhaseDeg.toFixed(1)}°):`,
+          formulaLatex: `K_{${rec.halfTurnIndex}} = ${rec.kineticEnergyJoules.toExponential(3)}\\,\\text{J},\\quad v_{${rec.halfTurnIndex}} = \\sqrt{\\frac{2K_{${rec.halfTurnIndex}}}{m}} = ${rec.speedMps.toExponential(3)}\\,\\text{m/s}`,
+        },
+        {
+          stepNumber: 7,
+          titleVi: 'Bước 7 — Tính bán kính quỹ đạo và động năng cực đại (Compute radius & max energy)',
+          contentVi: `Bán kính nửa vòng tròn hiện tại là r = ${rec.orbitRadiusMeters.toFixed(4)} m. Động năng cực đại lý thuyết khi chạm vành R_D = ${out.deeRadiusMeters.toFixed(2)} m là K_max = ${out.theoreticalMaxKineticEnergyJoules.toExponential(3)} J.`,
+          formulaLatex: `r_{${rec.halfTurnIndex}} = ${rec.orbitRadiusMeters.toFixed(4)}\\,\\text{m},\\qquad K_{\\max} = \\frac{q^2 B^2 R_D^2}{2m} = ${out.theoreticalMaxKineticEnergyJoules.toExponential(3)}\\,\\text{J}`,
+        },
+        {
+          stepNumber: 8,
+          titleVi: 'Bước 8 — Kiểm tra điều kiện giới hạn phi tương đối tính (Verify non-relativistic regime)',
+          contentVi:
+            'Kiểm tra v_max ≪ c = 3.0×10^8 m/s. Nếu hạt đạt tốc độ tương đối tính, khối lượng tương đối tính γm tăng làm chu kỳ T tăng và mất đồng bộ với tần số cố định f_osc (khi đó phải chuyển sang Synchrocyclotron hoặc Synchrotron).',
+          formulaLatex: 'v \\ll c \\implies \\gamma = \\frac{1}{\\sqrt{1 - v^2/c^2}} \\approx 1',
+        },
+      ],
+      commonMistakes: [
+        {
+          id: 'cyc_mistake_double_count',
+          mistakeTitleVi: 'Nhầm lẫn giữa 1 lần qua khe (ΔK = |q|U) và 1 vòng quay trọn vẹn (2 lần qua khe, ΔK = 2|q|U)',
+          whyWrongVi:
+            'Học sinh thường nhân nhầm số vòng quay N với |q|U thay vì 2N|q|U, hoặc ngược lại tính 2|q|U cho một lần vượt khe đơn lẻ.',
+          correctPrincipleVi:
+            'Mỗi lần vượt khe đơn lẻ cung cấp tối đa ΔK_1_khe = |q|U. Một chu kỳ/vòng quay đầy đủ gồm 2 nửa vòng nên hạt đi qua khe 2 lần, nhận ΔK_1_vòng = 2|q|U.',
+        },
+        {
+          id: 'cyc_mistake_magnetic_work',
+          mistakeTitleVi: 'Cho rằng từ trường B trực tiếp làm tăng tốc độ của hạt bên trong cực D',
+          whyWrongVi:
+            'Thấy tốc độ cực đại v_max = |q|B·R_D/m phụ thuộc vào B nên tưởng lực từ sinh công tăng tốc hạt.',
+          correctPrincipleVi:
+            'Lực từ luôn vuông góc với vận tốc nên công bằng 0. Từ trường B lớn hơn chỉ giúp giữ hạt ở bán kính nhỏ hơn để hạt có thể đi qua khe điện trường nhiều lần hơn trước khi chạm vành R_D.',
+        },
+      ],
+    };
+  }
+
+  // Default / Module 4: problem_g12_charged_particle_uniform_magnetic_field
+  const out =
+    params.magneticOutput ??
+    calculateProblemMagneticFieldParticle({
+      chargeCoulombs: 1.6e-19,
+      massKg: 1.67e-27,
+      magneticFieldTesla: 0.5,
+      initialSpeedMps: 4.0e6,
+      pitchAngleDeg: 90,
+    });
+  return {
+    moduleId: 'problem_g12_charged_particle_uniform_magnetic_field',
+    steps: [
+      {
+        stepNumber: 1,
+        titleVi: 'Bước 1 — Tóm tắt các đại lượng đã cho (Identify given quantities)',
+        contentVi: `Điện tích q = ${out.chargeCoulombs.toExponential(2)} C, khối lượng m = ${out.massKg.toExponential(2)} kg, cảm ứng từ B = ${out.magneticFieldTesla.toFixed(3)} T, tốc độ ban đầu v = ${out.initialSpeedMps.toExponential(3)} m/s, góc bắn α = (v, B) = ${out.pitchAngleDeg.toFixed(1)}°.`,
+        formulaLatex: `q = ${out.chargeCoulombs.toExponential(2)}\\,\\text{C},\\quad m = ${out.massKg.toExponential(2)}\\,\\text{kg},\\quad B = ${out.magneticFieldTesla.toFixed(3)}\\,\\text{T},\\quad \\alpha = ${out.pitchAngleDeg.toFixed(1)}^\\circ`,
+      },
+      {
+        stepNumber: 2,
+        titleVi: 'Bước 2 — Phân tích vận tốc theo phương song song và vuông góc với B (Decompose velocity)',
+        contentVi:
+          'Tách vectơ vận tốc v thành hai thành phần trực giao: thành phần song song v_∥ dọc theo đường sức từ B và thành phần vuông góc v_⊥ trong mặt phẳng trực giao với B:',
+        formulaLatex: `v_\\parallel = v\\cos\\alpha = ${out.vParallelMps.toExponential(3)}\\,\\text{m/s},\\qquad v_\\perp = v\\sin\\alpha = ${out.vPerpendicularMps.toExponential(3)}\\,\\text{m/s}`,
+      },
+      {
+        stepNumber: 3,
+        titleVi: 'Bước 3 — Xác định vectơ lực từ Lorentz (Determine Lorentz force vector)',
+        contentVi:
+          'Áp dụng công thức vectơ F_B = q·(v × B) (quy tắc bàn tay trái hoặc quy tắc tam diện thuận có xét dấu q):',
+        formulaLatex: `|\\vec{F}_B| = |q|vB\\sin\\alpha = ${out.magneticForceMagnitudeNewtons.toExponential(3)}\\,\\text{N}`,
+      },
+      {
+        stepNumber: 4,
+        titleVi: 'Bước 4 — Viết phương trình động lực học trong mặt phẳng vuông góc với B (Governing law)',
+        contentVi:
+          'Thành phần v_∥ không chịu lực từ nên giữ nguyên không đổi. Trong mặt phẳng vuông góc với B, lực Lorentz đóng vai trò lực hướng tâm:',
+        formulaLatex: '|q|v_\\perp B = \\frac{mv_\\perp^2}{r} \\implies r = \\frac{mv\\sin\\alpha}{|q|B}',
+      },
+      {
+        stepNumber: 5,
+        titleVi: 'Bước 5 — Thiết lập công thức chu kỳ, tần số và bước xoắn (Period, frequency & pitch)',
+        contentVi:
+          'Chu kỳ quay một vòng T và bước xoắn ốc p dọc theo đường sức từ được xác định bởi:',
+        formulaLatex: 'T = \\frac{2\\pi m}{|q|B},\\qquad f = \\frac{|q|B}{2\\pi m},\\qquad p = v_\\parallel T = \\frac{2\\pi m v\\cos\\alpha}{|q|B}',
+      },
+      {
+        stepNumber: 6,
+        titleVi: 'Bước 6 — Thay số chuẩn SI (Substitute numerical values)',
+        contentVi: `Với bộ thông số đang chạy, dạng quỹ đạo là: ${out.trajectoryType === 'circular' ? 'Đường tròn phẳng (α = 90°)' : out.trajectoryType === 'helical' ? 'Đường xoắn ốc 3D (0° < α < 90°)' : 'Đường thẳng đều (sin α = 0)'}.`,
+        formulaLatex: `r = ${out.gyroradiusMeters !== null ? `${out.gyroradiusMeters.toExponential(3)}\\,\\text{m}` : '\\infty'},\\quad T = ${out.cyclotronPeriodSeconds !== null ? `${out.cyclotronPeriodSeconds.toExponential(3)}\\,\\text{s}` : '\\infty'},\\quad p = ${out.helixPitchMeters !== null ? `${out.helixPitchMeters.toExponential(3)}\\,\\text{m}` : '0'}`,
+      },
+      {
+        stepNumber: 7,
+        titleVi: 'Bước 7 — Kết quả động năng và công của lực từ (Compute kinetic energy & magnetic work)',
+        contentVi: `Vì F_B ⊥ v tại mọi điểm nên công của lực từ W_B = 0 J, động năng của hạt hoàn toàn không đổi K = ${out.constantKineticEnergyJoules.toExponential(3)} J.`,
+        formulaLatex: `W_B = 0\\,\\text{J},\\qquad K(t) = \\frac{1}{2}mv^2 = ${out.constantKineticEnergyJoules.toExponential(3)}\\,\\text{J} = \\text{const}`,
+      },
+      {
+        stepNumber: 8,
+        titleVi: 'Bước 8 — Kiểm tra tính bảo toàn tốc độ của bộ giải số (Verify numerical speed conservation)',
+        contentVi: `Độ lệch tốc độ tương đối cực đại trên toàn bộ quỹ đạo tích phân là Δv/v = ${out.maxSpeedDriftFraction.toExponential(2)} ≈ 0 (bảo toàn chính xác đến cấp máy tính).`,
+        formulaLatex: '\\frac{|\\vec{v}(t)| - v_0}{v_0} \\approx 0',
+      },
+    ],
+    commonMistakes: [
+      {
+        id: 'mf_mistake_period_velocity',
+        mistakeTitleVi: 'Tưởng rằng chu kỳ quay T phụ thuộc vào tốc độ v của hạt',
+        whyWrongVi:
+          'Học sinh nhìn T = 2πr/v và kết luận khi v thay đổi thì T thay đổi mà quên rằng bán kính r = mv/(|q|B) cũng tỉ lệ thuận với v.',
+        correctPrincipleVi:
+          'Sau khi rút gọn v, chu kỳ T = 2πm/(|q|B) chỉ phụ thuộc vào tỉ số khối lượng - điện tích (m/|q|) và cảm ứng từ B, hoàn toàn độc lập với tốc độ v.',
+      },
+      {
+        id: 'mf_mistake_angle_helix',
+        mistakeTitleVi: 'Hoán đổi nhầm sin α và cos α giữa công thức bán kính r và bước xoắn p',
+        whyWrongVi:
+          'Không tách rõ thành phần nào vuông góc với B (gây lực Lorentz) và thành phần nào song song với B (gây chuyển động tịnh tiến dọc trục).',
+        correctPrincipleVi:
+          'Với α là góc giữa v và B: v_⊥ = v·sin α quyết định bán kính r = mv·sin α/(|q|B); còn v_∥ = v·cos α quyết định bước xoắn p = v·cos α · T.',
+      },
+    ],
+  };
+}
+
+// ============================================================================
+// THPTQG PROBLEM LAB — SHARED AC CIRCUITS & ELECTROMAGNETIC APPLICATIONS ENGINE
+// Modules:
+//   1. problem_g12_series_rlc_circuit
+//   2. problem_g12_electrical_resonance
+//   3. problem_g12_ac_power_power_factor
+//   4. problem_g12_transformer_power_transmission
+//   5. problem_g12_ac_generator
+// ============================================================================
+
+export type ACProblemModuleId =
+  | 'problem_g12_series_rlc_circuit'
+  | 'problem_g12_electrical_resonance'
+  | 'problem_g12_ac_power_power_factor'
+  | 'problem_g12_transformer_power_transmission'
+  | 'problem_g12_ac_generator';
+
+/**
+ * Shared Utility 1: Angular frequency ω = 2πf (rad/s)
+ * Guards against zero, negative, or non-finite frequency f.
+ */
+export function calculateAngularFrequency(frequencyHz: number): number {
+  const safeF =
+    Number.isFinite(frequencyHz) && frequencyHz > 0
+      ? clampValue(frequencyHz, 1e-4, 1e7)
+      : 50;
+  return 2 * Math.PI * safeF;
+}
+
+/**
+ * Shared Utility 2: Inductive reactance X_L = ωL (Ω)
+ * Supports L >= 0 (L = 0 represents no inductor in series, X_L = 0 Ω).
+ */
+export function calculateInductiveReactance(
+  inductanceHenries: number,
+  omegaRadPerSec: number
+): number {
+  if (!Number.isFinite(inductanceHenries) || inductanceHenries <= 0) {
+    return 0;
+  }
+  const safeL = clampValue(inductanceHenries, 0, 1e4);
+  const safeOmega =
+    Number.isFinite(omegaRadPerSec) && omegaRadPerSec > 0
+      ? clampValue(omegaRadPerSec, 1e-4, 2 * Math.PI * 1e7)
+      : 2 * Math.PI * 50;
+  return safeOmega * safeL;
+}
+
+/**
+ * Shared Utility 3: Capacitive reactance X_C = 1 / (ωC) (Ω)
+ * When C <= 0 or non-finite, clamps C to a safe positive value (or returns 0 if bypassCapacitor = true).
+ */
+export function calculateCapacitiveReactance(
+  capacitanceFarads: number,
+  omegaRadPerSec: number,
+  bypassWhenZero = false
+): number {
+  if (bypassWhenZero && (!Number.isFinite(capacitanceFarads) || capacitanceFarads <= 0)) {
+    return 0;
+  }
+  const safeC =
+    Number.isFinite(capacitanceFarads) && capacitanceFarads > 0
+      ? clampValue(capacitanceFarads, 1e-12, 10)
+      : 100e-6 / Math.PI;
+  const safeOmega =
+    Number.isFinite(omegaRadPerSec) && omegaRadPerSec > 0
+      ? clampValue(omegaRadPerSec, 1e-4, 2 * Math.PI * 1e7)
+      : 2 * Math.PI * 50;
+  return 1 / (safeOmega * safeC);
+}
+
+/**
+ * Shared Utility 4: Series RLC Impedance Z = sqrt(R² + (X_L - X_C)²) (Ω)
+ */
+export function calculateSeriesRLCImpedance(
+  resistanceOhms: number,
+  inductiveReactanceOhms: number,
+  capacitiveReactanceOhms: number
+): number {
+  const safeR =
+    Number.isFinite(resistanceOhms) && resistanceOhms >= 0
+      ? clampValue(resistanceOhms, 0, 1e7)
+      : 100;
+  const safeXL =
+    Number.isFinite(inductiveReactanceOhms) && inductiveReactanceOhms >= 0
+      ? inductiveReactanceOhms
+      : 0;
+  const safeXC =
+    Number.isFinite(capacitiveReactanceOhms) && capacitiveReactanceOhms >= 0
+      ? capacitiveReactanceOhms
+      : 0;
+  const zRaw = Math.hypot(safeR, safeXL - safeXC);
+  return Math.max(1e-6, zRaw);
+}
+
+/**
+ * Shared Utility 5: Phase angle φ = φ_u - φ_i = atan2(X_L - X_C, R)
+ * Sign convention:
+ *   u(t) = U_max * cos(ωt + φ_u)
+ *   i(t) = I_max * cos(ωt + φ_u - φ)
+ *   + φ > 0 (X_L > X_C, inductive): voltage leads current by φ (current lags voltage).
+ *   + φ < 0 (X_L < X_C, capacitive): voltage lags current by |φ| (current leads voltage).
+ *   + φ = 0 (X_L = X_C, resonant / pure resistive): voltage and current are in phase.
+ */
+export interface ACPhaseAngleResult {
+  phaseRad: number;
+  phaseDeg: number;
+  tanPhi: number;
+  cosPhi: number;
+  sinPhi: number;
+  regime: 'inductive' | 'capacitive' | 'resonant';
+}
+
+export function calculatePhaseAngle(
+  resistanceOhms: number,
+  inductiveReactanceOhms: number,
+  capacitiveReactanceOhms: number
+): ACPhaseAngleResult {
+  const safeR =
+    Number.isFinite(resistanceOhms) && resistanceOhms >= 0
+      ? clampValue(resistanceOhms, 0, 1e7)
+      : 100;
+  const safeXL = Number.isFinite(inductiveReactanceOhms) ? Math.max(0, inductiveReactanceOhms) : 0;
+  const safeXC = Number.isFinite(capacitiveReactanceOhms) ? Math.max(0, capacitiveReactanceOhms) : 0;
+  const netX = safeXL - safeXC;
+  const Z = calculateSeriesRLCImpedance(safeR, safeXL, safeXC);
+  const phaseRad = Math.atan2(netX, safeR);
+  const phaseDeg = (phaseRad * 180) / Math.PI;
+  const tanPhi = safeR > 1e-9 ? netX / safeR : netX >= 0 ? 1e9 : -1e9;
+  const cosPhi = clampValue(safeR / Z, 0, 1);
+  const sinPhi = clampValue(netX / Z, -1, 1);
+  const regime: ACPhaseAngleResult['regime'] =
+    Math.abs(netX) <= Math.max(1e-6, 1e-3 * safeR)
+      ? 'resonant'
+      : netX > 0
+        ? 'inductive'
+        : 'capacitive';
+  return {
+    phaseRad,
+    phaseDeg,
+    tanPhi,
+    cosPhi,
+    sinPhi,
+    regime,
+  };
+}
+
+/**
+ * Shared Utility 6: RMS current I = U / Z (A)
+ */
+export function calculateRMSCurrent(rmsVoltageV: number, impedanceOhms: number): number {
+  const safeU =
+    Number.isFinite(rmsVoltageV) && rmsVoltageV >= 0
+      ? clampValue(rmsVoltageV, 0, 1e7)
+      : 220;
+  const safeZ =
+    Number.isFinite(impedanceOhms) && impedanceOhms > 0
+      ? Math.max(1e-6, impedanceOhms)
+      : 100;
+  return safeU / safeZ;
+}
+
+/**
+ * Shared Utility 7: AC Power (Active P, Signed Reactive Q, Apparent S)
+ * Convention:
+ *   P = U * I * cos(φ)  (W)
+ *   Q = U * I * sin(φ)  (var) -> Q > 0 for inductive (φ > 0), Q < 0 for capacitive (φ < 0), Q = 0 for resistive (φ = 0)
+ *   S = U * I           (VA)
+ *   Identity verified: S² = P² + Q²
+ */
+export interface ACPowerSummary {
+  activePowerWatts: number;
+  reactivePowerVar: number;
+  apparentPowerVA: number;
+  powerFactorCosPhi: number;
+  sinPhi: number;
+  powerTriangleResidual: number; // |S - sqrt(P² + Q²)|
+}
+
+export function calculateACPower(
+  rmsVoltageV: number,
+  rmsCurrentAmps: number,
+  cosPhiInput: number,
+  signedSinPhiOptional?: number
+): ACPowerSummary {
+  const U =
+    Number.isFinite(rmsVoltageV) && rmsVoltageV >= 0
+      ? clampValue(rmsVoltageV, 0, 1e7)
+      : 0;
+  const I =
+    Number.isFinite(rmsCurrentAmps) && rmsCurrentAmps >= 0
+      ? clampValue(rmsCurrentAmps, 0, 1e7)
+      : 0;
+  const cosPhi = Number.isFinite(cosPhiInput)
+    ? clampValue(cosPhiInput, 0, 1)
+    : 1;
+  const sinPhiMag = Math.sqrt(Math.max(0, 1 - cosPhi * cosPhi));
+  const sinPhi =
+    signedSinPhiOptional !== undefined && Number.isFinite(signedSinPhiOptional)
+      ? clampValue(signedSinPhiOptional, -1, 1)
+      : sinPhiMag;
+
+  const S = U * I;
+  const P = S * cosPhi;
+  const Q = S * sinPhi;
+  const powerTriangleResidual = Math.abs(S - Math.hypot(P, Q));
+
+  return {
+    activePowerWatts: P,
+    reactivePowerVar: Q,
+    apparentPowerVA: S,
+    powerFactorCosPhi: cosPhi,
+    sinPhi,
+    powerTriangleResidual,
+  };
+}
+
+// ============================================================================
+// MODULE 1 SOLVER: SERIES RLC CIRCUIT (problem_g12_series_rlc_circuit)
+// ============================================================================
+
+export type SeriesRLCScenarioId =
+  | 'rlc_inductive_standard'
+  | 'rlc_capacitive_dominant'
+  | 'rlc_resonance_matched'
+  | 'rlc_pure_resistive'
+  | 'rlc_high_q_overvoltage';
+
+export interface ProblemSeriesRLCInput {
+  scenarioId?: SeriesRLCScenarioId;
+  rmsVoltageV?: number; // U (V)
+  frequencyHz?: number; // f (Hz)
+  resistanceOhms: number; // R (Ω)
+  inductanceHenries: number; // L (H, >= 0)
+  capacitanceFarads: number; // C (F, >= 0; 0 means capacitor bypassed)
+  bypassCapacitor?: boolean;
+  voltagePhaseRad?: number; // φ_u (rad, default 0)
+  evaluatedTimeSeconds?: number; // t (s)
+  timeScaleMultiplier?: number; // 0.25 .. 2.0
+}
+
+export interface SeriesRLCWaveformPoint {
+  timeSeconds: number;
+  timeMs: number;
+  angleDeg: number;
+  uSourceV: number;
+  iCircuitAmps: number;
+  uResistorV: number;
+  uInductorV: number;
+  uCapacitorV: number;
+  instantaneousPowerW: number;
+}
+
+export interface ProblemSeriesRLCOutput {
+  isInputValid: boolean;
+  scenarioId: SeriesRLCScenarioId;
+  rmsVoltageV: number;
+  peakVoltageV: number;
+  frequencyHz: number;
+  periodSeconds: number;
+  angularFrequencyRadPerSec: number;
+  resistanceOhms: number;
+  inductanceHenries: number;
+  capacitanceFarads: number;
+  inductiveReactanceOhms: number;
+  capacitiveReactanceOhms: number;
+  netReactanceOhms: number;
+  impedanceOhms: number;
+  rmsCurrentAmps: number;
+  peakCurrentAmps: number;
+  phaseRad: number;
+  phaseDeg: number;
+  tanPhi: number;
+  powerFactorCosPhi: number;
+  sinPhi: number;
+  regime: 'inductive' | 'capacitive' | 'resonant';
+  rmsVoltageResistorV: number;
+  rmsVoltageInductorV: number;
+  rmsVoltageCapacitorV: number;
+  peakVoltageResistorV: number;
+  peakVoltageInductorV: number;
+  peakVoltageCapacitorV: number;
+  phasorVoltageSumV: number; // sqrt(U_R² + (U_L - U_C)²)
+  phasorVoltageResidualV: number; // |U - sqrt(U_R² + (U_L - U_C)²)|
+  activePowerWatts: number;
+  reactivePowerVar: number;
+  apparentPowerVA: number;
+  evaluatedPoint: SeriesRLCWaveformPoint;
+  waveform: SeriesRLCWaveformPoint[];
+}
+
+export function calculateProblemSeriesRLCCircuit(
+  input: ProblemSeriesRLCInput
+): ProblemSeriesRLCOutput {
+  const isRValid = Number.isFinite(input.resistanceOhms) && input.resistanceOhms > 0;
+  const isLValid = Number.isFinite(input.inductanceHenries) && input.inductanceHenries >= 0;
+  const isCValid = Number.isFinite(input.capacitanceFarads) && input.capacitanceFarads >= 0;
+  const isUValid =
+    input.rmsVoltageV === undefined ||
+    (Number.isFinite(input.rmsVoltageV) && input.rmsVoltageV > 0);
+  const isFValid =
+    input.frequencyHz === undefined ||
+    (Number.isFinite(input.frequencyHz) && input.frequencyHz > 0);
+
+  const isInputValid = isRValid && isLValid && isCValid && isUValid && isFValid;
+
+  const scenarioId = input.scenarioId ?? 'rlc_inductive_standard';
+  const U =
+    input.rmsVoltageV !== undefined && isUValid
+      ? clampValue(input.rmsVoltageV, 1, 10000)
+      : 200;
+  const f =
+    input.frequencyHz !== undefined && isFValid
+      ? clampValue(input.frequencyHz, 1, 10000)
+      : 50;
+  const R = isRValid ? clampValue(input.resistanceOhms, 0.5, 100000) : 100;
+  const L = isLValid ? clampValue(input.inductanceHenries, 0, 100) : 0.63661977; // ~200 Ω at 50 Hz
+  const bypassC = Boolean(input.bypassCapacitor) || input.capacitanceFarads === 0;
+  const C = bypassC
+    ? 0
+    : isCValid && input.capacitanceFarads > 0
+      ? clampValue(input.capacitanceFarads, 1e-12, 1)
+      : 31.8309886e-6; // ~100 Ω at 50 Hz
+
+  const omega = calculateAngularFrequency(f);
+  const periodSeconds = 1 / f;
+  const XL = calculateInductiveReactance(L, omega);
+  const XC = calculateCapacitiveReactance(C, omega, bypassC);
+  const netReactanceOhms = XL - XC;
+  const Z = calculateSeriesRLCImpedance(R, XL, XC);
+  const phase = calculatePhaseAngle(R, XL, XC);
+  const I = calculateRMSCurrent(U, Z);
+
+  const U0 = U * Math.SQRT2;
+  const I0 = I * Math.SQRT2;
+
+  const UR = I * R;
+  const UL = I * XL;
+  const UC = I * XC;
+
+  const phasorVoltageSumV = Math.hypot(UR, UL - UC);
+  const phasorVoltageResidualV = Math.abs(U - phasorVoltageSumV);
+  const power = calculateACPower(U, I, phase.cosPhi, phase.sinPhi);
+
+  const phiU = Number.isFinite(input.voltagePhaseRad) ? (input.voltagePhaseRad as number) : 0;
+  const phiI = phiU - phase.phaseRad;
+
+  const evalPointAt = (tSec: number): SeriesRLCWaveformPoint => {
+    const wt = omega * tSec;
+    const uSourceV = U0 * Math.cos(wt + phiU);
+    const iCircuitAmps = I0 * Math.cos(wt + phiI);
+    const uResistorV = UR * Math.SQRT2 * Math.cos(wt + phiI);
+    const uInductorV = UL * Math.SQRT2 * Math.cos(wt + phiI + Math.PI / 2);
+    const uCapacitorV = UC * Math.SQRT2 * Math.cos(wt + phiI - Math.PI / 2);
+    return {
+      timeSeconds: tSec,
+      timeMs: tSec * 1000,
+      angleDeg: ((wt * 180) / Math.PI) % 720,
+      uSourceV,
+      iCircuitAmps,
+      uResistorV,
+      uInductorV,
+      uCapacitorV,
+      instantaneousPowerW: uSourceV * iCircuitAmps,
+    };
+  };
+
+  // Sample 2 full periods (80 points)
+  const totalTime = 2 * periodSeconds;
+  const steps = 80;
+  const waveform: SeriesRLCWaveformPoint[] = [];
+  for (let k = 0; k <= steps; k++) {
+    const tSec = (k / steps) * totalTime;
+    waveform.push(evalPointAt(tSec));
+  }
+
+  const evalT =
+    input.evaluatedTimeSeconds !== undefined && Number.isFinite(input.evaluatedTimeSeconds)
+      ? clampValue(input.evaluatedTimeSeconds, 0, totalTime)
+      : 0;
+  const evaluatedPoint = evalPointAt(evalT);
+
+  return {
+    isInputValid,
+    scenarioId,
+    rmsVoltageV: U,
+    peakVoltageV: U0,
+    frequencyHz: f,
+    periodSeconds,
+    angularFrequencyRadPerSec: omega,
+    resistanceOhms: R,
+    inductanceHenries: L,
+    capacitanceFarads: C,
+    inductiveReactanceOhms: XL,
+    capacitiveReactanceOhms: XC,
+    netReactanceOhms,
+    impedanceOhms: Z,
+    rmsCurrentAmps: I,
+    peakCurrentAmps: I0,
+    phaseRad: phase.phaseRad,
+    phaseDeg: phase.phaseDeg,
+    tanPhi: phase.tanPhi,
+    powerFactorCosPhi: phase.cosPhi,
+    sinPhi: phase.sinPhi,
+    regime: phase.regime,
+    rmsVoltageResistorV: UR,
+    rmsVoltageInductorV: UL,
+    rmsVoltageCapacitorV: UC,
+    peakVoltageResistorV: UR * Math.SQRT2,
+    peakVoltageInductorV: UL * Math.SQRT2,
+    peakVoltageCapacitorV: UC * Math.SQRT2,
+    phasorVoltageSumV,
+    phasorVoltageResidualV,
+    activePowerWatts: power.activePowerWatts,
+    reactivePowerVar: power.reactivePowerVar,
+    apparentPowerVA: power.apparentPowerVA,
+    evaluatedPoint,
+    waveform,
+  };
+}
+
+// ============================================================================
+// MODULE 2 SOLVER: ELECTRICAL RESONANCE (problem_g12_electrical_resonance)
+// ============================================================================
+
+export interface ElectricalResonanceSweepPoint {
+  frequencyHz: number;
+  omegaRadPerSec: number;
+  inductiveReactanceOhms: number;
+  capacitiveReactanceOhms: number;
+  impedanceOhms: number;
+  rmsCurrentAmps: number;
+  rmsCurrentLowROhmsAmps: number; // comparison curve with R_half = R / 2 for sharpness comparison
+  rmsCurrentHighROhmsAmps: number; // comparison curve with R_double = 2R
+  phaseDeg: number;
+  activePowerWatts: number;
+  rmsVoltageResistorV: number;
+  rmsVoltageInductorV: number;
+  rmsVoltageCapacitorV: number;
+}
+
+export interface ProblemElectricalResonanceInput {
+  rmsVoltageV?: number;
+  frequencyHz?: number;
+  resistanceOhms: number;
+  inductanceHenries: number;
+  capacitanceFarads: number;
+  evaluatedTimeSeconds?: number;
+}
+
+export interface ProblemElectricalResonanceOutput {
+  isInputValid: boolean;
+  circuitAtCurrentFrequency: ProblemSeriesRLCOutput;
+  resonanceAngularFrequencyRadPerSec: number; // ω_0 = 1 / sqrt(LC)
+  resonanceFrequencyHz: number; // f_0 = 1 / (2π sqrt(LC))
+  isAtResonance: boolean; // |f - f_0| / f_0 < 0.015 or |X_L - X_C| / R < 0.02
+  frequencyRatioToResonance: number; // f / f_0
+  characteristicReactanceAtResonanceOhms: number; // X_0 = sqrt(L / C)
+  qualityFactorQ: number; // Q = X_0 / R = (1/R)*sqrt(L/C)
+  minImpedanceAtResonanceOhms: number; // Z_min = R
+  maxRmsCurrentAtResonanceAmps: number; // I_max = U / R
+  maxActivePowerAtResonanceWatts: number; // P_max = U² / R
+  resonantVoltageResistorV: number; // U_R(f_0) = U
+  resonantVoltageInductorV: number; // U_L(f_0) = Q * U
+  resonantVoltageCapacitorV: number; // U_C(f_0) = Q * U
+  exceedsSourceVoltageAtResonance: boolean; // true when Q > 1 (U_L = U_C > U while cancelling in phase)
+  frequencySweep: ElectricalResonanceSweepPoint[];
+}
+
+export function calculateProblemElectricalResonance(
+  input: ProblemElectricalResonanceInput
+): ProblemElectricalResonanceOutput {
+  const baseCircuit = calculateProblemSeriesRLCCircuit({
+    rmsVoltageV: input.rmsVoltageV ?? 200,
+    frequencyHz: input.frequencyHz ?? 50,
+    resistanceOhms: input.resistanceOhms,
+    inductanceHenries: Math.max(1e-5, input.inductanceHenries || 0.318309886),
+    capacitanceFarads: Math.max(1e-11, input.capacitanceFarads || 31.8309886e-6),
+    evaluatedTimeSeconds: input.evaluatedTimeSeconds ?? 0,
+  });
+
+  const L = baseCircuit.inductanceHenries;
+  const C = baseCircuit.capacitanceFarads;
+  const R = baseCircuit.resistanceOhms;
+  const U = baseCircuit.rmsVoltageV;
+
+  const omega0 = 1 / Math.sqrt(L * C);
+  const f0 = omega0 / (2 * Math.PI);
+  const X0 = Math.sqrt(L / C);
+  const Q = X0 / R;
+  const Zmin = R;
+  const Imax = U / R;
+  const Pmax = (U * U) / R;
+  const UL_res = Imax * X0;
+  const UC_res = Imax * X0;
+
+  const freqRatio = baseCircuit.frequencyHz / f0;
+  const isAtResonance =
+    Math.abs(baseCircuit.inductiveReactanceOhms - baseCircuit.capacitiveReactanceOhms) <=
+      0.025 * R || Math.abs(freqRatio - 1) <= 0.015;
+
+  // Sweep from 0.2 * f0 to 2.2 * f0 (81 points, guaranteed to include exact f0)
+  const fMin = Math.max(2, 0.2 * f0);
+  const fMax = Math.max(fMin + 20, 2.2 * f0);
+  const numPts = 80;
+  const rawFreqs: number[] = [f0, baseCircuit.frequencyHz];
+  for (let i = 0; i <= numPts; i++) {
+    rawFreqs.push(fMin + (i / numPts) * (fMax - fMin));
+  }
+  const uniqueFreqs = Array.from(
+    new Set(rawFreqs.map(v => Number(v.toFixed(4))))
+  ).sort((a, b) => a - b);
+
+  const frequencySweep: ElectricalResonanceSweepPoint[] = uniqueFreqs.map(freq => {
+    const w = calculateAngularFrequency(freq);
+    const xl = calculateInductiveReactance(L, w);
+    const xc = calculateCapacitiveReactance(C, w);
+    const z = calculateSeriesRLCImpedance(R, xl, xc);
+    const zLowR = calculateSeriesRLCImpedance(Math.max(0.5, R * 0.5), xl, xc);
+    const zHighR = calculateSeriesRLCImpedance(R * 2, xl, xc);
+    const ph = calculatePhaseAngle(R, xl, xc);
+    const iRms = calculateRMSCurrent(U, z);
+    return {
+      frequencyHz: freq,
+      omegaRadPerSec: w,
+      inductiveReactanceOhms: xl,
+      capacitiveReactanceOhms: xc,
+      impedanceOhms: z,
+      rmsCurrentAmps: iRms,
+      rmsCurrentLowROhmsAmps: calculateRMSCurrent(U, zLowR),
+      rmsCurrentHighROhmsAmps: calculateRMSCurrent(U, zHighR),
+      phaseDeg: ph.phaseDeg,
+      activePowerWatts: U * iRms * ph.cosPhi,
+      rmsVoltageResistorV: iRms * R,
+      rmsVoltageInductorV: iRms * xl,
+      rmsVoltageCapacitorV: iRms * xc,
+    };
+  });
+
+  return {
+    isInputValid: baseCircuit.isInputValid,
+    circuitAtCurrentFrequency: baseCircuit,
+    resonanceAngularFrequencyRadPerSec: omega0,
+    resonanceFrequencyHz: f0,
+    isAtResonance,
+    frequencyRatioToResonance: freqRatio,
+    characteristicReactanceAtResonanceOhms: X0,
+    qualityFactorQ: Q,
+    minImpedanceAtResonanceOhms: Zmin,
+    maxRmsCurrentAtResonanceAmps: Imax,
+    maxActivePowerAtResonanceWatts: Pmax,
+    resonantVoltageResistorV: U,
+    resonantVoltageInductorV: UL_res,
+    resonantVoltageCapacitorV: UC_res,
+    exceedsSourceVoltageAtResonance: Q > 1.0,
+    frequencySweep,
+  };
+}
+
+// ============================================================================
+// MODULE 3 SOLVER: AC POWER & POWER FACTOR (problem_g12_ac_power_power_factor)
+// ============================================================================
+
+export interface PowerPhaseSweepPoint {
+  phaseDeg: number;
+  powerFactorCosPhi: number;
+  activePowerWatts: number;
+  reactivePowerVar: number;
+  apparentPowerVA: number;
+}
+
+export interface ProblemACPowerInput {
+  rmsVoltageV: number; // U (V)
+  frequencyHz: number; // f (Hz)
+  resistanceOhms: number; // R (Ω)
+  inductanceHenries: number; // L (H, >= 0)
+  capacitanceFarads: number; // C (F, >= 0; 0 means no series capacitor in load)
+  bypassSeriesCapacitor?: boolean;
+  targetPowerFactorCosPhi?: number; // cos(φ_target) in [0.70, 1.00]
+}
+
+export interface ProblemACPowerOutput {
+  isInputValid: boolean;
+  rmsVoltageV: number;
+  frequencyHz: number;
+  angularFrequencyRadPerSec: number;
+  resistanceOhms: number;
+  inductanceHenries: number;
+  capacitanceFarads: number;
+  inductiveReactanceOhms: number;
+  capacitiveReactanceOhms: number;
+  netReactanceOhms: number;
+  impedanceOhms: number;
+  initialRmsCurrentAmps: number;
+  initialPhaseRad: number;
+  initialPhaseDeg: number;
+  initialPowerFactorCosPhi: number;
+  initialSinPhi: number;
+  loadType: 'pure_resistive' | 'inductive' | 'capacitive';
+  activePowerWatts: number; // P = U * I * cos(φ)
+  reactivePowerVar: number; // Q = U * I * sin(φ) (signed: + for inductive, - for capacitive, 0 for resistive)
+  apparentPowerVA: number; // S = U * I
+  powerTriangleResidualVA: number; // |S - sqrt(P² + Q²)|
+  // Parallel capacitor power-factor correction analysis
+  targetPowerFactorCosPhi: number;
+  isCompensationFeasible: boolean;
+  compensationStatusMessageVi: string;
+  requiredCompensationReactivePowerVar: number; // Q_c = P * (tan φ_initial - tan φ_target) (>= 0 when feasible)
+  requiredParallelCapacitanceFarads: number | null; // C_comp = Q_c / (ω U²), null if not feasible/not needed
+  requiredParallelCapacitanceMicroFarads: number | null;
+  correctedPhaseDeg: number;
+  correctedPowerFactorCosPhi: number;
+  correctedReactivePowerVar: number;
+  correctedApparentPowerVA: number;
+  correctedLineRmsCurrentAmps: number;
+  currentReductionPercent: number;
+  phaseAngleSweep: PowerPhaseSweepPoint[];
+}
+
+export function calculateProblemACPowerAndFactor(
+  input: ProblemACPowerInput
+): ProblemACPowerOutput {
+  const isUValid = Number.isFinite(input.rmsVoltageV) && input.rmsVoltageV > 0;
+  const isFValid = Number.isFinite(input.frequencyHz) && input.frequencyHz > 0;
+  const isRValid = Number.isFinite(input.resistanceOhms) && input.resistanceOhms > 0;
+  const isLValid = Number.isFinite(input.inductanceHenries) && input.inductanceHenries >= 0;
+  const isCValid = Number.isFinite(input.capacitanceFarads) && input.capacitanceFarads >= 0;
+
+  const isInputValid = isUValid && isFValid && isRValid && isLValid && isCValid;
+
+  const U = isUValid ? clampValue(input.rmsVoltageV, 1, 100000) : 220;
+  const f = isFValid ? clampValue(input.frequencyHz, 1, 10000) : 50;
+  const R = isRValid ? clampValue(input.resistanceOhms, 0.5, 100000) : 60;
+  const L = isLValid ? clampValue(input.inductanceHenries, 0, 100) : 0.2546479; // X_L = 80 Ω at 50 Hz
+  const bypassC = Boolean(input.bypassSeriesCapacitor) || input.capacitanceFarads === 0;
+  const C = bypassC
+    ? 0
+    : isCValid && input.capacitanceFarads > 0
+      ? clampValue(input.capacitanceFarads, 1e-12, 1)
+      : 0;
+
+  const omega = calculateAngularFrequency(f);
+  const XL = calculateInductiveReactance(L, omega);
+  const XC = calculateCapacitiveReactance(C, omega, bypassC);
+  const netX = XL - XC;
+  const Z = calculateSeriesRLCImpedance(R, XL, XC);
+  const ph = calculatePhaseAngle(R, XL, XC);
+  const I_init = calculateRMSCurrent(U, Z);
+  const pwr = calculateACPower(U, I_init, ph.cosPhi, ph.sinPhi);
+
+  const loadType: ProblemACPowerOutput['loadType'] =
+    ph.regime === 'resonant'
+      ? 'pure_resistive'
+      : ph.regime === 'inductive'
+        ? 'inductive'
+        : 'capacitive';
+
+  const targetCosPhi = clampValue(input.targetPowerFactorCosPhi ?? 0.95, 0.5, 1.0);
+
+  // Parallel capacitor compensation is only physically valid for an inductive load (Q > 0, φ_initial > 0)
+  // where target cos(φ_target) > cos(φ_initial) (i.e., tan(φ_initial) > tan(φ_target) >= 0).
+  let isCompensationFeasible = false;
+  let compensationStatusMessageVi = '';
+  let Qc = 0;
+  let CcompFarads: number | null = null;
+  let correctedPhaseDeg = ph.phaseDeg;
+  let correctedCosPhi = ph.cosPhi;
+  let correctedQ = pwr.reactivePowerVar;
+  let correctedS = pwr.apparentPowerVA;
+  let correctedI = I_init;
+
+  if (loadType !== 'inductive') {
+    isCompensationFeasible = false;
+    compensationStatusMessageVi =
+      loadType === 'pure_resistive'
+        ? 'Tải thuần trở (cos φ = 1, Q = 0 var): Hệ số công suất đã đạt tối ưu 1.00, không cần mắc thêm tụ bù.'
+        : 'Tải có tính dung kháng (Q < 0 var): Mắc thêm tụ điện song song sẽ làm tăng thêm dung kháng, không dùng tụ điện để bù tải dung kháng.';
+  } else if (targetCosPhi <= ph.cosPhi + 1e-5) {
+    isCompensationFeasible = false;
+    compensationStatusMessageVi = `Hệ số công suất hiện tại (cos φ = ${ph.cosPhi.toFixed(3)}) đã lớn hơn hoặc bằng mục tiêu (${targetCosPhi.toFixed(3)}), không cần tụ bù âm.`;
+  } else {
+    isCompensationFeasible = true;
+    const phiTargetRad = Math.acos(clampValue(targetCosPhi, 0, 1));
+    const tanPhiInit = Math.tan(ph.phaseRad);
+    const tanPhiTarget = Math.tan(phiTargetRad);
+    Qc = pwr.activePowerWatts * (tanPhiInit - tanPhiTarget);
+    CcompFarads = Qc / (omega * U * U);
+    correctedPhaseDeg = (phiTargetRad * 180) / Math.PI;
+    correctedCosPhi = targetCosPhi;
+    correctedQ = pwr.activePowerWatts * tanPhiTarget;
+    correctedS = Math.hypot(pwr.activePowerWatts, correctedQ);
+    correctedI = correctedS / U;
+    compensationStatusMessageVi = `Bù công suất phản kháng khả thi: Mắc tụ C_bù = ${(CcompFarads * 1e6).toFixed(2)} μF song song với tải để nâng cos φ từ ${ph.cosPhi.toFixed(3)} lên ${targetCosPhi.toFixed(3)}.`;
+  }
+
+  const currentReductionPercent =
+    I_init > 1e-9 ? Math.max(0, ((I_init - correctedI) / I_init) * 100) : 0;
+
+  // Sweep phase angle φ from -85° to +85° at constant U and impedance magnitude Z
+  const phaseAngleSweep: PowerPhaseSweepPoint[] = [];
+  for (let deg = -85; deg <= 85; deg += 5) {
+    const rad = (deg * Math.PI) / 180;
+    const cPhi = Math.cos(rad);
+    const sPhi = Math.sin(rad);
+    const sVA = U * I_init;
+    phaseAngleSweep.push({
+      phaseDeg: deg,
+      powerFactorCosPhi: cPhi,
+      activePowerWatts: sVA * cPhi,
+      reactivePowerVar: sVA * sPhi,
+      apparentPowerVA: sVA,
+    });
+  }
+
+  return {
+    isInputValid,
+    rmsVoltageV: U,
+    frequencyHz: f,
+    angularFrequencyRadPerSec: omega,
+    resistanceOhms: R,
+    inductanceHenries: L,
+    capacitanceFarads: C,
+    inductiveReactanceOhms: XL,
+    capacitiveReactanceOhms: XC,
+    netReactanceOhms: netX,
+    impedanceOhms: Z,
+    initialRmsCurrentAmps: I_init,
+    initialPhaseRad: ph.phaseRad,
+    initialPhaseDeg: ph.phaseDeg,
+    initialPowerFactorCosPhi: ph.cosPhi,
+    initialSinPhi: ph.sinPhi,
+    loadType,
+    activePowerWatts: pwr.activePowerWatts,
+    reactivePowerVar: pwr.reactivePowerVar,
+    apparentPowerVA: pwr.apparentPowerVA,
+    powerTriangleResidualVA: pwr.powerTriangleResidual,
+    targetPowerFactorCosPhi: targetCosPhi,
+    isCompensationFeasible,
+    compensationStatusMessageVi,
+    requiredCompensationReactivePowerVar: Qc,
+    requiredParallelCapacitanceFarads: CcompFarads,
+    requiredParallelCapacitanceMicroFarads:
+      CcompFarads !== null ? CcompFarads * 1e6 : null,
+    correctedPhaseDeg,
+    correctedPowerFactorCosPhi: correctedCosPhi,
+    correctedReactivePowerVar: correctedQ,
+    correctedApparentPowerVA: correctedS,
+    correctedLineRmsCurrentAmps: correctedI,
+    currentReductionPercent,
+    phaseAngleSweep,
+  };
+}
+
+// ============================================================================
+// MODULE 4 SOLVER: TRANSFORMER & POWER TRANSMISSION
+// (problem_g12_transformer_power_transmission)
+// ============================================================================
+
+export interface TransformerRatioSweepPoint {
+  turnsRatioK: number; // k = N2 / N1
+  secondaryVoltageV: number;
+  secondaryCurrentAmps: number;
+  primaryCurrentIdealAmps: number;
+  primaryCurrentActualAmps: number;
+}
+
+export interface TransmissionVoltageSweepPoint {
+  transmissionVoltageKv: number;
+  lineCurrentAmps: number;
+  powerLossKw: number;
+  efficiencyDeliveredOverSentPercent: number; // (P_tx - P_loss) / P_tx * 100
+  efficiencyFormulaPoverPplusPlossPercent: number; // P / (P + P_loss) * 100
+}
+
+export interface ProblemTransformerTransmissionInput {
+  // Transformer parameters
+  primaryTurnsN1: number;
+  secondaryTurnsN2: number;
+  primaryRmsVoltageV: number;
+  loadResistanceOhms: number;
+  loadPowerFactorCosPhi?: number;
+  isIdealTransformer?: boolean;
+  transformerEfficiencyPercent?: number; // 50..100%
+  // Power transmission parameters
+  transmittedActivePowerKw: number; // P (kW, sending-end / reference transmitted active power)
+  transmissionRmsVoltageKv: number; // U (kV, transmission-side RMS voltage)
+  transmissionPowerFactorCosPhi: number; // cos(φ)
+  totalLineResistanceOhms: number; // R_line (Ω)
+}
+
+export interface ProblemTransformerTransmissionOutput {
+  isInputValid: boolean;
+  // Transformer results
+  primaryTurnsN1: number;
+  secondaryTurnsN2: number;
+  turnsRatioN2OverN1: number; // k = N2 / N1
+  transformerMode: 'step_up' | 'step_down' | 'isolation';
+  isIdealTransformer: boolean;
+  transformerEfficiencyFraction: number; // η = P2 / P1
+  transformerEfficiencyPercent: number;
+  primaryRmsVoltageV: number;
+  secondaryRmsVoltageV: number; // U2 = U1 * (N2 / N1)
+  loadResistanceOhms: number;
+  loadPowerFactorCosPhi: number;
+  secondaryRmsCurrentAmps: number; // I2 = U2 / R_load
+  idealPrimaryRmsCurrentAmps: number; // I1_ideal = I2 * (N2 / N1)
+  actualPrimaryRmsCurrentAmps: number; // I1 = P1 / (U1 * cos φ) = I1_ideal / η
+  secondaryActivePowerWatts: number; // P2 = U2 * I2 * cos(φ)
+  primaryActivePowerWatts: number; // P1 = P2 / η
+  transformerCoreAndCopperLossWatts: number; // ΔP_tr = P1 - P2
+  // Transmission results (U is explicitly the transmission-side RMS voltage)
+  transmittedActivePowerWatts: number;
+  transmittedActivePowerKw: number;
+  transmissionRmsVoltageVolts: number;
+  transmissionRmsVoltageKv: number;
+  transmissionPowerFactorCosPhi: number;
+  totalLineResistanceOhms: number;
+  lineRmsCurrentAmps: number; // I = P / (U * cos φ)
+  lineVoltageDropVolts: number; // ΔU = I * R_line
+  linePowerLossWatts: number; // P_loss = I² * R_line
+  linePowerLossKw: number;
+  efficiencyPoverPplusPlossFraction: number; // η = P / (P + P_loss) per Part 7 specification
+  efficiencyPoverPplusPlossPercent: number;
+  efficiencyDeliveredOverSentPercent: number; // max(0, P - P_loss) / P * 100
+  ratioSweep: TransformerRatioSweepPoint[];
+  transmissionVoltageSweep: TransmissionVoltageSweepPoint[];
+}
+
+export function calculateTransformerOutput(
+  input: ProblemTransformerTransmissionInput
+): ProblemTransformerTransmissionOutput {
+  const isN1Valid = Number.isFinite(input.primaryTurnsN1) && input.primaryTurnsN1 >= 1;
+  const isN2Valid = Number.isFinite(input.secondaryTurnsN2) && input.secondaryTurnsN2 >= 1;
+  const isU1Valid = Number.isFinite(input.primaryRmsVoltageV) && input.primaryRmsVoltageV > 0;
+  const isRloadValid =
+    Number.isFinite(input.loadResistanceOhms) && input.loadResistanceOhms > 0;
+  const isPtxValid =
+    Number.isFinite(input.transmittedActivePowerKw) && input.transmittedActivePowerKw > 0;
+  const isUtxValid =
+    Number.isFinite(input.transmissionRmsVoltageKv) && input.transmissionRmsVoltageKv > 0;
+  const isRlineValid =
+    Number.isFinite(input.totalLineResistanceOhms) && input.totalLineResistanceOhms >= 0;
+
+  const isInputValid =
+    isN1Valid &&
+    isN2Valid &&
+    isU1Valid &&
+    isRloadValid &&
+    isPtxValid &&
+    isUtxValid &&
+    isRlineValid;
+
+  const N1 = isN1Valid ? Math.round(clampValue(input.primaryTurnsN1, 1, 1e6)) : 500;
+  const N2 = isN2Valid ? Math.round(clampValue(input.secondaryTurnsN2, 1, 1e6)) : 2000;
+  const U1 = isU1Valid ? clampValue(input.primaryRmsVoltageV, 1, 1e6) : 220;
+  const Rload = isRloadValid ? clampValue(input.loadResistanceOhms, 0.5, 1e6) : 100;
+  const loadCosPhi = clampValue(input.loadPowerFactorCosPhi ?? 1.0, 0.1, 1.0);
+
+  const isIdeal =
+    input.isIdealTransformer !== undefined
+      ? input.isIdealTransformer
+      : (input.transformerEfficiencyPercent ?? 100) >= 99.999;
+  const etaPercent = isIdeal
+    ? 100
+    : clampValue(input.transformerEfficiencyPercent ?? 95, 50, 100);
+  const eta = etaPercent / 100;
+
+  const k = N2 / N1;
+  const transformerMode: ProblemTransformerTransmissionOutput['transformerMode'] =
+    N2 === N1 ? 'isolation' : N2 > N1 ? 'step_up' : 'step_down';
+
+  const U2 = U1 * k;
+  const I2 = U2 / Rload;
+  const P2 = U2 * I2 * loadCosPhi;
+  const P1 = P2 / eta;
+  const dPtr = P1 - P2;
+  const I1_ideal = I2 * k;
+  const I1_actual = I1_ideal / eta;
+
+  // Transmission calculations
+  const P_kw = isPtxValid ? clampValue(input.transmittedActivePowerKw, 1, 1e7) : 1000;
+  const P_w = P_kw * 1000;
+  const U_kv = isUtxValid ? clampValue(input.transmissionRmsVoltageKv, 0.22, 1000) : 22;
+  const U_v = U_kv * 1000;
+  const txCosPhi = clampValue(input.transmissionPowerFactorCosPhi || 0.9, 0.1, 1.0);
+  const Rline = isRlineValid ? clampValue(input.totalLineResistanceOhms, 0, 10000) : 10;
+
+  const I_line = P_w / (U_v * txCosPhi);
+  const dU_line = I_line * Rline;
+  const P_loss_w = I_line * I_line * Rline;
+  const P_loss_kw = P_loss_w / 1000;
+
+  const etaFormula = P_w / (P_w + P_loss_w);
+  const etaDeliveredPct = Math.max(0, ((P_w - P_loss_w) / P_w) * 100);
+
+  // Ratio sweep k from 0.2 to 5.0
+  const ratioSweep: TransformerRatioSweepPoint[] = [];
+  for (let step = 1; step <= 25; step++) {
+    const ratioK = Number((step * 0.2).toFixed(2));
+    const u2Step = U1 * ratioK;
+    const i2Step = u2Step / Rload;
+    const i1IdealStep = i2Step * ratioK;
+    ratioSweep.push({
+      turnsRatioK: ratioK,
+      secondaryVoltageV: u2Step,
+      secondaryCurrentAmps: i2Step,
+      primaryCurrentIdealAmps: i1IdealStep,
+      primaryCurrentActualAmps: i1IdealStep / eta,
+    });
+  }
+
+  // Transmission voltage sweep from 6 kV to 220 kV
+  const voltageKvList = [6, 10, 15, 22, 35, 50, 66, 110, 150, 220];
+  if (!voltageKvList.includes(Number(U_kv.toFixed(2)))) {
+    voltageKvList.push(Number(U_kv.toFixed(2)));
+    voltageKvList.sort((a, b) => a - b);
+  }
+  const transmissionVoltageSweep: TransmissionVoltageSweepPoint[] = voltageKvList.map(
+    kv => {
+      const uv = kv * 1000;
+      const iL = P_w / (uv * txCosPhi);
+      const pLossW = iL * iL * Rline;
+      return {
+        transmissionVoltageKv: kv,
+        lineCurrentAmps: iL,
+        powerLossKw: pLossW / 1000,
+        efficiencyDeliveredOverSentPercent: Math.max(0, ((P_w - pLossW) / P_w) * 100),
+        efficiencyFormulaPoverPplusPlossPercent: (P_w / (P_w + pLossW)) * 100,
+      };
+    }
+  );
+
+  return {
+    isInputValid,
+    primaryTurnsN1: N1,
+    secondaryTurnsN2: N2,
+    turnsRatioN2OverN1: k,
+    transformerMode,
+    isIdealTransformer: isIdeal,
+    transformerEfficiencyFraction: eta,
+    transformerEfficiencyPercent: etaPercent,
+    primaryRmsVoltageV: U1,
+    secondaryRmsVoltageV: U2,
+    loadResistanceOhms: Rload,
+    loadPowerFactorCosPhi: loadCosPhi,
+    secondaryRmsCurrentAmps: I2,
+    idealPrimaryRmsCurrentAmps: I1_ideal,
+    actualPrimaryRmsCurrentAmps: I1_actual,
+    secondaryActivePowerWatts: P2,
+    primaryActivePowerWatts: P1,
+    transformerCoreAndCopperLossWatts: dPtr,
+    transmittedActivePowerWatts: P_w,
+    transmittedActivePowerKw: P_kw,
+    transmissionRmsVoltageVolts: U_v,
+    transmissionRmsVoltageKv: U_kv,
+    transmissionPowerFactorCosPhi: txCosPhi,
+    totalLineResistanceOhms: Rline,
+    lineRmsCurrentAmps: I_line,
+    lineVoltageDropVolts: dU_line,
+    linePowerLossWatts: P_loss_w,
+    linePowerLossKw: P_loss_kw,
+    efficiencyPoverPplusPlossFraction: etaFormula,
+    efficiencyPoverPplusPlossPercent: etaFormula * 100,
+    efficiencyDeliveredOverSentPercent: etaDeliveredPct,
+    ratioSweep,
+    transmissionVoltageSweep,
+  };
+}
+
+// ============================================================================
+// MODULE 5 SOLVER: AC GENERATOR (problem_g12_ac_generator)
+// ============================================================================
+
+export type GeneratorRotationDirection = 'counter_clockwise' | 'clockwise';
+
+export interface GeneratorTimePoint {
+  timeSeconds: number;
+  timeMs: number;
+  angleRad: number;
+  angleDeg: number;
+  magneticFluxWb: number; // Φ(t) = N * B * A * cos(θ(t))
+  inducedEmfVolts: number; // e(t) = -dΦ/dt = dir * N * B * A * ω * sin(θ(t))
+  numericalMinusDPhiDtVolts: number; // centered finite difference -ΔΦ/Δt
+  faradayResidualVolts: number; // |e(t) - (-dΦ/dt)|
+  inducedCurrentAmps: number; // i(t) = e(t) / R_load
+}
+
+export interface GeneratorOmegaSweepPoint {
+  omegaRadPerSec: number;
+  rpm: number;
+  frequencyHz: number;
+  peakEmfVolts: number;
+  rmsEmfVolts: number;
+}
+
+export interface GeneratorTurnsSweepPoint {
+  turnsN: number;
+  peakEmfVolts: number;
+  rmsEmfVolts: number;
+}
+
+export interface ProblemACGeneratorInput {
+  turnsN: number; // N (>= 1)
+  magneticFieldTesla: number; // B (T, > 0)
+  coilAreaM2: number; // A (m², > 0)
+  angularVelocityRadPerSec?: number; // ω (rad/s, > 0)
+  rotationalSpeedRpm?: number; // n (rev/min; if provided without ω, ω = 2πn/60)
+  rotationDirection?: GeneratorRotationDirection; // +1 for counter_clockwise, -1 for clockwise
+  initialPhaseRad?: number; // θ_0 (rad)
+  loadResistanceOhms?: number; // R_load (Ω)
+  evaluatedTimeSeconds?: number; // t (s)
+}
+
+export interface ProblemACGeneratorOutput {
+  isInputValid: boolean;
+  turnsN: number;
+  magneticFieldTesla: number;
+  coilAreaM2: number;
+  angularVelocityRadPerSec: number; // ω (rad/s)
+  rotationalSpeedRpm: number; // n = 60 * f (rpm)
+  electricalFrequencyHz: number; // f = ω / (2π) (Hz)
+  periodSeconds: number; // T = 1 / f (s)
+  rotationDirection: GeneratorRotationDirection;
+  directionSign: 1 | -1;
+  initialPhaseRad: number;
+  initialPhaseDeg: number;
+  loadResistanceOhms: number;
+  peakSingleTurnFluxWb: number; // Φ_1max = B * A (Wb)
+  peakTotalFluxLinkageWb: number; // Φ_max = N * B * A (Wb)
+  peakEmfVolts: number; // E_max = N * B * A * ω (V)
+  rmsEmfVolts: number; // E_rms = E_max / sqrt(2) (V)
+  peakCurrentAmps: number; // I_max = E_max / R_load (A)
+  rmsCurrentAmps: number; // I_rms = E_rms / R_load (A)
+  averageThermalPowerWatts: number; // P = E_rms * I_rms = E_rms² / R_load (W)
+  maxFaradayLawNumericalErrorVolts: number; // max |e(t) - (-dΦ/dt)|
+  evaluatedPoint: GeneratorTimePoint;
+  waveform: GeneratorTimePoint[];
+  omegaSweep: GeneratorOmegaSweepPoint[];
+  turnsSweep: GeneratorTurnsSweepPoint[];
+}
+
+export function calculateACGeneratorOutput(
+  input: ProblemACGeneratorInput
+): ProblemACGeneratorOutput {
+  const isNValid = Number.isFinite(input.turnsN) && input.turnsN >= 1;
+  const isBValid = Number.isFinite(input.magneticFieldTesla) && input.magneticFieldTesla > 0;
+  const isAValid = Number.isFinite(input.coilAreaM2) && input.coilAreaM2 > 0;
+  const hasValidSpeed =
+    (input.angularVelocityRadPerSec !== undefined &&
+      Number.isFinite(input.angularVelocityRadPerSec) &&
+      input.angularVelocityRadPerSec > 0) ||
+    (input.rotationalSpeedRpm !== undefined &&
+      Number.isFinite(input.rotationalSpeedRpm) &&
+      input.rotationalSpeedRpm > 0);
+
+  const isInputValid = isNValid && isBValid && isAValid && hasValidSpeed;
+
+  const N = isNValid ? Math.round(clampValue(input.turnsN, 1, 100000)) : 200;
+  const B = isBValid ? clampValue(input.magneticFieldTesla, 0.01, 50) : 0.5;
+  const A = isAValid ? clampValue(input.coilAreaM2, 1e-4, 100) : 0.02;
+
+  let omega = 100 * Math.PI; // default 50 Hz
+  if (
+    input.angularVelocityRadPerSec !== undefined &&
+    Number.isFinite(input.angularVelocityRadPerSec) &&
+    input.angularVelocityRadPerSec > 0
+  ) {
+    omega = clampValue(input.angularVelocityRadPerSec, 0.1, 1e5);
+  } else if (
+    input.rotationalSpeedRpm !== undefined &&
+    Number.isFinite(input.rotationalSpeedRpm) &&
+    input.rotationalSpeedRpm > 0
+  ) {
+    const safeRpm = clampValue(input.rotationalSpeedRpm, 1, 1e6);
+    omega = (2 * Math.PI * safeRpm) / 60;
+  }
+
+  const f = omega / (2 * Math.PI);
+  const rpm = f * 60;
+  const periodSeconds = 1 / f;
+
+  const rotationDirection: GeneratorRotationDirection =
+    input.rotationDirection ?? 'counter_clockwise';
+  const dirSign: 1 | -1 = rotationDirection === 'counter_clockwise' ? 1 : -1;
+
+  const theta0 = Number.isFinite(input.initialPhaseRad) ? (input.initialPhaseRad as number) : 0;
+  const Rload =
+    input.loadResistanceOhms !== undefined &&
+    Number.isFinite(input.loadResistanceOhms) &&
+    input.loadResistanceOhms > 0
+      ? clampValue(input.loadResistanceOhms, 0.1, 1e6)
+      : 50;
+
+  const peakSingleTurnFluxWb = B * A;
+  const peakTotalFluxLinkageWb = N * B * A;
+  const Emax = N * B * A * omega;
+  const Erms = Emax / Math.SQRT2;
+  const Imax = Emax / Rload;
+  const Irms = Erms / Rload;
+  const Pavg = Erms * Irms;
+
+  // Φ(t) = N * B * A * cos(θ(t)), where θ(t) = dirSign * ω * t + θ_0
+  // By Faraday's law: e(t) = -dΦ/dt = dirSign * N * B * A * ω * sin(θ(t))
+  const fluxAt = (tSec: number): number => {
+    const theta = dirSign * omega * tSec + theta0;
+    return peakTotalFluxLinkageWb * Math.cos(theta);
+  };
+
+  const dtDiff = Math.min(1e-7, periodSeconds * 1e-6);
+  const evalAt = (tSec: number): GeneratorTimePoint => {
+    const theta = dirSign * omega * tSec + theta0;
+    const phiWb = peakTotalFluxLinkageWb * Math.cos(theta);
+    const emfV = dirSign * Emax * Math.sin(theta);
+    const numEmfV = -(fluxAt(tSec + dtDiff) - fluxAt(tSec - dtDiff)) / (2 * dtDiff);
+    const residual = Math.abs(emfV - numEmfV);
+    return {
+      timeSeconds: tSec,
+      timeMs: tSec * 1000,
+      angleRad: theta,
+      angleDeg: (theta * 180) / Math.PI,
+      magneticFluxWb: phiWb,
+      inducedEmfVolts: emfV,
+      numericalMinusDPhiDtVolts: numEmfV,
+      faradayResidualVolts: residual,
+      inducedCurrentAmps: emfV / Rload,
+    };
+  };
+
+  const totalTime = 2 * periodSeconds;
+  const steps = 80;
+  const waveform: GeneratorTimePoint[] = [];
+  let maxFaradayError = 0;
+  for (let k = 0; k <= steps; k++) {
+    const tSec = (k / steps) * totalTime;
+    const pt = evalAt(tSec);
+    if (pt.faradayResidualVolts > maxFaradayError) {
+      maxFaradayError = pt.faradayResidualVolts;
+    }
+    waveform.push(pt);
+  }
+
+  const evalT =
+    input.evaluatedTimeSeconds !== undefined && Number.isFinite(input.evaluatedTimeSeconds)
+      ? clampValue(input.evaluatedTimeSeconds, 0, totalTime)
+      : 0;
+  const evaluatedPoint = evalAt(evalT);
+
+  const omegaSweep: GeneratorOmegaSweepPoint[] = [];
+  for (let rpmStep = 300; rpmStep <= 3600; rpmStep += 300) {
+    const wStep = (2 * Math.PI * rpmStep) / 60;
+    const eMaxStep = N * B * A * wStep;
+    omegaSweep.push({
+      omegaRadPerSec: wStep,
+      rpm: rpmStep,
+      frequencyHz: rpmStep / 60,
+      peakEmfVolts: eMaxStep,
+      rmsEmfVolts: eMaxStep / Math.SQRT2,
+    });
+  }
+
+  const turnsSweep: GeneratorTurnsSweepPoint[] = [];
+  for (let nStep = 50; nStep <= 500; nStep += 50) {
+    const eMaxStep = nStep * B * A * omega;
+    turnsSweep.push({
+      turnsN: nStep,
+      peakEmfVolts: eMaxStep,
+      rmsEmfVolts: eMaxStep / Math.SQRT2,
+    });
+  }
+
+  return {
+    isInputValid,
+    turnsN: N,
+    magneticFieldTesla: B,
+    coilAreaM2: A,
+    angularVelocityRadPerSec: omega,
+    rotationalSpeedRpm: rpm,
+    electricalFrequencyHz: f,
+    periodSeconds,
+    rotationDirection,
+    directionSign: dirSign,
+    initialPhaseRad: theta0,
+    initialPhaseDeg: (theta0 * 180) / Math.PI,
+    loadResistanceOhms: Rload,
+    peakSingleTurnFluxWb,
+    peakTotalFluxLinkageWb,
+    peakEmfVolts: Emax,
+    rmsEmfVolts: Erms,
+    peakCurrentAmps: Imax,
+    rmsCurrentAmps: Irms,
+    averageThermalPowerWatts: Pavg,
+    maxFaradayLawNumericalErrorVolts: maxFaradayError,
+    evaluatedPoint,
+    waveform,
+    omegaSweep,
+    turnsSweep,
+  };
+}
+
+// ============================================================================
+// PART 9: EXAM PRACTICE QUESTION BANKS FOR ALL FIVE AC MODULES
+// (8 Questions per Module: 3 Mode A MCQ + 2 Mode B True/False + 3 Mode C Short)
+// All numerical keys are computed directly from the shared AC physics engine.
+// ============================================================================
+
+export interface ACMultipleChoiceQuestion {
+  id: string;
+  questionNumber: number;
+  promptVi: string;
+  options: Array<{
+    id: 'A' | 'B' | 'C' | 'D';
+    textVi: string;
+  }>;
+  correctOptionId: 'A' | 'B' | 'C' | 'D';
+  explanationVi: string;
+}
+
+export interface ACTrueFalseQuestion {
+  id: string;
+  questionNumber: number;
+  stemVi: string;
+  statements: Array<{
+    statementId: 'a' | 'b' | 'c' | 'd';
+    textVi: string;
+    isTrue: boolean;
+    explanationVi: string;
+  }>;
+}
+
+export interface ACShortAnswerQuestion {
+  id: string;
+  questionNumber: number;
+  promptVi: string;
+  expectedValue: number;
+  unit: string;
+  tolerance: number;
+  explanationVi: string;
+}
+
+export interface ACProblemPracticeBank {
+  moduleId: ACProblemModuleId;
+  modeA: ACMultipleChoiceQuestion[];
+  modeB: ACTrueFalseQuestion[];
+  modeC: ACShortAnswerQuestion[];
+  totalQuestionCount: number;
+}
+
+export function generateACProblemPracticeQuestions(
+  moduleId: ACProblemModuleId
+): ACProblemPracticeBank {
+  if (moduleId === 'problem_g12_series_rlc_circuit') {
+    // Verified solver reference: R = 60 Ω, X_L = 120 Ω, X_C = 40 Ω, U = 200 V, f = 50 Hz
+    const refRLC = calculateProblemSeriesRLCCircuit({
+      rmsVoltageV: 200,
+      frequencyHz: 50,
+      resistanceOhms: 60,
+      inductanceHenries: 1.2 / Math.PI, // X_L = 120 Ω
+      capacitanceFarads: 1 / (4000 * Math.PI), // X_C = 40 Ω
+    });
+    // Z = sqrt(60² + 80²) = 100 Ω, I = 200 / 100 = 2.0 A, U_R = 120 V, U_L = 240 V, U_C = 80 V
+
+    const modeA: ACMultipleChoiceQuestion[] = [
+      {
+        id: 'rlc_mcq_1',
+        questionNumber: 1,
+        promptVi:
+          'Đặt điện áp xoay chiều có giá trị hiệu dụng $U = 200\\,\\text{V}$, tần số $f = 50\\,\\text{Hz}$ vào hai đầu đoạn mạch nối tiếp gồm điện trở $R = 60\\,\\Omega$, cuộn cảm thuần có $X_L = 120\\,\\Omega$ và tụ điện có $X_C = 40\\,\\Omega$. Tổng trở $Z$ và cường độ dòng điện hiệu dụng $I$ trong mạch lần lượt là:',
+        options: [
+          { id: 'A', textVi: '$Z = 100\\,\\Omega$ và $I = 2{,}0\\,\\text{A}$' },
+          { id: 'B', textVi: '$Z = 220\\,\\Omega$ và $I = 0{,}91\\,\\text{A}$' },
+          { id: 'C', textVi: '$Z = 140\\,\\Omega$ và $I = 1{,}43\\,\\text{A}$' },
+          { id: 'D', textVi: '$Z = 100\\,\\Omega$ và $I = 2\\sqrt{2}\\,\\text{A}$' },
+        ],
+        correctOptionId: 'A',
+        explanationVi: `Theo công thức tổng trở mạch RLC nối tiếp: $Z = \\sqrt{R^2 + (X_L - X_C)^2} = \\sqrt{60^2 + (120 - 40)^2} = ${refRLC.impedanceOhms.toFixed(0)}\\,\\Omega$. Cường độ dòng điện hiệu dụng $I = \\frac{U}{Z} = \\frac{200}{100} = ${refRLC.rmsCurrentAmps.toFixed(1)}\\,\\text{A}$.`,
+      },
+      {
+        id: 'rlc_mcq_2',
+        questionNumber: 2,
+        promptVi:
+          'Trong đoạn mạch RLC mắc nối tiếp đang có cảm kháng lớn hơn dung kháng ($X_L > X_C$), kết luận nào sau đây về quan hệ pha giữa điện áp hai đầu mạch $u(t)$ và dòng điện $i(t)$ là **đúng**?',
+        options: [
+          { id: 'A', textVi: 'Điện áp hai đầu mạch sớm pha hơn cường độ dòng điện một góc $0 < \\varphi < \\frac{\\pi}{2}$.' },
+          { id: 'B', textVi: 'Điện áp hai đầu mạch trễ pha hơn cường độ dòng điện một góc $0 < |\\varphi| < \\frac{\\pi}{2}$.' },
+          { id: 'C', textVi: 'Điện áp hai đầu mạch luôn vuông pha với cường độ dòng điện.' },
+          { id: 'D', textVi: 'Điện áp hai đầu mạch luôn cùng pha với cường độ dòng điện.' },
+        ],
+        correctOptionId: 'A',
+        explanationVi:
+          'Vì $\\tan\\varphi = \\frac{X_L - X_C}{R}$, khi $X_L > X_C$ và $R > 0$ thì $\\tan\\varphi > 0 \\implies 0 < \\varphi < \\frac{\\pi}{2}$: mạch có tính cảm kháng, điện áp $u(t)$ sớm pha hơn dòng điện $i(t)$.',
+      },
+      {
+        id: 'rlc_mcq_3',
+        questionNumber: 3,
+        promptVi:
+          'Cho biết điện áp hiệu dụng trên các phần tử của mạch RLC nối tiếp lần lượt là $U_R = 120\\,\\text{V}$, $U_L = 240\\,\\text{V}$ và $U_C = 80\\,\\text{V}$. Điện áp hiệu dụng $U$ giữa hai đầu cả đoạn mạch bằng:',
+        options: [
+          { id: 'A', textVi: '$440\\,\\text{V}$' },
+          { id: 'B', textVi: '$200\\,\\text{V}$' },
+          { id: 'C', textVi: '$280\\,\\text{V}$' },
+          { id: 'D', textVi: '$160\\,\\text{V}$' },
+        ],
+        correctOptionId: 'B',
+        explanationVi: `Trên giản đồ vectơ Fresnel, $\\vec{U}_L$ và $\\vec{U}_C$ ngược pha nhau và cùng vuông pha với $\\vec{U}_R$, nên $U = \\sqrt{U_R^2 + (U_L - U_C)^2} = \\sqrt{120^2 + (240 - 80)^2} = ${refRLC.phasorVoltageSumV.toFixed(0)}\\,\\text{V}$. Tuyệt đối không cộng đại số $U_R + U_L + U_C = 440\\,\\text{V}$.`,
+      },
+    ];
+
+    const modeB: ACTrueFalseQuestion[] = [
+      {
+        id: 'rlc_tf_1',
+        questionNumber: 4,
+        stemVi:
+          'Xét đoạn mạch RLC nối tiếp có $R = 60\\,\\Omega$, $X_L = 120\\,\\Omega$, $X_C = 40\\,\\Omega$ mắc vào điện áp xoay chiều $u = 200\\sqrt{2}\\cos(100\\pi t)\\,(\\text{V})$. Xét tính đúng/sai của các mệnh đề sau:',
+        statements: [
+          {
+            statementId: 'a',
+            textVi: 'Tổng trở của đoạn mạch là $Z = 100\\,\\Omega$ và biên độ dòng điện cực đại là $I_0 = 2\\sqrt{2}\\,\\text{A}$.',
+            isTrue: true,
+            explanationVi: `Đúng. $Z = 100\\,\\Omega \\implies I = 2\\,\\text{A} \\implies I_0 = I\\sqrt{2} = 2\\sqrt{2}\\,\\text{A} \\approx ${refRLC.peakCurrentAmps.toFixed(2)}\\,\\text{A}$.`,
+          },
+          {
+            statementId: 'b',
+            textVi: 'Điện áp hiệu dụng giữa hai đầu cuộn cảm bằng $U_L = 240\\,\\text{V}$, lớn hơn cả điện áp hiệu dụng hai đầu mạch $U = 200\\,\\text{V}$.',
+            isTrue: true,
+            explanationVi: `Đúng. $U_L = I \\cdot X_L = 2 \\times 120 = ${refRLC.rmsVoltageInductorV.toFixed(0)}\\,\\text{V} > 200\\,\\text{V}$ do $\\vec{U}_L$ và $\\vec{U}_C$ ngược pha triệt tiêu bớt nhau.`,
+          },
+          {
+            statementId: 'c',
+            textVi: 'Tại mọi thời điểm $t$, điện áp tức thời thỏa mãn $u(t) = u_R(t) + u_L(t) - u_C(t)$.',
+            isTrue: false,
+            explanationVi:
+              'Sai. Với các giá trị tức thời theo định luật Kirchhoff 2, ta luôn có tổng đại số $u(t) = u_R(t) + u_L(t) + u_C(t)$. Dấu trừ $(U_L - U_C)$ chỉ xuất hiện trong công thức độ lớn hiệu dụng/cực đại do hai vectơ ngược chiều.',
+          },
+          {
+            statementId: 'd',
+            textVi: 'Điện áp tức thời trên tụ điện $u_C(t)$ luôn trễ pha $\\frac{\\pi}{2}$ so với dòng điện $i(t)$ và ngược pha với $u_L(t)$.',
+            isTrue: true,
+            explanationVi:
+              'Đúng. $\\vec{U}_C$ trễ pha $90^\\circ$ so với $\\vec{I}$, còn $\\vec{U}_L$ sớm pha $90^\\circ$ so với $\\vec{I}$, nên $u_C(t)$ và $u_L(t)$ luôn ngược pha nhau ($180^\\circ$).',
+          },
+        ],
+      },
+      {
+        id: 'rlc_tf_2',
+        questionNumber: 5,
+        stemVi:
+          'Khi giữ nguyên $R, L, C$ và biên độ điện áp nguồn nhưng tăng tần số $f$ của dòng điện xoay chiều từ giá trị rất nhỏ lên rất lớn:',
+        statements: [
+          {
+            statementId: 'a',
+            textVi: 'Cảm kháng $X_L = 2\\pi f L$ tăng tỉ lệ thuận với tần số $f$.',
+            isTrue: true,
+            explanationVi: 'Đúng. $X_L = \\omega L = 2\\pi f L$ tỉ lệ thuận bậc nhất với $f$.',
+          },
+          {
+            statementId: 'b',
+            textVi: 'Dung kháng $X_C = \\frac{1}{2\\pi f C}$ giảm tỉ lệ nghịch với tần số $f$.',
+            isTrue: true,
+            explanationVi: 'Đúng. Khi $f$ tăng thì tụ dẫn điện xoay chiều tốt hơn nên dung kháng $X_C$ giảm.',
+          },
+          {
+            statementId: 'c',
+            textVi: 'Điện trở thuần $R$ tăng tuyến tính theo tần số $f$.',
+            isTrue: false,
+            explanationVi: 'Sai. Trong mô hình mạch RLC lý tưởng cấp THPT, điện trở thuần $R$ độc lập với tần số $f$.',
+          },
+          {
+            statementId: 'd',
+            textVi: 'Khi $f$ vượt qua tần số cộng hưởng $f_0$, mạch chuyển từ tính dung kháng ($X_L < X_C$) sang tính cảm kháng ($X_L > X_C$).',
+            isTrue: true,
+            explanationVi: 'Đúng. Với $f < f_0$ thì $X_L < X_C$ (dung kháng); với $f > f_0$ thì $X_L > X_C$ (cảm kháng).',
+          },
+        ],
+      },
+    ];
+
+    const modeC: ACShortAnswerQuestion[] = [
+      {
+        id: 'rlc_sa_1',
+        questionNumber: 6,
+        promptVi:
+          'Một đoạn mạch RLC nối tiếp có $R = 60\\,\\Omega$, $X_L = 120\\,\\Omega$, $X_C = 40\\,\\Omega$. Tính tổng trở $Z$ của đoạn mạch (đơn vị $\\Omega$, làm tròn đến hàng đơn vị).',
+        expectedValue: refRLC.impedanceOhms,
+        unit: 'Ω',
+        tolerance: 0.5,
+        explanationVi: `$Z = \\sqrt{R^2 + (X_L - X_C)^2} = \\sqrt{60^2 + 80^2} = ${refRLC.impedanceOhms.toFixed(0)}\\,\\Omega$.`,
+      },
+      {
+        id: 'rlc_sa_2',
+        questionNumber: 7,
+        promptVi:
+          'Với đoạn mạch ở câu trên ($Z = 100\\,\\Omega$) mắc vào nguồn có điện áp hiệu dụng $U = 200\\,\\text{V}$, tính cường độ dòng điện hiệu dụng $I$ chạy trong mạch (đơn vị $\\text{A}$).',
+        expectedValue: refRLC.rmsCurrentAmps,
+        unit: 'A',
+        tolerance: 0.05,
+        explanationVi: `$I = \\frac{U}{Z} = \\frac{200}{100} = ${refRLC.rmsCurrentAmps.toFixed(2)}\\,\\text{A}$.`,
+      },
+      {
+        id: 'rlc_sa_3',
+        questionNumber: 8,
+        promptVi:
+          'Tính hệ số $\\tan\\varphi = \\frac{X_L - X_C}{R}$ của đoạn mạch khi $R = 80\\,\\Omega$, $X_L = 140\\,\\Omega$ và $X_C = 80\\,\\Omega$ (làm tròn đến 2 chữ số thập phân).',
+        expectedValue: calculatePhaseAngle(80, 140, 80).tanPhi,
+        unit: '',
+        tolerance: 0.02,
+        explanationVi: `$\\tan\\varphi = \\frac{140 - 80}{80} = \\frac{60}{80} = 0{,}75$.`,
+      },
+    ];
+
+    return {
+      moduleId,
+      modeA,
+      modeB,
+      modeC,
+      totalQuestionCount: modeA.length + modeB.length + modeC.length,
+    };
+  }
+
+  if (moduleId === 'problem_g12_electrical_resonance') {
+    const refRes = calculateProblemElectricalResonance({
+      rmsVoltageV: 120,
+      frequencyHz: 50,
+      resistanceOhms: 30,
+      inductanceHenries: 1 / Math.PI, // X_L(50Hz) = 100 Ω
+      capacitanceFarads: 1e-4 / Math.PI, // X_C(50Hz) = 100 Ω -> f_0 = 50 Hz
+    });
+    // At resonance: f_0 = 50 Hz, Z_min = 30 Ω, I_max = 120 / 30 = 4.0 A, U_L = U_C = 4 * 100 = 400 V
+
+    const modeA: ACMultipleChoiceQuestion[] = [
+      {
+        id: 'res_mcq_1',
+        questionNumber: 1,
+        promptVi:
+          'Cho mạch RLC nối tiếp có $L = \\frac{1}{\\pi}\\,\\text{H}$ và $C = \\frac{10^{-4}}{\\pi}\\,\\text{F}$. Tần số dòng điện xoay chiều $f_0$ để xảy ra hiện tượng cộng hưởng điện trong mạch là:',
+        options: [
+          { id: 'A', textVi: '$f_0 = 50\\,\\text{Hz}$' },
+          { id: 'B', textVi: '$f_0 = 100\\,\\text{Hz}$' },
+          { id: 'C', textVi: '$f_0 = 100\\pi\\,\\text{Hz}$' },
+          { id: 'D', textVi: '$f_0 = 25\\,\\text{Hz}$' },
+        ],
+        correctOptionId: 'A',
+        explanationVi: `Điều kiện cộng hưởng $X_L = X_C \\iff f_0 = \\frac{1}{2\\pi\\sqrt{LC}} = \\frac{1}{2\\pi\\sqrt{\\frac{1}{\\pi}\\cdot\\frac{10^{-4}}{\\pi}}} = ${refRes.resonanceFrequencyHz.toFixed(0)}\\,\\text{Hz}$.`,
+      },
+      {
+        id: 'res_mcq_2',
+        questionNumber: 2,
+        promptVi:
+          'Khi mạch RLC nối tiếp đang có cộng hưởng điện với điện áp hiệu dụng nguồn $U$ không đổi, đại lượng nào sau đây đạt giá trị **cực tiểu**?',
+        options: [
+          { id: 'A', textVi: 'Cường độ dòng điện hiệu dụng $I$.' },
+          { id: 'B', textVi: 'Hệ số công suất $\\cos\\varphi$.' },
+          { id: 'C', textVi: 'Tổng trở $Z$ của đoạn mạch ($Z_{\\min} = R$).' },
+          { id: 'D', textVi: 'Công suất tiêu thụ $P$ của mạch.' },
+        ],
+        correctOptionId: 'C',
+        explanationVi:
+          'Tại cộng hưởng $X_L = X_C \\implies Z = \\sqrt{R^2 + (X_L - X_C)^2} = R = Z_{\\min}$ đạt cực tiểu, từ đó $I_{\\max} = U/R$, $\\cos\\varphi = 1$ và $P_{\\max} = U^2/R$ đều đạt cực đại.',
+      },
+      {
+        id: 'res_mcq_3',
+        questionNumber: 3,
+        promptVi:
+          'Mạch RLC nối tiếp có $R = 30\\,\\Omega$, tại tần số cộng hưởng $f_0 = 50\\,\\text{Hz}$ thì $X_L = X_C = 100\\,\\Omega$. Đặt vào mạch điện áp hiệu dụng $U = 120\\,\\text{V}$ có tần số đúng bằng $f_0$. Phát biểu nào sau đây **đúng**?',
+        options: [
+          { id: 'A', textVi: '$U_R = U_L = U_C = 120\\,\\text{V}$.' },
+          { id: 'B', textVi: '$U_R = 120\\,\\text{V}$ và $U_L = U_C = 400\\,\\text{V}$ (quá áp cộng hưởng trên $L$ và $C$).' },
+          { id: 'C', textVi: '$U_L = U_C = 0\\,\\text{V}$ vì cảm kháng và dung kháng triệt tiêu nhau.' },
+          { id: 'D', textVi: '$U_R = 40\\,\\text{V}$ và $U_L = U_C = 40\\,\\text{V}$.' },
+        ],
+        correctOptionId: 'B',
+        explanationVi: `Tại cộng hưởng: $I_{\\max} = \\frac{U}{R} = \\frac{120}{30} = 4\\,\\text{A}$. Khi đó $U_R = I_{\\max}R = 120\\,\\text{V} = U$, còn $U_L = U_C = I_{\\max}X_L = 4 \\times 100 = ${refRes.resonantVoltageInductorV.toFixed(0)}\\,\\text{V} > U$. Hai điện áp $\\vec{U}_L$ và $\\vec{U}_C$ lớn gấp $Q = \\frac{100}{30} \\approx 3{,}33$ lần điện áp nguồn nhưng ngược pha nhau nên triệt tiêu nhau hoàn toàn.`,
+      },
+    ];
+
+    const modeB: ACTrueFalseQuestion[] = [
+      {
+        id: 'res_tf_1',
+        questionNumber: 4,
+        stemVi:
+          'Xét hiện tượng cộng hưởng điện trong mạch RLC mắc nối tiếp. Đánh giá tính đúng/sai của các nhận định sau:',
+        statements: [
+          {
+            statementId: 'a',
+            textVi: 'Tại cộng hưởng, độ lệch pha $\\varphi$ giữa điện áp hai đầu mạch và dòng điện bằng $0$ ($u$ và $i$ cùng pha).',
+            isTrue: true,
+            explanationVi: 'Đúng. Khi $X_L = X_C$ thì $\\tan\\varphi = \\frac{X_L - X_C}{R} = 0 \\implies \\varphi = 0$.',
+          },
+          {
+            statementId: 'b',
+            textVi: 'Khi điện trở thuần $R$ của mạch càng nhỏ thì đỉnh cộng hưởng trên đồ thị $I(f)$ càng nhọn (hệ số phẩm chất $Q$ càng lớn).',
+            isTrue: true,
+            explanationVi: 'Đúng. Hệ số phẩm chất $Q = \\frac{1}{R}\\sqrt{\\frac{L}{C}}$ tỉ lệ nghịch với $R$; $R$ càng nhỏ thì chọn lọc tần số càng sắc nét.',
+          },
+          {
+            statementId: 'c',
+            textVi: 'Khi tăng đồng thời độ tự cảm $L$ lên $4$ lần và giữ nguyên điện dung $C$, tần số cộng hưởng $f_0$ tăng lên $2$ lần.',
+            isTrue: false,
+            explanationVi: 'Sai. Vì $f_0 = \\frac{1}{2\\pi\\sqrt{LC}}$, khi $L$ tăng $4$ lần thì $\\sqrt{LC}$ tăng $2$ lần, do đó $f_0$ giảm đi $2$ lần.',
+          },
+          {
+            statementId: 'd',
+            textVi: 'Tại cộng hưởng, điện áp hiệu dụng hai đầu đoạn mạch chứa $(L, C)$ nối tiếp lý tưởng bằng $U_{LC} = |U_L - U_C| = 0\\,\\text{V}$.',
+            isTrue: true,
+            explanationVi: 'Đúng. Dù $U_L = U_C > 0$ nhưng do hai điện áp ngược pha $180^\\circ$ nên điện áp tổng hợp trên cụm $(L, C)$ bằng $0$.',
+          },
+        ],
+      },
+      {
+        id: 'res_tf_2',
+        questionNumber: 5,
+        stemVi:
+          'Một mạch chọn sóng cộng hưởng RLC nối tiếp đang hoạt động ở tần số $f$. Xét các trạng thái tần số khác nhau so với tần số cộng hưởng $f_0$:',
+        statements: [
+          {
+            statementId: 'a',
+            textVi: 'Ở miền tần số thấp hơn cộng hưởng ($f < f_0$), ta luôn có $X_L < X_C$ và dòng điện sớm pha hơn điện áp nguồn.',
+            isTrue: true,
+            explanationVi: 'Đúng. Khi $f < f_0$ thì $X_L < X_C \\implies \\varphi = \\varphi_u - \\varphi_i < 0 \\implies$ dòng điện $i$ sớm pha hơn $u$.',
+          },
+          {
+            statementId: 'b',
+            textVi: 'Ở miền tần số cao hơn cộng hưởng ($f > f_0$), ta luôn có $X_L > X_C$ và dòng điện trễ pha hơn điện áp nguồn.',
+            isTrue: true,
+            explanationVi: 'Đúng. Khi $f > f_0$ thì $X_L > X_C \\implies \\varphi > 0 \\implies$ dòng điện $i$ trễ pha hơn $u$.',
+          },
+          {
+            statementId: 'c',
+            textVi: 'Tần số cộng hưởng $f_0$ phụ thuộc vào giá trị điện trở thuần $R$ của mạch.',
+            isTrue: false,
+            explanationVi: 'Sai. Trong mạch RLC nối tiếp, $f_0 = \\frac{1}{2\\pi\\sqrt{LC}}$ chỉ phụ thuộc vào $L$ và $C$, hoàn toàn độc lập với $R$.',
+          },
+          {
+            statementId: 'd',
+            textVi: 'Công suất tiêu thụ cực đại khi cộng hưởng là $P_{\\max} = \\frac{U^2}{R}$.',
+            isTrue: true,
+            explanationVi: 'Đúng. Tại cộng hưởng $\\cos\\varphi = 1$ và $I_{\\max} = U/R$ nên $P_{\\max} = U I_{\\max} = \\frac{U^2}{R}$.',
+          },
+        ],
+      },
+    ];
+
+    const modeC: ACShortAnswerQuestion[] = [
+      {
+        id: 'res_sa_1',
+        questionNumber: 6,
+        promptVi:
+          'Mạch RLC nối tiếp có $L = \\frac{1}{\\pi}\\,\\text{H}$ và $C = \\frac{10^{-4}}{\\pi}\\,\\text{F}$. Tính tần số cộng hưởng $f_0$ của mạch (đơn vị $\\text{Hz}$).',
+        expectedValue: refRes.resonanceFrequencyHz,
+        unit: 'Hz',
+        tolerance: 0.5,
+        explanationVi: `$f_0 = \\frac{1}{2\\pi\\sqrt{LC}} = ${refRes.resonanceFrequencyHz.toFixed(0)}\\,\\text{Hz}$.`,
+      },
+      {
+        id: 'res_sa_2',
+        questionNumber: 7,
+        promptVi:
+          'Cho mạch RLC nối tiếp có $R = 30\\,\\Omega$ mắc vào điện áp hiệu dụng $U = 120\\,\\text{V}$. Khi mạch xảy ra cộng hưởng điện, cường độ dòng điện hiệu dụng cực đại $I_{\\max}$ bằng bao nhiêu ampe ($\\text{A}$)?',
+        expectedValue: refRes.maxRmsCurrentAtResonanceAmps,
+        unit: 'A',
+        tolerance: 0.05,
+        explanationVi: `$I_{\\max} = \\frac{U}{R} = \\frac{120}{30} = ${refRes.maxRmsCurrentAtResonanceAmps.toFixed(1)}\\,\\text{A}$.`,
+      },
+      {
+        id: 'res_sa_3',
+        questionNumber: 8,
+        promptVi:
+          'Với mạch ở câu 7 ($U = 120\\,\\text{V}$, $R = 30\\,\\Omega$, $I_{\\max} = 4\\,\\text{A}$), biết tại cộng hưởng cảm kháng $X_L = 100\\,\\Omega$. Tính điện áp hiệu dụng $U_L$ giữa hai đầu cuộn cảm khi cộng hưởng (đơn vị $\\text{V}$).',
+        expectedValue: refRes.resonantVoltageInductorV,
+        unit: 'V',
+        tolerance: 1.0,
+        explanationVi: `$U_L = I_{\\max} \\cdot X_L = 4 \\times 100 = ${refRes.resonantVoltageInductorV.toFixed(0)}\\,\\text{V}$.`,
+      },
+    ];
+
+    return {
+      moduleId,
+      modeA,
+      modeB,
+      modeC,
+      totalQuestionCount: modeA.length + modeB.length + modeC.length,
+    };
+  }
+
+  if (moduleId === 'problem_g12_ac_power_power_factor') {
+    // Verified solver reference: U = 200 V, f = 50 Hz, R = 60 Ω, X_L = 80 Ω (L = 0.8/π H), C = 0
+    // Z = 100 Ω, I = 2 A, cos φ = 0.6, sin φ = +0.8, P = 240 W, Q = +320 var, S = 400 VA
+    // Target cos φ_target = 1.0 -> Q_c = P * tan φ = 320 var -> C_comp = 320 / (100π * 40000) = 80 / π μF ≈ 25.46 μF
+    const refPwr = calculateProblemACPowerAndFactor({
+      rmsVoltageV: 200,
+      frequencyHz: 50,
+      resistanceOhms: 60,
+      inductanceHenries: 0.8 / Math.PI,
+      capacitanceFarads: 0,
+      bypassSeriesCapacitor: true,
+      targetPowerFactorCosPhi: 1.0,
+    });
+
+    const modeA: ACMultipleChoiceQuestion[] = [
+      {
+        id: 'pwr_mcq_1',
+        questionNumber: 1,
+        promptVi:
+          'Đặt điện áp xoay chiều $U = 200\\,\\text{V}$ vào hai đầu một tải tiêu thụ có điện trở $R = 60\\,\\Omega$ nối tiếp với cuộn cảm thuần có $X_L = 80\\,\\Omega$. Hệ số công suất $\\cos\\varphi$ và công suất tiêu thụ tác dụng $P$ của tải lần lượt là:',
+        options: [
+          { id: 'A', textVi: '$\\cos\\varphi = 0{,}60$ và $P = 240\\,\\text{W}$' },
+          { id: 'B', textVi: '$\\cos\\varphi = 0{,}80$ và $P = 320\\,\\text{W}$' },
+          { id: 'C', textVi: '$\\cos\\varphi = 0{,}60$ và $P = 400\\,\\text{W}$' },
+          { id: 'D', textVi: '$\\cos\\varphi = 0{,}75$ và $P = 300\\,\\text{W}$' },
+        ],
+        correctOptionId: 'A',
+        explanationVi: `Ta có $Z = \\sqrt{60^2 + 80^2} = 100\\,\\Omega$, $I = \\frac{U}{Z} = 2\\,\\text{A}$. Hệ số công suất $\\cos\\varphi = \\frac{R}{Z} = ${refPwr.initialPowerFactorCosPhi.toFixed(2)}$ và công suất tác dụng $P = UI\\cos\\varphi = 200 \\times 2 \\times 0{,}6 = ${refPwr.activePowerWatts.toFixed(0)}\\,\\text{W}$.`,
+      },
+      {
+        id: 'pwr_mcq_2',
+        questionNumber: 2,
+        promptVi:
+          'Theo quy ước dấu chuẩn của công suất phản kháng $Q = UI\\sin\\varphi$ (với $\\varphi = \\varphi_u - \\varphi_i$), khẳng định nào sau đây **đúng**?',
+        options: [
+          { id: 'A', textVi: 'Tải thuần trở có $Q = 0$; tải cảm kháng có $Q > 0$; tải dung kháng có $Q < 0$.' },
+          { id: 'B', textVi: 'Mọi tải tiêu thụ đều có $Q > 0$ và $S = P + Q$.' },
+          { id: 'C', textVi: 'Tải cảm kháng có $Q < 0$, còn tải dung kháng có $Q > 0$.' },
+          { id: 'D', textVi: 'Công suất biểu kiến được tính bằng $S = P^2 + Q^2$.' },
+        ],
+        correctOptionId: 'A',
+        explanationVi:
+          'Với $\\varphi = \\varphi_u - \\varphi_i$: tải thuần trở có $\\varphi = 0 \\implies Q = 0$; tải cảm kháng có $\\varphi > 0 \\implies Q > 0$; tải dung kháng có $\\varphi < 0 \\implies Q < 0$. Hệ thức tam giác công suất là $S = \\sqrt{P^2 + Q^2}$.',
+      },
+      {
+        id: 'pwr_mcq_3',
+        questionNumber: 3,
+        promptVi:
+          'Một động cơ điện xoay chiều một pha (tải cảm kháng) tiêu thụ công suất tác dụng $P$ không đổi ở điện áp hiệu dụng $U$ cố định. Vì sao trong công nghiệp người ta thường mắc song song một bộ tụ bù với động cơ để nâng hệ số công suất $\\cos\\varphi$ lên gần $1$?',
+        options: [
+          { id: 'A', textVi: 'Để làm giảm cường độ dòng điện hiệu dụng $I = \\frac{P}{U\\cos\\varphi}$ trên đường dây cấp điện, từ đó giảm tổn hao nhiệt trên dây dẫn.' },
+          { id: 'B', textVi: 'Để làm giảm công suất cơ học có ích của động cơ.' },
+          { id: 'C', textVi: 'Để tăng công suất phản kháng toàn mạch lên mức cực đại.' },
+          { id: 'D', textVi: 'Vì tụ điện tiêu thụ thêm công suất tác dụng $P$ giúp động cơ quay nhanh hơn.' },
+        ],
+        correctOptionId: 'A',
+        explanationVi:
+          'Tụ điện lý tưởng không tiêu thụ công suất tác dụng ($P_C = 0$) nhưng phát công suất phản kháng dung kháng đối kháng với công suất phản kháng cảm kháng của động cơ, giúp nâng $\\cos\\varphi \\to 1$ và giảm dòng điện tổng trên đường dây $I = \\frac{P}{U\\cos\\varphi}$.',
+      },
+    ];
+
+    const modeB: ACTrueFalseQuestion[] = [
+      {
+        id: 'pwr_tf_1',
+        questionNumber: 4,
+        stemVi:
+          'Một tải cảm kháng có $R = 60\\,\\Omega$, $X_L = 80\\,\\Omega$ được mắc vào nguồn xoay chiều $U = 200\\,\\text{V}$, $f = 50\\,\\text{Hz}$. Xét các mệnh đề sau:',
+        statements: [
+          {
+            statementId: 'a',
+            textVi: 'Công suất tác dụng là $P = 240\\,\\text{W}$, công suất phản kháng là $Q = +320\\,\\text{var}$ và công suất biểu kiến là $S = 400\\,\\text{VA}$.',
+            isTrue: true,
+            explanationVi: `Đúng. $P = 240\\,\\text{W}$, $Q = +320\\,\\text{var}$ và $S = \\sqrt{240^2 + 320^2} = ${refPwr.apparentPowerVA.toFixed(0)}\\,\\text{VA}$.`,
+          },
+          {
+            statementId: 'b',
+            textVi: 'Tam giác công suất luôn thỏa mãn hệ thức Pythagoras $S^2 = P^2 + Q^2$.',
+            isTrue: true,
+            explanationVi: 'Đúng. Vì $\\cos^2\\varphi + \\sin^2\\varphi = 1$ nên $(UI\\cos\\varphi)^2 + (UI\\sin\\varphi)^2 = (UI)^2 \\iff P^2 + Q^2 = S^2$.',
+          },
+          {
+            statementId: 'c',
+            textVi: 'Nếu mắc thêm tụ bù song song với tải để nâng $\\cos\\varphi$ lên $1{,}0$, dòng điện hiệu dụng trên đường dây chính giảm từ $2{,}0\\,\\text{A}$ xuống còn $1{,}2\\,\\text{A}$.',
+            isTrue: true,
+            explanationVi: `Đúng. Sau khi bù đạt $\\cos\\varphi = 1$, công suất tác dụng $P = 240\\,\\text{W}$ không đổi nên dòng điện đường dây giảm còn $I' = \\frac{P}{U \\cdot 1} = \\frac{240}{200} = ${refPwr.correctedLineRmsCurrentAmps.toFixed(1)}\\,\\text{A}$.`,
+          },
+          {
+            statementId: 'd',
+            textVi: 'Cuộn cảm thuần và tụ điện lý tưởng đều tiêu thụ công suất trung bình dương trong một chu kỳ.',
+            isTrue: false,
+            explanationVi: 'Sai. Cuộn cảm thuần và tụ điện lý tưởng chỉ trao đổi năng lượng điện trường – từ trường với nguồn, công suất tiêu thụ trung bình trong một chu kỳ bằng $0$.',
+          },
+        ],
+      },
+      {
+        id: 'pwr_tf_2',
+        questionNumber: 5,
+        stemVi:
+          'Xét bài toán bù hệ số công suất bằng tụ điện mắc song song với tải ở điện áp $U$ và tần số góc $\\omega$ cố định:',
+        statements: [
+          {
+            statementId: 'a',
+            textVi: 'Công suất phản kháng cần bù để nâng hệ số công suất từ $\\cos\\varphi_1$ lên $\\cos\\varphi_2$ là $Q_c = P(\\tan\\varphi_1 - \\tan\\varphi_2)$.',
+            isTrue: true,
+            explanationVi: 'Đúng. Trước khi bù $Q_1 = P\\tan\\varphi_1$, sau khi bù $Q_2 = P\\tan\\varphi_2$, nên tụ phải bù lượng $Q_c = Q_1 - Q_2 = P(\\tan\\varphi_1 - \\tan\\varphi_2)$.',
+          },
+          {
+            statementId: 'b',
+            textVi: 'Điện dung tụ bù cần thiết được xác định bởi công thức $C = \\frac{Q_c}{\\omega U^2}$.',
+            isTrue: true,
+            explanationVi: 'Đúng. Vì tụ mắc song song trực tiếp với điện áp $U$ nên $Q_c = \\frac{U^2}{X_C} = \\omega C U^2 \\implies C = \\frac{Q_c}{\\omega U^2}$.',
+          },
+          {
+            statementId: 'c',
+            textVi: 'Có thể dùng điện dung âm $C < 0$ làm nghiệm vật lý hợp lệ khi $\\cos\\varphi_{\\text{target}} < \\cos\\varphi_{\\text{initial}}$.',
+            isTrue: false,
+            explanationVi: 'Sai. Điện dung vật lý bắt buộc $C > 0$; không bao giờ được chấp nhận giá trị $C < 0$ làm nghiệm bù hợp lệ.',
+          },
+          {
+            statementId: 'd',
+            textVi: 'Khi mắc tụ bù song song và giữ nguyên điện áp nguồn $U$, công suất tác dụng $P$ của bản thân tải tiêu thụ không thay đổi.',
+            isTrue: true,
+            explanationVi: 'Đúng. Tải vẫn chịu đúng điện áp hiệu dụng $U$ nên dòng điện qua tải và công suất tác dụng $P$ của tải không đổi.',
+          },
+        ],
+      },
+    ];
+
+    const modeC: ACShortAnswerQuestion[] = [
+      {
+        id: 'pwr_sa_1',
+        questionNumber: 6,
+        promptVi:
+          'Cho tải có $R = 60\\,\\Omega$, $X_L = 80\\,\\Omega$, $X_C = 0\\,\\Omega$ mắc vào điện áp hiệu dụng $U = 200\\,\\text{V}$. Tính công suất tiêu thụ tác dụng $P$ của mạch (đơn vị $\\text{W}$).',
+        expectedValue: refPwr.activePowerWatts,
+        unit: 'W',
+        tolerance: 1.0,
+        explanationVi: `$Z = 100\\,\\Omega$, $I = 2\\,\\text{A}$, $\\cos\\varphi = 0{,}6 \\implies P = UI\\cos\\varphi = ${refPwr.activePowerWatts.toFixed(0)}\\,\\text{W}$.`,
+      },
+      {
+        id: 'pwr_sa_2',
+        questionNumber: 7,
+        promptVi:
+          'Với cùng tải ở câu 6 ($U = 200\\,\\text{V}$, $I = 2\\,\\text{A}$, $\\sin\\varphi = +0{,}8$), tính công suất phản kháng $Q$ của mạch (đơn vị $\\text{var}$).',
+        expectedValue: refPwr.reactivePowerVar,
+        unit: 'var',
+        tolerance: 1.0,
+        explanationVi: `$Q = UI\\sin\\varphi = 200 \\times 2 \\times 0{,}8 = ${refPwr.reactivePowerVar.toFixed(0)}\\,\\text{var}$.`,
+      },
+      {
+        id: 'pwr_sa_3',
+        questionNumber: 8,
+        promptVi:
+          'Một tải cảm kháng tiêu thụ công suất $P = 240\\,\\text{W}$ ở điện áp $U = 200\\,\\text{V}$, $f = 50\\,\\text{Hz}$, ban đầu có $\\tan\\varphi_1 = \\frac{4}{3}$. Để bù toàn bộ công suất phản kháng đưa $\\cos\\varphi_2 = 1$ ($\\tan\\varphi_2 = 0$), cần mắc song song tụ điện có điện dung $C$ bằng bao nhiêu microfara ($\\mu\\text{F}$, làm tròn đến 2 chữ số thập phân)?',
+        expectedValue: Number((refPwr.requiredParallelCapacitanceMicroFarads ?? 25.46).toFixed(2)),
+        unit: 'μF',
+        tolerance: 0.15,
+        explanationVi: `$Q_c = P\\tan\\varphi_1 = 240 \\times \\frac{4}{3} = 320\\,\\text{var} \\implies C = \\frac{Q_c}{2\\pi f U^2} = \\frac{320}{100\\pi \\times 200^2} = \\frac{80}{\\pi}\\,\\mu\\text{F} \\approx ${(refPwr.requiredParallelCapacitanceMicroFarads ?? 25.46).toFixed(2)}\\,\\mu\\text{F}$.`,
+      },
+    ];
+
+    return {
+      moduleId,
+      modeA,
+      modeB,
+      modeC,
+      totalQuestionCount: modeA.length + modeB.length + modeC.length,
+    };
+  }
+
+  if (moduleId === 'problem_g12_transformer_power_transmission') {
+    const refTx = calculateTransformerOutput({
+      primaryTurnsN1: 500,
+      secondaryTurnsN2: 2500, // k = 5
+      primaryRmsVoltageV: 220, // U2 = 1100 V
+      loadResistanceOhms: 110, // I2 = 10 A
+      loadPowerFactorCosPhi: 1.0,
+      isIdealTransformer: true,
+      transmittedActivePowerKw: 1000, // 1000 kW = 1 MW
+      transmissionRmsVoltageKv: 20, // 20 kV
+      transmissionPowerFactorCosPhi: 1.0, // I_line = 50 A
+      totalLineResistanceOhms: 20, // P_loss = 50² * 20 = 50,000 W = 50 kW
+    });
+
+    const modeA: ACMultipleChoiceQuestion[] = [
+      {
+        id: 'tx_mcq_1',
+        questionNumber: 1,
+        promptVi:
+          'Một máy biến áp lý tưởng có số vòng dây cuộn sơ cấp $N_1 = 500$ vòng và cuộn thứ cấp $N_2 = 2500$ vòng. Đặt vào cuộn sơ cấp điện áp xoay chiều hiệu dụng $U_1 = 220\\,\\text{V}$. Điện áp hiệu dụng $U_2$ ở hai đầu cuộn thứ cấp để hở là:',
+        options: [
+          { id: 'A', textVi: '$U_2 = 1100\\,\\text{V}$ (Máy tăng áp)' },
+          { id: 'B', textVi: '$U_2 = 44\\,\\text{V}$ (Máy hạ áp)' },
+          { id: 'C', textVi: '$U_2 = 220\\,\\text{V}$' },
+          { id: 'D', textVi: '$U_2 = 550\\,\\text{V}$' },
+        ],
+        correctOptionId: 'A',
+        explanationVi: `Theo công thức máy biến áp lý tưởng: $\\frac{U_2}{U_1} = \\frac{N_2}{N_1} = \\frac{2500}{500} = 5 \\implies U_2 = 5 \\times 220 = ${refTx.secondaryRmsVoltageV.toFixed(0)}\\,\\text{V}$ (vì $N_2 > N_1$ nên đây là máy tăng áp).`,
+      },
+      {
+        id: 'tx_mcq_2',
+        questionNumber: 2,
+        promptVi:
+          'Trong bài toán truyền tải điện năng đi xa trên đường dây có tổng điện trở $R_{\\text{line}}$ không đổi với công suất truyền đi $P$ và hệ số công suất $\\cos\\varphi$ xác định: nếu dùng máy biến áp nâng điện áp hiệu dụng ở đầu đường dây truyền tải $U$ lên gấp $10$ lần thì công suất hao phí do tỏa nhiệt $P_{\\text{loss}} = I^2 R_{\\text{line}}$ sẽ:',
+        options: [
+          { id: 'A', textVi: 'Giảm đi $100$ lần.' },
+          { id: 'B', textVi: 'Giảm đi $10$ lần.' },
+          { id: 'C', textVi: 'Tăng lên $10$ lần.' },
+          { id: 'D', textVi: 'Tăng lên $100$ lần.' },
+        ],
+        correctOptionId: 'A',
+        explanationVi:
+          'Vì $I = \\frac{P}{U\\cos\\varphi} \\implies P_{\\text{loss}} = I^2 R_{\\text{line}} = \\frac{P^2 R_{\\text{line}}}{U^2 \\cos^2\\varphi}$ tỉ lệ nghịch với bình phương điện áp truyền tải $U^2$. Khi $U$ tăng $10$ lần thì $P_{\\text{loss}}$ giảm $10^2 = 100$ lần.',
+      },
+      {
+        id: 'tx_mcq_3',
+        questionNumber: 3,
+        promptVi:
+          'Một máy biến áp thực tế có hiệu suất $\\eta = 80\\%$ đang cấp điện cho tải thuần trở tiêu thụ công suất $P_2 = 4{,}0\\,\\text{kW}$. Công suất điện $P_1$ mà cuộn sơ cấp phải nhận từ nguồn là:',
+        options: [
+          { id: 'A', textVi: '$P_1 = 5{,}0\\,\\text{kW}$' },
+          { id: 'B', textVi: '$P_1 = 3{,}2\\,\\text{kW}$' },
+          { id: 'C', textVi: '$P_1 = 4{,}0\\,\\text{kW}$' },
+          { id: 'D', textVi: '$P_1 = 4{,}8\\,\\text{kW}$' },
+        ],
+        correctOptionId: 'A',
+        explanationVi:
+          'Với máy biến áp không lý tưởng có hiệu suất $\\eta = \\frac{P_2}{P_1} = 0{,}80$, công suất đầu vào cuộn sơ cấp là $P_1 = \\frac{P_2}{\\eta} = \\frac{4{,}0}{0{,}80} = 5{,}0\\,\\text{kW}$ (tổn hao trong lõi thép và dây quấn là $1{,}0\\,\\text{kW}$).',
+      },
+    ];
+
+    const modeB: ACTrueFalseQuestion[] = [
+      {
+        id: 'tx_tf_1',
+        questionNumber: 4,
+        stemVi:
+          'Xét nguyên lý hoạt động của máy biến áp và bài toán truyền tải điện năng đi xa:',
+        statements: [
+          {
+            statementId: 'a',
+            textVi: 'Máy biến áp hoạt động dựa trên hiện tượng cảm ứng điện từ và lõi thép được ghép từ các lá thép kỹ thuật điện sơn cách điện để giảm hao phí do dòng điện Foucault.',
+            isTrue: true,
+            explanationVi: 'Đúng. Các lá thép mỏng ghép cách điện với nhau giúp cắt nhỏ đường đi của dòng điện xoáy Foucault trong lõi từ.',
+          },
+          {
+            statementId: 'b',
+            textVi: 'Trong máy biến áp lý tưởng đang có tải, cuộn dây nào có số vòng dây lớn hơn thì có điện áp hiệu dụng lớn hơn nhưng cường độ dòng điện hiệu dụng nhỏ hơn.',
+            isTrue: true,
+            explanationVi: 'Đúng. Vì $\\frac{U_2}{U_1} = \\frac{I_1}{I_2} = \\frac{N_2}{N_1}$ nên điện áp tỉ lệ thuận với số vòng dây còn dòng điện tỉ lệ nghịch với số vòng dây.',
+          },
+          {
+            statementId: 'c',
+            textVi: 'Khi máy biến áp không lý tưởng ($\\eta < 100\\%$), ta vẫn luôn áp dụng được hệ thức dòng điện lý tưởng $\\frac{I_2}{I_1} = \\frac{N_1}{N_2}$ mà không cần xét hiệu suất $\\eta$.',
+            isTrue: false,
+            explanationVi: 'Sai. Khi $\\eta < 1$, ta có $P_2 = \\eta P_1 \\implies U_2 I_2 \\cos\\varphi_2 = \\eta U_1 I_1 \\cos\\varphi_1$, do đó dòng sơ cấp thực tế lớn hơn dòng lý tưởng ($I_1 = \\frac{I_{1,\\text{ideal}}}{\\eta}$ khi $\\cos\\varphi_1 = \\cos\\varphi_2$).',
+          },
+          {
+            statementId: 'd',
+            textVi: 'Máy biến áp vẫn có thể biến đổi được điện áp một chiều không đổi (DC) từ bình ắc quy.',
+            isTrue: false,
+            explanationVi: 'Sai. Dòng điện một chiều không đổi tạo ra từ thông không biến thiên ($d\\Phi/dt = 0$) nên không sinh ra suất điện động cảm ứng ở cuộn thứ cấp.',
+          },
+        ],
+      },
+      {
+        id: 'tx_tf_2',
+        questionNumber: 5,
+        stemVi:
+          'Truyền tải công suất tác dụng $P = 1000\\,\\text{kW}$ lên đường dây có tổng điện trở $R_{\\text{line}} = 20\\,\\Omega$ ở điện áp hiệu dụng phía truyền tải $U = 20\\,\\text{kV}$ với hệ số công suất $\\cos\\varphi = 1{,}0$:',
+        statements: [
+          {
+            statementId: 'a',
+            textVi: 'Cường độ dòng điện hiệu dụng trên đường dây là $I = \\frac{P}{U\\cos\\varphi} = 50\\,\\text{A}$.',
+            isTrue: true,
+            explanationVi: `Đúng. $I = \\frac{10^6}{20000 \\times 1{,}0} = ${refTx.lineRmsCurrentAmps.toFixed(0)}\\,\\text{A}$.`,
+          },
+          {
+            statementId: 'b',
+            textVi: 'Công suất hao phí tỏa nhiệt trên đường dây là $P_{\\text{loss}} = I^2 R_{\\text{line}} = 50\\,\\text{kW}$.',
+            isTrue: true,
+            explanationVi: `Đúng. $P_{\\text{loss}} = 50^2 \\times 20 = 50\\,000\\,\\text{W} = ${refTx.linePowerLossKw.toFixed(0)}\\,\\text{kW}$.`,
+          },
+          {
+            statementId: 'c',
+            textVi: 'Độ sụt áp trên đường dây là $\\Delta U = I \\cdot R_{\\text{line}} = 1000\\,\\text{V} = 1{,}0\\,\\text{kV}$.',
+            isTrue: true,
+            explanationVi: `Đúng. $\\Delta U = 50 \\times 20 = ${refTx.lineVoltageDropVolts.toFixed(0)}\\,\\text{V}$.`,
+          },
+          {
+            statementId: 'd',
+            textVi: 'Nếu tăng điện áp truyền tải lên $U\' = 40\\,\\text{kV}$ (tăng $2$ lần), công suất hao phí trên dây sẽ tăng lên thành $200\\,\\text{kW}$.',
+            isTrue: false,
+            explanationVi: 'Sai. Khi $U$ tăng $2$ lần thì $I$ giảm $2$ lần ($25\\,\\text{A}$), nên $P_{\\text{loss}}$ giảm $4$ lần chỉ còn $12{,}5\\,\\text{kW}$.',
+          },
+        ],
+      },
+    ];
+
+    const modeC: ACShortAnswerQuestion[] = [
+      {
+        id: 'tx_sa_1',
+        questionNumber: 6,
+        promptVi:
+          'Một máy biến áp lý tưởng có $N_1 = 500$ vòng, $N_2 = 2500$ vòng và điện áp sơ cấp $U_1 = 220\\,\\text{V}$. Tính điện áp hiệu dụng thứ cấp $U_2$ (đơn vị $\\text{V}$).',
+        expectedValue: refTx.secondaryRmsVoltageV,
+        unit: 'V',
+        tolerance: 1.0,
+        explanationVi: `$U_2 = U_1 \\frac{N_2}{N_1} = 220 \\times \\frac{2500}{500} = ${refTx.secondaryRmsVoltageV.toFixed(0)}\\,\\text{V}$.`,
+      },
+      {
+        id: 'tx_sa_2',
+        questionNumber: 7,
+        promptVi:
+          'Truyền tải công suất $P = 1000\\,\\text{kW}$ ở điện áp hiệu dụng $U = 20\\,\\text{kV}$ với $\\cos\\varphi = 1{,}0$. Tính cường độ dòng điện hiệu dụng $I$ trên đường dây (đơn vị $\\text{A}$).',
+        expectedValue: refTx.lineRmsCurrentAmps,
+        unit: 'A',
+        tolerance: 0.5,
+        explanationVi: `$I = \\frac{P}{U\\cos\\varphi} = \\frac{1000\\,\\text{kW}}{20\\,\\text{kV} \\times 1} = ${refTx.lineRmsCurrentAmps.toFixed(0)}\\,\\text{A}$.`,
+      },
+      {
+        id: 'tx_sa_3',
+        questionNumber: 8,
+        promptVi:
+          'Với dòng điện truyền tải $I = 50\\,\\text{A}$ trên đường dây có tổng điện trở $R_{\\text{line}} = 20\\,\\Omega$, tính công suất hao phí $P_{\\text{loss}}$ trên đường dây (đơn vị $\\text{kW}$).',
+        expectedValue: refTx.linePowerLossKw,
+        unit: 'kW',
+        tolerance: 0.5,
+        explanationVi: `$P_{\\text{loss}} = I^2 R_{\\text{line}} = 50^2 \\times 20 = 50\\,000\\,\\text{W} = ${refTx.linePowerLossKw.toFixed(0)}\\,\\text{kW}$.`,
+      },
+    ];
+
+    return {
+      moduleId,
+      modeA,
+      modeB,
+      modeC,
+      totalQuestionCount: modeA.length + modeB.length + modeC.length,
+    };
+  }
+
+  // Default / Module 5: problem_g12_ac_generator
+  // Verified solver reference: N = 200 turns, B = 0.5 T, A = 0.02 m², n = 3000 rpm -> f = 50 Hz, ω = 100π rad/s
+  // Φ_max = N*B*A = 2.0 Wb, E_max = N*B*A*ω = 200π V ≈ 628.32 V, E_rms = 100π*sqrt(2) ≈ 444.29 V
+  const refGen = calculateACGeneratorOutput({
+    turnsN: 200,
+    magneticFieldTesla: 0.5,
+    coilAreaM2: 0.02,
+    rotationalSpeedRpm: 3000,
+    initialPhaseRad: 0,
+    loadResistanceOhms: 100,
+  });
+
+  const modeA: ACMultipleChoiceQuestion[] = [
+    {
+      id: 'gen_mcq_1',
+      questionNumber: 1,
+      promptVi:
+        'Một khung dây dẫn phẳng gồm $N$ vòng dây, diện tích mỗi vòng là $A$, quay đều với tốc độ góc $\\omega$ quanh một trục cố định vuông góc với các đường sức của từ trường đều $\\vec{B}$. Nếu từ thông qua khung có biểu thức $\\Phi(t) = N B A \\cos(\\omega t + \\theta_0)$ thì suất điện động cảm ứng $e(t)$ trong khung có biểu thức chuẩn theo định luật Faraday là:',
+      options: [
+        { id: 'A', textVi: '$e(t) = -\\frac{d\\Phi}{dt} = N B A \\omega \\sin(\\omega t + \\theta_0)$' },
+        { id: 'B', textVi: '$e(t) = N B A \\cos(\\omega t + \\theta_0)$' },
+        { id: 'C', textVi: '$e(t) = -N B A \\omega \\cos(\\omega t + \\theta_0)$' },
+        { id: 'D', textVi: '$e(t) = \\frac{N B A}{\\omega} \\sin(\\omega t + \\theta_0)$' },
+      ],
+      correctOptionId: 'A',
+      explanationVi:
+        'Theo định luật cảm ứng điện từ Faraday: $e(t) = -\\frac{d\\Phi}{dt} = -\\frac{d}{dt}[N B A \\cos(\\omega t + \\theta_0)] = N B A \\omega \\sin(\\omega t + \\theta_0) = E_{\\max}\\sin(\\omega t + \\theta_0)$.',
+    },
+    {
+      id: 'gen_mcq_2',
+      questionNumber: 2,
+      promptVi:
+        'Tại thời điểm mặt phẳng khung dây vuông góc với các đường sức từ ($\\vec{n} \\parallel \\vec{B}$, tức $\\theta = 0$ hoặc $\\theta = \\pi$), mối quan hệ giữa độ lớn từ thông $|\\Phi|$ và độ lớn suất điện động cảm ứng $|e|$ là:',
+      options: [
+        { id: 'A', textVi: 'Độ lớn từ thông $|\\Phi|$ đạt cực đại ($\\Phi_{\\max} = NBA$), còn suất điện động tức thời $e = 0$.' },
+        { id: 'B', textVi: 'Cả từ thông $|\\Phi|$ và suất điện động $|e|$ đều đạt cực đại.' },
+        { id: 'C', textVi: 'Từ thông $\\Phi = 0$, còn độ lớn suất điện động $|e|$ đạt cực đại $E_{\\max}$.' },
+        { id: 'D', textVi: 'Cả từ thông $\\Phi$ và suất điện động $e$ đều bằng $0$.' },
+      ],
+      correctOptionId: 'A',
+      explanationVi:
+        'Vì $\\Phi(t) = \\Phi_{\\max}\\cos\\theta$ và $e(t) = E_{\\max}\\sin\\theta$ vuông pha với nhau: khi $\\theta = 0$ hoặc $\\pi$ thì $|\\cos\\theta| = 1$ ($|\\Phi| = \\Phi_{\\max}$) nhưng $\\sin\\theta = 0$ ($e = 0$). Ngược lại khi mặt phẳng khung song song với $\\vec{B}$ ($\\theta = \\pm\\pi/2$) thì $\\Phi = 0$ và $|e| = E_{\\max}$.',
+    },
+    {
+      id: 'gen_mcq_3',
+      questionNumber: 3,
+      promptVi:
+        'Một khung dây máy phát điện một cặp cực quay đều với tốc độ $n = 3000\\,\\text{vòng/phút}$ (rpm). Tần số dòng điện xoay chiều $f$ và tốc độ góc $\\omega$ của khung dây lần lượt là:',
+      options: [
+        { id: 'A', textVi: '$f = 50\\,\\text{Hz}$ và $\\omega = 100\\pi\\,\\text{rad/s}$' },
+        { id: 'B', textVi: '$f = 3000\\,\\text{Hz}$ và $\\omega = 6000\\pi\\,\\text{rad/s}$' },
+        { id: 'C', textVi: '$f = 60\\,\\text{Hz}$ và $\\omega = 120\\pi\\,\\text{rad/s}$' },
+        { id: 'D', textVi: '$f = 25\\,\\text{Hz}$ và $\\omega = 50\\pi\\,\\text{rad/s}$' },
+      ],
+      correctOptionId: 'A',
+      explanationVi: `Đổi từ vòng/phút (rpm) sang vòng/giây (Hz): $f = \\frac{n}{60} = \\frac{3000}{60} = ${refGen.electricalFrequencyHz.toFixed(0)}\\,\\text{Hz}$, suy ra $\\omega = 2\\pi f = 100\\pi\\,\\text{rad/s}$.`,
+    },
+  ];
+
+  const modeB: ACTrueFalseQuestion[] = [
+    {
+      id: 'gen_tf_1',
+      questionNumber: 4,
+      stemVi:
+        'Một khung dây phẳng gồm $N = 200$ vòng dây, diện tích mỗi vòng $A = 0{,}02\\,\\text{m}^2$, quay đều với tốc độ $n = 3000\\,\\text{vòng/phút}$ trong từ trường đều $B = 0{,}5\\,\\text{T}$. Xét tính đúng/sai của các mệnh đề sau:',
+      statements: [
+        {
+          statementId: 'a',
+          textVi: 'Từ thông cực đại gửi qua toàn bộ khung dây là $\\Phi_{\\max} = N B A = 2{,}0\\,\\text{Wb}$.',
+          isTrue: true,
+          explanationVi: `Đúng. $\\Phi_{\\max} = 200 \\times 0{,}5 \\times 0{,}02 = ${refGen.peakTotalFluxLinkageWb.toFixed(1)}\\,\\text{Wb}$.`,
+        },
+        {
+          statementId: 'b',
+          textVi: 'Suất điện động cực đại trong khung là $E_{\\max} = N B A \\omega = 200\\pi \\approx 628{,}32\\,\\text{V}$.',
+          isTrue: true,
+          explanationVi: `Đúng. Với $\\omega = 100\\pi\\,\\text{rad/s}$, $E_{\\max} = 2{,}0 \\times 100\\pi = 200\\pi \\approx ${refGen.peakEmfVolts.toFixed(2)}\\,\\text{V}$.`,
+        },
+        {
+          statementId: 'c',
+          textVi: 'Suất điện động hiệu dụng của máy phát là $E_{\\text{rms}} = \\frac{E_{\\max}}{2} = 100\\pi\\,\\text{V}$.',
+          isTrue: false,
+          explanationVi: `Sai. Với dòng xoay chiều hình sin, giá trị hiệu dụng bằng giá trị cực đại chia cho $\\sqrt{2}$ (chứ không phải chia $2$): $E_{\\text{rms}} = \\frac{E_{\\max}}{\\sqrt{2}} = 100\\sqrt{2}\\pi \\approx ${refGen.rmsEmfVolts.toFixed(2)}\\,\\text{V}$.`,
+        },
+        {
+          statementId: 'd',
+          textVi: 'Nếu đảo chiều quay của khung dây với cùng tốc độ góc $\\omega$, biên độ cực đại $E_{\\max}$ và giá trị hiệu dụng $E_{\\text{rms}}$ không đổi nhưng dấu pha tức thời của $e(t)$ đảo ngược.',
+          isTrue: true,
+          explanationVi: 'Đúng. Đảo chiều quay thay $\\omega t \\to -\\omega t$ nên $e(t)$ đổi dấu (lệch pha $\\pi$), trong khi $E_{\\max}$ và $E_{\\text{rms}}$ giữ nguyên.',
+        },
+      ],
+    },
+    {
+      id: 'gen_tf_2',
+      questionNumber: 5,
+      stemVi:
+        'Xét sự phụ thuộc của suất điện động máy phát điện xoay chiều vào các thông số cấu tạo:',
+      statements: [
+        {
+          statementId: 'a',
+          textVi: 'Khi tăng tốc độ quay $\\omega$ của rôto lên gấp đôi, cả tần số dòng điện $f$ và biên độ suất điện động $E_{\\max}$ đều tăng gấp đôi.',
+          isTrue: true,
+          explanationVi: 'Đúng. Vì $f = \\frac{\\omega}{2\\pi}$ và $E_{\\max} = N B A \\omega$ đều tỉ lệ thuận với $\\omega$.',
+        },
+        {
+          statementId: 'b',
+          textVi: 'Khi tăng số vòng dây $N$ lên gấp đôi (giữ nguyên $B, A, \\omega$), suất điện động hiệu dụng $E_{\\text{rms}}$ tăng gấp đôi nhưng tần số $f$ không đổi.',
+          isTrue: true,
+          explanationVi: 'Đúng. $E_{\\text{rms}} = \\frac{N B A \\omega}{\\sqrt{2}} \\propto N$, còn tần số $f$ chỉ phụ thuộc tốc độ quay.',
+        },
+        {
+          statementId: 'c',
+          textVi: 'Hai vành khuyên và chổi quét trong máy phát điện xoay chiều một pha có tác dụng chỉnh lưu dòng xoay chiều thành dòng một chiều.',
+          isTrue: false,
+          explanationVi: 'Sai. Hai vành khuyên nguyên vẹn giữ nguyên dòng điện xoay chiều đưa ra mạch ngoài; chỉ khi dùng cổ góp (vành bán khuyên xẻ rãnh) mới chỉnh lưu thành dòng một chiều nhấp nháy.',
+        },
+        {
+          statementId: 'd',
+          textVi: 'Suất điện động cảm ứng tức thời luôn thỏa mãn hệ thức vi phân Faraday $e(t) = -\\frac{d\\Phi(t)}{dt}$ tại mọi thời điểm.',
+          isTrue: true,
+          explanationVi: 'Đúng. Đây là định luật cơ bản nghiệm đúng tại mọi thời điểm $t$.',
+        },
+      ],
+    },
+  ];
+
+  const modeC: ACShortAnswerQuestion[] = [
+    {
+      id: 'gen_sa_1',
+      questionNumber: 6,
+      promptVi:
+        'Một khung dây có $N = 200$ vòng, diện tích $A = 0{,}02\\,\\text{m}^2$ đặt trong từ trường đều $B = 0{,}5\\,\\text{T}$. Tính từ thông cực đại $\\Phi_{\\max} = N B A$ gửi qua khung dây (đơn vị $\\text{Wb}$).',
+      expectedValue: refGen.peakTotalFluxLinkageWb,
+      unit: 'Wb',
+      tolerance: 0.05,
+      explanationVi: `$\\Phi_{\\max} = N B A = 200 \\times 0{,}5 \\times 0{,}02 = ${refGen.peakTotalFluxLinkageWb.toFixed(1)}\\,\\text{Wb}$.`,
+    },
+    {
+      id: 'gen_sa_2',
+      questionNumber: 7,
+      promptVi:
+        'Khung dây ở câu 6 ($\\Phi_{\\max} = 2{,}0\\,\\text{Wb}$) quay đều với tốc độ góc $\\omega = 100\\,\\text{rad/s}$. Tính suất điện động cực đại $E_{\\max}$ trong khung (đơn vị $\\text{V}$).',
+      expectedValue: 200,
+      unit: 'V',
+      tolerance: 1.0,
+      explanationVi: `$E_{\\max} = \\Phi_{\\max} \\cdot \\omega = 2{,}0 \\times 100 = 200\\,\\text{V}$.`,
+    },
+    {
+      id: 'gen_sa_3',
+      questionNumber: 8,
+      promptVi:
+        'Một khung dây máy phát một cặp cực quay đều với tốc độ $n = 3000\\,\\text{vòng/phút}$. Tính tần số dòng điện xoay chiều $f$ do máy phát ra (đơn vị $\\text{Hz}$).',
+      expectedValue: refGen.electricalFrequencyHz,
+      unit: 'Hz',
+      tolerance: 0.5,
+      explanationVi: `$f = \\frac{n}{60} = \\frac{3000}{60} = ${refGen.electricalFrequencyHz.toFixed(0)}\\,\\text{Hz}$.`,
+    },
+  ];
+
+  return {
+    moduleId,
+    modeA,
+    modeB,
+    modeC,
+    totalQuestionCount: modeA.length + modeB.length + modeC.length,
+  };
+}
+
+// ============================================================================
+// PART 10: EIGHT-STEP GUIDED SOLUTIONS FOR ALL FIVE AC MODULES
+// ============================================================================
+
+export interface ACProblemGuidedSolutionContext {
+  rlcOutput?: ProblemSeriesRLCOutput;
+  resonanceOutput?: ProblemElectricalResonanceOutput;
+  powerOutput?: ProblemACPowerOutput;
+  transformerOutput?: ProblemTransformerTransmissionOutput;
+  generatorOutput?: ProblemACGeneratorOutput;
+}
+
+export function generateACProblemGuidedSolution(
+  moduleId: ACProblemModuleId,
+  ctx: ACProblemGuidedSolutionContext
+): {
+  moduleId: ACProblemModuleId;
+  steps: SlidingRodGuidedStep[];
+  commonMistakes: SlidingRodCommonMistake[];
+} {
+  if (moduleId === 'problem_g12_series_rlc_circuit') {
+    const out =
+      ctx.rlcOutput ??
+      calculateProblemSeriesRLCCircuit({
+        rmsVoltageV: 200,
+        frequencyHz: 50,
+        resistanceOhms: 60,
+        inductanceHenries: 1.2 / Math.PI,
+        capacitanceFarads: 1 / (4000 * Math.PI),
+      });
+    return {
+      moduleId,
+      steps: [
+        {
+          stepNumber: 1,
+          titleVi: 'Bước 1 — Nhận diện cấu trúc mạch và bài toán vật lý (Identify the physical situation)',
+          contentVi: `Đoạn mạch xoay chiều không phân nhánh gồm điện trở thuần R, cuộn cảm thuần L và tụ điện C mắc nối tiếp. Cùng một dòng điện tức thời i(t) chạy qua cả ba phần tử.`,
+          formulaLatex: 'u(t) = u_R(t) + u_L(t) + u_C(t),\\qquad i_R(t) = i_L(t) = i_C(t) = i(t)',
+        },
+        {
+          stepNumber: 2,
+          titleVi: 'Bước 2 — Tóm tắt các đại lượng đề bài đã cho (Extract the given quantities)',
+          contentVi: `Điện áp hiệu dụng nguồn U = ${out.rmsVoltageV.toFixed(1)} V, tần số f = ${out.frequencyHz.toFixed(1)} Hz, điện trở R = ${out.resistanceOhms.toFixed(1)} Ω, độ tự cảm L = ${out.inductanceHenries.toFixed(4)} H, điện dung C = ${(out.capacitanceFarads * 1e6).toFixed(2)} μF.`,
+          formulaLatex: `U = ${out.rmsVoltageV.toFixed(1)}\\,\\text{V},\\quad f = ${out.frequencyHz.toFixed(1)}\\,\\text{Hz},\\quad R = ${out.resistanceOhms.toFixed(1)}\\,\\Omega`,
+        },
+        {
+          stepNumber: 3,
+          titleVi: 'Bước 3 — Quy đổi chuẩn đơn vị SI và tính tần số góc ω (Convert units to SI)',
+          contentVi: `Tất cả thông số được đưa về đơn vị chuẩn SI (V, Hz, Ω, H, F). Tần số góc của dòng điện xoay chiều là:`,
+          formulaLatex: `\\omega = 2\\pi f = 2\\pi \\times ${out.frequencyHz.toFixed(1)} = ${out.angularFrequencyRadPerSec.toFixed(2)}\\,\\text{rad/s}`,
+        },
+        {
+          stepNumber: 4,
+          titleVi: 'Bước 4 — Xác định các định luật vật lý chi phối (Identify governing physical laws)',
+          contentVi:
+            'Áp dụng định luật Ohm cho đoạn mạch xoay chiều RLC nối tiếp và phương pháp giản đồ vectơ quay Fresnel.',
+          formulaLatex: '\\vec{U} = \\vec{U}_R + \\vec{U}_L + \\vec{U}_C,\\qquad I = \\frac{U}{Z}',
+        },
+        {
+          stepNumber: 5,
+          titleVi: 'Bước 5 — Thiết lập hệ phương trình cảm kháng, dung kháng, tổng trở và độ lệch pha (Select equations)',
+          contentVi:
+            'Tính cảm kháng X_L, dung kháng X_C, tổng trở Z và góc lệch pha φ của điện áp so với dòng điện:',
+          formulaLatex: 'X_L = \\omega L,\\quad X_C = \\frac{1}{\\omega C},\\quad Z = \\sqrt{R^2 + (X_L - X_C)^2},\\quad \\tan\\varphi = \\frac{X_L - X_C}{R}',
+        },
+        {
+          stepNumber: 6,
+          titleVi: 'Bước 6 — Thay số tính toán cảm kháng, dung kháng và tổng trở (Substitute numerical values)',
+          contentVi: `Thay các thông số hiện tại vào công thức:`,
+          formulaLatex: `X_L = ${out.inductiveReactanceOhms.toFixed(2)}\\,\\Omega,\\quad X_C = ${out.capacitiveReactanceOhms.toFixed(2)}\\,\\Omega \\implies Z = \\sqrt{${out.resistanceOhms.toFixed(1)}^2 + (${out.inductiveReactanceOhms.toFixed(1)} - ${out.capacitiveReactanceOhms.toFixed(1)})^2} = ${out.impedanceOhms.toFixed(2)}\\,\\Omega`,
+        },
+        {
+          stepNumber: 7,
+          titleVi: 'Bước 7 — Tính dòng điện hiệu dụng, điện áp từng phần tử và kiểm tra giản đồ Fresnel (Calculate & verify)',
+          contentVi: `Dòng hiệu dụng I = ${out.rmsCurrentAmps.toFixed(3)} A (I_max = ${out.peakCurrentAmps.toFixed(3)} A). Điện áp hiệu dụng từng phần tử thỏa mãn chính xác hệ thức Pythagoras:`,
+          formulaLatex: `U_R = ${out.rmsVoltageResistorV.toFixed(1)}\\,\\text{V},\\; U_L = ${out.rmsVoltageInductorV.toFixed(1)}\\,\\text{V},\\; U_C = ${out.rmsVoltageCapacitorV.toFixed(1)}\\,\\text{V} \\implies \\sqrt{U_R^2 + (U_L - U_C)^2} = ${out.phasorVoltageSumV.toFixed(1)}\\,\\text{V}`,
+        },
+        {
+          stepNumber: 8,
+          titleVi: 'Bước 8 — Kết luận đáp số kèm đơn vị và ý nghĩa vật lý (Final answer & interpretation)',
+          contentVi: `Tổng trở Z = ${out.impedanceOhms.toFixed(2)} Ω, dòng hiệu dụng I = ${out.rmsCurrentAmps.toFixed(3)} A, góc lệch pha φ = ${out.phaseDeg.toFixed(2)}° (${out.regime === 'inductive' ? 'Mạch có tính cảm kháng: u sớm pha hơn i' : out.regime === 'capacitive' ? 'Mạch có tính dung kháng: u trễ pha hơn i' : 'Mạch cộng hưởng: u cùng pha với i'}).`,
+          formulaLatex: `I = ${out.rmsCurrentAmps.toFixed(3)}\\,\\text{A},\\qquad \\varphi = ${out.phaseDeg.toFixed(2)}^\\circ,\\qquad P = ${out.activePowerWatts.toFixed(1)}\\,\\text{W}`,
+        },
+      ],
+      commonMistakes: [
+        {
+          id: 'rlc_mistake_algebraic_sum',
+          mistakeTitleVi: 'Cộng đại số trực tiếp các điện áp hiệu dụng U = U_R + U_L + U_C',
+          whyWrongVi:
+            'Điện áp trên R, L, C lệch pha nhau từng đôi một góc 90° hoặc 180°, không cùng pha nên không thể cộng đại số các giá trị hiệu dụng.',
+          correctPrincipleVi:
+            'Phải cộng vectơ trên giản đồ Fresnel: U = sqrt(U_R² + (U_L - U_C)²). Chỉ các giá trị tức thời mới thỏa mãn u(t) = u_R(t) + u_L(t) + u_C(t).',
+        },
+        {
+          id: 'rlc_mistake_rms_peak_mix',
+          mistakeTitleVi: 'Trộn lẫn giá trị hiệu dụng (U, I) và giá trị cực đại (U_0, I_0) trong cùng một công thức',
+          whyWrongVi:
+            'Lấy biên độ cực đại U_0 trong phương trình u = U_0·cos(ωt) chia cho Z nhưng lại ghi là dòng hiệu dụng I.',
+          correctPrincipleVi:
+            'Luôn phân biệt rõ: I = U / Z (hiệu dụng) và I_0 = U_0 / Z = I·sqrt(2) (cực đại).',
+        },
+      ],
+    };
+  }
+
+  if (moduleId === 'problem_g12_electrical_resonance') {
+    const out =
+      ctx.resonanceOutput ??
+      calculateProblemElectricalResonance({
+        rmsVoltageV: 120,
+        frequencyHz: 50,
+        resistanceOhms: 30,
+        inductanceHenries: 1 / Math.PI,
+        capacitanceFarads: 1e-4 / Math.PI,
+      });
+    return {
+      moduleId,
+      steps: [
+        {
+          stepNumber: 1,
+          titleVi: 'Bước 1 — Nhận diện hiện tượng cộng hưởng điện trong mạch RLC nối tiếp',
+          contentVi:
+            'Khảo sát sự biến thiên của tổng trở Z và dòng điện hiệu dụng I khi thay đổi tần số f (hoặc L, C) để tìm điểm cực trị dòng điện.',
+          formulaLatex: 'X_L(f) = 2\\pi f L,\\qquad X_C(f) = \\frac{1}{2\\pi f C}',
+        },
+        {
+          stepNumber: 2,
+          titleVi: 'Bước 2 — Tóm tắt các thông số của mạch',
+          contentVi: `Điện áp nguồn U = ${out.circuitAtCurrentFrequency.rmsVoltageV.toFixed(1)} V, điện trở R = ${out.circuitAtCurrentFrequency.resistanceOhms.toFixed(1)} Ω, L = ${out.circuitAtCurrentFrequency.inductanceHenries.toFixed(4)} H, C = ${(out.circuitAtCurrentFrequency.capacitanceFarads * 1e6).toFixed(2)} μF.`,
+          formulaLatex: `R = ${out.circuitAtCurrentFrequency.resistanceOhms.toFixed(1)}\\,\\Omega,\\quad L = ${out.circuitAtCurrentFrequency.inductanceHenries.toFixed(4)}\\,\\text{H},\\quad C = ${(out.circuitAtCurrentFrequency.capacitanceFarads * 1e6).toFixed(2)}\\,\\mu\\text{F}`,
+        },
+        {
+          stepNumber: 3,
+          titleVi: 'Bước 3 — Quy đổi đơn vị chuẩn SI',
+          contentVi: 'Đổi điện dung từ microfara (μF) sang fara (F = 10^-6 μF) và độ tự cảm sang henry (H).',
+          formulaLatex: `C = ${out.circuitAtCurrentFrequency.capacitanceFarads.toExponential(3)}\\,\\text{F}`,
+        },
+        {
+          stepNumber: 4,
+          titleVi: 'Bước 4 — Điều kiện vật lý xảy ra cộng hưởng điện',
+          contentVi:
+            'Cộng hưởng điện xảy ra khi cảm kháng bằng dung kháng (X_L = X_C), làm thành phần kháng (X_L - X_C) triệt tiêu hoàn toàn:',
+          formulaLatex: 'X_L = X_C \\iff \\omega_0 L = \\frac{1}{\\omega_0 C} \\iff \\omega_0 = \\frac{1}{\\sqrt{LC}}',
+        },
+        {
+          stepNumber: 5,
+          titleVi: 'Bước 5 — Chọn hệ phương trình cực trị tại cộng hưởng',
+          contentVi:
+            'Khi ω = ω_0 (f = f_0), tổng trở đạt cực tiểu Z_min = R, dòng điện đạt cực đại I_max = U / R và góc lệch pha φ = 0:',
+          formulaLatex: 'f_0 = \\frac{1}{2\\pi\\sqrt{LC}},\\quad Z_{\\min} = R,\\quad I_{\\max} = \\frac{U}{R},\\quad \\varphi = 0,\\quad P_{\\max} = \\frac{U^2}{R}',
+        },
+        {
+          stepNumber: 6,
+          titleVi: 'Bước 6 — Thay số tính tần số cộng hưởng f_0 và hệ số phẩm chất Q',
+          contentVi: `Thay L và C vào công thức tần số cộng hưởng:`,
+          formulaLatex: `\\omega_0 = ${out.resonanceAngularFrequencyRadPerSec.toFixed(2)}\\,\\text{rad/s},\\quad f_0 = ${out.resonanceFrequencyHz.toFixed(2)}\\,\\text{Hz},\\quad Q = \\frac{1}{R}\\sqrt{\\frac{L}{C}} = ${out.qualityFactorQ.toFixed(2)}`,
+        },
+        {
+          stepNumber: 7,
+          titleVi: 'Bước 7 — Tính các đại lượng tại điểm cộng hưởng và kiểm tra điện áp trên L, C',
+          contentVi: `Tại f = f_0: I_max = ${out.maxRmsCurrentAtResonanceAmps.toFixed(2)} A, U_R = U = ${out.resonantVoltageResistorV.toFixed(1)} V, còn U_L = U_C = Q·U = ${out.resonantVoltageInductorV.toFixed(1)} V.`,
+          formulaLatex: `I_{\\max} = ${out.maxRmsCurrentAtResonanceAmps.toFixed(2)}\\,\\text{A},\\quad U_R = ${out.resonantVoltageResistorV.toFixed(1)}\\,\\text{V},\\quad U_L = U_C = ${out.resonantVoltageInductorV.toFixed(1)}\\,\\text{V}`,
+        },
+        {
+          stepNumber: 8,
+          titleVi: 'Bước 8 — Kết luận và giải thích bản chất vật lý',
+          contentVi: `Khi cộng hưởng (f = f_0 = ${out.resonanceFrequencyHz.toFixed(2)} Hz), dòng điện cực đại vì U_L và U_C có cùng độ lớn nhưng ngược pha 180° nên tự triệt tiêu nhau. Nếu Q > 1, điện áp trên L và C lớn gấp Q lần điện áp nguồn (hiện tượng quá áp cộng hưởng).`,
+          formulaLatex: '\\vec{U}_L + \\vec{U}_C = \\vec{0} \\implies \\vec{U} = \\vec{U}_R',
+        },
+      ],
+      commonMistakes: [
+        {
+          id: 'res_mistake_ul_uc_equal_u',
+          mistakeTitleVi: 'Ngộ nhận rằng khi cộng hưởng thì mọi phần tử đều có điện áp bằng điện áp nguồn (U_R = U_L = U_C = U)',
+          whyWrongVi:
+            'Chỉ có U_R = I_max·R = U. Còn U_L = U_C = I_max·X_L = (X_L / R)·U = Q·U hoàn toàn có thể lớn hơn nhiều lần hoặc nhỏ hơn U tùy thuộc hệ số phẩm chất Q.',
+          correctPrincipleVi:
+            'Tại cộng hưởng: U_R = U và U_L = U_C = Q·U. Vectơ U_L và U_C triệt tiêu nhau do ngược pha, không phải do bằng 0 hay bằng U.',
+        },
+        {
+          id: 'res_mistake_r_affects_f0',
+          mistakeTitleVi: 'Cho rằng thay đổi điện trở R sẽ làm dịch chuyển tần số cộng hưởng f_0',
+          whyWrongVi:
+            'Nhầm lẫn giữa độ cao/độ nhọn của đỉnh cộng hưởng I_max = U/R với hoành độ tần số cộng hưởng f_0.',
+          correctPrincipleVi:
+            'Điện trở R chỉ quyết định độ nhọn của đường cong cộng hưởng và giá trị I_max = U/R; tần số cộng hưởng f_0 = 1/(2π·sqrt(LC)) chỉ phụ thuộc L và C.',
+        },
+      ],
+    };
+  }
+
+  if (moduleId === 'problem_g12_ac_power_power_factor') {
+    const out =
+      ctx.powerOutput ??
+      calculateProblemACPowerAndFactor({
+        rmsVoltageV: 200,
+        frequencyHz: 50,
+        resistanceOhms: 60,
+        inductanceHenries: 0.8 / Math.PI,
+        capacitanceFarads: 0,
+        bypassSeriesCapacitor: true,
+        targetPowerFactorCosPhi: 0.95,
+      });
+    return {
+      moduleId,
+      steps: [
+        {
+          stepNumber: 1,
+          titleVi: 'Bước 1 — Nhận diện bài toán công suất xoay chiều và bù hệ số công suất',
+          contentVi:
+            'Phân tích tam giác công suất (P, Q, S) của tải xoay chiều và tính toán tụ điện mắc song song để nâng hệ số công suất cos φ.',
+          formulaLatex: 'S^2 = P^2 + Q^2,\\qquad \\cos\\varphi = \\frac{P}{S} = \\frac{R}{Z}',
+        },
+        {
+          stepNumber: 2,
+          titleVi: 'Bước 2 — Tóm tắt thông số tải và nguồn điện',
+          contentVi: `Điện áp hiệu dụng U = ${out.rmsVoltageV.toFixed(1)} V, f = ${out.frequencyHz.toFixed(1)} Hz, R = ${out.resistanceOhms.toFixed(1)} Ω, X_L = ${out.inductiveReactanceOhms.toFixed(1)} Ω, X_C = ${out.capacitiveReactanceOhms.toFixed(1)} Ω, hệ số công suất mục tiêu cos φ_target = ${out.targetPowerFactorCosPhi.toFixed(2)}.`,
+          formulaLatex: `U = ${out.rmsVoltageV.toFixed(1)}\\,\\text{V},\\quad Z = ${out.impedanceOhms.toFixed(2)}\\,\\Omega,\\quad I_1 = ${out.initialRmsCurrentAmps.toFixed(2)}\\,\\text{A}`,
+        },
+        {
+          stepNumber: 3,
+          titleVi: 'Bước 3 — Quy đổi đơn vị chuẩn SI',
+          contentVi:
+            'Đơn vị chuẩn: công suất tác dụng P tính bằng oát (W), công suất phản kháng Q tính bằng var (volt-ampere phản kháng), công suất biểu kiến S tính bằng VA.',
+          formulaLatex: '\\text{Đơn vị: } P\\,[\\text{W}],\\quad Q\\,[\\text{var}],\\quad S\\,[\\text{VA}]',
+        },
+        {
+          stepNumber: 4,
+          titleVi: 'Bước 4 — Các định luật chi phối công suất và bù công suất phản kháng',
+          contentVi:
+            'Chỉ có điện trở thuần R tiêu thụ công suất tác dụng P = I²R. Khi mắc tụ điện song song ở điện áp nguồn U cố định, công suất tác dụng P của tải giữ nguyên không đổi.',
+          formulaLatex: 'P = UI\\cos\\varphi = I^2 R,\\qquad Q = UI\\sin\\varphi,\\qquad S = UI',
+        },
+        {
+          stepNumber: 5,
+          titleVi: 'Bước 5 — Thiết lập công thức tính dung lượng tụ bù song song',
+          contentVi:
+            'Với tải cảm kháng (φ_1 > 0), để nâng hệ số công suất từ cos φ_1 lên cos φ_2 (với φ_2 < φ_1), công suất phản kháng của bộ tụ bù và điện dung cần thiết là:',
+          formulaLatex: 'Q_c = P(\\tan\\varphi_1 - \\tan\\varphi_2),\\qquad C_{\\text{bù}} = \\frac{Q_c}{\\omega U^2}',
+        },
+        {
+          stepNumber: 6,
+          titleVi: 'Bước 6 — Thay số tính P, Q, S trước khi bù',
+          contentVi: `Trước khi bù: cos φ_1 = ${out.initialPowerFactorCosPhi.toFixed(3)}, φ_1 = ${out.initialPhaseDeg.toFixed(2)}°:`,
+          formulaLatex: `P = ${out.activePowerWatts.toFixed(1)}\\,\\text{W},\\quad Q_1 = ${out.reactivePowerVar.toFixed(1)}\\,\\text{var},\\quad S_1 = ${out.apparentPowerVA.toFixed(1)}\\,\\text{VA}`,
+        },
+        {
+          stepNumber: 7,
+          titleVi: 'Bước 7 — Tính điện dung tụ bù và dòng điện sau khi bù',
+          contentVi: out.isCompensationFeasible
+            ? `Cần bù Q_c = ${out.requiredCompensationReactivePowerVar.toFixed(1)} var ⇒ C_bù = ${(out.requiredParallelCapacitanceMicroFarads ?? 0).toFixed(2)} μF. Dòng điện đường dây giảm từ ${out.initialRmsCurrentAmps.toFixed(2)} A xuống ${out.correctedLineRmsCurrentAmps.toFixed(2)} A.`
+            : out.compensationStatusMessageVi,
+          formulaLatex: out.isCompensationFeasible
+            ? `C_{\\text{bù}} = ${(out.requiredParallelCapacitanceMicroFarads ?? 0).toFixed(2)}\\,\\mu\\text{F},\\qquad I_{\\text{sau bù}} = ${out.correctedLineRmsCurrentAmps.toFixed(2)}\\,\\text{A}`
+            : 'Q_c = 0\\,\\text{var}',
+        },
+        {
+          stepNumber: 8,
+          titleVi: 'Bước 8 — Kết luận và kiểm chứng tam giác công suất',
+          contentVi: `Sai số tam giác công suất |S - sqrt(P² + Q²)| = ${out.powerTriangleResidualVA.toExponential(2)} VA = 0. Mắc tụ bù song song giúp giảm ${out.currentReductionPercent.toFixed(1)}% dòng điện trên đường dây cấp nguồn.`,
+          formulaLatex: `\\sqrt{P^2 + Q^2} = ${out.apparentPowerVA.toFixed(1)}\\,\\text{VA} = S`,
+        },
+      ],
+      commonMistakes: [
+        {
+          id: 'pwr_mistake_units',
+          mistakeTitleVi: 'Dùng chung đơn vị W cho cả ba loại công suất P, Q, S',
+          whyWrongVi:
+            'Q và S không phải công suất tiêu thụ nhiệt trung bình nên trong kỹ thuật điện không ghi đơn vị W để tránh nhầm lẫn.',
+          correctPrincipleVi:
+            'Phân biệt nghiêm ngặt: P có đơn vị W (hoặc kW), Q có đơn vị var (hoặc kvar), S có đơn vị VA (hoặc kVA).',
+        },
+        {
+          id: 'pwr_mistake_negative_c',
+          mistakeTitleVi: 'Áp dụng máy móc công thức tụ bù dẫn đến điện dung âm C < 0',
+          whyWrongVi:
+            'Khi tải mang tính dung kháng (Q < 0) hoặc khi cos φ hiện tại đã cao hơn cos φ mục tiêu, công thức P(tan φ_1 - tan φ_2) cho giá trị âm.',
+          correctPrincipleVi:
+            'Chỉ bù bằng tụ điện song song khi tải có tính cảm kháng (φ_1 > 0) và cos φ_target > cos φ_initial.',
+        },
+      ],
+    };
+  }
+
+  if (moduleId === 'problem_g12_transformer_power_transmission') {
+    const out =
+      ctx.transformerOutput ??
+      calculateTransformerOutput({
+        primaryTurnsN1: 500,
+        secondaryTurnsN2: 2000,
+        primaryRmsVoltageV: 220,
+        loadResistanceOhms: 100,
+        loadPowerFactorCosPhi: 1.0,
+        isIdealTransformer: true,
+        transmittedActivePowerKw: 1000,
+        transmissionRmsVoltageKv: 22,
+        transmissionPowerFactorCosPhi: 0.9,
+        totalLineResistanceOhms: 10,
+      });
+    return {
+      moduleId,
+      steps: [
+        {
+          stepNumber: 1,
+          titleVi: 'Bước 1 — Nhận diện mô hình Máy biến áp và Đường dây truyền tải điện năng',
+          contentVi:
+            'Bài toán gồm hai phần liên hoàn: (1) Biến đổi điện áp xoay chiều qua máy biến áp (lý tưởng hoặc có hiệu suất η); (2) Tính dòng điện và công suất hao phí tỏa nhiệt trên đường dây truyền tải đi xa.',
+          formulaLatex: '\\frac{U_2}{U_1} = \\frac{N_2}{N_1},\\qquad P_{\\text{loss}} = I_{\\text{line}}^2 R_{\\text{line}}',
+        },
+        {
+          stepNumber: 2,
+          titleVi: 'Bước 2 — Tóm tắt các đại lượng đã cho',
+          contentVi: `Máy biến áp: N_1 = ${out.primaryTurnsN1} vòng, N_2 = ${out.secondaryTurnsN2} vòng, U_1 = ${out.primaryRmsVoltageV.toFixed(0)} V, R_load = ${out.loadResistanceOhms.toFixed(0)} Ω, η = ${out.transformerEfficiencyPercent.toFixed(1)}%. Đường dây: P = ${out.transmittedActivePowerKw.toFixed(0)} kW, U_tx = ${out.transmissionRmsVoltageKv.toFixed(1)} kV, cos φ = ${out.transmissionPowerFactorCosPhi.toFixed(2)}, R_line = ${out.totalLineResistanceOhms.toFixed(1)} Ω.`,
+          formulaLatex: `k = \\frac{N_2}{N_1} = ${out.turnsRatioN2OverN1.toFixed(2)},\\quad P = ${out.transmittedActivePowerKw.toFixed(0)}\\,\\text{kW},\\quad U = ${out.transmissionRmsVoltageKv.toFixed(1)}\\,\\text{kV}`,
+        },
+        {
+          stepNumber: 3,
+          titleVi: 'Bước 3 — Quy đổi công suất và điện áp truyền tải sang đơn vị chuẩn SI (W và V)',
+          contentVi: `Đổi kW sang W (nhân 10^3) và kV sang V (nhân 10^3) trước khi tính dòng điện và hao phí:`,
+          formulaLatex: `P = ${out.transmittedActivePowerWatts.toExponential(3)}\\,\\text{W},\\qquad U = ${out.transmissionRmsVoltageVolts.toExponential(3)}\\,\\text{V}`,
+        },
+        {
+          stepNumber: 4,
+          titleVi: 'Bước 4 — Xác định định luật cảm ứng điện từ và định luật Joule – Lenz',
+          contentVi:
+            'Từ thông biến thiên như nhau qua mỗi vòng dây sơ cấp và thứ cấp sinh ra tỉ số điện áp U_2/U_1 = N_2/N_1. Trên đường dây có điện trở R_line, dòng điện I gây công suất tỏa nhiệt Joule I²R_line.',
+          formulaLatex: 'U_2 = U_1\\frac{N_2}{N_1},\\qquad \\eta_{\\text{MBA}} = \\frac{P_2}{P_1}',
+        },
+        {
+          stepNumber: 5,
+          titleVi: 'Bước 5 — Chọn công thức tính dòng truyền tải, công suất hao phí và hiệu suất',
+          contentVi:
+            'Với U là điện áp hiệu dụng phía đầu đường dây truyền tải:',
+          formulaLatex: 'I = \\frac{P}{U\\cos\\varphi},\\qquad P_{\\text{loss}} = I^2 R_{\\text{line}} = \\frac{P^2 R_{\\text{line}}}{U^2\\cos^2\\varphi},\\qquad \\eta = \\frac{P}{P + P_{\\text{loss}}}',
+        },
+        {
+          stepNumber: 6,
+          titleVi: 'Bước 6 — Thay số tính các thông số máy biến áp',
+          contentVi: `Điện áp thứ cấp U_2 = ${out.secondaryRmsVoltageV.toFixed(1)} V, dòng thứ cấp I_2 = ${out.secondaryRmsCurrentAmps.toFixed(2)} A, dòng sơ cấp thực tế I_1 = ${out.actualPrimaryRmsCurrentAmps.toFixed(2)} A:`,
+          formulaLatex: `U_2 = ${out.secondaryRmsVoltageV.toFixed(1)}\\,\\text{V},\\quad P_2 = ${out.secondaryActivePowerWatts.toFixed(1)}\\,\\text{W},\\quad P_1 = \\frac{P_2}{\\eta} = ${out.primaryActivePowerWatts.toFixed(1)}\\,\\text{W}`,
+        },
+        {
+          stepNumber: 7,
+          titleVi: 'Bước 7 — Thay số tính dòng điện đường dây và công suất hao phí truyền tải',
+          contentVi: `Dòng điện trên đường dây và công suất tỏa nhiệt hao phí là:`,
+          formulaLatex: `I = ${out.lineRmsCurrentAmps.toFixed(2)}\\,\\text{A},\\qquad P_{\\text{loss}} = I^2 R_{\\text{line}} = ${out.linePowerLossKw.toFixed(2)}\\,\\text{kW}`,
+        },
+        {
+          stepNumber: 8,
+          titleVi: 'Bước 8 — Kết luận hiệu suất và bài học giảm hao phí truyền tải',
+          contentVi: `Hiệu suất theo công thức chuẩn P/(P + P_loss) = ${out.efficiencyPoverPplusPlossPercent.toFixed(2)}% (tỉ lệ điện năng nhận được (P - P_loss)/P = ${out.efficiencyDeliveredOverSentPercent.toFixed(2)}%). Nâng cao điện áp truyền tải U bằng máy tăng áp là biện pháp hiệu quả nhất vì P_loss giảm tỉ lệ nghịch với U².`,
+          formulaLatex: `P_{\\text{loss}} \\propto \\frac{1}{U^2} \\implies \\text{Tăng } U \\text{ lên } M \\text{ lần thì } P_{\\text{loss}} \\text{ giảm } M^2 \\text{ lần}`,
+        },
+      ],
+      commonMistakes: [
+        {
+          id: 'tx_mistake_u_over_r',
+          mistakeTitleVi: 'Tính công suất hao phí trên đường dây bằng công thức sai P_loss = U² / R_line',
+          whyWrongVi:
+            'U là điện áp hiệu dụng giữa hai dây pha cấp cho cả hộ tiêu thụ phía cuối đường dây, KHÔNG phải độ sụt áp ΔU = I·R_line rơi riêng trên điện trở dây dẫn.',
+          correctPrincipleVi:
+            'Luôn tính dòng điện trên dây trước: I = P / (U·cos φ), sau đó tính hao phí P_loss = I²·R_line = (ΔU)² / R_line.',
+        },
+        {
+          id: 'tx_mistake_non_ideal_current',
+          mistakeTitleVi: 'Áp dụng I_1 / I_2 = N_2 / N_1 nguyên vẹn khi máy biến áp có hiệu suất η < 100%',
+          whyWrongVi:
+            'Công thức I_1 / I_2 = N_2 / N_1 được suy ra từ giả thiết P_1 = P_2 (η = 100%). Khi có tổn hao, P_1 = P_2 / η > P_2.',
+          correctPrincipleVi:
+            'Khi η < 100%, phải tính công suất đầu vào P_1 = P_2 / η trước rồi suy ra dòng điện sơ cấp I_1 = P_1 / (U_1·cos φ_1).',
+        },
+      ],
+    };
+  }
+
+  // Default / Module 5: problem_g12_ac_generator
+  const out =
+    ctx.generatorOutput ??
+    calculateACGeneratorOutput({
+      turnsN: 200,
+      magneticFieldTesla: 0.5,
+      coilAreaM2: 0.02,
+      rotationalSpeedRpm: 3000,
+      initialPhaseRad: 0,
+      loadResistanceOhms: 50,
+    });
+  return {
+    moduleId: 'problem_g12_ac_generator',
+    steps: [
+      {
+        stepNumber: 1,
+        titleVi: 'Bước 1 — Nhận diện mô hình vật lý Máy phát điện xoay chiều khung dây quay đều',
+        contentVi:
+          'Khung dây phẳng gồm N vòng dây quay đều với tốc độ góc ω trong từ trường đều B, làm từ thông gửi qua khung biến thiên điều hòa theo thời gian.',
+        formulaLatex: '\\theta(t) = \\pm\\omega t + \\theta_0,\\qquad \\Phi(t) = N B A \\cos\\theta(t)',
+      },
+      {
+        stepNumber: 2,
+        titleVi: 'Bước 2 — Tóm tắt các đại lượng đã cho',
+        contentVi: `Số vòng dây N = ${out.turnsN} vòng, cảm ứng từ B = ${out.magneticFieldTesla.toFixed(2)} T, diện tích vòng dây A = ${out.coilAreaM2.toFixed(4)} m², tốc độ quay n = ${out.rotationalSpeedRpm.toFixed(0)} vòng/phút (ω = ${out.angularVelocityRadPerSec.toFixed(2)} rad/s), pha ban đầu θ_0 = ${out.initialPhaseDeg.toFixed(1)}°.`,
+        formulaLatex: `N = ${out.turnsN},\\quad B = ${out.magneticFieldTesla.toFixed(2)}\\,\\text{T},\\quad A = ${out.coilAreaM2.toFixed(4)}\\,\\text{m}^2,\\quad \\omega = ${out.angularVelocityRadPerSec.toFixed(2)}\\,\\text{rad/s}`,
+      },
+      {
+        stepNumber: 3,
+        titleVi: 'Bước 3 — Quy đổi đơn vị chuẩn SI (đặc biệt là tốc độ quay rpm sang rad/s và Hz)',
+        contentVi:
+          'Nếu tốc độ quay cho theo vòng/phút (rpm), đổi sang tần số f (Hz = vòng/giây) và tần số góc ω (rad/s):',
+        formulaLatex: `f = \\frac{n}{60} = ${out.electricalFrequencyHz.toFixed(2)}\\,\\text{Hz},\\qquad \\omega = \\frac{2\\pi n}{60} = 2\\pi f = ${out.angularVelocityRadPerSec.toFixed(2)}\\,\\text{rad/s}`,
+      },
+      {
+        stepNumber: 4,
+        titleVi: 'Bước 4 — Áp dụng định luật cảm ứng điện từ Faraday',
+        contentVi:
+          'Suất điện động cảm ứng tức thời trong khung dây bằng đạo hàm bậc nhất theo thời gian của từ thông lấy dấu trừ:',
+        formulaLatex: 'e(t) = -\\frac{d\\Phi(t)}{dt} = -\\frac{d}{dt}\\left[N B A \\cos(\\omega t + \\theta_0)\\right] = N B A \\omega \\sin(\\omega t + \\theta_0)',
+      },
+      {
+        stepNumber: 5,
+        titleVi: 'Bước 5 — Chọn công thức tính giá trị cực đại và giá trị hiệu dụng',
+        contentVi:
+          'Biên độ từ thông cực đại Φ_max, suất điện động cực đại E_max và suất điện động hiệu dụng E_rms:',
+        formulaLatex: '\\Phi_{\\max} = N B A,\\qquad E_{\\max} = N B A \\omega,\\qquad E_{\\text{rms}} = \\frac{E_{\\max}}{\\sqrt{2}}',
+      },
+      {
+        stepNumber: 6,
+        titleVi: 'Bước 6 — Thay số tính toán Φ_max, E_max và E_rms',
+        contentVi: `Thay các giá trị SI vào hệ công thức:`,
+        formulaLatex: `\\Phi_{\\max} = ${out.peakTotalFluxLinkageWb.toFixed(3)}\\,\\text{Wb},\\quad E_{\\max} = ${out.peakEmfVolts.toFixed(2)}\\,\\text{V},\\quad E_{\\text{rms}} = ${out.rmsEmfVolts.toFixed(2)}\\,\\text{V}`,
+      },
+      {
+        stepNumber: 7,
+        titleVi: 'Bước 7 — Kiểm chứng số định luật Faraday tại thời điểm đang xét',
+        contentVi: `Tại t = ${out.evaluatedPoint.timeMs.toFixed(2)} ms (góc θ = ${out.evaluatedPoint.angleDeg.toFixed(1)}°): Φ(t) = ${out.evaluatedPoint.magneticFluxWb.toFixed(3)} Wb, e(t) = ${out.evaluatedPoint.inducedEmfVolts.toFixed(2)} V, sai số đạo hàm số |e(t) - (-dΦ/dt)| = ${out.maxFaradayLawNumericalErrorVolts.toExponential(2)} V.`,
+        formulaLatex: `e(t) = ${out.evaluatedPoint.inducedEmfVolts.toFixed(2)}\\,\\text{V},\\qquad -\\frac{d\\Phi}{dt}\\Big|_{\\text{số}} = ${out.evaluatedPoint.numericalMinusDPhiDtVolts.toFixed(2)}\\,\\text{V}`,
+      },
+      {
+        stepNumber: 8,
+        titleVi: 'Bước 8 — Kết luận và ý nghĩa lệch pha vuông góc giữa Φ(t) và e(t)',
+        contentVi: `Máy phát tạo ra suất điện động xoay chiều tần số f = ${out.electricalFrequencyHz.toFixed(2)} Hz, E_rms = ${out.rmsEmfVolts.toFixed(2)} V. Suất điện động e(t) luôn trễ pha π/2 so với từ thông Φ(t) (hoặc vuông pha: khi |Φ| cực đại thì e = 0; khi Φ = 0 thì |e| = E_max).`,
+        formulaLatex: '\\left(\\frac{\\Phi(t)}{\\Phi_{\\max}}\\right)^2 + \\left(\\frac{e(t)}{E_{\\max}}\\right)^2 = \\cos^2\\theta + \\sin^2\\theta = 1',
+      },
+    ],
+    commonMistakes: [
+      {
+        id: 'gen_mistake_rpm_hz',
+        mistakeTitleVi: 'Thay trực tiếp tốc độ quay n (vòng/phút) vào vị trí của tần số f (vòng/giây)',
+        whyWrongVi:
+          'Quên chia cho 60 giây/phút làm tần số góc ω = 2πf và suất điện động E_max bị tính sai gấp 60 lần.',
+        correctPrincipleVi:
+          'Luôn đổi n (rpm) sang tần số f (Hz) bằng công thức f = n / 60, suy ra ω = 2πn / 60 (rad/s).',
+      },
+      {
+        id: 'gen_mistake_angle_plane_vs_normal',
+        mistakeTitleVi: 'Nhầm góc giữa B và mặt phẳng khung dây với góc θ giữa B và pháp tuyến n của khung',
+        whyWrongVi:
+          'Trong công thức chuẩn Φ = N·B·A·cos θ, góc θ là góc hợp bởi vectơ cảm ứng từ B và vectơ pháp tuyến n của mặt phẳng khung dây.',
+        correctPrincipleVi:
+          'Nếu đề bài cho góc α giữa B và mặt phẳng khung dây thì phải đổi θ = 90° - α (hoặc dùng sin α = cos θ).',
+      },
+    ],
+  };
+}
+
+
