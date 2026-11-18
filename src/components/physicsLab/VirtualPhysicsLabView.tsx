@@ -28,6 +28,7 @@ import {
   RotateCcw,
   Eye,
   X,
+  Award,
 } from 'lucide-react';
 import {
   LAB_AREAS,
@@ -79,6 +80,7 @@ import { CircuitLabSimulation } from './CircuitLabSimulation';
 import { ThermalSimulations } from './ThermalSimulations';
 import { IdealGasSimulations } from './IdealGasSimulations';
 import { MagnetismSimulations } from './MagnetismSimulations';
+import { THPTQGProblemLabView } from './THPTQGProblemLabView';
 import { MathRenderer } from '../common/MathRenderer';
 
 interface ParameterSnapshotRun {
@@ -127,7 +129,7 @@ const DEFAULT_SNAPSHOT_RUNS: ParameterSnapshotRun[] = [
 
 export const VirtualPhysicsLabView: React.FC = () => {
   // Navigation & Area State
-  const [selectedArea, setSelectedArea] = useState<LabAreaId>('core');
+  const [selectedArea, setSelectedArea] = useState<LabAreaId | 'thptqg-problem-lab'>('core');
   const [coreNavigationMode, setCoreNavigationMode] = useState<'kntt-lessons' | 'catalog-cards'>(
     'kntt-lessons'
   );
@@ -243,9 +245,12 @@ export const VirtualPhysicsLabView: React.FC = () => {
         ? IMPLEMENTED_CORE_EXPERIMENTS
         : ALL_44_CORE_EXPERIMENTS;
 
+    const effectiveArea: LabAreaId =
+      selectedArea === 'thptqg-problem-lab' ? 'core' : selectedArea;
+
     const results = filterCatalogExperiments(sourceList, {
       query: searchQuery,
-      area: selectedArea,
+      area: effectiveArea,
       grade: selectedGrade,
       knowledgeStrand: selectedStrand,
       textbookSeries: selectedTextbook,
@@ -1185,8 +1190,8 @@ export const VirtualPhysicsLabView: React.FC = () => {
         </div>
       </div>
 
-      {/* 3 Laboratory Areas Selector */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      {/* 4 Laboratory Areas Selector (Core Lab, Specialized Lab, Free Exploration, THPTQG Problem Lab) */}
+      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
         {LAB_AREAS.map(area => {
           const isSelected = selectedArea === area.id;
           return (
@@ -1260,9 +1265,84 @@ export const VirtualPhysicsLabView: React.FC = () => {
             </button>
           );
         })}
+
+        {/* 4th Area Card: THPTQG Problem Lab */}
+        {(() => {
+          const isProbSelected = selectedArea === 'thptqg-problem-lab';
+          return (
+            <button
+              onClick={() => setSelectedArea('thptqg-problem-lab')}
+              className={`text-left rounded-2xl p-5 border transition cursor-pointer flex flex-col justify-between ${
+                isProbSelected
+                  ? 'bg-slate-900 text-white border-slate-900 shadow-md'
+                  : 'bg-white text-slate-800 border-slate-200 hover:border-amber-400 hover:shadow-xs'
+              }`}
+            >
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span
+                    className={`inline-flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-1 rounded-md ${
+                      isProbSelected
+                        ? 'bg-amber-500/20 text-amber-300 border border-amber-400/30'
+                        : 'bg-amber-50 text-amber-800 border border-amber-200'
+                    }`}
+                  >
+                    <Award className="w-3.5 h-3.5" />
+                    <span>Phân khu D • Luyện thi THPTQG</span>
+                  </span>
+                  {isProbSelected && (
+                    <span className="text-[11px] font-bold text-emerald-400">
+                      Đang chọn
+                    </span>
+                  )}
+                </div>
+
+                <h2 className="text-base sm:text-lg font-extrabold tracking-tight">
+                  Phòng Luyện Bài toán THPTQG
+                </h2>
+                <div
+                  className={`text-xs font-medium ${
+                    isProbSelected ? 'text-slate-400' : 'text-slate-500'
+                  }`}
+                >
+                  THPTQG Problem Lab (Grades 10–12)
+                </div>
+                <p
+                  className={`text-xs leading-relaxed ${
+                    isProbSelected ? 'text-slate-300' : 'text-slate-600'
+                  }`}
+                >
+                  Mô phỏng giải toán thực chiến Kỳ thi Tốt nghiệp THPT: bộ giải vi phân RK4, 10 dạng bài biến thiên, luyện tập 3 định dạng đề mới và hướng dẫn giải 8 bước.
+                </p>
+              </div>
+
+              <div className="mt-4 pt-3 border-t border-slate-200/20 flex items-center justify-between text-xs font-bold">
+                <span className={isProbSelected ? 'text-amber-300' : 'text-amber-700'}>
+                  Module 01: Thanh dẫn trượt trong từ trường đều • 10 Dạng bài & 3 Chế độ thi
+                </span>
+                <ChevronRight className="w-4 h-4 shrink-0" />
+              </div>
+            </button>
+          );
+        })()}
       </div>
 
-      {/* Multi-Dimensional KNTT Curriculum Filter Bar */}
+      {/* =====================================================================
+          AREA D: THPTQG PROBLEM LAB (REALISTIC HIGH SCHOOL EXAM PROBLEMS)
+         ===================================================================== */}
+      {selectedArea === 'thptqg-problem-lab' && (
+        <THPTQGProblemLabView
+          onOpenCanonicalExperiment={expId => {
+            setActiveSpecializedTopicId(null);
+            setActiveExperimentId(
+              (resolveCanonicalExperimentId(expId) ?? expId) as PhysicsExperimentId
+            );
+          }}
+        />
+      )}
+
+      {/* Multi-Dimensional KNTT Curriculum Filter Bar (Shown for Areas A, B, C) */}
+      {selectedArea !== 'thptqg-problem-lab' && (
       <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200 shadow-xs space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
@@ -1456,6 +1536,7 @@ export const VirtualPhysicsLabView: React.FC = () => {
           </div>
         </div>
       </div>
+      )}
 
       {/* =====================================================================
           AREA B: SPECIALIZED LAB (3 SÁCH CHUYÊN ĐỀ KNTT • 9 CHUYÊN ĐỀ • 31 BÀI HỌC)

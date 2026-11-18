@@ -56,6 +56,11 @@ import {
   calculateFirstLawThermodynamics,
   calculateMagneticForceOnConductor,
   calculateNuclearFissionReactor,
+  calculateSlidingRodInductionProblem,
+  generateSlidingRodProblemVariations,
+  generateSlidingRodPracticeQuestions,
+  generateSlidingRodGuidedSolution,
+  validateSlidingRodShortAnswer,
 } from './physicsEngine';
 import {
   LAB_AREAS,
@@ -96,6 +101,10 @@ import {
   renderMathToHtml,
 } from '../common/MathRenderer';
 import { DensityAndHydrostaticPressureSim } from './Grade10KNTTPracticalSimulations';
+import {
+  THPTQGProblemLabView,
+  THPTQG_PROBLEM_MODULES,
+} from './THPTQGProblemLabView';
 
 export interface ReferenceTestRecord {
   id: string;
@@ -4593,6 +4602,384 @@ export function runAllPhysicsReferenceTests(): ReferenceTestRecord[] {
       !hydroVisibleText.includes('p_abs') &&
       !hydroVisibleText.includes('h_l') &&
       !hydroVisibleText.includes('cmH_2O'),
+    true
+  );
+
+  // =========================================================================
+  // 29. THPTQG PROBLEM LAB — MODULE 01: SLIDING ROD INDUCTION (Tests A–L)
+  // =========================================================================
+
+  // Test A — Zero Magnetic Field (B = 0 => ε = 0, I = 0, F_B = 0, P_Joule = 0)
+  const testAOut = calculateSlidingRodInductionProblem({
+    scenarioId: 'scenario_a_horizontal_frictionless',
+    magneticFieldTesla: 0,
+    rodLengthMeters: 0.5,
+    rodMassKg: 0.2,
+    totalResistanceOhms: 2.0,
+    initialVelocityMps: 5.0,
+    evaluationTimeSeconds: 1.0,
+  });
+  checkExact(
+    'PRB01-A',
+    'THPTQG Problem Lab Module 01: Test A (Zero Magnetic Field B = 0)',
+    'When B = 0 T, induced EMF = 0 V, current I = 0 A, magnetic force F_B = 0 N, Joule power = 0 W, and velocity remains constant v(t) = v_0',
+    'B=0 T, l=0.5 m, v_0=5.0 m/s, R=2.0 Ω',
+    testAOut.initialState.inducedEmfMagnitudeVolts === 0 &&
+      testAOut.initialState.inducedCurrentMagnitudeAmps === 0 &&
+      testAOut.initialState.magneticForceMagnitudeNewtons === 0 &&
+      testAOut.initialState.jouleHeatingPowerWatts === 0 &&
+      Math.abs(testAOut.evaluatedState.velocityMps - 5.0) < 1e-9,
+    true
+  );
+
+  // Test B — Zero Velocity (v = 0 => ε = 0, I = 0, F_B = 0)
+  const testBOut = calculateSlidingRodInductionProblem({
+    scenarioId: 'scenario_a_horizontal_frictionless',
+    magneticFieldTesla: 1.2,
+    rodLengthMeters: 0.6,
+    rodMassKg: 0.25,
+    totalResistanceOhms: 1.5,
+    initialVelocityMps: 0,
+  });
+  checkExact(
+    'PRB01-B',
+    'THPTQG Problem Lab Module 01: Test B (Zero Velocity v = 0)',
+    'When v = 0 m/s, induced EMF = 0 V, induced current I = 0 A, magnetic force F_B = 0 N, and rodCurrentDirection = none',
+    'B=1.2 T, l=0.6 m, v_0=0 m/s, R=1.5 Ω',
+    testBOut.initialState.inducedEmfMagnitudeVolts === 0 &&
+      testBOut.initialState.inducedCurrentMagnitudeAmps === 0 &&
+      testBOut.initialState.magneticForceMagnitudeNewtons === 0 &&
+      testBOut.initialState.rodCurrentDirection === 'none',
+    true
+  );
+
+  // Test C — Resistance Scaling (Doubling R with fixed B, l, v)
+  const testCBase = calculateSlidingRodInductionProblem({
+    magneticFieldTesla: 0.8,
+    rodLengthMeters: 0.5,
+    initialVelocityMps: 4.0,
+    totalResistanceOhms: 2.0,
+  });
+  const testCDoubledR = calculateSlidingRodInductionProblem({
+    magneticFieldTesla: 0.8,
+    rodLengthMeters: 0.5,
+    initialVelocityMps: 4.0,
+    totalResistanceOhms: 4.0,
+  });
+  checkExact(
+    'PRB01-C',
+    'THPTQG Problem Lab Module 01: Test C (Resistance Scaling R -> 2R)',
+    'Doubling R leaves |ε| unchanged (1.6 V), halves I (0.8 A -> 0.4 A), halves |F_B| (0.32 N -> 0.16 N), and halves P_Joule (1.28 W -> 0.64 W)',
+    'B=0.8 T, l=0.5 m, v=4.0 m/s, R: 2.0 Ω -> 4.0 Ω',
+    Math.abs(
+      testCDoubledR.initialState.inducedEmfMagnitudeVolts -
+        testCBase.initialState.inducedEmfMagnitudeVolts
+    ) < 1e-9 &&
+      Math.abs(
+        testCDoubledR.initialState.inducedCurrentMagnitudeAmps -
+          0.5 * testCBase.initialState.inducedCurrentMagnitudeAmps
+      ) < 1e-9 &&
+      Math.abs(
+        testCDoubledR.initialState.magneticForceMagnitudeNewtons -
+          0.5 * testCBase.initialState.magneticForceMagnitudeNewtons
+      ) < 1e-9 &&
+      Math.abs(
+        testCDoubledR.initialState.jouleHeatingPowerWatts -
+          0.5 * testCBase.initialState.jouleHeatingPowerWatts
+      ) < 1e-9,
+    true
+  );
+
+  // Test D — Magnetic Field Scaling (Doubling B with fixed l, v, R)
+  const testDBase = calculateSlidingRodInductionProblem({
+    magneticFieldTesla: 0.5,
+    rodLengthMeters: 0.5,
+    initialVelocityMps: 4.0,
+    totalResistanceOhms: 2.0,
+  });
+  const testDDoubledB = calculateSlidingRodInductionProblem({
+    magneticFieldTesla: 1.0,
+    rodLengthMeters: 0.5,
+    initialVelocityMps: 4.0,
+    totalResistanceOhms: 2.0,
+  });
+  checkExact(
+    'PRB01-D',
+    'THPTQG Problem Lab Module 01: Test D (Magnetic Field Scaling B -> 2B)',
+    'Doubling B doubles |ε|, doubles I, quadruples |F_B| (x4), and quadruples P_Joule (x4)',
+    'B: 0.5 T -> 1.0 T, l=0.5 m, v=4.0 m/s, R=2.0 Ω',
+    Math.abs(
+      testDDoubledB.initialState.inducedEmfMagnitudeVolts -
+        2 * testDBase.initialState.inducedEmfMagnitudeVolts
+    ) < 1e-9 &&
+      Math.abs(
+        testDDoubledB.initialState.inducedCurrentMagnitudeAmps -
+          2 * testDBase.initialState.inducedCurrentMagnitudeAmps
+      ) < 1e-9 &&
+      Math.abs(
+        testDDoubledB.initialState.magneticForceMagnitudeNewtons -
+          4 * testDBase.initialState.magneticForceMagnitudeNewtons
+      ) < 1e-9 &&
+      Math.abs(
+        testDDoubledB.initialState.jouleHeatingPowerWatts -
+          4 * testDBase.initialState.jouleHeatingPowerWatts
+      ) < 1e-9,
+    true
+  );
+
+  // Test E — Rod Length Scaling (Doubling l with fixed B, v, R)
+  const testEBase = calculateSlidingRodInductionProblem({
+    magneticFieldTesla: 0.6,
+    rodLengthMeters: 0.3,
+    initialVelocityMps: 5.0,
+    totalResistanceOhms: 1.8,
+  });
+  const testEDoubledL = calculateSlidingRodInductionProblem({
+    magneticFieldTesla: 0.6,
+    rodLengthMeters: 0.6,
+    initialVelocityMps: 5.0,
+    totalResistanceOhms: 1.8,
+  });
+  checkExact(
+    'PRB01-E',
+    'THPTQG Problem Lab Module 01: Test E (Rod Length Scaling l -> 2l)',
+    'Doubling l doubles |ε|, doubles I, and quadruples |F_B| (x4)',
+    'B=0.6 T, l: 0.3 m -> 0.6 m, v=5.0 m/s, R=1.8 Ω',
+    Math.abs(
+      testEDoubledL.initialState.inducedEmfMagnitudeVolts -
+        2 * testEBase.initialState.inducedEmfMagnitudeVolts
+    ) < 1e-9 &&
+      Math.abs(
+        testEDoubledL.initialState.inducedCurrentMagnitudeAmps -
+          2 * testEBase.initialState.inducedCurrentMagnitudeAmps
+      ) < 1e-9 &&
+      Math.abs(
+        testEDoubledL.initialState.magneticForceMagnitudeNewtons -
+          4 * testEBase.initialState.magneticForceMagnitudeNewtons
+      ) < 1e-9,
+    true
+  );
+
+  // Test F — Horizontal Frictionless Deceleration (Scenario A Analytical Match)
+  const testFOut = calculateSlidingRodInductionProblem({
+    scenarioId: 'scenario_a_horizontal_frictionless',
+    magneticFieldTesla: 1.0,
+    rodLengthMeters: 0.5,
+    rodMassKg: 0.2,
+    totalResistanceOhms: 1.0,
+    initialVelocityMps: 6.0,
+    inclinationAngleDeg: 0,
+    externalForceNewtons: 0,
+    frictionCoefficientMu: 0,
+    evaluationTimeSeconds: 0.8,
+    simulationDurationSeconds: 4.0,
+  });
+  checkNumeric(
+    'PRB01-F',
+    'THPTQG Problem Lab Module 01: Test F (Scenario A Exponential Magnetic Braking)',
+    'RK4 v(t=τ) matches analytical v_0*e^(-1) = 6/e ≈ 2.20728 m/s and a(t) = -(B²l²/mR)v(t)',
+    'B=1.0 T, l=0.5 m, m=0.2 kg, R=1.0 Ω, v_0=6.0 m/s, t=τ=0.8 s',
+    testFOut.evaluatedState.velocityMps,
+    testFOut.scenarioAAnalyticalVelocityAtEvalMps,
+    1e-4
+  );
+
+  // Test G — Inclined Rail Terminal Velocity (Scenario B)
+  const testGOut = calculateSlidingRodInductionProblem({
+    scenarioId: 'scenario_b_inclined_frictionless',
+    magneticFieldTesla: 1.0,
+    rodLengthMeters: 0.5,
+    rodMassKg: 0.2,
+    totalResistanceOhms: 1.0,
+    initialVelocityMps: 0,
+    inclinationAngleDeg: 30,
+    externalForceNewtons: 0,
+    frictionCoefficientMu: 0,
+    gravityMps2: 9.8,
+    evaluationTimeSeconds: 8.0,
+    simulationDurationSeconds: 8.0,
+  });
+  checkNumeric(
+    'PRB01-G',
+    'THPTQG Problem Lab Module 01: Test G (Scenario B Inclined Terminal Velocity)',
+    'On frictionless 30° incline, velocity converges to analytical v_terminal = mg*sinθ*R / (B²l²) = 3.92 m/s',
+    'm=0.2 kg, g=9.8 m/s², θ=30°, B=1.0 T, l=0.5 m, R=1.0 Ω, t=8.0 s',
+    testGOut.finalState.velocityMps,
+    3.92,
+    1e-3
+  );
+
+  // Test H — Energy Conservation Closure Across Scenarios A, B, C, D
+  const testHDOut = calculateSlidingRodInductionProblem({
+    scenarioId: 'scenario_d_with_friction',
+    magneticFieldTesla: 0.9,
+    rodLengthMeters: 0.5,
+    rodMassKg: 0.25,
+    totalResistanceOhms: 1.2,
+    initialVelocityMps: 4.0,
+    inclinationAngleDeg: 25,
+    externalForceNewtons: 0.6,
+    frictionCoefficientMu: 0.12,
+    evaluationTimeSeconds: 3.0,
+    simulationDurationSeconds: 4.0,
+  });
+  const maxResidualAcrossScenarios = Math.max(
+    Math.abs(testFOut.finalState.energyBalanceResidualJoules),
+    Math.abs(testGOut.finalState.energyBalanceResidualJoules),
+    Math.abs(testHDOut.evaluatedState.energyBalanceResidualJoules),
+    Math.abs(testHDOut.finalState.energyBalanceResidualJoules)
+  );
+  checkExact(
+    'PRB01-H',
+    'THPTQG Problem Lab Module 01: Test H (Energy Conservation Closure)',
+    'Work-energy identity |ΔE_k + ΔE_p - W_ext + Q_Joule + Q_friction| holds within 1e-5 J across all scenarios, and Scenario A total Joule heat approaches 1/2 m v_0^2',
+    'Scenarios A, B, D RK4 energy integration',
+    maxResidualAcrossScenarios < 1e-5 &&
+      Math.abs(
+        testFOut.finalState.accumulatedJouleHeatJoules +
+          testFOut.finalState.kineticEnergyJoules -
+          0.5 * testFOut.rodMassKg * testFOut.initialVelocityMps * testFOut.initialVelocityMps
+      ) < 1e-5,
+    true
+  );
+
+  // Test I — Direction Reversal of Velocity & Magnetic Field (Lenz's Law & Right-Hand Rule)
+  const testIPosVInto = calculateSlidingRodInductionProblem({
+    magneticFieldTesla: 0.8,
+    fieldDirection: 'into_screen',
+    rodLengthMeters: 0.5,
+    initialVelocityMps: 4.0,
+  });
+  const testINegVInto = calculateSlidingRodInductionProblem({
+    magneticFieldTesla: 0.8,
+    fieldDirection: 'into_screen',
+    rodLengthMeters: 0.5,
+    initialVelocityMps: -4.0,
+  });
+  const testIPosVOut = calculateSlidingRodInductionProblem({
+    magneticFieldTesla: 0.8,
+    fieldDirection: 'out_of_screen',
+    rodLengthMeters: 0.5,
+    initialVelocityMps: 4.0,
+  });
+  checkExact(
+    'PRB01-I',
+    'THPTQG Problem Lab Module 01: Test I (Velocity & Field Direction Reversal)',
+    'Reversing v reverses current direction (N_to_M <-> M_to_N) and reverses F_B sign so F_B always opposes v; reversing B reverses current direction while F_B still opposes v',
+    'v = +4 vs -4 m/s; B = into_screen vs out_of_screen',
+    testIPosVInto.initialState.rodCurrentDirection === 'N_to_M' &&
+      testINegVInto.initialState.rodCurrentDirection === 'M_to_N' &&
+      testIPosVOut.initialState.rodCurrentDirection === 'M_to_N' &&
+      testIPosVInto.initialState.signedMagneticForceNewtons < 0 &&
+      testINegVInto.initialState.signedMagneticForceNewtons > 0 &&
+      testIPosVOut.initialState.signedMagneticForceNewtons < 0,
+    true
+  );
+
+  // Test J — External Force Equilibrium & Terminal Velocity (Scenario C)
+  const testJOut = calculateSlidingRodInductionProblem({
+    scenarioId: 'scenario_c_external_force',
+    magneticFieldTesla: 0.8,
+    rodLengthMeters: 0.5,
+    rodMassKg: 0.2,
+    totalResistanceOhms: 0.8,
+    initialVelocityMps: 0,
+    inclinationAngleDeg: 0,
+    externalForceNewtons: 1.2,
+    frictionCoefficientMu: 0,
+    evaluationTimeSeconds: 8.0,
+    simulationDurationSeconds: 8.0,
+  });
+  checkNumeric(
+    'PRB01-J',
+    'THPTQG Problem Lab Module 01: Test J (Scenario C External Force Terminal Velocity)',
+    'Under constant horizontal pulling force F_ext = 1.2 N, velocity approaches v_terminal = F_ext*R / (B²l²) = 6.00 m/s and |F_B| balances F_ext',
+    'F_ext=1.2 N, B=0.8 T, l=0.5 m, R=0.8 Ω, m=0.2 kg, t=8.0 s',
+    testJOut.finalState.velocityMps,
+    6.0,
+    1e-2
+  );
+
+  // Test K — Kinetic Friction Sign Opposition & Zero-Crossing Static Hold (Scenario D)
+  const testKPosV = calculateSlidingRodInductionProblem({
+    scenarioId: 'scenario_d_with_friction',
+    magneticFieldTesla: 0.8,
+    rodLengthMeters: 0.5,
+    rodMassKg: 0.2,
+    totalResistanceOhms: 1.0,
+    initialVelocityMps: 2.0,
+    inclinationAngleDeg: 0,
+    externalForceNewtons: 0,
+    frictionCoefficientMu: 0.25,
+    gravityMps2: 9.8,
+    evaluationTimeSeconds: 3.0,
+    simulationDurationSeconds: 3.0,
+  });
+  const testKNegV = calculateSlidingRodInductionProblem({
+    scenarioId: 'scenario_d_with_friction',
+    magneticFieldTesla: 0.8,
+    rodLengthMeters: 0.5,
+    rodMassKg: 0.2,
+    totalResistanceOhms: 1.0,
+    initialVelocityMps: -2.0,
+    inclinationAngleDeg: 0,
+    externalForceNewtons: 0,
+    frictionCoefficientMu: 0.25,
+    gravityMps2: 9.8,
+    evaluationTimeSeconds: 3.0,
+    simulationDurationSeconds: 3.0,
+  });
+  checkExact(
+    'PRB01-K',
+    'THPTQG Problem Lab Module 01: Test K (Friction Opposes Velocity & Never Accelerates Stopped Rod)',
+    'For v > 0, F_ms < 0; for v < 0, F_ms > 0; and once decelerated to v = 0 with |F_drive| <= μmg*cosθ, the rod stays at rest (v = 0, a = 0)',
+    'v_0 = +2.0 m/s and -2.0 m/s with μ = 0.25 on horizontal rails',
+    testKPosV.initialState.signedFrictionForceNewtons < 0 &&
+      testKNegV.initialState.signedFrictionForceNewtons > 0 &&
+      testKPosV.finalState.velocityMps === 0 &&
+      testKPosV.finalState.accelerationMps2 === 0 &&
+      testKNegV.finalState.velocityMps === 0 &&
+      testKNegV.finalState.accelerationMps2 === 0,
+    true
+  );
+
+  // Test L — UI / Graph / Variations / Practice / Guided Solution Consistency & LaTeX DOM Verification
+  const variationsList = generateSlidingRodProblemVariations();
+  const practiceData = generateSlidingRodPracticeQuestions();
+  const guidedSol = generateSlidingRodGuidedSolution({
+    magneticFieldTesla: 1.0,
+    rodLengthMeters: 0.5,
+    rodMassKg: 0.2,
+    totalResistanceOhms: 1.0,
+    initialVelocityMps: 5.0,
+  });
+  const problemLabDomHtml = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(THPTQGProblemLabView)
+  );
+  const problemLabVisibleText = stripKatexMathMl(problemLabDomHtml);
+  const shortAnsCheck1 = validateSlidingRodShortAnswer('6,00', 6.0, 0.05);
+  const shortAnsCheck2 = validateSlidingRodShortAnswer('7.20e0', 7.2, 0.05);
+  checkExact(
+    'PRB01-L',
+    'THPTQG Problem Lab Module 01: Test L (Variations, Practice Modes, Guided Steps & DOM LaTeX)',
+    'Verifies 10 problem variations, 3 practice modes (MCQ, 4-statement T/F, Short Answer), 8 guided steps, and clean KaTeX DOM rendering',
+    'THPTQGProblemLabView SSR + Variations + Practice + Guided Solution',
+    THPTQG_PROBLEM_MODULES.some(
+      m => m.id === 'problem_g12_sliding_rod_induction' && m.status === 'implemented'
+    ) &&
+      variationsList.length === 10 &&
+      practiceData.modeA.length >= 4 &&
+      practiceData.modeB.length >= 2 &&
+      practiceData.modeB.every(q => q.statements.length === 4) &&
+      practiceData.modeC.length >= 3 &&
+      shortAnsCheck1.isCorrect &&
+      shortAnsCheck2.isCorrect &&
+      guidedSol.steps.length === 8 &&
+      guidedSol.commonMistakes.length >= 4 &&
+      problemLabDomHtml.includes('katex') &&
+      problemLabDomHtml.includes('problem_g12_sliding_rod_induction') &&
+      !problemLabVisibleText.includes('\\frac') &&
+      !problemLabVisibleText.includes('\\varepsilon'),
     true
   );
 

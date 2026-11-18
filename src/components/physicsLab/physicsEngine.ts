@@ -9213,10 +9213,1530 @@ export function calculateNuclearFissionReactor(
   };
 }
 
+// ============================================================================
+// THPTQG PROBLEM LAB — MODULE 01: SLIDING CONDUCTING ROD ON PARALLEL RAILS
+// Problem ID: problem_g12_sliding_rod_induction
+// ============================================================================
 
+export type SlidingRodScenarioId =
+  | 'scenario_a_horizontal_frictionless'
+  | 'scenario_b_inclined_frictionless'
+  | 'scenario_c_external_force'
+  | 'scenario_d_with_friction';
 
+export type SlidingRodFieldDirection = 'into_screen' | 'out_of_screen';
+export type SlidingRodCurrentDirection = 'N_to_M' | 'M_to_N' | 'none';
+export type SlidingRodLoopCurrentSense = 'ccw' | 'cw' | 'none';
 
+export interface SlidingRodInductionInput {
+  scenarioId?: SlidingRodScenarioId;
+  /** Magnetic flux density magnitude B in Tesla (0 <= B <= 2.0; typical range 0.05..2.0 T, 0 allowed for boundary test) */
+  magneticFieldTesla?: number;
+  /** Orientation of uniform magnetic field perpendicular to rail plane */
+  fieldDirection?: SlidingRodFieldDirection;
+  /** Active length l of the rod between the rails in meters (0.1..1.0 m) */
+  rodLengthMeters?: number;
+  /** Mass m of the sliding rod in kg (0.05..2.0 kg) */
+  rodMassKg?: number;
+  /** Total effective circuit resistance R in Ohms (0.1..20 Ω, includes resistor + rod + rails) */
+  totalResistanceOhms?: number;
+  /** Initial velocity v_0 along the rails in m/s (-10..+10 m/s; +x is right / down-incline) */
+  initialVelocityMps?: number;
+  /** Rail inclination angle θ in degrees (0..60°; 0° = horizontal, >0° = +x points down the incline) */
+  inclinationAngleDeg?: number;
+  /** External mechanical force F_ext along +x in Newtons (-20..+20 N) */
+  externalForceNewtons?: number;
+  /** Coefficient of kinetic/limiting static friction μ between rod and rails (0..0.5) */
+  frictionCoefficientMu?: number;
+  /** Gravitational acceleration g in m/s² (defaults to 9.8 m/s² for Vietnamese THPTQG problems) */
+  gravityMps2?: number;
+  /** Evaluation time t in seconds for instantaneous snapshot (defaults to 0) */
+  evaluationTimeSeconds?: number;
+  /** Total simulation horizon in seconds (defaults to 5.0 s) */
+  simulationDurationSeconds?: number;
+  /** Integration time step dt in seconds (defaults to 0.02 s) */
+  timeStepSeconds?: number;
+}
 
+export interface SlidingRodTimePoint {
+  timeSeconds: number;
+  positionMeters: number;
+  velocityMps: number;
+  accelerationMps2: number;
+  inducedEmfMagnitudeVolts: number;
+  signedInducedEmfVolts: number;
+  inducedCurrentMagnitudeAmps: number;
+  signedInducedCurrentAmps: number;
+  magneticForceMagnitudeNewtons: number;
+  signedMagneticForceNewtons: number;
+  gravityAlongRailsNewtons: number;
+  externalForceNewtons: number;
+  signedFrictionForceNewtons: number;
+  netForceNewtons: number;
+  jouleHeatingPowerWatts: number;
+  accumulatedJouleHeatJoules: number;
+  accumulatedFrictionHeatJoules: number;
+  workByExternalForceJoules: number;
+  workByGravityJoules: number;
+  potentialEnergyChangeJoules: number;
+  kineticEnergyJoules: number;
+  mechanicalEnergyChangeJoules: number;
+  energyBalanceResidualJoules: number;
+  rodCurrentDirection: SlidingRodCurrentDirection;
+  loopCurrentSense: SlidingRodLoopCurrentSense;
+}
 
+export interface SlidingRodInductionOutput {
+  problemId: 'problem_g12_sliding_rod_induction';
+  scenarioId: SlidingRodScenarioId;
+  scenarioTitleVi: string;
+  resistanceModelAssumptionVi: string;
+  frictionModelAssumptionVi: string;
+  // Validated input parameters
+  magneticFieldTesla: number;
+  fieldDirection: SlidingRodFieldDirection;
+  signedFieldBzTesla: number;
+  rodLengthMeters: number;
+  rodMassKg: number;
+  totalResistanceOhms: number;
+  initialVelocityMps: number;
+  inclinationAngleDeg: number;
+  inclinationAngleRad: number;
+  externalForceNewtons: number;
+  frictionCoefficientMu: number;
+  gravityMps2: number;
+  evaluationTimeSeconds: number;
+  simulationDurationSeconds: number;
+  timeStepSeconds: number;
+  // Characteristic physical constants of the system
+  electromagneticDampingFactor: number; // k_B = B^2 * l^2 / R (N·s/m)
+  characteristicTimeConstantTauSeconds: number; // τ = m * R / (B^2 * l^2) (s), Infinity if B*l = 0
+  normalForceNewtons: number; // N = m * g * cos(θ)
+  gravityAlongRailsNewtons: number; // F_g|| = m * g * sin(θ)
+  maxFrictionForceMagnitudeNewtons: number; // F_ms,max = μ * m * g * cos(θ)
+  // Analytical benchmarks
+  terminalVelocityMps: number; // Steady-state v_terminal (m/s)
+  scenarioAAnalyticalVelocityAtEvalMps: number; // v_0 * exp(-t / τ)
+  scenarioAAnalyticalAccelerationAtEvalMps2: number; // -(B^2 l^2 / mR) * v(t)
+  scenarioAMaxStoppingDistanceMeters: number; // v_0 * τ
+  scenarioBAnalyticalTerminalVelocityMps: number; // m * g * sin(θ) * R / (B^2 * l^2)
+  scenarioCAnalyticalTerminalVelocityMps: number; // F_ext * R / (B^2 * l^2)
+  // Instantaneous state at t = 0
+  initialState: SlidingRodTimePoint;
+  // Instantaneous state at evaluationTimeSeconds
+  evaluatedState: SlidingRodTimePoint;
+  // Final state at simulationDurationSeconds
+  finalState: SlidingRodTimePoint;
+  // Full RK4 trajectory for synchronized 6 graphs & animation scrubber
+  trajectory: SlidingRodTimePoint[];
+  // Explanations of Lenz's law and right-hand rule at evaluatedState
+  rightHandRuleExplanationVi: string;
+  lenzLawExplanationVi: string;
+  forceBalanceExplanationVi: string;
+}
 
+const SLIDING_ROD_VEL_EPS = 1e-7;
 
+/**
+ * Helper to determine current directions from instantaneous velocity v and field orientation.
+ * Convention:
+ * - Positive +x is to the right (or down the incline).
+ * - Rod MN has end M on the upper rail (+y) and end N on the lower rail (-y), with resistor R closing the loop on the left (x = 0).
+ * - When B points into the screen (⊗, B_z < 0) and v > 0 (+x):
+ *   By Right-Hand Rule, induced EMF drives positive charge from N -> M (upward along rod),
+ *   so current flows N -> M inside the rod and counterclockwise (ccw) around the closed loop,
+ *   producing an out-of-screen (⊙) induced field that opposes the increasing into-screen flux.
+ */
+function resolveSlidingRodDirections(
+  velocityMps: number,
+  magneticFieldTesla: number,
+  fieldDirection: SlidingRodFieldDirection
+): {
+  rodCurrentDirection: SlidingRodCurrentDirection;
+  loopCurrentSense: SlidingRodLoopCurrentSense;
+  signedEmfMultiplier: number; // +1 if N_to_M (ccw), -1 if M_to_N (cw), 0 if none
+} {
+  if (Math.abs(velocityMps) <= SLIDING_ROD_VEL_EPS || magneticFieldTesla <= 1e-9) {
+    return {
+      rodCurrentDirection: 'none',
+      loopCurrentSense: 'none',
+      signedEmfMultiplier: 0,
+    };
+  }
+  const vSign = velocityMps > 0 ? 1 : -1;
+  const intoScreenSign = fieldDirection === 'into_screen' ? 1 : -1;
+  const sense = vSign * intoScreenSign;
+  if (sense > 0) {
+    return {
+      rodCurrentDirection: 'N_to_M',
+      loopCurrentSense: 'ccw',
+      signedEmfMultiplier: 1,
+    };
+  }
+  return {
+    rodCurrentDirection: 'M_to_N',
+    loopCurrentSense: 'cw',
+    signedEmfMultiplier: -1,
+  };
+}
+
+/**
+ * Computes the signed friction force along +x given instantaneous velocity v,
+ * driving force at rest F_drive = m*g*sin(θ) + F_ext, and maximum friction magnitude F_fric_max = μ*m*g*cos(θ).
+ * Crucially:
+ * - When moving (|v| > eps), kinetic friction strictly opposes v: F_friction = -sgn(v) * F_fric_max.
+ * - When at rest (|v| <= eps), static/limiting friction opposes F_drive and never exceeds |F_drive|,
+ *   so friction NEVER accelerates a stationary rod.
+ */
+function computeSignedFrictionForce(
+  velocityMps: number,
+  drivingForceNewtons: number,
+  maxFrictionMagnitudeNewtons: number
+): number {
+  if (maxFrictionMagnitudeNewtons <= 0) return 0;
+  if (Math.abs(velocityMps) > SLIDING_ROD_VEL_EPS) {
+    return velocityMps > 0 ? -maxFrictionMagnitudeNewtons : maxFrictionMagnitudeNewtons;
+  }
+  // At rest (|v| <= eps)
+  if (Math.abs(drivingForceNewtons) <= maxFrictionMagnitudeNewtons) {
+    return -drivingForceNewtons;
+  }
+  return drivingForceNewtons > 0 ? -maxFrictionMagnitudeNewtons : maxFrictionMagnitudeNewtons;
+}
+
+export function calculateSlidingRodInductionProblem(
+  input: SlidingRodInductionInput = {}
+): SlidingRodInductionOutput {
+  const scenarioId: SlidingRodScenarioId =
+    input.scenarioId ?? 'scenario_a_horizontal_frictionless';
+
+  // Allow B = 0 explicitly for boundary Test A while keeping UI slider range 0.05..2.0 T
+  const rawB = input.magneticFieldTesla ?? 0.5;
+  const magneticFieldTesla = Number.isFinite(rawB) ? clampValue(rawB, 0, 5.0) : 0.5;
+  const fieldDirection: SlidingRodFieldDirection = input.fieldDirection ?? 'into_screen';
+  const signedFieldBzTesla =
+    fieldDirection === 'into_screen' ? -magneticFieldTesla : magneticFieldTesla;
+
+  const rawL = input.rodLengthMeters ?? 0.5;
+  const rodLengthMeters = Number.isFinite(rawL) ? clampValue(rawL, 0.05, 2.0) : 0.5;
+
+  const rawM = input.rodMassKg ?? 0.2;
+  const rodMassKg = Number.isFinite(rawM) ? clampValue(rawM, 0.01, 5.0) : 0.2;
+
+  const rawR = input.totalResistanceOhms ?? 2.0;
+  const totalResistanceOhms = Number.isFinite(rawR) ? clampValue(rawR, 0.05, 100.0) : 2.0;
+
+  const rawV0 = input.initialVelocityMps ?? 4.0;
+  const initialVelocityMps = Number.isFinite(rawV0) ? clampValue(rawV0, -20.0, 20.0) : 4.0;
+
+  const rawTheta = input.inclinationAngleDeg ?? 0;
+  const inclinationAngleDeg = Number.isFinite(rawTheta) ? clampValue(rawTheta, 0, 60) : 0;
+  const inclinationAngleRad = (inclinationAngleDeg * Math.PI) / 180;
+
+  const rawFext = input.externalForceNewtons ?? 0;
+  const externalForceNewtons = Number.isFinite(rawFext) ? clampValue(rawFext, -50, 50) : 0;
+
+  const rawMu = input.frictionCoefficientMu ?? 0;
+  const frictionCoefficientMu = Number.isFinite(rawMu) ? clampValue(rawMu, 0, 0.8) : 0;
+
+  const rawG = input.gravityMps2 ?? 9.8;
+  const gravityMps2 = Number.isFinite(rawG) ? clampValue(rawG, 1.0, 25.0) : 9.8;
+
+  const rawDuration = input.simulationDurationSeconds ?? 5.0;
+  const simulationDurationSeconds = Number.isFinite(rawDuration)
+    ? clampValue(rawDuration, 0.2, 20.0)
+    : 5.0;
+
+  const rawDt = input.timeStepSeconds ?? 0.02;
+  const timeStepSeconds = Number.isFinite(rawDt) ? clampValue(rawDt, 0.002, 0.1) : 0.02;
+
+  const rawEvalT = input.evaluationTimeSeconds ?? 0;
+  const evaluationTimeSeconds = Number.isFinite(rawEvalT)
+    ? clampValue(rawEvalT, 0, simulationDurationSeconds)
+    : 0;
+
+  // Derived physical constants
+  const blProduct = magneticFieldTesla * rodLengthMeters;
+  const electromagneticDampingFactor = (blProduct * blProduct) / totalResistanceOhms; // B^2 * l^2 / R
+  const characteristicTimeConstantTauSeconds =
+    electromagneticDampingFactor > 1e-12
+      ? rodMassKg / electromagneticDampingFactor
+      : Number.POSITIVE_INFINITY;
+
+  const normalForceNewtons = rodMassKg * gravityMps2 * Math.cos(inclinationAngleRad);
+  const gravityAlongRailsNewtons = rodMassKg * gravityMps2 * Math.sin(inclinationAngleRad);
+  const maxFrictionForceMagnitudeNewtons = frictionCoefficientMu * normalForceNewtons;
+  const drivingForceNewtons = gravityAlongRailsNewtons + externalForceNewtons;
+
+  // Analytical benchmarks
+  const scenarioAAnalyticalVelocityAtEvalMps = Number.isFinite(characteristicTimeConstantTauSeconds)
+    ? initialVelocityMps * Math.exp(-evaluationTimeSeconds / characteristicTimeConstantTauSeconds)
+    : initialVelocityMps;
+  const scenarioAAnalyticalAccelerationAtEvalMps2 =
+    -(electromagneticDampingFactor / rodMassKg) * scenarioAAnalyticalVelocityAtEvalMps;
+  const scenarioAMaxStoppingDistanceMeters = Number.isFinite(characteristicTimeConstantTauSeconds)
+    ? Math.abs(initialVelocityMps) * characteristicTimeConstantTauSeconds
+    : Number.POSITIVE_INFINITY;
+
+  const scenarioBAnalyticalTerminalVelocityMps =
+    electromagneticDampingFactor > 1e-12
+      ? gravityAlongRailsNewtons / electromagneticDampingFactor
+      : Number.POSITIVE_INFINITY;
+
+  const scenarioCAnalyticalTerminalVelocityMps =
+    electromagneticDampingFactor > 1e-12
+      ? externalForceNewtons / electromagneticDampingFactor
+      : Number.POSITIVE_INFINITY;
+
+  let terminalVelocityMps = 0;
+  if (Math.abs(drivingForceNewtons) <= maxFrictionForceMagnitudeNewtons) {
+    terminalVelocityMps = 0;
+  } else if (electromagneticDampingFactor > 1e-12) {
+    const netSteadyDrive =
+      Math.sign(drivingForceNewtons) *
+      (Math.abs(drivingForceNewtons) - maxFrictionForceMagnitudeNewtons);
+    terminalVelocityMps = netSteadyDrive / electromagneticDampingFactor;
+  } else {
+    terminalVelocityMps =
+      drivingForceNewtons > 0 ? Number.POSITIVE_INFINITY : Number.NEGATIVE_INFINITY;
+  }
+
+  const initialKineticEnergyJoules = 0.5 * rodMassKg * initialVelocityMps * initialVelocityMps;
+
+  // Build instantaneous state snapshot from integrated state vector
+  const buildTimePoint = (
+    t: number,
+    x: number,
+    v: number,
+    wExt: number,
+    wGrav: number,
+    wFric: number,
+    qJoule: number
+  ): SlidingRodTimePoint => {
+    const cleanV = Math.abs(v) <= SLIDING_ROD_VEL_EPS ? 0 : v;
+    const emfMag = magneticFieldTesla * rodLengthMeters * Math.abs(cleanV);
+    const dirInfo = resolveSlidingRodDirections(cleanV, magneticFieldTesla, fieldDirection);
+    const signedEmf = dirInfo.signedEmfMultiplier * emfMag;
+    const currentMag = emfMag / totalResistanceOhms;
+    const signedCurrent = signedEmf / totalResistanceOhms;
+
+    // Magnetic force always opposes instantaneous velocity v in a passive closed loop
+    const signedMagForce = -electromagneticDampingFactor * cleanV;
+    const magForceMag = Math.abs(signedMagForce);
+
+    const signedFriction = computeSignedFrictionForce(
+      cleanV,
+      drivingForceNewtons,
+      maxFrictionForceMagnitudeNewtons
+    );
+
+    const netForce =
+      drivingForceNewtons + signedMagForce + signedFriction;
+    const cleanNetForce =
+      cleanV === 0 && Math.abs(drivingForceNewtons) <= maxFrictionForceMagnitudeNewtons
+        ? 0
+        : netForce;
+    const accel = cleanNetForce / rodMassKg;
+
+    const joulePower = currentMag * currentMag * totalResistanceOhms;
+    const ek = 0.5 * rodMassKg * cleanV * cleanV;
+    const deltaEp = -wGrav; // ΔE_p = -m*g*sin(θ)*Δx = -W_gravity
+    const deltaMech = (ek - initialKineticEnergyJoules) + deltaEp;
+    // Exact work-energy balance: E_k(t) - E_k(0) + ΔE_p - W_ext + Q_Joule + W_friction = 0
+    const residual = deltaMech - wExt + qJoule + wFric;
+
+    return {
+      timeSeconds: Number(t.toFixed(6)),
+      positionMeters: x,
+      velocityMps: cleanV,
+      accelerationMps2: accel,
+      inducedEmfMagnitudeVolts: emfMag,
+      signedInducedEmfVolts: signedEmf,
+      inducedCurrentMagnitudeAmps: currentMag,
+      signedInducedCurrentAmps: signedCurrent,
+      magneticForceMagnitudeNewtons: magForceMag,
+      signedMagneticForceNewtons: signedMagForce,
+      gravityAlongRailsNewtons,
+      externalForceNewtons,
+      signedFrictionForceNewtons: signedFriction,
+      netForceNewtons: cleanNetForce,
+      jouleHeatingPowerWatts: joulePower,
+      accumulatedJouleHeatJoules: qJoule,
+      accumulatedFrictionHeatJoules: wFric,
+      workByExternalForceJoules: wExt,
+      workByGravityJoules: wGrav,
+      potentialEnergyChangeJoules: deltaEp,
+      kineticEnergyJoules: ek,
+      mechanicalEnergyChangeJoules: deltaMech,
+      energyBalanceResidualJoules: residual,
+      rodCurrentDirection: dirInfo.rodCurrentDirection,
+      loopCurrentSense: dirInfo.loopCurrentSense,
+    };
+  };
+
+  // Derivative function for RK4 state vector y = [x, v, wExt, wGrav, wFric, qJoule]
+  // Parameter `forceSignDirection` (-1, 0, +1) locks kinetic friction sign within a smooth sub-step
+  const derivatives = (
+    v: number,
+    motionSign: number
+  ): [number, number, number, number, number, number] => {
+    if (motionSign === 0) {
+      return [0, 0, 0, 0, 0, 0];
+    }
+    const fFric = -motionSign * maxFrictionForceMagnitudeNewtons;
+    const fMag = -electromagneticDampingFactor * v;
+    const fNet = drivingForceNewtons + fMag + fFric;
+    const a = fNet / rodMassKg;
+    const dx = v;
+    const dv = a;
+    const dwExt = externalForceNewtons * v;
+    const dwGrav = gravityAlongRailsNewtons * v;
+    const dwFric = maxFrictionForceMagnitudeNewtons * Math.abs(v);
+    const dqJoule = electromagneticDampingFactor * v * v;
+    return [dx, dv, dwExt, dwGrav, dwFric, dqJoule];
+  };
+
+  // Single smooth RK4 step of size h with fixed motionSign (-1, 0, +1)
+  const rk4SubStep = (
+    state: [number, number, number, number, number, number],
+    h: number,
+    motionSign: number
+  ): [number, number, number, number, number, number] => {
+    if (h <= 0 || motionSign === 0) return [...state];
+    const v0 = state[1];
+    const k1 = derivatives(v0, motionSign);
+    const k2 = derivatives(v0 + 0.5 * h * k1[1], motionSign);
+    const k3 = derivatives(v0 + 0.5 * h * k2[1], motionSign);
+    const k4 = derivatives(v0 + h * k3[1], motionSign);
+    return [
+      state[0] + (h / 6) * (k1[0] + 2 * k2[0] + 2 * k3[0] + k4[0]),
+      state[1] + (h / 6) * (k1[1] + 2 * k2[1] + 2 * k3[1] + k4[1]),
+      state[2] + (h / 6) * (k1[2] + 2 * k2[2] + 2 * k3[2] + k4[2]),
+      state[3] + (h / 6) * (k1[3] + 2 * k2[3] + 2 * k3[3] + k4[3]),
+      state[4] + (h / 6) * (k1[4] + 2 * k2[4] + 2 * k3[4] + k4[4]),
+      state[5] + (h / 6) * (k1[5] + 2 * k2[5] + 2 * k3[5] + k4[5]),
+    ];
+  };
+
+  // Advance state by dt with zero-crossing detection for friction deadband
+  const advanceStateByDt = (
+    state: [number, number, number, number, number, number],
+    dt: number
+  ): [number, number, number, number, number, number] => {
+    // Use 4 internal sub-steps per output step for ultra-high accuracy & tight energy closure
+    const numInternal = 4;
+    const subDt = dt / numInternal;
+    let cur = [...state] as [number, number, number, number, number, number];
+
+    for (let s = 0; s < numInternal; s++) {
+      const vCur = cur[1];
+      let motionSign = 0;
+      if (Math.abs(vCur) > SLIDING_ROD_VEL_EPS) {
+        motionSign = vCur > 0 ? 1 : -1;
+      } else if (Math.abs(drivingForceNewtons) > maxFrictionForceMagnitudeNewtons) {
+        motionSign = drivingForceNewtons > 0 ? 1 : -1;
+      } else {
+        // Remains at rest
+        cur[1] = 0;
+        continue;
+      }
+
+      const next = rk4SubStep(cur, subDt, motionSign);
+      // Check if velocity crossed zero during this sub-step
+      if (
+        Math.abs(vCur) > SLIDING_ROD_VEL_EPS &&
+        vCur * next[1] <= 0
+      ) {
+        // Linear/bisection interpolation for fractional crossing time alpha in (0, 1]
+        let lo = 0;
+        let hi = 1;
+        for (let iter = 0; iter < 12; iter++) {
+          const mid = 0.5 * (lo + hi);
+          const midState = rk4SubStep(cur, mid * subDt, motionSign);
+          if (vCur * midState[1] <= 0) {
+            hi = mid;
+          } else {
+            lo = mid;
+          }
+        }
+        const alpha = 0.5 * (lo + hi);
+        const atZero = rk4SubStep(cur, alpha * subDt, motionSign);
+        atZero[1] = 0; // Exact zero velocity at crossing
+
+        // Check static friction hold condition at v = 0
+        if (Math.abs(drivingForceNewtons) <= maxFrictionForceMagnitudeNewtons) {
+          cur = atZero;
+        } else {
+          const newMotionSign = drivingForceNewtons > 0 ? 1 : -1;
+          cur = rk4SubStep(atZero, (1 - alpha) * subDt, newMotionSign);
+        }
+      } else {
+        cur = next;
+      }
+    }
+    return cur;
+  };
+
+  // Generate trajectory from t = 0 to simulationDurationSeconds
+  const trajectory: SlidingRodTimePoint[] = [];
+  let currentState: [number, number, number, number, number, number] = [
+    0,
+    initialVelocityMps,
+    0,
+    0,
+    0,
+    0,
+  ];
+  let currentTime = 0;
+  trajectory.push(
+    buildTimePoint(
+      0,
+      currentState[0],
+      currentState[1],
+      currentState[2],
+      currentState[3],
+      currentState[4],
+      currentState[5]
+    )
+  );
+
+  const totalSteps = Math.max(1, Math.round(simulationDurationSeconds / timeStepSeconds));
+  for (let step = 1; step <= totalSteps; step++) {
+    const targetTime = Math.min(simulationDurationSeconds, step * timeStepSeconds);
+    const dt = targetTime - currentTime;
+    if (dt > 1e-9) {
+      currentState = advanceStateByDt(currentState, dt);
+      currentTime = targetTime;
+      trajectory.push(
+        buildTimePoint(
+          currentTime,
+          currentState[0],
+          currentState[1],
+          currentState[2],
+          currentState[3],
+          currentState[4],
+          currentState[5]
+        )
+      );
+    }
+  }
+
+  // Compute exact state at evaluationTimeSeconds
+  let evaluatedState: SlidingRodTimePoint = trajectory[0];
+  if (evaluationTimeSeconds <= 1e-9) {
+    evaluatedState = trajectory[0];
+  } else {
+    // Find nearest preceding trajectory point and advance by exact remainder
+    let baseIdx = 0;
+    for (let i = 0; i < trajectory.length; i++) {
+      if (trajectory[i].timeSeconds <= evaluationTimeSeconds + 1e-9) {
+        baseIdx = i;
+      } else {
+        break;
+      }
+    }
+    const basePt = trajectory[baseIdx];
+    const remDt = evaluationTimeSeconds - basePt.timeSeconds;
+    if (remDt <= 1e-7) {
+      evaluatedState = basePt;
+    } else {
+      const remState = advanceStateByDt(
+        [
+          basePt.positionMeters,
+          basePt.velocityMps,
+          basePt.workByExternalForceJoules,
+          basePt.workByGravityJoules,
+          basePt.accumulatedFrictionHeatJoules,
+          basePt.accumulatedJouleHeatJoules,
+        ],
+        remDt
+      );
+      evaluatedState = buildTimePoint(
+        evaluationTimeSeconds,
+        remState[0],
+        remState[1],
+        remState[2],
+        remState[3],
+        remState[4],
+        remState[5]
+      );
+    }
+  }
+
+  const scenarioTitles: Record<SlidingRodScenarioId, string> = {
+    scenario_a_horizontal_frictionless:
+      'Kịch bản A — Ray nằm ngang không ma sát, thanh trượt theo quán tính (Hãm từ hàm mũ)',
+    scenario_b_inclined_frictionless:
+      'Kịch bản B — Ray nghiêng góc θ không ma sát, trượt dưới tác dụng của trọng lực (Tiến tới vận tốc giới hạn v_gh)',
+    scenario_c_external_force:
+      'Kịch bản C — Kéo thanh bằng ngoại lực không đổi F_ext (Cân bằng động lực học & máy phát điện từ)',
+    scenario_d_with_friction:
+      'Kịch bản D — Chuyển động có ma sát trượt μ trên ray ngang hoặc nghiêng (Khảo sát đầy đủ lực cản cơ - điện)',
+  };
+
+  const rightHandRuleExplanationVi =
+    evaluatedState.rodCurrentDirection === 'none'
+      ? 'Khi thanh đứng yên (v = 0) hoặc B = 0, tốc độ biến thiên từ thông dΦ/dt = 0 nên suất điện động cảm ứng |ε| = B·l·|v| = 0 V và không có dòng điện cảm ứng (I = 0 A).'
+      : evaluatedState.rodCurrentDirection === 'N_to_M'
+        ? `Theo quy tắc bàn tay phải: Đặt bàn tay phải hứng các đường sức từ B (${fieldDirection === 'into_screen' ? 'hướng vào mặt phẳng ⊗' : 'hướng ra khỏi mặt phẳng ⊙'}), ngón cái choãi ra chỉ chiều vận tốc v (${evaluatedState.velocityMps >= 0 ? 'theo chiều +x' : 'theo chiều -x'}), chiều từ cổ tay đến bốn ngón tay chỉ từ N đến M. Dòng điện cảm ứng chạy từ N → M trong thanh (ngược chiều kim đồng hồ trên mạch kín), đầu M đóng vai trò cực dương của nguồn điện.`
+        : `Theo quy tắc bàn tay phải: Đặt bàn tay phải hứng các đường sức từ B (${fieldDirection === 'into_screen' ? 'hướng vào mặt phẳng ⊗' : 'hướng ra khỏi mặt phẳng ⊙'}), ngón cái choãi ra chỉ chiều vận tốc v (${evaluatedState.velocityMps >= 0 ? 'theo chiều +x' : 'theo chiều -x'}), chiều từ cổ tay đến bốn ngón tay chỉ từ M đến N. Dòng điện cảm ứng chạy từ M → N trong thanh (cùng chiều kim đồng hồ trên mạch kín), đầu N đóng vai trò cực dương của nguồn điện.`;
+
+  const lenzLawExplanationVi =
+    evaluatedState.rodCurrentDirection === 'none'
+      ? 'Định luật Lenz: Từ thông qua mạch kín không biến thiên nên không xuất hiện từ trường cảm ứng chống lại sự biến thiên từ thông.'
+      : `Định luật Lenz & Quy tắc bàn tay trái: Dòng điện cảm ứng I = ${evaluatedState.inducedCurrentMagnitudeAmps.toFixed(3)} A sinh ra lực từ Ampère F_B = B·I·l = (B²·l²/R)·|v| = ${evaluatedState.magneticForceMagnitudeNewtons.toFixed(3)} N luôn ngược chiều với vận tốc tức thời v (${evaluatedState.signedMagneticForceNewtons <= 0 ? 'hướng theo chiều -x' : 'hướng theo chiều +x'}), đóng vai trò lực hãm điện từ chống lại nguyên nhân sinh ra cảm ứng.`;
+
+  const forceBalanceExplanationVi = `Phương trình động lực học dọc theo ray (+x): m·a = m·g·sinθ + F_ext + F_B + F_ms = ${gravityAlongRailsNewtons.toFixed(3)} + (${externalForceNewtons.toFixed(3)}) + (${evaluatedState.signedMagneticForceNewtons.toFixed(3)}) + (${evaluatedState.signedFrictionForceNewtons.toFixed(3)}) = ${evaluatedState.netForceNewtons.toFixed(3)} N ⇒ a = ${evaluatedState.accelerationMps2.toFixed(3)} m/s².`;
+
+  return {
+    problemId: 'problem_g12_sliding_rod_induction',
+    scenarioId,
+    scenarioTitleVi: scenarioTitles[scenarioId],
+    resistanceModelAssumptionVi:
+      'Điện trở R là tổng điện trở thuần hiệu dụng của toàn mạch kín (R = R_điện_trở + R_thanh_MN + R_ray), giả sử phần ray tham gia vào mạch có điện trở không đáng kể so với R.',
+    frictionModelAssumptionVi:
+      'Khi thanh chuyển động (|v| > 0), lực ma sát trượt có độ lớn F_ms = μ·m·g·cosθ và luôn ngược chiều vận tốc tức thời v. Khi vận tốc giảm về v = 0, nếu |m·g·sinθ + F_ext| ≤ μ·m·g·cosθ thì ma sát nghỉ cân bằng với lực kéo và thanh đứng yên hoàn toàn (không bao giờ tự tăng tốc ngược chiều).',
+    magneticFieldTesla,
+    fieldDirection,
+    signedFieldBzTesla,
+    rodLengthMeters,
+    rodMassKg,
+    totalResistanceOhms,
+    initialVelocityMps,
+    inclinationAngleDeg,
+    inclinationAngleRad,
+    externalForceNewtons,
+    frictionCoefficientMu,
+    gravityMps2,
+    evaluationTimeSeconds,
+    simulationDurationSeconds,
+    timeStepSeconds,
+    electromagneticDampingFactor,
+    characteristicTimeConstantTauSeconds,
+    normalForceNewtons,
+    gravityAlongRailsNewtons,
+    maxFrictionForceMagnitudeNewtons,
+    terminalVelocityMps,
+    scenarioAAnalyticalVelocityAtEvalMps,
+    scenarioAAnalyticalAccelerationAtEvalMps2,
+    scenarioAMaxStoppingDistanceMeters,
+    scenarioBAnalyticalTerminalVelocityMps,
+    scenarioCAnalyticalTerminalVelocityMps,
+    initialState: trajectory[0],
+    evaluatedState,
+    finalState: trajectory[trajectory.length - 1],
+    trajectory,
+    rightHandRuleExplanationVi,
+    lenzLawExplanationVi,
+    forceBalanceExplanationVi,
+  };
+}
+
+// ----------------------------------------------------------------------------
+// 10 REQUIRED THPTQG EXAM PROBLEM VARIATIONS (PART 9)
+// ----------------------------------------------------------------------------
+
+export interface SlidingRodProblemVariation {
+  variationNumber: number;
+  id: string;
+  titleVi: string;
+  categoryBadgeVi: string;
+  problemStatementVi: string;
+  givenParametersSummaryVi: string[];
+  presetInput: SlidingRodInductionInput;
+  formulaLatex: string;
+  substitutionLatex: string;
+  exactAnswerValue: number;
+  answerUnit: string;
+  formattedAnswerVi: string;
+  physicalExplanationVi: string;
+}
+
+export function generateSlidingRodProblemVariations(): SlidingRodProblemVariation[] {
+  // Variation 1: Induced EMF |ε| = B*l*v
+  const v1Input: SlidingRodInductionInput = {
+    scenarioId: 'scenario_c_external_force',
+    magneticFieldTesla: 0.8,
+    fieldDirection: 'into_screen',
+    rodLengthMeters: 0.5,
+    rodMassKg: 0.2,
+    totalResistanceOhms: 2.0,
+    initialVelocityMps: 5.0,
+    inclinationAngleDeg: 0,
+    externalForceNewtons: 0.8, // balances F_B at v = 5 m/s so motion is uniform
+    frictionCoefficientMu: 0,
+  };
+  const v1Out = calculateSlidingRodInductionProblem(v1Input);
+
+  // Variation 2: Induced current I = B*l*v / R
+  const v2Input: SlidingRodInductionInput = {
+    scenarioId: 'scenario_c_external_force',
+    magneticFieldTesla: 0.6,
+    fieldDirection: 'into_screen',
+    rodLengthMeters: 0.4,
+    rodMassKg: 0.15,
+    totalResistanceOhms: 1.2,
+    initialVelocityMps: 6.0,
+    inclinationAngleDeg: 0,
+    externalForceNewtons: 0.288,
+    frictionCoefficientMu: 0,
+  };
+  const v2Out = calculateSlidingRodInductionProblem(v2Input);
+
+  // Variation 3: Magnetic force magnitude & direction F_B = B^2*l^2*v / R
+  const v3Input: SlidingRodInductionInput = {
+    scenarioId: 'scenario_a_horizontal_frictionless',
+    magneticFieldTesla: 1.0,
+    fieldDirection: 'into_screen',
+    rodLengthMeters: 0.5,
+    rodMassKg: 0.25,
+    totalResistanceOhms: 2.5,
+    initialVelocityMps: 4.0,
+    inclinationAngleDeg: 0,
+    externalForceNewtons: 0,
+    frictionCoefficientMu: 0,
+  };
+  const v3Out = calculateSlidingRodInductionProblem(v3Input);
+
+  // Variation 4: Instantaneous acceleration a = (m*g*sinθ + F_ext - F_B - F_ms) / m
+  const v4Input: SlidingRodInductionInput = {
+    scenarioId: 'scenario_d_with_friction',
+    magneticFieldTesla: 0.8,
+    fieldDirection: 'into_screen',
+    rodLengthMeters: 0.5,
+    rodMassKg: 0.2,
+    totalResistanceOhms: 1.6,
+    initialVelocityMps: 3.0,
+    inclinationAngleDeg: 30,
+    externalForceNewtons: 0.5,
+    frictionCoefficientMu: 0.1,
+    gravityMps2: 9.8,
+  };
+  const v4Out = calculateSlidingRodInductionProblem(v4Input);
+
+  // Variation 5: Terminal velocity on inclined rails v_terminal = m*g*sinθ*R / (B^2*l^2)
+  const v5Input: SlidingRodInductionInput = {
+    scenarioId: 'scenario_b_inclined_frictionless',
+    magneticFieldTesla: 0.5,
+    fieldDirection: 'into_screen',
+    rodLengthMeters: 0.4,
+    rodMassKg: 0.1,
+    totalResistanceOhms: 1.0,
+    initialVelocityMps: 0,
+    inclinationAngleDeg: 30,
+    externalForceNewtons: 0,
+    frictionCoefficientMu: 0,
+    gravityMps2: 9.8,
+    simulationDurationSeconds: 8.0,
+  };
+  const v5Out = calculateSlidingRodInductionProblem(v5Input);
+
+  // Variation 6: Velocity after time t on horizontal frictionless rails v(t) = v_0 * e^(-t/τ)
+  const v6Input: SlidingRodInductionInput = {
+    scenarioId: 'scenario_a_horizontal_frictionless',
+    magneticFieldTesla: 1.0,
+    fieldDirection: 'into_screen',
+    rodLengthMeters: 0.5,
+    rodMassKg: 0.2,
+    totalResistanceOhms: 1.0,
+    initialVelocityMps: 6.0,
+    inclinationAngleDeg: 0,
+    externalForceNewtons: 0,
+    frictionCoefficientMu: 0,
+    evaluationTimeSeconds: 0.8,
+    simulationDurationSeconds: 4.0,
+  };
+  const v6Out = calculateSlidingRodInductionProblem(v6Input);
+
+  // Variation 7: Joule heat generated over time interval [0, t]
+  const v7Input: SlidingRodInductionInput = {
+    scenarioId: 'scenario_a_horizontal_frictionless',
+    magneticFieldTesla: 1.0,
+    fieldDirection: 'into_screen',
+    rodLengthMeters: 0.5,
+    rodMassKg: 0.4,
+    totalResistanceOhms: 1.0,
+    initialVelocityMps: 5.0,
+    inclinationAngleDeg: 0,
+    externalForceNewtons: 0,
+    frictionCoefficientMu: 0,
+    evaluationTimeSeconds: 1.6,
+    simulationDurationSeconds: 5.0,
+  };
+  const v7Out = calculateSlidingRodInductionProblem(v7Input);
+
+  // Variation 8: Total Joule heat when rod comes completely to rest (Energy conservation Q = 1/2 m v_0^2)
+  const v8Input: SlidingRodInductionInput = {
+    scenarioId: 'scenario_a_horizontal_frictionless',
+    magneticFieldTesla: 1.2,
+    fieldDirection: 'out_of_screen',
+    rodLengthMeters: 0.5,
+    rodMassKg: 0.3,
+    totalResistanceOhms: 0.9,
+    initialVelocityMps: 4.0,
+    inclinationAngleDeg: 0,
+    externalForceNewtons: 0,
+    frictionCoefficientMu: 0,
+    evaluationTimeSeconds: 5.0,
+    simulationDurationSeconds: 5.0,
+  };
+  const v8Out = calculateSlidingRodInductionProblem(v8Input);
+  const v8ExactTotalHeat = 0.5 * v8Out.rodMassKg * v8Out.initialVelocityMps * v8Out.initialVelocityMps;
+
+  // Variation 9: Parameter sensitivity — Doubling B from 0.5 T to 1.0 T (F_B quadruples, v_terminal quarters)
+  const v9BaseOut = calculateSlidingRodInductionProblem({
+    scenarioId: 'scenario_b_inclined_frictionless',
+    magneticFieldTesla: 0.5,
+    rodLengthMeters: 0.5,
+    rodMassKg: 0.2,
+    totalResistanceOhms: 1.0,
+    inclinationAngleDeg: 30,
+    initialVelocityMps: 0,
+  });
+  const v9Input: SlidingRodInductionInput = {
+    scenarioId: 'scenario_b_inclined_frictionless',
+    magneticFieldTesla: 1.0,
+    fieldDirection: 'into_screen',
+    rodLengthMeters: 0.5,
+    rodMassKg: 0.2,
+    totalResistanceOhms: 1.0,
+    inclinationAngleDeg: 30,
+    initialVelocityMps: 0,
+    simulationDurationSeconds: 5.0,
+  };
+  const v9Out = calculateSlidingRodInductionProblem(v9Input);
+
+  // Variation 10: Lenz's law & right-hand rule direction analysis when B points out of screen (⊙) and rod moves right (+x)
+  const v10Input: SlidingRodInductionInput = {
+    scenarioId: 'scenario_c_external_force',
+    magneticFieldTesla: 0.75,
+    fieldDirection: 'out_of_screen',
+    rodLengthMeters: 0.6,
+    rodMassKg: 0.2,
+    totalResistanceOhms: 1.5,
+    initialVelocityMps: 4.0,
+    inclinationAngleDeg: 0,
+    externalForceNewtons: 0.54,
+    frictionCoefficientMu: 0,
+  };
+  const v10Out = calculateSlidingRodInductionProblem(v10Input);
+
+  return [
+    {
+      variationNumber: 1,
+      id: 'var_01_induced_emf',
+      titleVi: 'Dạng 1: Tính suất điện động cảm ứng trong thanh chuyển động',
+      categoryBadgeVi: 'Nhận biết • Thông hiểu',
+      problemStatementVi:
+        'Thanh dẫn điện MN có chiều dài l = 0,50 m trượt vuông góc với hai thanh ray song song nằm ngang với vận tốc tức thời v = 5,0 m/s trong từ trường đều B = 0,80 T vuông góc với mặt phẳng khung ray. Tính độ lớn suất điện động cảm ứng xuất hiện trong thanh MN.',
+      givenParametersSummaryVi: [
+        'B = 0,80 T (hướng vào ⊗)',
+        'l = 0,50 m',
+        'v = 5,0 m/s',
+        'R = 2,0 Ω',
+      ],
+      presetInput: v1Input,
+      formulaLatex: '|\\varepsilon| = B \\cdot l \\cdot |v|',
+      substitutionLatex: '|\\varepsilon| = 0{,}80 \\times 0{,}50 \\times 5{,}0 = 2{,}00\\,\\text{V}',
+      exactAnswerValue: v1Out.initialState.inducedEmfMagnitudeVolts,
+      answerUnit: 'V',
+      formattedAnswerVi: `${v1Out.initialState.inducedEmfMagnitudeVolts.toFixed(2)} V`,
+      physicalExplanationVi:
+        'Khi thanh MN quét diện tích ΔS = l·v·Δt vuông góc với đường sức từ, tốc độ biến thiên từ thông qua mạch kín là |dΦ/dt| = B·l·|v|, sinh ra suất điện động cảm ứng tỉ lệ bậc nhất với B, l và |v|.',
+    },
+    {
+      variationNumber: 2,
+      id: 'var_02_induced_current',
+      titleVi: 'Dạng 2: Tính cường độ dòng điện cảm ứng trong mạch kín',
+      categoryBadgeVi: 'Thông hiểu',
+      problemStatementVi:
+        'Thanh dẫn MN dài l = 0,40 m trượt đều với vận tốc v = 6,0 m/s trên hai ray song song nối với điện trở tạo thành mạch kín có tổng điện trở hiệu dụng R = 1,2 Ω trong từ trường đều B = 0,60 T. Xác định cường độ dòng điện cảm ứng chạy trong mạch.',
+      givenParametersSummaryVi: [
+        'B = 0,60 T',
+        'l = 0,40 m',
+        'v = 6,0 m/s',
+        'R = 1,2 Ω',
+      ],
+      presetInput: v2Input,
+      formulaLatex: 'I = \\frac{|\\varepsilon|}{R} = \\frac{B \\cdot l \\cdot |v|}{R}',
+      substitutionLatex: 'I = \\frac{0{,}60 \\times 0{,}40 \\times 6{,}0}{1{,}2} = 1{,}20\\,\\text{A}',
+      exactAnswerValue: v2Out.initialState.inducedCurrentMagnitudeAmps,
+      answerUnit: 'A',
+      formattedAnswerVi: `${v2Out.initialState.inducedCurrentMagnitudeAmps.toFixed(2)} A`,
+      physicalExplanationVi:
+        'Thanh MN đóng vai trò như một nguồn điện chuyển động có suất điện động |ε| = B·l·|v| = 1,44 V. Áp dụng định luật Ohm cho toàn mạch kín có tổng điện trở R = 1,2 Ω ta thu được dòng cảm ứng I = 1,20 A.',
+    },
+    {
+      variationNumber: 3,
+      id: 'var_03_magnetic_braking_force',
+      titleVi: 'Dạng 3: Xác định độ lớn và chiều của lực từ hãm thanh dẫn',
+      categoryBadgeVi: 'Thông hiểu • Vận dụng',
+      problemStatementVi:
+        'Thanh dẫn MN dài l = 0,50 m trượt sang phải (+x) với vận tốc tức thời v = 4,0 m/s trên hai ray nằm ngang nối với mạch kín có tổng điện trở R = 2,5 Ω trong từ trường đều B = 1,0 T. Tính độ lớn và xác định dấu (chiều) của lực từ F_B tác dụng lên thanh.',
+      givenParametersSummaryVi: [
+        'B = 1,0 T',
+        'l = 0,50 m',
+        'R = 2,5 Ω',
+        'v = +4,0 m/s (sang phải)',
+      ],
+      presetInput: v3Input,
+      formulaLatex: 'F_B = -\\frac{B^2 l^2}{R} v,\\quad |F_B| = B I l = \\frac{B^2 l^2 |v|}{R}',
+      substitutionLatex: 'F_B = -\\frac{1{,}0^2 \\times 0{,}50^2}{2{,}5} \\times 4{,}0 = -0{,}40\\,\\text{N}',
+      exactAnswerValue: v3Out.initialState.signedMagneticForceNewtons,
+      answerUnit: 'N',
+      formattedAnswerVi: `|F_B| = ${v3Out.initialState.magneticForceMagnitudeNewtons.toFixed(2)} N (F_B = ${v3Out.initialState.signedMagneticForceNewtons.toFixed(2)} N, hướng ngược chiều vận tốc sang trái -x)`,
+      physicalExplanationVi:
+        'Theo định luật Lenz, lực từ Ampère F_B tác dụng lên dòng điện cảm ứng luôn cản trở chuyển động tương đối gây ra hiện tượng cảm ứng điện từ, do đó F_B luôn ngược chiều vận tốc tức thời v và có độ lớn tỉ lệ với B², l² và |v|.',
+    },
+    {
+      variationNumber: 4,
+      id: 'var_04_instantaneous_acceleration',
+      titleVi: 'Dạng 4: Tính gia tốc tức thời của thanh khi có trọng lực, ngoại lực và ma sát',
+      categoryBadgeVi: 'Vận dụng',
+      problemStatementVi:
+        'Thanh dẫn MN có khối lượng m = 0,20 kg, dài l = 0,50 m trượt xuống mặt phẳng ray nghiêng góc θ = 30° tại thời điểm có vận tốc v = 3,0 m/s. Biết B = 0,80 T (vuông góc mặt phẳng ray), tổng điện trở mạch R = 1,6 Ω, ngoại lực kéo dọc xuôi chiều ray F_ext = 0,50 N, hệ số ma sát trượt μ = 0,10 và g = 9,8 m/s². Tính gia tốc tức thời a của thanh.',
+      givenParametersSummaryVi: [
+        'm = 0,20 kg, l = 0,50 m, θ = 30°',
+        'B = 0,80 T, R = 1,6 Ω, v = 3,0 m/s',
+        'F_ext = 0,50 N, μ = 0,10, g = 9,8 m/s²',
+      ],
+      presetInput: v4Input,
+      formulaLatex:
+        'a = \\frac{m g \\sin\\theta + F_{\\text{ext}} - \\frac{B^2 l^2}{R} v - \\mu m g \\cos\\theta}{m}',
+      substitutionLatex:
+        'a = \\frac{0{,}980 + 0{,}500 - 0{,}300 - 0{,}1697}{0{,}20} \\approx 5{,}05\\,\\text{m/s}^2',
+      exactAnswerValue: v4Out.initialState.accelerationMps2,
+      answerUnit: 'm/s²',
+      formattedAnswerVi: `${v4Out.initialState.accelerationMps2.toFixed(2)} m/s²`,
+      physicalExplanationVi:
+        'Tổng hợp bốn lực chiếu lên phương ray (+x hướng xuống dốc): thành phần trọng lực m·g·sin30° = 0,98 N, ngoại lực F_ext = 0,50 N, lực từ hãm F_B = -0,30 N và lực ma sát trượt F_ms = -μ·m·g·cos30° ≈ -0,170 N.',
+    },
+    {
+      variationNumber: 5,
+      id: 'var_05_inclined_terminal_velocity',
+      titleVi: 'Dạng 5: Tìm vận tốc giới hạn (ổn định) trên mặt phẳng ray nghiêng',
+      categoryBadgeVi: 'Vận dụng',
+      problemStatementVi:
+        'Thả nhẹ thanh dẫn MN (v_0 = 0) có khối lượng m = 0,10 kg, chiều dài l = 0,40 m trượt không ma sát trên hai thanh ray đủ dài nghiêng góc θ = 30° so với phương ngang trong từ trường đều B = 0,50 T vuông góc với mặt phẳng ray. Tổng điện trở mạch là R = 1,0 Ω, lấy g = 9,8 m/s². Tính vận tốc cực đại (vận tốc giới hạn v_terminal) mà thanh đạt được.',
+      givenParametersSummaryVi: [
+        'm = 0,10 kg, l = 0,40 m, θ = 30°',
+        'B = 0,50 T, R = 1,0 Ω, μ = 0, F_ext = 0',
+        'g = 9,8 m/s²',
+      ],
+      presetInput: v5Input,
+      formulaLatex:
+        'v_{\\text{terminal}} = \\frac{m g \\sin\\theta \\cdot R}{B^2 l^2}',
+      substitutionLatex:
+        'v_{\\text{terminal}} = \\frac{0{,}10 \\times 9{,}8 \\times \\sin 30^\\circ \\times 1{,}0}{0{,}50^2 \\times 0{,}40^2} = 12{,}25\\,\\text{m/s}',
+      exactAnswerValue: v5Out.scenarioBAnalyticalTerminalVelocityMps,
+      answerUnit: 'm/s',
+      formattedAnswerVi: `${v5Out.scenarioBAnalyticalTerminalVelocityMps.toFixed(2)} m/s`,
+      physicalExplanationVi:
+        'Khi thanh tăng tốc xuống dốc, lực từ hãm F_B = (B²·l²/R)·v tăng dần. Khi F_B cân bằng với thành phần trọng lực m·g·sinθ thì gia tốc a = 0, thanh chuyển động thẳng đều với vận tốc giới hạn v_terminal.',
+    },
+    {
+      variationNumber: 6,
+      id: 'var_06_exponential_velocity_decay',
+      titleVi: 'Dạng 6: Tính vận tốc v(t) sau thời gian t trên ray ngang không ma sát',
+      categoryBadgeVi: 'Vận dụng cao',
+      problemStatementVi:
+        'Truyền cho thanh dẫn MN (m = 0,20 kg, l = 0,50 m) vận tốc ban đầu v_0 = 6,0 m/s trên hai ray nằm ngang không ma sát trong từ trường đều B = 1,0 T. Tổng điện trở toàn mạch là R = 1,0 Ω. Tính vận tốc tức thời của thanh tại thời điểm t = 0,80 s.',
+      givenParametersSummaryVi: [
+        'm = 0,20 kg, l = 0,50 m, R = 1,0 Ω',
+        'B = 1,0 T, v_0 = 6,0 m/s, t = 0,80 s',
+        'θ = 0°, F_ext = 0, μ = 0',
+      ],
+      presetInput: v6Input,
+      formulaLatex:
+        'v(t) = v_0 e^{-t/\\tau},\\quad \\tau = \\frac{m R}{B^2 l^2}',
+      substitutionLatex:
+        '\\tau = \\frac{0{,}20 \\times 1{,}0}{1{,}0^2 \\times 0{,}50^2} = 0{,}80\\,\\text{s} \\Rightarrow v(0{,}80) = 6{,}0 \\times e^{-1} \\approx 2{,}21\\,\\text{m/s}',
+      exactAnswerValue: v6Out.evaluatedState.velocityMps,
+      answerUnit: 'm/s',
+      formattedAnswerVi: `${v6Out.evaluatedState.velocityMps.toFixed(2)} m/s`,
+      physicalExplanationVi:
+        'Do lực cản từ tỉ lệ bậc nhất với vận tốc (m·dv/dt = -(B²l²/R)·v), vận tốc của thanh giảm theo quy luật hàm mũ với hằng số thời gian đặc trưng τ = mR/(B²l²) = 0,80 s. Sau đúng 1 hằng số thời gian τ, vận tốc giảm còn v_0/e.',
+    },
+    {
+      variationNumber: 7,
+      id: 'var_07_joule_heat_interval',
+      titleVi: 'Dạng 7: Tính nhiệt lượng Joule tỏa ra trên điện trở trong khoảng thời gian [0, t]',
+      categoryBadgeVi: 'Vận dụng cao',
+      problemStatementVi:
+        'Thanh dẫn MN có khối lượng m = 0,40 kg, dài l = 0,50 m được cấp vận tốc đầu v_0 = 5,0 m/s trên hai ray ngang không ma sát (B = 1,0 T, R = 1,0 Ω). Tính nhiệt lượng Joule Q tỏa ra trên toàn mạch trong khoảng thời gian từ t = 0 đến t = 1,60 s.',
+      givenParametersSummaryVi: [
+        'm = 0,40 kg, l = 0,50 m, B = 1,0 T, R = 1,0 Ω',
+        'v_0 = 5,0 m/s, khoảng thời gian Δt = 1,60 s',
+      ],
+      presetInput: v7Input,
+      formulaLatex:
+        'Q(t) = \\int_0^t I^2 R\\,dt = \\frac{1}{2}m v_0^2 - \\frac{1}{2}m v(t)^2 = \\frac{1}{2}m v_0^2 \\left(1 - e^{-2t/\\tau}\\right)',
+      substitutionLatex:
+        '\\tau = 1{,}60\\,\\text{s},\\; E_{k0} = 5{,}00\\,\\text{J} \\Rightarrow Q(1{,}60) = 5{,}00 \\times (1 - e^{-2}) \\approx 4{,}32\\,\\text{J}',
+      exactAnswerValue: v7Out.evaluatedState.accumulatedJouleHeatJoules,
+      answerUnit: 'J',
+      formattedAnswerVi: `${v7Out.evaluatedState.accumulatedJouleHeatJoules.toFixed(2)} J`,
+      physicalExplanationVi:
+        'Trên ray ngang không ma sát và không có ngoại lực, toàn bộ độ giảm động năng của thanh trong khoảng thời gian [0, t] chuyển hóa hoàn toàn thành nhiệt lượng Joule tỏa ra trên điện trở mạch kín: Q(t) = E_k0 - E_k(t).',
+    },
+    {
+      variationNumber: 8,
+      id: 'var_08_energy_conservation_total_heat',
+      titleVi: 'Dạng 8: Bảo toàn năng lượng — Tổng nhiệt lượng tỏa ra đến khi thanh dừng hẳn',
+      categoryBadgeVi: 'Vận dụng • Bảo toàn năng lượng',
+      problemStatementVi:
+        'Thanh dẫn MN có khối lượng m = 0,30 kg, chiều dài l = 0,50 m trượt trên hai ray ngang rất dài không ma sát với vận tốc ban đầu v_0 = 4,0 m/s trong từ trường đều B = 1,2 T, điện trở mạch R = 0,90 Ω. Tính tổng nhiệt lượng Joule Q_max tỏa ra trên mạch từ lúc bắt đầu trượt đến khi thanh dừng lại.',
+      givenParametersSummaryVi: [
+        'm = 0,30 kg, v_0 = 4,0 m/s',
+        'B = 1,2 T, l = 0,50 m, R = 0,90 Ω',
+        'θ = 0°, F_ext = 0, μ = 0',
+      ],
+      presetInput: v8Input,
+      formulaLatex:
+        'Q_{\\max} = |\\Delta W_{\\text{cơ}}| = \\frac{1}{2} m v_0^2 - 0 = \\frac{1}{2} m v_0^2',
+      substitutionLatex:
+        'Q_{\\max} = \\frac{1}{2} \\times 0{,}30 \\times 4{,}0^2 = 2{,}40\\,\\text{J}',
+      exactAnswerValue: v8ExactTotalHeat,
+      answerUnit: 'J',
+      formattedAnswerVi: `${v8ExactTotalHeat.toFixed(2)} J (Tại t = 5,0 s đã tỏa ${v8Out.finalState.accumulatedJouleHeatJoules.toFixed(2)} J)`,
+      physicalExplanationVi:
+        'Theo định luật bảo toàn và chuyển hóa năng lượng, tổng nhiệt lượng tỏa ra đến khi thanh dừng hẳn trên ray ngang không ma sát chỉ phụ thuộc vào động năng ban đầu E_k0 = 1/2·m·v_0² = 2,40 J, không phụ thuộc vào giá trị cụ thể của B hay R (miễn là B > 0 và ray đủ dài).',
+    },
+    {
+      variationNumber: 9,
+      id: 'var_09_parameter_sensitivity',
+      titleVi: 'Dạng 9: Dự đoán sự thay đổi vận tốc giới hạn khi tăng gấp đôi cảm ứng từ B',
+      categoryBadgeVi: 'Tư duy định lượng • Đề chuẩn THPTQG',
+      problemStatementVi:
+        'Một thanh dẫn có m = 0,20 kg, l = 0,50 m trượt không ma sát trên ray nghiêng θ = 30° nối với điện trở R = 1,0 Ω (g = 9,8 m/s²). Khi B_1 = 0,50 T thì vận tốc giới hạn là v_gh1 = 15,68 m/s. Nếu giữ nguyên các thông số khác nhưng tăng cảm ứng từ lên gấp đôi (B_2 = 1,00 T) thì vận tốc giới hạn mới v_gh2 bằng bao nhiêu?',
+      givenParametersSummaryVi: [
+        'B_1 = 0,50 T → B_2 = 1,00 T (tăng 2 lần)',
+        'm = 0,20 kg, l = 0,50 m, R = 1,0 Ω, θ = 30°',
+      ],
+      presetInput: v9Input,
+      formulaLatex:
+        'v_{\\text{terminal}} = \\frac{m g \\sin\\theta \\cdot R}{B^2 l^2} \\propto \\frac{1}{B^2} \\Rightarrow v_{\\text{gh2}} = \\frac{v_{\\text{gh1}}}{4}',
+      substitutionLatex:
+        'v_{\\text{gh2}} = \\frac{15{,}68}{2^2} = 3{,}92\\,\\text{m/s}',
+      exactAnswerValue: v9Out.scenarioBAnalyticalTerminalVelocityMps,
+      answerUnit: 'm/s',
+      formattedAnswerVi: `${v9Out.scenarioBAnalyticalTerminalVelocityMps.toFixed(2)} m/s (giảm 4 lần so với ${v9BaseOut.scenarioBAnalyticalTerminalVelocityMps.toFixed(2)} m/s)`,
+      physicalExplanationVi:
+        'Khi B tăng gấp 2 lần thì suất điện động cảm ứng |ε| = B·l·v tăng 2 lần (ở cùng vận tốc), làm dòng cảm ứng I tăng 2 lần, dẫn đến lực từ hãm F_B = B·I·l = (B²·l²/R)·v tăng gấp 4 lần. Do đó vận tốc giới hạn v_terminal tỉ lệ nghịch với B² và giảm đi 4 lần.',
+    },
+    {
+      variationNumber: 10,
+      id: 'var_10_lenz_right_hand_rule_direction',
+      titleVi: 'Dạng 10: Xác định chiều dòng điện cảm ứng và cực của nguồn điện tương đương',
+      categoryBadgeVi: 'Định luật Lenz & Quy tắc bàn tay phải',
+      problemStatementVi:
+        'Thanh dẫn MN dài l = 0,60 m trượt sang phải (+x) với vận tốc v = 4,0 m/s trên hai ray ngang nối với điện trở R = 1,5 Ω ở đầu bên trái. Từ trường đều B = 0,75 T hướng thẳng góc từ trong ra ngoài mặt phẳng hình vẽ (⊙). Xác định chiều dòng điện cảm ứng qua thanh MN, đầu nào có điện thế cao hơn và cường độ dòng điện có dấu.',
+      givenParametersSummaryVi: [
+        'B = 0,75 T (hướng ra ngoài ⊙)',
+        'v = +4,0 m/s (sang phải +x)',
+        'l = 0,60 m, R = 1,5 Ω',
+      ],
+      presetInput: v10Input,
+      formulaLatex:
+        'I = \\frac{B l v}{R},\\quad \\vec{E}_{\\text{cảm ứng}} \\uparrow\\uparrow (\\vec{v} \\times \\vec{B})',
+      substitutionLatex:
+        'I = \\frac{0{,}75 \\times 0{,}60 \\times 4{,}0}{1{,}5} = 1{,}20\\,\\text{A}\\;(\\text{chiều } M \\to N,\\; V_N > V_M)',
+      exactAnswerValue: v10Out.initialState.inducedCurrentMagnitudeAmps,
+      answerUnit: 'A',
+      formattedAnswerVi: `I = ${v10Out.initialState.inducedCurrentMagnitudeAmps.toFixed(2)} A, chạy từ M → N (cùng chiều kim đồng hồ), điện thế V_N > V_M`,
+      physicalExplanationVi:
+        'Áp dụng quy tắc bàn tay phải với B hướng ra ngoài (⊙) hứng vào lòng bàn tay và ngón cái chỉ sang phải (+x): bốn ngón tay hướng từ M (ray trên) xuống N (ray dưới). Do đó dòng cảm ứng trong thanh chạy từ M → N, đầu N đóng vai trò cực dương của nguồn (V_N > V_M), còn lực từ F_B vẫn hướng sang trái (-x) ngược chiều vận tốc.',
+    },
+  ];
+}
+
+// ----------------------------------------------------------------------------
+// THPTQG EXAM PRACTICE MODES A, B, C (PART 10)
+// ----------------------------------------------------------------------------
+
+export interface SlidingRodMCQQuestion {
+  id: string;
+  questionNumber: number;
+  promptVi: string;
+  options: { id: 'A' | 'B' | 'C' | 'D'; textVi: string }[];
+  correctOptionId: 'A' | 'B' | 'C' | 'D';
+  explanationVi: string;
+  linkedPresetInput: SlidingRodInductionInput;
+}
+
+export interface SlidingRodTrueFalseStatement {
+  statementId: 'a' | 'b' | 'c' | 'd';
+  textVi: string;
+  isTrue: boolean;
+  explanationVi: string;
+}
+
+export interface SlidingRodTrueFalseQuestion {
+  id: string;
+  questionNumber: number;
+  stemVi: string;
+  statements: [
+    SlidingRodTrueFalseStatement,
+    SlidingRodTrueFalseStatement,
+    SlidingRodTrueFalseStatement,
+    SlidingRodTrueFalseStatement,
+  ];
+  linkedPresetInput: SlidingRodInductionInput;
+}
+
+export interface SlidingRodShortAnswerQuestion {
+  id: string;
+  questionNumber: number;
+  promptVi: string;
+  expectedValue: number;
+  tolerance: number;
+  unit: string;
+  formulaHintLatex: string;
+  explanationVi: string;
+  linkedPresetInput: SlidingRodInductionInput;
+}
+
+/**
+ * Validates a student's short numerical answer string (supports comma or dot decimals
+ * and scientific notation such as 1.25e-2 or 1,25*10^-2).
+ */
+export function validateSlidingRodShortAnswer(
+  rawUserAnswer: string,
+  expectedValue: number,
+  tolerance: number
+): {
+  isValidNumber: boolean;
+  parsedValue: number | null;
+  isCorrect: boolean;
+  absoluteError: number | null;
+} {
+  const trimmed = rawUserAnswer.trim();
+  if (!trimmed) {
+    return { isValidNumber: false, parsedValue: null, isCorrect: false, absoluteError: null };
+  }
+  // Normalize Vietnamese comma decimal and *10^ scientific notation
+  const normalized = trimmed
+    .replace(/,/g, '.')
+    .replace(/\s+/g, '')
+    .replace(/[×xX\*]10\^?\(?([+-]?\d+)\)?/g, 'e$1');
+  const parsed = Number(normalized);
+  if (!Number.isFinite(parsed)) {
+    return { isValidNumber: false, parsedValue: null, isCorrect: false, absoluteError: null };
+  }
+  const absErr = Math.abs(parsed - expectedValue);
+  return {
+    isValidNumber: true,
+    parsedValue: parsed,
+    isCorrect: absErr <= tolerance,
+    absoluteError: absErr,
+  };
+}
+
+export function generateSlidingRodPracticeQuestions(): {
+  modeA: SlidingRodMCQQuestion[];
+  modeB: SlidingRodTrueFalseQuestion[];
+  modeC: SlidingRodShortAnswerQuestion[];
+} {
+  const modeA: SlidingRodMCQQuestion[] = [
+    {
+      id: 'mcq_01',
+      questionNumber: 1,
+      promptVi:
+        'Một thanh dẫn điện MN có chiều dài $l = 0{,}50\\,\\text{m}$ trượt vuông góc với hai thanh ray song song với vận tốc $v = 4{,}0\\,\\text{m/s}$ trong từ trường đều $B = 0{,}60\\,\\text{T}$ vuông góc với mặt phẳng chứa hai ray. Độ lớn suất điện động cảm ứng xuất hiện trong thanh là:',
+      options: [
+        { id: 'A', textVi: '$1{,}20\\,\\text{V}$' },
+        { id: 'B', textVi: '$0{,}75\\,\\text{V}$' },
+        { id: 'C', textVi: '$2{,}40\\,\\text{V}$' },
+        { id: 'D', textVi: '$0{,}48\\,\\text{V}$' },
+      ],
+      correctOptionId: 'A',
+      explanationVi:
+        'Áp dụng công thức suất điện động cảm ứng trong đoạn dây dẫn chuyển động vuông góc với đường sức từ: $|\\varepsilon| = B \\cdot l \\cdot |v| = 0{,}60 \\times 0{,}50 \\times 4{,}0 = 1{,}20\\,\\text{V}$.',
+      linkedPresetInput: {
+        scenarioId: 'scenario_c_external_force',
+        magneticFieldTesla: 0.6,
+        rodLengthMeters: 0.5,
+        initialVelocityMps: 4.0,
+        totalResistanceOhms: 1.5,
+        externalForceNewtons: 0.24,
+      },
+    },
+    {
+      id: 'mcq_02',
+      questionNumber: 2,
+      promptVi:
+        'Khi tăng gấp đôi độ lớn cảm ứng từ $B$ (từ $B$ lên $2B$) trong khi giữ nguyên chiều dài thanh $l$, điện trở toàn mạch $R$ và vận tốc tức thời $v$, độ lớn lực từ $F_B$ tác dụng lên thanh dẫn sẽ thay đổi như thế nào?',
+      options: [
+        { id: 'A', textVi: 'Tăng gấp $4$ lần vì $|F_B| = \\frac{B^2 l^2 |v|}{R} \\propto B^2$' },
+        { id: 'B', textVi: 'Tăng gấp $2$ lần vì $|F_B| = B I l \\propto B$' },
+        { id: 'C', textVi: 'Giảm đi $2$ lần vì dòng điện cảm ứng giảm' },
+        { id: 'D', textVi: 'Không đổi vì điện trở $R$ không đổi' },
+      ],
+      correctOptionId: 'A',
+      explanationVi:
+        'Khi $B$ tăng gấp $2$ lần, suất điện động $|\\varepsilon| = B l |v|$ tăng $2$ lần nên dòng điện cảm ứng $I = |\\varepsilon|/R$ cũng tăng $2$ lần. Lực từ $|F_B| = B I l = \\frac{B^2 l^2 |v|}{R}$ phụ thuộc bậc hai vào $B$ nên tăng gấp $4$ lần.',
+      linkedPresetInput: {
+        scenarioId: 'scenario_a_horizontal_frictionless',
+        magneticFieldTesla: 1.0,
+        rodLengthMeters: 0.5,
+        initialVelocityMps: 4.0,
+        totalResistanceOhms: 2.0,
+      },
+    },
+    {
+      id: 'mcq_03',
+      questionNumber: 3,
+      promptVi:
+        'Thanh dẫn $MN$ có khối lượng $m = 0{,}20\\,\\text{kg}$, dài $l = 0{,}50\\,\\text{m}$ trượt không ma sát trên hai ray nghiêng góc $\\theta = 30^\\circ$ so với phương ngang trong từ trường đều $B = 1{,}0\\,\\text{T}$ vuông góc với mặt phẳng ray. Tổng điện trở mạch kín là $R = 1{,}0\\,\\Omega$, lấy $g = 9{,}8\\,\\text{m/s}^2$. Vận tốc giới hạn $v_{\\text{terminal}}$ của thanh khi chuyển động ổn định là:',
+      options: [
+        { id: 'A', textVi: '$3{,}92\\,\\text{m/s}$' },
+        { id: 'B', textVi: '$1{,}96\\,\\text{m/s}$' },
+        { id: 'C', textVi: '$7{,}84\\,\\text{m/s}$' },
+        { id: 'D', textVi: '$6{,}79\\,\\text{m/s}$' },
+      ],
+      correctOptionId: 'A',
+      explanationVi:
+        'Khi thanh đạt vận tốc ổn định ($a = 0$), lực từ hãm cân bằng với thành phần trọng lực dọc theo ray: $\\frac{B^2 l^2}{R} v_{\\text{terminal}} = m g \\sin\\theta \\Rightarrow v_{\\text{terminal}} = \\frac{0{,}20 \\times 9{,}8 \\times \\sin 30^\\circ \\times 1{,}0}{1{,}0^2 \\times 0{,}50^2} = 3{,}92\\,\\text{m/s}$.',
+      linkedPresetInput: {
+        scenarioId: 'scenario_b_inclined_frictionless',
+        magneticFieldTesla: 1.0,
+        rodLengthMeters: 0.5,
+        rodMassKg: 0.2,
+        totalResistanceOhms: 1.0,
+        inclinationAngleDeg: 30,
+        initialVelocityMps: 0,
+      },
+    },
+    {
+      id: 'mcq_04',
+      questionNumber: 4,
+      promptVi:
+        'Truyền cho thanh dẫn khối lượng $m = 0{,}40\\,\\text{kg}$ vận tốc đầu $v_0 = 5{,}0\\,\\text{m/s}$ trên hai ray nằm ngang đủ dài, không ma sát và không có ngoại lực kéo ($F_{\\text{ext}} = 0$). Tổng nhiệt lượng Joule tỏa ra trên điện trở toàn mạch từ lúc thanh bắt đầu chuyển động đến khi dừng hẳn là:',
+      options: [
+        { id: 'A', textVi: '$5{,}00\\,\\text{J}$' },
+        { id: 'B', textVi: '$10{,}0\\,\\text{J}$' },
+        { id: 'C', textVi: '$2{,}50\\,\\text{J}$' },
+        { id: 'D', textVi: 'Phụ thuộc vào giá trị của $B$ và $R$' },
+      ],
+      correctOptionId: 'A',
+      explanationVi:
+        'Theo định luật bảo toàn năng lượng, trên ray ngang không ma sát và không có ngoại lực, toàn bộ động năng ban đầu chuyển hóa thành nhiệt lượng Joule trên mạch kín: $Q_{\\text{toàn phần}} = \\frac{1}{2} m v_0^2 = 0{,}5 \\times 0{,}40 \\times 5{,}0^2 = 5{,}00\\,\\text{J}$.',
+      linkedPresetInput: {
+        scenarioId: 'scenario_a_horizontal_frictionless',
+        rodMassKg: 0.4,
+        initialVelocityMps: 5.0,
+        magneticFieldTesla: 1.0,
+        rodLengthMeters: 0.5,
+        totalResistanceOhms: 1.0,
+      },
+    },
+  ];
+
+  const modeB: SlidingRodTrueFalseQuestion[] = [
+    {
+      id: 'tf_01',
+      questionNumber: 1,
+      stemVi:
+        'Cho thanh dẫn $MN$ có khối lượng $m = 0{,}20\\,\\text{kg}$, chiều dài $l = 0{,}50\\,\\text{m}$ trượt trên hai ray song song nằm ngang không ma sát ($\\theta = 0^\\circ, \\mu = 0$) trong từ trường đều $B = 1{,}0\\,\\text{T}$ hướng vuông góc vào mặt phẳng hình vẽ ($\\otimes$). Mạch kín được nối qua điện trở ở đầu trái với tổng điện trở hiệu dụng $R = 1{,}0\\,\\Omega$. Tại thời điểm $t = 0$, thanh được truyền vận tốc đầu $v_0 = 4{,}0\\,\\text{m/s}$ sang phải ($+x$) và không có ngoại lực ($F_{\\text{ext}} = 0$). Xét tính Đúng/Sai của các nhận định sau:',
+      statements: [
+        {
+          statementId: 'a',
+          textVi:
+            'Tại thời điểm $t = 0$, suất điện động cảm ứng trong thanh có độ lớn $|\\varepsilon_0| = 2{,}0\\,\\text{V}$ và dòng điện cảm ứng chạy qua thanh theo chiều từ $N$ đến $M$ (ngược chiều kim đồng hồ).',
+          isTrue: true,
+          explanationVi:
+            'ĐÚNG: $|\\varepsilon_0| = B l v_0 = 1{,}0 \\times 0{,}50 \\times 4{,}0 = 2{,}0\\,\\text{V}$. Theo quy tắc bàn tay phải với $\\vec{B}$ hướng vào ($\\otimes$) và $\\vec{v}$ sang phải ($+x$), dòng điện cảm ứng hướng từ $N \\to M$ (ngược chiều kim đồng hồ).',
+        },
+        {
+          statementId: 'b',
+          textVi:
+            'Tại thời điểm $t = 0$, lực từ tác dụng lên thanh có độ lớn $|F_{B0}| = 1{,}0\\,\\text{N}$ hướng sang trái (ngược chiều vận tốc) và gia tốc ban đầu của thanh là $a_0 = -5{,}0\\,\\text{m/s}^2$.',
+          isTrue: true,
+          explanationVi:
+            'ĐÚNG: $I_0 = |\\varepsilon_0|/R = 2{,}0\\,\\text{A} \\Rightarrow F_{B0} = -B I_0 l = -1{,}0 \\times 2{,}0 \\times 0{,}50 = -1{,}0\\,\\text{N}$. Gia tốc $a_0 = F_{B0}/m = -1{,}0 / 0{,}20 = -5{,}0\\,\\text{m/s}^2$.',
+        },
+        {
+          statementId: 'c',
+          textVi:
+            'Thanh chuyển động chậm dần đều với gia tốc không đổi $a = -5{,}0\\,\\text{m/s}^2$ và dừng lại hoàn toàn tại thời điểm $t = 0{,}80\\,\\text{s}$.',
+          isTrue: false,
+          explanationVi:
+            'SAI: Khi vận tốc $v(t)$ giảm thì độ lớn lực từ $|F_B| = \\frac{B^2 l^2}{R} v(t)$ cũng giảm theo, nên độ lớn gia tốc $|a(t)|$ giảm dần về $0$. Chuyển động là chậm dần theo hàm mũ $v(t) = v_0 e^{-t/\\tau}$ ($\\tau = 0{,}80\\,\\text{s}$), không phải chuyển động chậm dần đều!',
+        },
+        {
+          statementId: 'd',
+          textVi:
+            'Tổng nhiệt lượng Joule tỏa ra trên điện trở $R$ trong suốt quá trình từ $t = 0$ đến khi thanh dừng lại bằng đúng động năng ban đầu của thanh là $Q = 1{,}60\\,\\text{J}$.',
+          isTrue: true,
+          explanationVi:
+            'ĐÚNG: Do không có ma sát và không có ngoại lực, toàn bộ động năng ban đầu $E_{k0} = \\frac{1}{2} m v_0^2 = 0{,}5 \\times 0{,}20 \\times 4{,}0^2 = 1{,}60\\,\\text{J}$ chuyển hóa thành nhiệt lượng Joule trên mạch.',
+        },
+      ],
+      linkedPresetInput: {
+        scenarioId: 'scenario_a_horizontal_frictionless',
+        magneticFieldTesla: 1.0,
+        fieldDirection: 'into_screen',
+        rodLengthMeters: 0.5,
+        rodMassKg: 0.2,
+        totalResistanceOhms: 1.0,
+        initialVelocityMps: 4.0,
+        inclinationAngleDeg: 0,
+        externalForceNewtons: 0,
+        frictionCoefficientMu: 0,
+      },
+    },
+    {
+      id: 'tf_02',
+      questionNumber: 2,
+      stemVi:
+        'Đặt hai thanh ray dẫn điện song song nghiêng góc $\\theta = 30^\\circ$ so với mặt phẳng ngang trong từ trường đều $B = 0{,}80\\,\\text{T}$ vuông góc với mặt phẳng chứa hai ray. Thanh dẫn $MN$ có khối lượng $m = 0{,}20\\,\\text{kg}$, dài $l = 0{,}50\\,\\text{m}$ trượt xuống từ trạng thái nghỉ ($v_0 = 0$) với hệ số ma sát trượt $\\mu = 0{,}10$, tổng điện trở mạch $R = 0{,}80\\,\\Omega$ và $g = 9{,}8\\,\\text{m/s}^2$. Xét tính Đúng/Sai của các nhận định sau:',
+      statements: [
+        {
+          statementId: 'a',
+          textVi:
+            'Thành phần trọng lực kéo thanh trượt xuống dọc theo ray có độ lớn $F_{g\\parallel} = m g \\sin 30^\\circ = 0{,}98\\,\\text{N}$, lớn hơn lực ma sát trượt cực đại $F_{\\text{ms}} = \\mu m g \\cos 30^\\circ \\approx 0{,}17\\,\\text{N}$ nên thanh bắt đầu trượt xuống dốc.',
+          isTrue: true,
+          explanationVi:
+            'ĐÚNG: $m g \\sin 30^\\circ = 0{,}20 \\times 9{,}8 \\times 0{,}5 = 0{,}98\\,\\text{N}$, trong khi $F_{\\text{ms}} = 0{,}10 \\times 0{,}20 \\times 9{,}8 \\times \\cos 30^\\circ \\approx 0{,}1697\\,\\text{N} < 0{,}98\\,\\text{N}$, nên hợp lực ban đầu hướng xuống dốc.',
+        },
+        {
+          statementId: 'b',
+          textVi:
+            'Tại thời điểm ban đầu $t = 0$ (khi $v_0 = 0$), lực từ tác dụng lên thanh có độ lớn cực đại để giữ thanh lại.',
+          isTrue: false,
+          explanationVi:
+            'SAI: Tại $t = 0$, vận tốc $v_0 = 0$ nên suất điện động cảm ứng $\\varepsilon = 0$, dòng điện cảm ứng $I = 0$ và lực từ $F_B = 0\\,\\text{N}$.',
+        },
+        {
+          statementId: 'c',
+          textVi:
+            'Khi thanh đạt trạng thái chuyển động thẳng đều (ổn định), vận tốc giới hạn của thanh thỏa mãn $\\frac{B^2 l^2}{R} v_{\\text{terminal}} = m g \\sin 30^\\circ - \\mu m g \\cos 30^\\circ$, suy ra $v_{\\text{terminal}} \\approx 4{,}05\\,\\text{m/s}$.',
+          isTrue: true,
+          explanationVi:
+            'ĐÚNG: Hệ số cản từ $\\frac{B^2 l^2}{R} = \\frac{0{,}80^2 \\times 0{,}50^2}{0{,}80} = 0{,}20\\,\\text{N}\\cdot\\text{s/m}$. Khi $a = 0$, $v_{\\text{terminal}} = \\frac{0{,}98 - 0{,}16974}{0{,}20} \\approx 4{,}051\\,\\text{m/s}$.',
+        },
+        {
+          statementId: 'd',
+          textVi:
+            'Trong giai đoạn thanh đã đạt vận tốc giới hạn $v_{\\text{terminal}}$, độ giảm thế năng hấp dẫn của thanh hoàn toàn chuyển hóa thành động năng của thanh.',
+          isTrue: false,
+          explanationVi:
+            'SAI: Khi đã đạt vận tốc giới hạn $v_{\\text{terminal}}$, động năng của thanh không đổi ($\\Delta E_k = 0$). Toàn bộ độ giảm thế năng hấp dẫn được chuyển hóa thành nhiệt lượng Joule trên điện trở $R$ và nhiệt do ma sát trượt.',
+        },
+      ],
+      linkedPresetInput: {
+        scenarioId: 'scenario_d_with_friction',
+        magneticFieldTesla: 0.8,
+        rodLengthMeters: 0.5,
+        rodMassKg: 0.2,
+        totalResistanceOhms: 0.8,
+        inclinationAngleDeg: 30,
+        frictionCoefficientMu: 0.1,
+        initialVelocityMps: 0,
+      },
+    },
+  ];
+
+  const modeC: SlidingRodShortAnswerQuestion[] = [
+    {
+      id: 'sa_01',
+      questionNumber: 1,
+      promptVi:
+        'Thanh dẫn $MN$ có chiều dài $l = 0{,}50\\,\\text{m}$ trượt trên hai ray ngang không ma sát dưới tác dụng của lực kéo không đổi $F_{\\text{ext}} = 1{,}20\\,\\text{N}$ trong từ trường đều $B = 0{,}80\\,\\text{T}$ vuông góc với mặt phẳng ray. Điện trở toàn mạch là $R = 0{,}80\\,\\Omega$. Tính vận tốc giới hạn $v_{\\text{terminal}}$ của thanh (đơn vị $\\text{m/s}$).',
+      expectedValue: 6.0,
+      tolerance: 0.05,
+      unit: 'm/s',
+      formulaHintLatex: 'v_{\\text{terminal}} = \\frac{F_{\\text{ext}} R}{B^2 l^2}',
+      explanationVi:
+        'Khi thanh đạt vận tốc ổn định ($a = 0$), lực từ cân bằng với lực kéo: $\\frac{B^2 l^2}{R} v_{\\text{terminal}} = F_{\\text{ext}} \\Rightarrow v_{\\text{terminal}} = \\frac{1{,}20 \\times 0{,}80}{0{,}80^2 \\times 0{,}50^2} = \\frac{0{,}96}{0{,}16} = 6{,}00\\,\\text{m/s}$.',
+      linkedPresetInput: {
+        scenarioId: 'scenario_c_external_force',
+        magneticFieldTesla: 0.8,
+        rodLengthMeters: 0.5,
+        rodMassKg: 0.2,
+        totalResistanceOhms: 0.8,
+        externalForceNewtons: 1.2,
+        initialVelocityMps: 0,
+      },
+    },
+    {
+      id: 'sa_02',
+      questionNumber: 2,
+      promptVi:
+        'Trong bài toán Câu 1 ở trên ($B = 0{,}80\\,\\text{T}, l = 0{,}50\\,\\text{m}, R = 0{,}80\\,\\Omega$), khi thanh đang chuyển động đều với vận tốc giới hạn $v_{\\text{terminal}} = 6{,}0\\,\\text{m/s}$, công suất tỏa nhiệt Joule $P_{\\text{Joule}}$ trên toàn mạch bằng bao nhiêu $\\text{W}$?',
+      expectedValue: 7.2,
+      tolerance: 0.05,
+      unit: 'W',
+      formulaHintLatex: 'P_{\\text{Joule}} = I^2 R = |F_B| \\cdot v_{\\text{terminal}} = F_{\\text{ext}} \\cdot v_{\\text{terminal}}',
+      explanationVi:
+        'Ở chế độ chuyển động đều không ma sát trên ray ngang, công suất tỏa nhiệt Joule đúng bằng công suất cơ học của ngoại lực kéo: $P_{\\text{Joule}} = F_{\\text{ext}} \\cdot v_{\\text{terminal}} = 1{,}20 \\times 6{,}0 = 7{,}20\\,\\text{W}$ (hoặc $|\\varepsilon| = 2{,}40\\,\\text{V}, I = 3{,}0\\,\\text{A} \\Rightarrow P = I^2 R = 7{,}20\\,\\text{W}$).',
+      linkedPresetInput: {
+        scenarioId: 'scenario_c_external_force',
+        magneticFieldTesla: 0.8,
+        rodLengthMeters: 0.5,
+        rodMassKg: 0.2,
+        totalResistanceOhms: 0.8,
+        externalForceNewtons: 1.2,
+        initialVelocityMps: 6.0,
+      },
+    },
+    {
+      id: 'sa_03',
+      questionNumber: 3,
+      promptVi:
+        'Thanh dẫn $MN$ có khối lượng $m = 0{,}25\\,\\text{kg}$, dài $l = 0{,}50\\,\\text{m}$ trượt trên ray ngang không ma sát với vận tốc ban đầu $v_0 = 8{,}0\\,\\text{m/s}$ ($F_{\\text{ext}} = 0$). Tính tổng nhiệt lượng Joule $Q$ tỏa ra trên mạch từ lúc bắt đầu trượt đến khi vận tốc của thanh giảm còn $v = 4{,}0\\,\\text{m/s}$ (đơn vị $\\text{J}$).',
+      expectedValue: 6.0,
+      tolerance: 0.05,
+      unit: 'J',
+      formulaHintLatex: 'Q = \\frac{1}{2}m v_0^2 - \\frac{1}{2}m v^2',
+      explanationVi:
+        'Áp dụng định luật bảo toàn năng lượng trên ray ngang không ma sát: $Q = E_{k0} - E_k = \\frac{1}{2} \\times 0{,}25 \\times (8{,}0^2 - 4{,}0^2) = 0{,}125 \\times (64 - 16) = 6{,}00\\,\\text{J}$.',
+      linkedPresetInput: {
+        scenarioId: 'scenario_a_horizontal_frictionless',
+        rodMassKg: 0.25,
+        rodLengthMeters: 0.5,
+        initialVelocityMps: 8.0,
+        magneticFieldTesla: 1.0,
+        totalResistanceOhms: 1.0,
+      },
+    },
+  ];
+
+  return { modeA, modeB, modeC };
+}
+
+// ----------------------------------------------------------------------------
+// 8-STEP GUIDED PROBLEM-SOLVING WORKFLOW & COMMON MISTAKES (PART 11)
+// ----------------------------------------------------------------------------
+
+export interface SlidingRodGuidedStep {
+  stepNumber: number;
+  titleVi: string;
+  contentVi: string;
+  formulaLatex?: string;
+}
+
+export interface SlidingRodCommonMistake {
+  id: string;
+  mistakeTitleVi: string;
+  whyWrongVi: string;
+  correctPrincipleVi: string;
+}
+
+export interface SlidingRodGuidedSolution {
+  evaluatedTimeSeconds: number;
+  steps: SlidingRodGuidedStep[];
+  commonMistakes: SlidingRodCommonMistake[];
+}
+
+export function generateSlidingRodGuidedSolution(
+  input: SlidingRodInductionInput,
+  targetTimeSeconds?: number
+): SlidingRodGuidedSolution {
+  const out = calculateSlidingRodInductionProblem({
+    ...input,
+    evaluationTimeSeconds: targetTimeSeconds ?? input.evaluationTimeSeconds ?? 0,
+  });
+  const pt = out.evaluatedState;
+
+  const steps: SlidingRodGuidedStep[] = [
+    {
+      stepNumber: 1,
+      titleVi: 'Bước 1 — Nhận diện hiện tượng vật lý (Identify the physical phenomenon)',
+      contentVi:
+        'Thanh dẫn điện MN trượt cắt các đường sức từ của từ trường đều B làm từ thông Φ qua diện tích mạch kín biến thiên theo thời gian. Theo định luật Faraday và định luật Lenz, trong mạch xuất hiện suất điện động cảm ứng ε, dòng điện cảm ứng I và lực từ Ampère F_B đóng vai trò lực hãm điện từ.',
+      formulaLatex: '\\frac{d\\Phi}{dt} = B \\cdot l \\cdot v(t)',
+    },
+    {
+      stepNumber: 2,
+      titleVi: 'Bước 2 — Liệt kê các đại lượng đã biết (List given quantities in SI units)',
+      contentVi: `Đổi và kiểm tra toàn bộ thông số đầu vào theo hệ SI chuẩn tại thời điểm khảo sát t = ${pt.timeSeconds.toFixed(2)} s:`,
+      formulaLatex: `B = ${out.magneticFieldTesla.toFixed(2)}\\,\\text{T},\\; l = ${out.rodLengthMeters.toFixed(2)}\\,\\text{m},\\; m = ${out.rodMassKg.toFixed(2)}\\,\\text{kg},\\; R = ${out.totalResistanceOhms.toFixed(2)}\\,\\Omega,\\; \\theta = ${out.inclinationAngleDeg.toFixed(0)}^\\circ,\\; F_{\\text{ext}} = ${out.externalForceNewtons.toFixed(2)}\\,\\text{N},\\; \\mu = ${out.frictionCoefficientMu.toFixed(2)},\\; v(t) = ${pt.velocityMps.toFixed(3)}\\,\\text{m/s}`,
+    },
+    {
+      stepNumber: 3,
+      titleVi: 'Bước 3 — Xác định các ẩn số cần tìm (Identify unknown quantities)',
+      contentVi:
+        'Các đại lượng mục tiêu cần xác định: (1) Suất điện động cảm ứng |ε|, (2) Cường độ dòng điện cảm ứng I và chiều dòng điện, (3) Lực từ F_B, (4) Gia tốc tức thời a(t), (5) Vận tốc giới hạn v_terminal và (6) Công suất / Nhiệt lượng Joule tỏa ra trên R.',
+    },
+    {
+      stepNumber: 4,
+      titleVi: 'Bước 4 — Lựa chọn các định luật vật lý chi phối (Select governing physical laws)',
+      contentVi:
+        'Kết hợp định luật cảm ứng điện từ Faraday, định luật Ohm cho mạch kín, công thức lực từ Ampère, định luật II Newton chiếu lên phương ray (+x) và định luật bảo toàn năng lượng:',
+      formulaLatex:
+        '|\\varepsilon| = B l |v|,\\quad I = \\frac{|\\varepsilon|}{R},\\quad F_B = -\\frac{B^2 l^2}{R} v,\\quad m a = m g \\sin\\theta + F_{\\text{ext}} + F_B + F_{\\text{ms}},\\quad P_{\\text{Joule}} = I^2 R',
+    },
+    {
+      stepNumber: 5,
+      titleVi: 'Bước 5 — Xác định chiều và dấu các đại lượng (Determine directions and signs)',
+      contentVi: `${out.rightHandRuleExplanationVi} ${out.lenzLawExplanationVi}`,
+      formulaLatex:
+        pt.rodCurrentDirection === 'N_to_M'
+          ? '\\text{Chiều } I: N \\to M\\;(\\text{ngược chiều KĐH}),\\quad F_B \\uparrow\\downarrow \\vec{v}'
+          : pt.rodCurrentDirection === 'M_to_N'
+            ? '\\text{Chiều } I: M \\to N\\;(\\text{cùng chiều KĐH}),\\quad F_B \\uparrow\\downarrow \\vec{v}'
+            : 'I = 0\\,\\text{A},\\quad F_B = 0\\,\\text{N}',
+    },
+    {
+      stepNumber: 6,
+      titleVi: 'Bước 6 — Thay số vào hệ phương trình (Substitute numerical values)',
+      contentVi:
+        'Thay các giá trị SI đã chuẩn hóa vào từng biểu thức tại thời điểm đang xét:',
+      formulaLatex: `|\\varepsilon| = ${out.magneticFieldTesla.toFixed(2)} \\times ${out.rodLengthMeters.toFixed(2)} \\times |${pt.velocityMps.toFixed(3)}| = ${pt.inducedEmfMagnitudeVolts.toFixed(3)}\\,\\text{V};\\quad I = \\frac{${pt.inducedEmfMagnitudeVolts.toFixed(3)}}{${out.totalResistanceOhms.toFixed(2)}} = ${pt.inducedCurrentMagnitudeAmps.toFixed(3)}\\,\\text{A};\\quad F_B = ${pt.signedMagneticForceNewtons.toFixed(3)}\\,\\text{N}`,
+    },
+    {
+      stepNumber: 7,
+      titleVi: 'Bước 7 — Tính toán kết quả cuối cùng (Compute final results)',
+      contentVi: `Gia tốc tức thời a = ${pt.accelerationMps2.toFixed(3)} m/s²; Công suất tỏa nhiệt tức thời P_Joule = ${pt.jouleHeatingPowerWatts.toFixed(3)} W; Nhiệt lượng tích lũy Q_Joule(t) = ${pt.accumulatedJouleHeatJoules.toFixed(3)} J; Vận tốc giới hạn lý thuyết v_terminal = ${Number.isFinite(out.terminalVelocityMps) ? `${out.terminalVelocityMps.toFixed(3)} m/s` : '∞'}.`,
+      formulaLatex: `a(t) = ${pt.accelerationMps2.toFixed(3)}\\,\\text{m/s}^2,\\quad P_{\\text{Joule}}(t) = ${pt.jouleHeatingPowerWatts.toFixed(3)}\\,\\text{W},\\quad Q_{\\text{Joule}}(t) = ${pt.accumulatedJouleHeatJoules.toFixed(3)}\\,\\text{J}`,
+    },
+    {
+      stepNumber: 8,
+      titleVi: 'Bước 8 — Kiểm tra thứ nguyên, đơn vị và tính hợp lý (Verify units & energy balance)',
+      contentVi: `Kiểm tra bảo toàn năng lượng toàn phần tại t = ${pt.timeSeconds.toFixed(2)} s: Độ biến thiên cơ năng ΔW_cơ = ${pt.mechanicalEnergyChangeJoules.toFixed(4)} J, công ngoại lực W_ext = ${pt.workByExternalForceJoules.toFixed(4)} J, tổng nhiệt lượng (Q_Joule + Q_ma_sát) = ${(pt.accumulatedJouleHeatJoules + pt.accumulatedFrictionHeatJoules).toFixed(4)} J. Sai số khép kín năng lượng |ΔE_residual| = ${Math.abs(pt.energyBalanceResidualJoules).toExponential(2)} J ≈ 0.`,
+      formulaLatex: '\\Delta E_k + \\Delta E_p - W_{\\text{ext}} + Q_{\\text{Joule}} + Q_{\\text{ms}} = 0',
+    },
+  ];
+
+  const commonMistakes: SlidingRodCommonMistake[] = [
+    {
+      id: 'mistake_linear_vs_quadratic_B',
+      mistakeTitleVi: 'Nhầm lẫn lực từ F_B tỉ lệ bậc nhất với B thay vì B²',
+      whyWrongVi:
+        'Học sinh nhìn công thức F_B = B·I·l và kết luận khi B tăng 2 lần thì F_B chỉ tăng 2 lần, quên mất rằng bản thân cường độ dòng điện cảm ứng I = B·l·|v|/R cũng phụ thuộc bậc nhất vào B.',
+      correctPrincipleVi:
+        'Luôn viết F_B dưới dạng tường minh theo vận tốc: |F_B| = (B²·l²/R)·|v|. Khi B hoặc l tăng k lần (với cùng v và R), lực từ hãm tăng k² lần.',
+    },
+    {
+      id: 'mistake_constant_deceleration',
+      mistakeTitleVi: 'Áp dụng công thức chuyển động biến đổi đều v = v_0 + a·t và s = v_0·t + 1/2·a·t²',
+      whyWrongVi:
+        'Vì lực từ F_B = -(B²l²/R)·v phụ thuộc vào vận tốc tức thời v(t), nên khi v(t) thay đổi thì hợp lực và gia tốc a(t) cũng biến thiên liên tục theo thời gian.',
+      correctPrincipleVi:
+        'Gia tốc chỉ là giá trị tức thời tại một vận tốc xác định. Để tìm quãng đường hoặc nhiệt lượng khi gia tốc biến thiên, phải dùng phương trình vi phân (hàm mũ e^(-t/τ)) hoặc định luật bảo toàn năng lượng.',
+    },
+    {
+      id: 'mistake_lenz_force_direction',
+      mistakeTitleVi: 'Xác định sai chiều lực từ F_B cùng chiều vận tốc v',
+      whyWrongVi:
+        'Áp dụng nhầm quy tắc bàn tay phải cho lực từ hoặc áp dụng quy tắc bàn tay trái cho cả hai bước dẫn đến F_B kéo thanh đi nhanh hơn (vi phạm định luật bảo toàn năng lượng).',
+      correctPrincipleVi:
+        'Quy tắc bàn tay PHẢI dùng để tìm chiều dòng điện cảm ứng I; Quy tắc bàn tay TRÁI dùng để tìm chiều lực từ F_B. Trong mạch thụ động không có nguồn ngoài, F_B luôn ngược chiều vận tốc tức thời v.',
+    },
+    {
+      id: 'mistake_friction_sign_reversal',
+      mistakeTitleVi: 'Giữ nguyên dấu âm cố định cho lực ma sát khi thanh đổi chiều hoặc dừng lại',
+      whyWrongVi:
+        'Viết cứng F_ms = -μ·m·g·cosθ bất kể dấu của v khiến thanh sau khi dừng lại bị lực ma sát tự đẩy ngược chiều hoặc tính sai khi v < 0.',
+      correctPrincipleVi:
+        'Khi thanh đang trượt (|v| > 0), F_ms = -sgn(v)·μ·m·g·cosθ luôn ngược chiều vận tốc. Khi v = 0 và |m·g·sinθ + F_ext| ≤ μ·m·g·cosθ, ma sát nghỉ cân bằng với lực gây chuyển động và thanh đứng yên.',
+    },
+  ];
+
+  return {
+    evaluatedTimeSeconds: pt.timeSeconds,
+    steps,
+    commonMistakes,
+  };
+}
