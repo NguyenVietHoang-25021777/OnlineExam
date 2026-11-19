@@ -1,5 +1,6 @@
 import express from 'express';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
@@ -25,10 +26,17 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 const isProduction = process.env.NODE_ENV === 'production';
+const IS_VERCEL = Boolean(process.env.VERCEL);
 
-// Ensure uploads directory exists
-const UPLOADS_ROOT = path.resolve(__dirname, 'public/uploads');
-fs.mkdirSync(UPLOADS_ROOT, { recursive: true });
+// Ensure uploads directory exists (use writable /tmp on Vercel serverless runtime)
+const UPLOADS_ROOT = IS_VERCEL
+  ? path.join(os.tmpdir(), 'smartexam-uploads')
+  : path.resolve(__dirname, 'public/uploads');
+try {
+  fs.mkdirSync(UPLOADS_ROOT, { recursive: true });
+} catch (mkdirErr) {
+  console.warn('[Storage] Could not initialize UPLOADS_ROOT:', mkdirErr);
+}
 
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
@@ -85,19 +93,27 @@ const ExtractedDocumentResponseSchema = z.object({
 });
 
 // --- FIREBASE CONFIGURATION & REST HELPERS ---
-const firebaseConfigPath = path.resolve(__dirname, 'firebase-applet-config.json');
+const candidateFirebaseConfigPaths = [
+  path.resolve(__dirname, 'firebase-applet-config.json'),
+  path.resolve(process.cwd(), 'firebase-applet-config.json'),
+  path.resolve(__dirname, '..', 'firebase-applet-config.json')
+];
 let firebaseConfig: any = {};
-try {
-  if (fs.existsSync(firebaseConfigPath)) {
-    firebaseConfig = JSON.parse(fs.readFileSync(firebaseConfigPath, 'utf-8'));
+for (const candidatePath of candidateFirebaseConfigPaths) {
+  try {
+    if (fs.existsSync(candidatePath)) {
+      firebaseConfig = JSON.parse(fs.readFileSync(candidatePath, 'utf-8'));
+      break;
+    }
+  } catch (e) {
+    console.warn(`Could not read firebase-applet-config.json from ${candidatePath}:`, e);
   }
-} catch (e) {
-  console.warn('Could not read firebase-applet-config.json:', e);
 }
-const FIREBASE_API_KEY = firebaseConfig.apiKey || process.env.VITE_FIREBASE_API_KEY || '';
+const FIREBASE_API_KEY = firebaseConfig.apiKey || process.env.VITE_FIREBASE_API_KEY || process.env.FIREBASE_API_KEY || '';
 const PRIMARY_TEACHER_EMAIL = 'nguyenviethoang474@gmail.com';
-const fsDb = firebaseConfig.firestoreDatabaseId || '(default)';
-const baseDocUrl = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${fsDb}/documents`;
+const fsDb = firebaseConfig.firestoreDatabaseId || process.env.FIREBASE_DATABASE_ID || '(default)';
+const firebaseProjectId = firebaseConfig.projectId || process.env.FIREBASE_PROJECT_ID || 'noted-coast-bv4kj';
+const baseDocUrl = `https://firestore.googleapis.com/v1/projects/${firebaseProjectId}/databases/${fsDb}/documents`;
 
 // --- RATE LIMITING & SLIDING WINDOW ABUSIVE PROTECTION ---
 interface RateLimitRecord {
@@ -422,13 +438,37 @@ app.get('/api/auth/me', async (req, res) => {
     }
     const isMaster = caller.email?.toLowerCase() === PRIMARY_TEACHER_EMAIL.toLowerCase();
     const isAdmin = isUserAdmin(caller.uid, caller.email) || isMaster;
-    const isTeacher = isUserApprovedTeacher(caller.uid, caller.email);
+    let isTeacher = isUserApprovedTeacher(caller.uid, caller.email);
     const systemState = loadAdminSystemState();
     const teacherApproval = systemState.teacherApprovals[caller.uid];
     const statusOverride = systemState.userStatusOverrides[caller.uid] || 'active';
 
+    let teacherApprovalStatus: string = isAdmin ? 'approved' : (teacherApproval?.status || (isTeacher ? 'approved' : 'none'));
+
+    // Authoritative Firestore check for serverless cold starts (Vercel)
+    if (!isAdmin && req.headers.authorization) {
+      const authHeaders = { Authorization: req.headers.authorization };
+      if (!isTeacher) {
+        const teacherResp = await fetch(`${baseDocUrl}/teachers/${encodeURIComponent(caller.uid)}`, { headers: authHeaders }).catch(() => null);
+        if (teacherResp && teacherResp.ok) {
+          isTeacher = true;
+          teacherApprovalStatus = 'approved';
+        }
+      }
+      if (!isTeacher && teacherApprovalStatus === 'none') {
+        const appResp = await fetch(`${baseDocUrl}/teacher_applications/${encodeURIComponent(caller.uid)}`, { headers: authHeaders }).catch(() => null);
+        if (appResp && appResp.ok) {
+          const appDoc = await appResp.json().catch(() => null);
+          const fsStatus = appDoc?.fields?.status?.stringValue;
+          if (fsStatus) {
+            teacherApprovalStatus = fsStatus;
+            if (fsStatus === 'approved') isTeacher = true;
+          }
+        }
+      }
+    }
+
     const role: string = isAdmin ? 'admin' : (isTeacher ? 'teacher' : 'student');
-    const teacherApprovalStatus = isAdmin ? 'approved' : (teacherApproval?.status || (isTeacher ? 'approved' : 'none'));
 
     return res.json({
       success: true,
@@ -568,6 +608,63 @@ app.get('/api/admin/users', async (req, res) => {
       } catch (fsErr) {
         console.warn('[Admin List Users Firestore Fetch Warning]', fsErr);
       }
+
+      // Also query Firestore /teacher_applications so pending requests persist across serverless instances
+      try {
+        const appsUrl = `${baseDocUrl}/teacher_applications?pageSize=200`;
+        const appsResp = await fetch(appsUrl, {
+          headers: { Authorization: req.headers.authorization }
+        });
+        if (appsResp.ok) {
+          const appsData = await appsResp.json();
+          if (appsData.documents && Array.isArray(appsData.documents)) {
+            for (const appDoc of appsData.documents) {
+              const fields = appDoc.fields || {};
+              const appUid = fields.userId?.stringValue;
+              if (!appUid) continue;
+              const appStatus = fields.status?.stringValue || 'pending';
+              const appEmail = fields.userEmail?.stringValue || '';
+              const appName = fields.userName?.stringValue || 'Giáo viên ứng tuyển';
+              const appUpdatedAt = fields.updatedAt?.stringValue || fields.createdAt?.stringValue || appDoc.updateTime;
+              const existing = allUsersMap.get(appUid);
+              if (existing) {
+                if (existing.role !== 'admin' && existing.role !== 'teacher') {
+                  existing.requestedRole = 'teacher';
+                  if (existing.teacherApprovalStatus !== 'approved') {
+                    existing.teacherApprovalStatus = appStatus;
+                  }
+                  if (appStatus === 'approved') {
+                    existing.role = 'teacher';
+                  }
+                }
+                existing.schoolName = fields.schoolName?.stringValue || existing.schoolName;
+                existing.subjectSpecialty = fields.subjectSpecialty?.stringValue || existing.subjectSpecialty;
+                existing.phone = fields.phone?.stringValue || existing.phone;
+                existing.bio = fields.bio?.stringValue || existing.bio;
+                allUsersMap.set(appUid, existing);
+              } else {
+                const isAdm = isUserAdmin(appUid, appEmail);
+                allUsersMap.set(appUid, {
+                  uid: appUid,
+                  email: appEmail,
+                  displayName: appName,
+                  role: isAdm ? 'admin' : (appStatus === 'approved' ? 'teacher' : 'student'),
+                  requestedRole: 'teacher',
+                  teacherApprovalStatus: appStatus,
+                  status: systemState.userStatusOverrides[appUid] || 'active',
+                  schoolName: fields.schoolName?.stringValue || '',
+                  subjectSpecialty: fields.subjectSpecialty?.stringValue || '',
+                  phone: fields.phone?.stringValue || '',
+                  bio: fields.bio?.stringValue || '',
+                  updatedAt: appUpdatedAt
+                });
+              }
+            }
+          }
+        }
+      } catch (appErr) {
+        console.warn('[Admin List Teacher Applications Fetch Warning]', appErr);
+      }
     }
 
     // Merge systemState teacher approvals
@@ -660,31 +757,121 @@ app.post('/api/teachers/apply', async (req, res) => {
   try {
     const caller = await verifyFirebaseTokenFromHeader(req.headers.authorization);
     if (!caller) {
-      return res.status(401).json({ error: 'Yêu cầu đăng nhập để gửi đơn xét duyệt Giáo viên.' });
+      return res.status(401).json({ success: false, error: 'Yêu cầu đăng nhập để gửi đơn xét duyệt Giáo viên.' });
     }
 
-    const { schoolName, subjectSpecialty, phone, bio } = req.body;
-    const systemState = loadAdminSystemState();
+    if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+      return res.status(400).json({ success: false, error: 'Dữ liệu đăng ký không hợp lệ.' });
+    }
 
+    const rawSchool = req.body.schoolName;
+    const rawSubject = req.body.subjectSpecialty;
+    const rawPhone = req.body.phone;
+    const rawBio = req.body.bio;
+
+    if (
+      (rawSchool !== undefined && typeof rawSchool !== 'string') ||
+      (rawSubject !== undefined && typeof rawSubject !== 'string') ||
+      (rawPhone !== undefined && typeof rawPhone !== 'string') ||
+      (rawBio !== undefined && typeof rawBio !== 'string')
+    ) {
+      return res.status(400).json({ success: false, error: 'Định dạng thông tin hồ sơ giáo viên không hợp lệ.' });
+    }
+
+    const schoolName = (rawSchool || '').trim().slice(0, 200);
+    const subjectSpecialty = (rawSubject || '').trim().slice(0, 200);
+    const phone = (rawPhone || '').trim().slice(0, 30);
+    const bio = (rawBio || '').trim().slice(0, 2000);
+
+    const systemState = loadAdminSystemState();
     const now = new Date().toISOString();
+    const applicantName = caller.displayName || (caller.email ? caller.email.split('@')[0] : 'Giáo viên ứng tuyển');
+
     systemState.teacherApprovals[caller.uid] = {
       status: 'pending',
       updatedAt: now,
       email: caller.email,
-      name: caller.displayName || 'Giáo viên ứng tuyển'
+      name: applicantName
     };
-
     saveAdminSystemState(systemState);
 
-    console.log(`[Teacher Application Submitted] UID: ${caller.uid} (${caller.email})`);
-    return res.json({
+    // Persist teacher application to Firestore /teacher_applications using caller's verified Firebase token
+    let persistedToDatabase = false;
+    let applicationId = caller.uid;
+    if (req.headers.authorization) {
+      const authHeaders = {
+        'Content-Type': 'application/json',
+        Authorization: req.headers.authorization.startsWith('Bearer ')
+          ? req.headers.authorization
+          : `Bearer ${req.headers.authorization}`
+      };
+      const buildFirestoreBody = (docId: string) => JSON.stringify({
+        fields: {
+          id: { stringValue: docId },
+          userId: { stringValue: caller.uid },
+          userEmail: { stringValue: caller.email || '' },
+          userName: { stringValue: applicantName },
+          status: { stringValue: 'pending' },
+          schoolName: { stringValue: schoolName },
+          subjectSpecialty: { stringValue: subjectSpecialty },
+          phone: { stringValue: phone },
+          bio: { stringValue: bio },
+          createdAt: { stringValue: now },
+          updatedAt: { stringValue: now }
+        }
+      });
+
+      try {
+        const createPrimary = await fetch(
+          `${baseDocUrl}/teacher_applications?documentId=${encodeURIComponent(caller.uid)}`,
+          {
+            method: 'POST',
+            headers: authHeaders,
+            body: buildFirestoreBody(caller.uid)
+          }
+        );
+        if (createPrimary.ok) {
+          persistedToDatabase = true;
+          applicationId = caller.uid;
+        } else if (createPrimary.status === 409) {
+          // Document for caller.uid already exists (e.g., re-application or profile form submission after signup).
+          // Create a timestamped application document so the new submission details are persisted under firestore.rules.
+          const nextDocId = `app_${caller.uid}_${Date.now()}`;
+          const createRetry = await fetch(
+            `${baseDocUrl}/teacher_applications?documentId=${encodeURIComponent(nextDocId)}`,
+            {
+              method: 'POST',
+              headers: authHeaders,
+              body: buildFirestoreBody(nextDocId)
+            }
+          );
+          if (createRetry.ok) {
+            persistedToDatabase = true;
+            applicationId = nextDocId;
+          } else {
+            const errTxt = await createRetry.text().catch(() => '');
+            console.warn('[Teacher Application Firestore Retry Warning]', createRetry.status, errTxt.slice(0, 200));
+          }
+        } else {
+          const errTxt = await createPrimary.text().catch(() => '');
+          console.warn('[Teacher Application Firestore Create Warning]', createPrimary.status, errTxt.slice(0, 200));
+        }
+      } catch (fsErr) {
+        console.warn('[Teacher Application Firestore Persist Exception]', fsErr);
+      }
+    }
+
+    console.log(`[Teacher Application Submitted] UID: ${caller.uid} (${caller.email}) persisted=${persistedToDatabase}`);
+    return res.status(200).json({
       success: true,
       message: 'Đơn đăng ký quyền Giáo viên đã được gửi thành công. Quản trị viên sẽ sớm xét duyệt hồ sơ của bạn.',
       status: 'pending',
+      applicationId,
+      persisted: persistedToDatabase,
       updatedAt: now
     });
   } catch (err: any) {
-    return res.status(500).json({ error: 'Lỗi khi gửi đơn đăng ký giáo viên.', details: err.message });
+    return res.status(500).json({ success: false, error: 'Lỗi khi gửi đơn đăng ký giáo viên.', details: err.message });
   }
 });
 
@@ -1468,7 +1655,9 @@ async function initSupabaseBucket() {
   }
 }
 
-initSupabaseBucket().catch(console.warn);
+if (!IS_VERCEL) {
+  initSupabaseBucket().catch(console.warn);
+}
 
 // --- RAW BINARY MIDDLEWARE FOR DIRECT UPLOADS ---
 app.put('/api/storage/direct-upload/:fileId', express.raw({ type: '*/*', limit: '30mb' }), (req, res) => {
@@ -4695,6 +4884,25 @@ ${JSON.stringify(evidenceData, null, 2)}`;
 });
 
 
+// Guarantee JSON responses for any unmatched /api/* route or unhandled API error
+app.all('/api/*', (req, res) => {
+  res.status(404).json({
+    success: false,
+    error: `Không tìm thấy API endpoint: ${req.method} ${req.originalUrl}`
+  });
+});
+
+app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
+  if (req.path.startsWith('/api')) {
+    console.error('[API Unhandled Error]', err);
+    return res.status(err?.status || 500).json({
+      success: false,
+      error: err?.message || 'Lỗi máy chủ nội bộ.'
+    });
+  }
+  return next(err);
+});
+
 // Setup Vite middleware in dev or static files in production
 async function startServer() {
   if (!isProduction) {
@@ -4716,4 +4924,9 @@ async function startServer() {
   });
 }
 
-startServer().catch(console.error);
+if (!IS_VERCEL) {
+  startServer().catch(console.error);
+}
+
+export { app };
+export default app;

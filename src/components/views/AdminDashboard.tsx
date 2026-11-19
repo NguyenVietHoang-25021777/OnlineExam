@@ -20,6 +20,7 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import { doc, setDoc, updateDoc, deleteDoc } from 'firebase/firestore';
 import { db } from '../../firebase/config';
+import { parseApiJson } from '../../utils/api';
 
 interface UserRecord {
   uid: string;
@@ -79,23 +80,29 @@ export const AdminDashboard: React.FC = () => {
 
       // 1. Fetch bootstrap status
       const bootRes = await fetch('/api/admin/check-bootstrap-status').catch(() => null);
-      if (bootRes && bootRes.ok) {
-        const bootData = await bootRes.json();
-        setBootstrapStatus(bootData);
+      if (bootRes) {
+        const parsedBoot = await parseApiJson(bootRes);
+        if (parsedBoot.ok && parsedBoot.data) {
+          setBootstrapStatus(parsedBoot.data);
+        }
       }
 
       // 2. Fetch stats
       const statsRes = await fetch('/api/admin/stats', { headers }).catch(() => null);
-      if (statsRes && statsRes.ok) {
-        const statsData = await statsRes.json();
-        setStats(statsData);
+      if (statsRes) {
+        const parsedStats = await parseApiJson(statsRes);
+        if (parsedStats.ok && parsedStats.data) {
+          setStats(parsedStats.data);
+        }
       }
 
       // 3. Fetch users
       const usersRes = await fetch('/api/admin/users', { headers }).catch(() => null);
-      if (usersRes && usersRes.ok) {
-        const usersData = await usersRes.json();
-        setUsers(usersData.users || []);
+      if (usersRes) {
+        const parsedUsers = await parseApiJson(usersRes);
+        if (parsedUsers.ok && parsedUsers.data) {
+          setUsers(parsedUsers.data.users || []);
+        }
       }
     } catch (err: any) {
       console.error('Error loading admin dashboard data:', err);
@@ -120,8 +127,8 @@ export const AdminDashboard: React.FC = () => {
         },
         body: JSON.stringify({ email, displayName })
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Lỗi khi phê duyệt giáo viên.');
+      const parsed = await parseApiJson(res, 'Lỗi khi phê duyệt giáo viên.');
+      if (!parsed.ok) throw new Error(parsed.error || 'Lỗi khi phê duyệt giáo viên.');
 
       // Directly sync to Firestore so Firestore Security Rules recognize the approved teacher immediately
       try {
@@ -162,8 +169,8 @@ export const AdminDashboard: React.FC = () => {
           ...(token ? { Authorization: `Bearer ${token}` } : {})
         }
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Lỗi khi thu hồi quyền.');
+      const parsed = await parseApiJson(res, 'Lỗi khi thu hồi quyền.');
+      if (!parsed.ok) throw new Error(parsed.error || 'Lỗi khi thu hồi quyền.');
 
       // Remove from Firestore /teachers and downgrade role in /users
       try {
@@ -197,8 +204,8 @@ export const AdminDashboard: React.FC = () => {
           ...(token ? { Authorization: `Bearer ${token}` } : {})
         }
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Lỗi khi từ chối yêu cầu.');
+      const parsed = await parseApiJson(res, 'Lỗi khi từ chối yêu cầu.');
+      if (!parsed.ok) throw new Error(parsed.error || 'Lỗi khi từ chối yêu cầu.');
 
       try {
         await deleteDoc(doc(db, 'teachers', uid)).catch(() => null);
@@ -233,8 +240,8 @@ export const AdminDashboard: React.FC = () => {
         },
         body: JSON.stringify({ status: newStatus })
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Lỗi khi cập nhật trạng thái.');
+      const parsed = await parseApiJson(res, 'Lỗi khi cập nhật trạng thái.');
+      if (!parsed.ok) throw new Error(parsed.error || 'Lỗi khi cập nhật trạng thái.');
 
       showNotification(`Đã chuyển trạng thái tài khoản thành: ${newStatus === 'active' ? 'Hoạt động' : 'Đã khóa'}`);
       await loadData();
@@ -259,8 +266,8 @@ export const AdminDashboard: React.FC = () => {
           adminEmail: profile?.email || 'nguyenviethoang474@gmail.com'
         })
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Không thể thiết lập Admin ban đầu.');
+      const parsed = await parseApiJson(res, 'Không thể thiết lập Admin ban đầu.');
+      if (!parsed.ok) throw new Error(parsed.error || 'Không thể thiết lập Admin ban đầu.');
 
       showNotification('Đã hoàn tất thiết lập Quản trị viên ban đầu và khóa an toàn vĩnh viễn!');
       await loadData();
@@ -280,10 +287,10 @@ export const AdminDashboard: React.FC = () => {
           ...(token ? { Authorization: `Bearer ${token}` } : {})
         }
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Lỗi đối soát quyền giáo viên.');
+      const parsed = await parseApiJson<{ reconciledCount?: number }>(res, 'Lỗi đối soát quyền giáo viên.');
+      if (!parsed.ok) throw new Error(parsed.error || 'Lỗi đối soát quyền giáo viên.');
 
-      showNotification(`Đối soát hoàn tất! Đã đồng bộ ${data.reconciledCount || 0} giáo viên vào cơ sở dữ liệu.`);
+      showNotification(`Đối soát hoàn tất! Đã đồng bộ ${parsed.data?.reconciledCount || 0} giáo viên vào cơ sở dữ liệu.`);
       await loadData();
       await refreshProfile();
     } catch (err: any) {

@@ -13,6 +13,7 @@ import {
 import { doc, getDoc, setDoc, updateDoc, onSnapshot } from 'firebase/firestore';
 import { auth, db } from '../firebase/config';
 import { UserProfile, UserRole } from '../types';
+import { parseApiJson } from '../utils/api';
 
 interface AuthContextType {
   currentUser: FirebaseUser | null;
@@ -67,8 +68,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           const meRes = await fetch('/api/auth/me', {
             headers: { Authorization: `Bearer ${token}` }
           });
-          if (meRes.ok) {
-            serverRoleInfo = await meRes.json();
+          const parsedMe = await parseApiJson(meRes, 'Không thể xác thực tài khoản');
+          if (parsedMe.ok && parsedMe.data) {
+            serverRoleInfo = parsedMe.data;
           }
         } catch (e) {
           console.warn('Could not reach /api/auth/me:', e);
@@ -462,9 +464,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       },
       body: JSON.stringify(details)
     });
-    const data = await res.json();
-    if (!res.ok || !data.success) {
-      throw new Error(data.error || 'Gửi yêu cầu xét duyệt thất bại');
+    const parsed = await parseApiJson<{ success?: boolean; error?: string; message?: string; status?: string }>(
+      res,
+      'Gửi yêu cầu xét duyệt thất bại'
+    );
+    if (!parsed.ok || !parsed.data?.success) {
+      throw new Error(parsed.error || parsed.data?.error || 'Gửi yêu cầu xét duyệt thất bại');
     }
     await refreshProfile();
   };
