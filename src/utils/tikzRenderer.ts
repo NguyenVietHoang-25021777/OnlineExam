@@ -1,4 +1,4 @@
-import { QuestionDiagram } from '../types';
+import type { QuestionDiagram } from '../types/index.js';
 
 export interface TikzRenderResult {
   success: boolean;

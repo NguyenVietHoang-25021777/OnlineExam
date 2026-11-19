@@ -1,12 +1,12 @@
-import {
+import type {
   ExtractedQuestionDraft,
   QuestionDiagram,
   QuestionOption,
   StandardExamSectionId,
   TrueFalseStatementKey,
-} from '../types';
-import { TRUE_FALSE_STATEMENT_KEYS, validateShortAnswerInput } from './examStandard';
-import { extractAndRenderLatexDiagrams, svgToDataUrl } from './tikzRenderer';
+} from '../types/index.js';
+import { TRUE_FALSE_STATEMENT_KEYS, validateShortAnswerInput } from './examStandard.js';
+import { extractAndRenderLatexDiagrams, svgToDataUrl } from './tikzRenderer.js';
 
 export type LatexAssetMap = Record<
   string,

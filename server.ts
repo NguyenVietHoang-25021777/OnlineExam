@@ -12,11 +12,11 @@ import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import {
   gradeExaminationSubmission,
   mergeAnswerKeysIntoExamination,
-  ProtectedExamAnswerKeyDocument,
   shouldRevealAnswersToStudent,
-} from './src/utils/examStandard';
-import { parseLatexDeterministic } from './src/utils/latexParser';
-import { extractAndRenderLatexDiagrams, svgToDataUrl } from './src/utils/tikzRenderer';
+} from './src/utils/examStandard.js';
+import type { ProtectedExamAnswerKeyDocument } from './src/utils/examStandard.js';
+import { parseLatexDeterministic } from './src/utils/latexParser.js';
+import { extractAndRenderLatexDiagrams, svgToDataUrl } from './src/utils/tikzRenderer.js';
 
 dotenv.config();
 
@@ -4885,7 +4885,7 @@ ${JSON.stringify(evidenceData, null, 2)}`;
 
 
 // Guarantee JSON responses for any unmatched /api/* route or unhandled API error
-app.all('/api/*', (req, res) => {
+app.use('/api', (req, res) => {
   res.status(404).json({
     success: false,
     error: `Không tìm thấy API endpoint: ${req.method} ${req.originalUrl}`

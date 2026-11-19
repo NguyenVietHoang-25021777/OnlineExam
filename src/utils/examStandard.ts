@@ -1,4 +1,4 @@
-import {
+import type {
   Examination,
   ExamQuestion,
   ExamResultReleaseMode,
@@ -10,7 +10,7 @@ import {
   QuestionOption,
   StandardExamSectionId,
   TrueFalseStatementKey,
-} from '../types';
+} from '../types/index.js';
 
 export const TRUE_FALSE_STATEMENT_KEYS: TrueFalseStatementKey[] = ['a', 'b', 'c', 'd'];
 
