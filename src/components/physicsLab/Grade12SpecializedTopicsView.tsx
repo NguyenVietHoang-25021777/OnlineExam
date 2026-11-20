@@ -40,6 +40,7 @@ import {
   MatterParticlePresetId,
 } from './physicsEngine';
 import { enhanceMathTree } from '../common/MathRenderer';
+import { LabCollapsibleSection, LabCompactHeader } from './PhysicsLabUI';
 
 interface Grade12SpecializedTopicsViewProps {
   topic: SpecializedTopicMeta;
@@ -1372,81 +1373,62 @@ export const Grade12SpecializedTopicsView: React.FC<Grade12SpecializedTopicsView
   );
 
   return enhanceMathTree(
-    <div className="space-y-6">
-      {/* Header Banner */}
-      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
-          <button
-            onClick={onBack}
-            className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 px-3 py-1.5 rounded-xl transition-colors"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            Quay lại Danh mục Chuyên đề
-          </button>
-          <div className="flex items-center gap-2">
-            <span className="px-2.5 py-1 rounded-md text-xs font-bold bg-rose-50 text-rose-700 border border-rose-200">
-              {topic.code} · Vật lý Lớp 12 (GDPT 2018)
-            </span>
-            <span className="px-2.5 py-1 rounded-md text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-              Đã triển khai tương tác
-            </span>
-          </div>
-        </div>
+    <div className="space-y-4">
+      <LabCompactHeader
+        title={`${topic.code}: ${topic.titleVi}`}
+        description={topic.summary}
+        onBack={onBack}
+        backLabel="Chuyên đề"
+        breadcrumb={
+          <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold">
+            Vật lý Lớp {topic.grade}
+          </span>
+        }
+      />
 
-        <h2 className="text-xl font-bold text-slate-900">{topic.titleVi}</h2>
-        <p className="text-xs text-slate-500 font-medium mb-2">{topic.titleEn}</p>
-        <p className="text-sm text-slate-700 leading-relaxed">{topic.summary}</p>
+      {/* Active Specialized Topic Interactive Module (Visual Priority) */}
+      {topic.id === 'spec_12_1_ac_applications' && <ACApplicationsModule />}
+      {topic.id === 'spec_12_2_medical_physics' && <MedicalPhysicsModule />}
+      {topic.id === 'spec_12_3_intro_quantum' && <IntroQuantumPhysicsModule />}
 
-        {/* Multi-Textbook Alignment Strip */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 mt-4 pt-4 border-t border-slate-100">
+      {/* Collapsible Textbook Mapping & Related Core Experiments */}
+      <LabCollapsibleSection
+        title="Đối chiếu SGK & Thí nghiệm liên quan"
+        subtitle={`${topic.textbookMappings.length} bộ SGK · ${relatedExps.length} thí nghiệm liên kết`}
+        icon={<BookOpen className="w-4 h-4" />}
+      >
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
           {topic.textbookMappings.map(tm => {
             const seriesMeta = TEXTBOOK_SERIES_LIST.find(s => s.id === tm.textbookSeries);
             return (
               <div
                 key={tm.textbookSeries}
-                className="p-2.5 rounded-xl bg-slate-50 border border-slate-200/80 text-xs"
+                className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-[11px]"
               >
-                <div className="font-bold text-slate-800 flex items-center gap-1.5">
-                  <BookOpen className="w-3.5 h-3.5 text-indigo-600" />
+                <div className="font-semibold text-slate-800">
                   {seriesMeta?.shortCode ?? tm.textbookSeries}: {tm.lessonTitle}
                 </div>
-                <div className="text-[11px] text-slate-500 mt-0.5">{tm.chapterOrTopic}</div>
+                <div className="text-slate-500 mt-0.5">{tm.chapterOrTopic}</div>
               </div>
             );
           })}
         </div>
-      </div>
-
-      {/* Active Specialized Topic Interactive Module */}
-      {topic.id === 'spec_12_1_ac_applications' && <ACApplicationsModule />}
-      {topic.id === 'spec_12_2_medical_physics' && <MedicalPhysicsModule />}
-      {topic.id === 'spec_12_3_intro_quantum' && <IntroQuantumPhysicsModule />}
-
-      {/* Related Core Experiments Cross-Links */}
-      {relatedExps.length > 0 && (
-        <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-5 space-y-3">
-          <h4 className="text-sm font-bold text-slate-900">
-            Thí nghiệm Cốt lõi Liên quan Trực tiếp ({relatedExps.length})
-          </h4>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+        {relatedExps.length > 0 && (
+          <div className="flex flex-wrap gap-1.5 pt-2 border-t border-slate-100">
             {relatedExps.map(exp => (
               <button
                 key={exp.id}
+                type="button"
                 onClick={() => onOpenExperiment(exp.id)}
-                className="p-3.5 rounded-xl border border-slate-200 hover:border-indigo-300 hover:bg-indigo-50/40 text-left transition-all flex items-center justify-between group"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold cursor-pointer"
               >
-                <div>
-                  <div className="text-xs font-bold text-indigo-700">
-                    Bài #{exp.number} · Lớp {exp.grade}
-                  </div>
-                  <div className="text-xs font-bold text-slate-900 mt-0.5">{exp.titleVi}</div>
-                </div>
-                <ChevronRight className="w-4 h-4 text-slate-400 group-hover:text-indigo-600 shrink-0" />
+                <span>#{exp.number}. {exp.titleVi}</span>
+                <ChevronRight className="w-3.5 h-3.5" />
               </button>
             ))}
           </div>
-        </div>
-      )}
+        )}
+      </LabCollapsibleSection>
     </div>
   ) as React.ReactElement;
 };

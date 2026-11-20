@@ -39,6 +39,7 @@ import {
   DiodeComponentType,
 } from './physicsEngine';
 import { enhanceMathTree } from '../common/MathRenderer';
+import { LabCollapsibleSection, LabCompactHeader } from './PhysicsLabUI';
 
 interface Grade11SpecializedTopicsViewProps {
   topic: SpecializedTopicMeta;
@@ -1358,56 +1359,44 @@ export const Grade11SpecializedTopicsView: React.FC<Grade11SpecializedTopicsView
   );
 
   return enhanceMathTree(
-    <div className="space-y-6">
-      {/* Header Card */}
-      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
-          <button
-            type="button"
-            onClick={onBack}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-100 text-slate-700 hover:bg-slate-200 transition-all"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            Quay lại Danh mục Chuyên đề
-          </button>
-          <div className="flex items-center gap-2">
-            <span className="px-2.5 py-1 rounded-lg text-xs font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
-              {topic.code} · Vật lý Lớp {topic.grade}
-            </span>
-            <span className="px-2.5 py-1 rounded-lg text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 flex items-center gap-1">
-              <CheckCircle2 className="w-3.5 h-3.5" /> Đã triển khai tương tác
-            </span>
-          </div>
-        </div>
+    <div className="space-y-4">
+      <LabCompactHeader
+        title={`${topic.code}: ${topic.titleVi}`}
+        description={topic.summary}
+        onBack={onBack}
+        backLabel="Chuyên đề"
+        breadcrumb={
+          <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold">
+            Vật lý Lớp {topic.grade}
+          </span>
+        }
+      />
 
-        <h2 className="text-xl font-bold text-slate-900">{topic.titleVi}</h2>
-        <p className="text-xs text-slate-600 mt-1">{topic.summary}</p>
+      {/* Interactive Module Dispatch (Visual Priority) */}
+      {topic.id === 'spec_11_1_gravitational_fields' && <GravitationalFieldsModule />}
+      {topic.id === 'spec_11_2_radio_wave_transmission' && <RadioWaveTransmissionModule />}
+      {topic.id === 'spec_11_3_intro_electronics' && <IntroElectronicsModule />}
 
-        {/* Learning Objectives & Multi-Textbook Mapping Strip */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mt-4 pt-4 border-t border-slate-100">
-          <div>
-            <div className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-1.5 flex items-center gap-1.5">
-              <BookOpen className="w-3.5 h-3.5 text-indigo-600" />
-              Yêu cầu cần đạt (GDPT 2018 — Chuyên đề học tập Vật lý 11)
-            </div>
-            <ul className="space-y-1 text-xs text-slate-700 list-disc list-inside">
-              {topic.learningObjectives.map((obj, idx) => (
-                <li key={idx}>{obj}</li>
-              ))}
-            </ul>
-          </div>
-
-          <div>
-            <div className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-1.5">
-              Ánh xạ 3 Bộ Sách Giáo Khoa & Thí nghiệm Cốt lõi Liên kết
-            </div>
-            <div className="flex flex-wrap gap-1.5 mb-2">
+      {/* Collapsible Objectives, Textbook Mapping & Linked Experiments */}
+      <LabCollapsibleSection
+        title="Mục tiêu học tập, Đối chiếu SGK & Thí nghiệm liên quan"
+        subtitle={`${topic.learningObjectives.length} yêu cầu cần đạt · ${linkedExperiments.length} thí nghiệm liên kết`}
+        icon={<BookOpen className="w-4 h-4" />}
+      >
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <ul className="space-y-1 text-xs text-slate-700 list-disc list-inside">
+            {topic.learningObjectives.map((obj, idx) => (
+              <li key={idx}>{obj}</li>
+            ))}
+          </ul>
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap gap-1.5">
               {topic.textbookMappings.map(tm => {
                 const seriesMeta = TEXTBOOK_SERIES_LIST.find(s => s.id === tm.textbookSeries);
                 return (
                   <span
                     key={tm.textbookSeries}
-                    className="px-2.5 py-1 rounded-lg text-[11px] font-medium bg-slate-50 text-slate-700 border border-slate-200"
+                    className="px-2.5 py-1 rounded-lg text-[11px] bg-slate-50 text-slate-700 border border-slate-200"
                   >
                     <strong>{seriesMeta?.shortCode}:</strong> {tm.lessonTitle}
                   </span>
@@ -1415,29 +1404,23 @@ export const Grade11SpecializedTopicsView: React.FC<Grade11SpecializedTopicsView
               })}
             </div>
             {linkedExperiments.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-[11px] font-semibold text-slate-500">Mở thí nghiệm liên quan:</span>
+              <div className="flex flex-wrap gap-1.5">
                 {linkedExperiments.map(exp => (
                   <button
                     key={exp.id}
                     type="button"
                     onClick={() => onOpenExperiment(exp.id)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold bg-sky-50 text-sky-700 hover:bg-sky-100 border border-sky-200"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-sky-600 hover:bg-sky-700 text-white cursor-pointer"
                   >
-                    #{exp.number} {exp.titleVi}
-                    <ChevronRight className="w-3 h-3" />
+                    <span>#{exp.number}. {exp.titleVi}</span>
+                    <ChevronRight className="w-3.5 h-3.5" />
                   </button>
                 ))}
               </div>
             )}
           </div>
         </div>
-      </div>
-
-      {/* Interactive Module Dispatch */}
-      {topic.id === 'spec_11_1_gravitational_fields' && <GravitationalFieldsModule />}
-      {topic.id === 'spec_11_2_radio_wave_transmission' && <RadioWaveTransmissionModule />}
-      {topic.id === 'spec_11_3_intro_electronics' && <IntroElectronicsModule />}
+      </LabCollapsibleSection>
     </div>
   ) as React.ReactElement;
 };

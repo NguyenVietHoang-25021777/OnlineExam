@@ -67,6 +67,14 @@ import { ChargedParticleProblemLabWorkspaces } from './ChargedParticleProblemLab
 import { ACProblemLabWorkspaces } from './ACProblemLabWorkspaces';
 import { MechanicalOscillationsProblemLabWorkspaces } from './MechanicalOscillationsProblemLabWorkspaces';
 import { MechanicalWavesProblemLabWorkspace } from './MechanicalWavesProblemLabWorkspaces';
+import {
+  LabCollapsibleSection,
+  LabCompactHeader,
+  LabMetricCard,
+  LabQuestionStepper,
+  LabSegmentedTabs,
+  LabStepAccordionList,
+} from './PhysicsLabUI';
 
 const AC_PROBLEM_MODULE_ID_SET = new Set<string>([
   'problem_g12_series_rlc_circuit',
@@ -775,6 +783,8 @@ export const THPTQGProblemLabView: React.FC<THPTQGProblemLabViewProps> = ({
 
   // Practice Questions state (Part 10)
   const [practiceMode, setPracticeMode] = useState<'modeA' | 'modeB' | 'modeC'>('modeA');
+  const [practiceQuestionIndex, setPracticeQuestionIndex] = useState<number>(0);
+  const [showModuleBrowser, setShowModuleBrowser] = useState<boolean>(false);
   const [mcqSelections, setMcqSelections] = useState<Record<string, 'A' | 'B' | 'C' | 'D'>>({});
   const [tfSelections, setTfSelections] = useState<
     Record<string, Partial<Record<'a' | 'b' | 'c' | 'd', boolean>>>
@@ -982,104 +992,105 @@ export const THPTQGProblemLabView: React.FC<THPTQGProblemLabViewProps> = ({
   const fricForceVecPx = clampVectorPx(pt.signedFrictionForceNewtons, 42, 85);
 
   return enhanceMathTree(
-    <div className="space-y-6">
+    <div className="space-y-4">
       {/* =====================================================================
-          HEADER BANNER & GRADE / PROBLEM MODULE NAVIGATION (PART 3)
+          COMPACT THPTQG MODULE SELECTOR BAR (LIGHT, UNCLUTTERED)
          ===================================================================== */}
-      <div className="bg-slate-900 text-white rounded-2xl p-5 sm:p-6 border border-slate-800 shadow-sm space-y-5">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="space-y-2 max-w-3xl">
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-md bg-amber-500/20 border border-amber-400/30 text-amber-300 text-xs font-bold">
-              <Award className="w-4 h-4" />
-              <span>
-                PHÒNG LUYỆN BÀI TOÁN THỰC CHIẾN THPTQG • CẤU TRÚC ĐỀ THI MỚI (TRẮC NGHIỆM • ĐÚNG/SAI • TRẢ LỜI NGẮN)
-              </span>
+      <div className="bg-white rounded-xl border border-slate-200 px-4 py-3 space-y-3">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <div className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-800 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-lg shrink-0">
+              <Award className="w-3.5 h-3.5" />
+              <span>THPTQG Problem Lab</span>
             </div>
-            <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight">
-              THPTQG Problem Lab — Mô phỏng Giải toán Vật lý Tương tác (Lớp 10 • 11 • 12)
-            </h2>
-            <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-              Không gian học thuật chuyên biệt kết hợp mô phỏng số RK4 chính xác, phân tích lực – năng lượng thời gian thực, 10 dạng bài biến thiên trọng tâm và hệ thống câu hỏi luyện thi chuẩn cấu trúc Kỳ thi Tốt nghiệp THPT.
-            </p>
+            <div className="flex items-center gap-1">
+              {([12, 11, 10, 'all'] as const).map(g => (
+                <button
+                  key={String(g)}
+                  type="button"
+                  onClick={() => setSelectedGradeFilter(g)}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                    selectedGradeFilter === g
+                      ? 'bg-slate-900 text-white'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  {g === 'all' ? 'Tất cả' : `Lớp ${g}`}
+                </button>
+              ))}
+            </div>
           </div>
 
-          {/* Grade Selector Pills */}
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {([12, 11, 10, 'all'] as const).map(g => (
-              <button
-                key={String(g)}
-                onClick={() => setSelectedGradeFilter(g)}
-                className={`px-3.5 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
-                  selectedGradeFilter === g
-                    ? 'bg-sky-500 text-white shadow-xs'
-                    : 'bg-slate-800 text-slate-300 hover:bg-slate-700 border border-slate-700'
-                }`}
-              >
-                {g === 'all' ? 'Tất cả Khối (10–12)' : `Bài toán Lớp ${g}`}
-              </button>
-            ))}
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="Chọn bài toán THPTQG"
+              value={selectedProblemId}
+              onChange={e => setSelectedProblemId(e.target.value)}
+              className="flex-1 sm:flex-initial rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-900 cursor-pointer max-w-md"
+            >
+              {THPTQG_PROBLEM_MODULES.filter(m => m.status === 'implemented').map(mod => (
+                <option key={mod.id} value={mod.id}>
+                  [{mod.code}] {mod.titleVi}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => setShowModuleBrowser(prev => !prev)}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer shrink-0"
+            >
+              <Layers className="w-3.5 h-3.5" />
+              <span>Danh sách ({filteredModules.length})</span>
+              <ChevronDown
+                className={`w-3.5 h-3.5 transition-transform ${showModuleBrowser ? 'rotate-180' : ''}`}
+              />
+            </button>
           </div>
         </div>
 
-        {/* Module Cards Registry */}
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3 pt-2 border-t border-slate-800">
-          {filteredModules.map(mod => {
-            const isSelected = mod.id === selectedProblemId;
-            const isImpl = mod.status === 'implemented';
-            return (
-              <button
-                key={mod.id}
-                onClick={() => {
-                  if (isImpl) {
-                    setSelectedProblemId(mod.id);
-                  }
-                }}
-                className={`text-left rounded-xl p-4 border transition flex flex-col justify-between gap-3 ${
-                  isSelected
-                    ? 'bg-slate-800/95 border-sky-400 ring-1 ring-sky-400/50 cursor-pointer'
-                    : isImpl
-                      ? 'bg-slate-800/60 border-slate-700 hover:border-sky-500/60 cursor-pointer'
-                      : 'bg-slate-900/60 border-slate-800/90 opacity-75 cursor-default'
-                }`}
-              >
-                <div className="space-y-1.5">
-                  <div className="flex flex-wrap items-center justify-between gap-1.5">
-                    <span className="px-2 py-0.5 rounded bg-slate-950 text-sky-300 font-mono text-[11px] font-bold border border-slate-700">
-                      {mod.code} • Lớp {mod.grade}
+        {showModuleBrowser && (
+          <div className="pt-3 border-t border-slate-100 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
+            {filteredModules.map(mod => {
+              const isSelected = mod.id === selectedProblemId;
+              const isImpl = mod.status === 'implemented';
+              return (
+                <button
+                  key={mod.id}
+                  type="button"
+                  onClick={() => {
+                    if (isImpl) {
+                      setSelectedProblemId(mod.id);
+                      setShowModuleBrowser(false);
+                    }
+                  }}
+                  className={`text-left rounded-xl p-3 border transition ${
+                    isSelected
+                      ? 'bg-sky-50 border-sky-400 cursor-pointer'
+                      : isImpl
+                        ? 'bg-white border-slate-200 hover:border-sky-300 cursor-pointer'
+                        : 'bg-slate-50 border-slate-200 opacity-60 cursor-default'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="font-mono font-semibold text-slate-600">
+                      {mod.code} · Lớp {mod.grade}
                     </span>
                     <span
-                      className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                        isImpl
-                          ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/30'
-                          : 'bg-slate-800 text-slate-400 border border-slate-700'
+                      className={`font-semibold ${
+                        isImpl ? 'text-emerald-700' : 'text-slate-400'
                       }`}
                     >
-                      {isImpl ? 'Module Đã kích hoạt' : mod.examFrequencyBadgeVi}
+                      {isImpl ? 'Sẵn sàng' : 'Quy hoạch'}
                     </span>
                   </div>
-                  <div className="text-[11px] font-bold text-amber-300">
-                    {mod.categoryTitleVi}
-                  </div>
-                  <h3 className="text-sm font-extrabold text-white leading-snug">
+                  <div className="text-xs font-bold text-slate-900 mt-1 line-clamp-1">
                     {mod.titleVi}
-                  </h3>
-                  <p className="text-xs text-slate-300 line-clamp-2 leading-relaxed">
-                    {mod.summaryVi}
-                  </p>
-                </div>
-
-                <div className="pt-2 border-t border-slate-700/60 flex items-center justify-between text-[11px] font-bold">
-                  <span className={isImpl ? 'text-sky-300' : 'text-slate-400'}>
-                    {isImpl
-                      ? '4 Chế độ: Mô phỏng • Kịch bản • Luyện đề • Giải chi tiết'
-                      : 'Đã đăng ký khung chương trình'}
-                  </span>
-                  {isImpl && <ChevronRight className="w-4 h-4 text-sky-400 shrink-0" />}
-                </div>
-              </button>
-            );
-          })}
-        </div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {AC_PROBLEM_MODULE_ID_SET.has(selectedProblemId) ? (
@@ -1125,190 +1136,67 @@ export const THPTQGProblemLabView: React.FC<THPTQGProblemLabViewProps> = ({
       ) : (
       <>
       {/* =====================================================================
-          ACTIVE PROBLEM MODULE 01 HEADER & 4 WORKSPACE TABS
+          COMPACT MODULE 01 HEADER & 4 WORKSPACE TABS
          ===================================================================== */}
-      <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-xs space-y-4">
-        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
-          <div className="space-y-1.5">
-            <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
-              <span className="px-2.5 py-0.5 rounded bg-slate-900 text-white font-mono">
-                ID: problem_g12_sliding_rod_induction
-              </span>
-              <span className="px-2.5 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200">
-                Vật lí 12 KNTT • Chương III: Từ trường & Cảm ứng điện từ
-              </span>
-              <span className="px-2.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200">
-                Bộ giải vi phân RK4 bậc 4 • Bảo toàn năng lượng khép kín
-              </span>
-            </div>
-            <h2 className="text-lg sm:text-xl font-extrabold text-slate-900">
-              Module 01: Bài toán Thanh dẫn MN trượt trên hai thanh ray song song trong từ trường đều
-            </h2>
-            <p className="text-xs text-slate-600">
-              <MathRenderer content="Hệ phương trình chuẩn SI: $|\varepsilon| = B \cdot l \cdot |v|$, $I = \frac{|\varepsilon|}{R}$, $F_B = -\frac{B^2 l^2}{R}v$, $m\frac{dv}{dt} = mg\sin\theta + F_{\text{ext}} - \frac{B^2 l^2}{R}v - F_{\text{ms}}(v)$ và $P_{\text{Joule}} = I^2 R$." />
-            </p>
+      <LabCompactHeader
+        title="Thanh dẫn trượt trên hai thanh ray trong từ trường đều"
+        description="Mô phỏng số RK4 bài toán tích hợp Cơ – Điện – Từ – Nhiệt trọng tâm THPTQG."
+        breadcrumb={
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold">
+              Lớp 12 · Từ trường & Cảm ứng điện từ
+            </span>
           </div>
+        }
+        rightAction={
+          onOpenCanonicalExperiment ? (
+            <button
+              type="button"
+              onClick={() => onOpenCanonicalExperiment('exp_g12_magnetic_force_current_balance')}
+              className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-sky-50 text-slate-700 hover:text-sky-700 text-xs font-semibold cursor-pointer inline-flex items-center gap-1"
+            >
+              <Zap className="w-3.5 h-3.5 text-amber-600" />
+              <span>TN Lực từ #43</span>
+            </button>
+          ) : undefined
+        }
+      />
 
-          {/* Cross-Links to Canonical Core Experiments (#31 & #43) */}
-          {onOpenCanonicalExperiment && (
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <button
-                onClick={() =>
-                  onOpenCanonicalExperiment('exp_planned_g12_faraday_induction')
-                }
-                className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-sky-50 text-slate-700 hover:text-sky-700 border border-slate-200 text-xs font-bold transition cursor-pointer inline-flex items-center gap-1.5"
-              >
-                <Magnet className="w-3.5 h-3.5 text-sky-600" />
-                <span>Mở TN Cốt lõi #31 (Cảm ứng Faraday)</span>
-              </button>
-              <button
-                onClick={() =>
-                  onOpenCanonicalExperiment('exp_g12_magnetic_force_current_balance')
-                }
-                className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-sky-50 text-slate-700 hover:text-sky-700 border border-slate-200 text-xs font-bold transition cursor-pointer inline-flex items-center gap-1.5"
-              >
-                <Zap className="w-3.5 h-3.5 text-amber-600" />
-                <span>Mở TN Cốt lõi #43 (Lực từ F = BIl·sinθ)</span>
-              </button>
-            </div>
-          )}
-        </div>
-
-        {/* 4 Workspace Sub-View Tabs */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-3 border-t border-slate-100">
-          {[
-            {
-              id: 'simulation' as const,
-              titleVi: '1. Mô phỏng Tương tác',
-              subtitleVi: 'Interactive Simulation & 6 Đồ thị',
-              icon: Sliders,
-            },
-            {
-              id: 'variations' as const,
-              titleVi: '2. 10 Dạng bài Biến thiên',
-              subtitleVi: 'Problem Variations (Nạp thông số)',
-              icon: Layers,
-            },
-            {
-              id: 'practice' as const,
-              titleVi: '3. Luyện tập Chuẩn THPTQG',
-              subtitleVi: 'Trắc nghiệm • Đúng/Sai • Trả lời ngắn',
-              icon: Target,
-            },
-            {
-              id: 'solutions' as const,
-              titleVi: '4. Hướng dẫn Giải từng bước',
-              subtitleVi: '8 Bước giải chi tiết & Bẫy thường gặp',
-              icon: BookOpen,
-            },
-          ].map(tab => {
-            const Icon = tab.icon;
-            const isAct = activeWorkspaceTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                onClick={() => setActiveWorkspaceTab(tab.id)}
-                className={`p-3.5 rounded-xl border text-left transition cursor-pointer flex items-center gap-3 ${
-                  isAct
-                    ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
-                    : 'bg-slate-50 text-slate-700 border-slate-200 hover:border-sky-300 hover:bg-white'
-                }`}
-              >
-                <div
-                  className={`p-2 rounded-lg shrink-0 ${
-                    isAct ? 'bg-sky-500/20 text-sky-300' : 'bg-white text-sky-600 border border-slate-200'
-                  }`}
-                >
-                  <Icon className="w-4 h-4" />
-                </div>
-                <div>
-                  <div className="text-xs sm:text-sm font-extrabold">{tab.titleVi}</div>
-                  <div
-                    className={`text-[11px] ${
-                      isAct ? 'text-slate-300' : 'text-slate-500'
-                    }`}
-                  >
-                    {tab.subtitleVi}
-                  </div>
-                </div>
-              </button>
-            );
-          })}
-        </div>
-      </div>
+      <LabSegmentedTabs<ProblemWorkspaceTabId>
+        activeTab={activeWorkspaceTab}
+        onChange={setActiveWorkspaceTab}
+        tabs={[
+          { id: 'simulation', label: 'Mô phỏng', icon: <Sliders className="w-3.5 h-3.5" /> },
+          { id: 'variations', label: 'Biến thể bài toán', icon: <Layers className="w-3.5 h-3.5" />, badge: 10 },
+          { id: 'practice', label: 'Luyện tập', icon: <Target className="w-3.5 h-3.5" /> },
+          { id: 'solutions', label: 'Hướng dẫn giải', icon: <BookOpen className="w-3.5 h-3.5" />, badge: 8 },
+        ]}
+      />
 
       {/* =====================================================================
-          TAB 1: INTERACTIVE SIMULATION, LIVE READOUTS & 6 SYNCHRONIZED GRAPHS
+          TAB 1: INTERACTIVE SIMULATION (SIMULATION FIRST, PROGRESSIVE DISCLOSURE)
          ===================================================================== */}
       {activeWorkspaceTab === 'simulation' && (
-        <div className="space-y-6">
-          {/* 4 Physical Scenarios Selector (Part 4.2) */}
-          <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-xs space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div>
-                <h3 className="text-sm sm:text-base font-extrabold text-slate-900">
-                  4 Kịch bản Vật lý Trọng tâm (Physical Scenarios A • B • C • D)
-                </h3>
-                <p className="text-xs text-slate-500">
-                  Chọn kịch bản chuẩn để nạp cấu hình tham số đặc trưng hoặc tự tinh chỉnh mọi thông số ở bảng điều khiển bên dưới.
-                </p>
-              </div>
-              <span className="text-xs font-bold text-sky-700 bg-sky-50 border border-sky-200 px-3 py-1 rounded-lg">
-                Đang chạy: {SCENARIO_PRESETS[scenarioId].badgeVi}
-              </span>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
+        <div className="space-y-4">
+          {/* Compact Scenario Presets Strip */}
+          <div className="bg-white rounded-xl border border-slate-200 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-slate-500">Kịch bản mẫu:</span>
+            <div className="flex flex-wrap items-center gap-1.5">
               {(Object.keys(SCENARIO_PRESETS) as SlidingRodScenarioId[]).map(sKey => {
                 const sc = SCENARIO_PRESETS[sKey];
                 const isCurr = scenarioId === sKey;
                 return (
                   <button
                     key={sKey}
+                    type="button"
                     onClick={() => handleSelectScenario(sKey)}
-                    className={`p-3.5 rounded-xl border text-left transition cursor-pointer flex flex-col justify-between gap-2 ${
+                    className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
                       isCurr
-                        ? 'bg-sky-950 text-white border-sky-700 shadow-xs'
-                        : 'bg-slate-50 text-slate-800 border-slate-200 hover:border-sky-400 hover:bg-white'
+                        ? 'bg-sky-600 text-white'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                     }`}
                   >
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between">
-                        <span
-                          className={`text-[11px] font-extrabold px-2 py-0.5 rounded ${
-                            isCurr
-                              ? 'bg-sky-500 text-white'
-                              : 'bg-slate-200 text-slate-800'
-                          }`}
-                        >
-                          {sc.badgeVi}
-                        </span>
-                        {isCurr && (
-                          <span className="text-[11px] font-bold text-emerald-300">
-                            Đang kích hoạt
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-xs sm:text-sm font-extrabold">
-                        {sc.shortTitleVi}
-                      </div>
-                      <p
-                        className={`text-[11px] leading-relaxed ${
-                          isCurr ? 'text-slate-300' : 'text-slate-600'
-                        }`}
-                      >
-                        {sc.descriptionVi}
-                      </p>
-                    </div>
-                    <div
-                      className={`pt-2 border-t text-[11px] ${
-                        isCurr
-                          ? 'border-sky-800 text-sky-200'
-                          : 'border-slate-200 text-slate-700'
-                      }`}
-                    >
-                      <MathRenderer content={`$${sc.formulaSummaryLatex}$`} />
-                    </div>
+                    {sc.badgeVi}: {sc.shortTitleVi.split('(')[0].trim()}
                   </button>
                 );
               })}
@@ -1999,67 +1887,55 @@ export const THPTQGProblemLabView: React.FC<THPTQGProblemLabViewProps> = ({
                 </div>
               </div>
 
-              {/* Right-Hand Rule & Lenz's Law Live Diagnostic Box */}
-              <div className="p-3.5 rounded-xl bg-sky-50/80 border border-sky-200/80 space-y-1.5 text-xs text-slate-700">
-                <div className="font-extrabold text-sky-900 flex items-center gap-1.5">
-                  <Sparkles className="w-4 h-4 text-sky-600 shrink-0" />
-                  <span>Phân tích Quy tắc bàn tay phải & Định luật Lenz tại t = {pt.timeSeconds.toFixed(2)} s:</span>
-                </div>
-                <p className="leading-relaxed">{simulationOutput.rightHandRuleExplanationVi}</p>
-                <p className="leading-relaxed font-medium text-slate-800">
+              {/* Collapsible Right-Hand Rule & Lenz's Law Explanation */}
+              <LabCollapsibleSection
+                title="Giải thích Quy tắc bàn tay phải & Định luật Lenz"
+                subtitle={`Phân tích chiều dòng cảm ứng tại t = ${pt.timeSeconds.toFixed(2)} s`}
+                icon={<Sparkles className="w-4 h-4" />}
+              >
+                <p className="text-xs text-slate-700 leading-relaxed">
+                  {simulationOutput.rightHandRuleExplanationVi}
+                </p>
+                <p className="text-xs text-slate-800 leading-relaxed font-medium">
                   {simulationOutput.lenzLawExplanationVi}
                 </p>
-              </div>
+              </LabCollapsibleSection>
             </div>
 
-            {/* RIGHT 5 COLS: ADJUSTABLE PARAMETERS PANEL (PART 4.1) */}
-            <div className="xl:col-span-5 bg-white rounded-2xl p-5 border border-slate-200 shadow-xs space-y-4">
-              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+            {/* RIGHT 5 COLS: PRIMARY PARAMETERS (4) + COLLAPSIBLE ADVANCED SETTINGS */}
+            <div className="xl:col-span-5 bg-white rounded-xl p-4 border border-slate-200 space-y-3.5">
+              <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
                 <div className="flex items-center gap-2">
                   <Sliders className="w-4 h-4 text-sky-600" />
-                  <h3 className="text-sm sm:text-base font-extrabold text-slate-900">
-                    Bảng Điều khiển Tham số Hệ thống (SI)
-                  </h3>
+                  <h3 className="text-sm font-bold text-slate-900">Thông số chính</h3>
                 </div>
                 <button
+                  type="button"
                   onClick={() => handleSelectScenario(scenarioId)}
-                  className="text-xs font-bold text-rose-600 hover:text-rose-700 bg-rose-50 hover:bg-rose-100 px-2.5 py-1 rounded-lg transition cursor-pointer inline-flex items-center gap-1"
+                  className="text-xs font-semibold text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 px-2.5 py-1 rounded-lg transition cursor-pointer inline-flex items-center gap-1"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
-                  <span>Mặc định kịch bản</span>
+                  <span>Đặt lại</span>
                 </button>
               </div>
 
               {paramValidationWarning && (
-                <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-start gap-2">
+                <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-start gap-2">
                   <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                   <span>{paramValidationWarning}</span>
                 </div>
               )}
 
-              <div className="space-y-3.5">
-                {/* 1. Magnetic Flux Density B & Orientation */}
-                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2">
-                  <div className="flex items-center justify-between text-xs font-bold text-slate-800">
+              {/* 4 Primary Parameters */}
+              <div className="space-y-2.5">
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1.5">
+                  <div className="flex items-center justify-between text-xs font-semibold text-slate-800">
                     <span>
-                      <MathRenderer content="1. Cảm ứng từ $B$ ($\text{T}$):" />
+                      <MathRenderer content="Cảm ứng từ $B$" />
                     </span>
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        onClick={() => setMagneticFieldTesla(0)}
-                        className={`px-2 py-0.5 rounded text-[11px] font-bold cursor-pointer ${
-                          magneticFieldTesla === 0
-                            ? 'bg-rose-600 text-white'
-                            : 'bg-slate-200 text-slate-700 hover:bg-slate-300'
-                        }`}
-                        title="Kiểm tra biên B = 0 T (Không có cảm ứng điện từ)"
-                      >
-                        Test B = 0 T
-                      </button>
-                      <span className="font-mono text-sky-700 bg-sky-50 px-2 py-0.5 rounded border border-sky-200">
-                        {magneticFieldTesla.toFixed(2)} T
-                      </span>
-                    </div>
+                    <span className="font-mono text-sky-700 font-bold">
+                      {magneticFieldTesla.toFixed(2)} T
+                    </span>
                   </div>
                   <input
                     type="range"
@@ -2070,42 +1946,14 @@ export const THPTQGProblemLabView: React.FC<THPTQGProblemLabViewProps> = ({
                     onChange={e => setMagneticFieldTesla(Number(e.target.value))}
                     className="w-full accent-sky-600 cursor-pointer"
                   />
-                  <div className="flex items-center justify-between gap-2 pt-1">
-                    <span className="text-[11px] font-semibold text-slate-500">
-                      <MathRenderer content="Chiều đường sức từ $\vec{B}$:" />
-                    </span>
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        onClick={() => setFieldDirection('into_screen')}
-                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer ${
-                          fieldDirection === 'into_screen'
-                            ? 'bg-slate-900 text-white'
-                            : 'bg-white text-slate-600 border border-slate-200'
-                        }`}
-                      >
-                        ⊗ Hướng vào mặt phẳng
-                      </button>
-                      <button
-                        onClick={() => setFieldDirection('out_of_screen')}
-                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer ${
-                          fieldDirection === 'out_of_screen'
-                            ? 'bg-slate-900 text-white'
-                            : 'bg-white text-slate-600 border border-slate-200'
-                        }`}
-                      >
-                        ⊙ Hướng ra mặt phẳng
-                      </button>
-                    </div>
-                  </div>
                 </div>
 
-                {/* 2. Rod Length l */}
                 <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1.5">
-                  <div className="flex items-center justify-between text-xs font-bold text-slate-800">
+                  <div className="flex items-center justify-between text-xs font-semibold text-slate-800">
                     <span>
-                      <MathRenderer content="2. Chiều dài thanh dẫn $l$ ($0{,}1\text{–}1{,}0\ \text{m}$):" />
+                      <MathRenderer content="Chiều dài thanh $l$" />
                     </span>
-                    <span className="font-mono text-sky-700">
+                    <span className="font-mono text-sky-700 font-bold">
                       {rodLengthMeters.toFixed(2)} m
                     </span>
                   </div>
@@ -2120,32 +1968,12 @@ export const THPTQGProblemLabView: React.FC<THPTQGProblemLabViewProps> = ({
                   />
                 </div>
 
-                {/* 3. Rod Mass m */}
                 <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1.5">
-                  <div className="flex items-center justify-between text-xs font-bold text-slate-800">
+                  <div className="flex items-center justify-between text-xs font-semibold text-slate-800">
                     <span>
-                      <MathRenderer content="3. Khối lượng thanh $m$ ($0{,}05\text{–}2{,}0\ \text{kg}$):" />
+                      <MathRenderer content="Điện trở mạch $R$" />
                     </span>
-                    <span className="font-mono text-sky-700">{rodMassKg.toFixed(2)} kg</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0.05}
-                    max={2.0}
-                    step={0.05}
-                    value={rodMassKg}
-                    onChange={e => setRodMassKg(Number(e.target.value))}
-                    className="w-full accent-sky-600 cursor-pointer"
-                  />
-                </div>
-
-                {/* 4. Total Circuit Resistance R */}
-                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1.5">
-                  <div className="flex items-center justify-between text-xs font-bold text-slate-800">
-                    <span>
-                      <MathRenderer content="4. Tổng điện trở mạch $R$ ($0{,}1\text{–}20\ \Omega$):" />
-                    </span>
-                    <span className="font-mono text-sky-700">
+                    <span className="font-mono text-sky-700 font-bold">
                       {totalResistanceOhms.toFixed(2)} Ω
                     </span>
                   </div>
@@ -2170,26 +1998,20 @@ export const THPTQGProblemLabView: React.FC<THPTQGProblemLabViewProps> = ({
                   />
                 </div>
 
-                {/* 5. Initial Velocity v_0 */}
                 <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1.5">
-                  <div className="flex items-center justify-between text-xs font-bold text-slate-800">
+                  <div className="flex items-center justify-between text-xs font-semibold text-slate-800">
                     <span>
-                      <MathRenderer content="5. Vận tốc ban đầu $v_0$ ($-10\text{ đến }+10\ \text{m/s}$):" />
+                      <MathRenderer content="Vận tốc ban đầu $v_0$" />
                     </span>
                     <div className="flex items-center gap-1.5">
                       <button
-                        onClick={() => setInitialVelocityMps(0)}
-                        className="px-2 py-0.5 rounded bg-slate-200 hover:bg-slate-300 text-slate-700 text-[10px] font-bold cursor-pointer"
-                      >
-                        v_0 = 0
-                      </button>
-                      <button
+                        type="button"
                         onClick={() => setInitialVelocityMps(v => -v)}
-                        className="px-2 py-0.5 rounded bg-slate-200 hover:bg-slate-300 text-slate-700 text-[10px] font-bold cursor-pointer"
+                        className="px-1.5 py-0.5 rounded bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 text-[10px] font-semibold cursor-pointer"
                       >
-                        Đảo chiều ±v_0
+                        ±
                       </button>
-                      <span className="font-mono text-sky-700">
+                      <span className="font-mono text-sky-700 font-bold">
                         {initialVelocityMps.toFixed(1)} m/s
                       </span>
                     </div>
@@ -2204,269 +2026,212 @@ export const THPTQGProblemLabView: React.FC<THPTQGProblemLabViewProps> = ({
                     className="w-full accent-sky-600 cursor-pointer"
                   />
                 </div>
+              </div>
 
-                {/* 6. Inclination Angle θ */}
-                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1.5">
-                  <div className="flex items-center justify-between text-xs font-bold text-slate-800">
-                    <span>
-                      <MathRenderer content="6. Góc nghiêng mặt ray $\theta$ ($0^\circ\text{–}60^\circ$):" />
+              {/* Collapsible Advanced Settings (Secondary Parameters Preserved 100%) */}
+              <LabCollapsibleSection
+                title="Cài đặt nâng cao"
+                subtitle="Chiều từ trường, khối lượng m, góc nghiêng θ, ngoại lực, ma sát μ"
+                icon={<Sliders className="w-3.5 h-3.5" />}
+                badge={5}
+              >
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-700">
+                      <MathRenderer content="Chiều $\vec{B}$:" />
                     </span>
-                    <span className="font-mono text-sky-700">
-                      {inclinationAngleDeg.toFixed(0)}°
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={60}
-                    step={5}
-                    value={inclinationAngleDeg}
-                    onChange={e => setInclinationAngleDeg(Number(e.target.value))}
-                    className="w-full accent-sky-600 cursor-pointer"
-                  />
-                </div>
-
-                {/* 7. External Force F_ext */}
-                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1.5">
-                  <div className="flex items-center justify-between text-xs font-bold text-slate-800">
-                    <span>
-                      <MathRenderer content="7. Ngoại lực kéo $F_{\text{ext}}$ ($-20\text{ đến }+20\ \text{N}$):" />
-                    </span>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-1">
                       <button
-                        onClick={() => setExternalForceNewtons(0)}
-                        className="px-2 py-0.5 rounded bg-slate-200 hover:bg-slate-300 text-slate-700 text-[10px] font-bold cursor-pointer"
+                        type="button"
+                        onClick={() => setFieldDirection('into_screen')}
+                        className={`px-2 py-1 rounded-md text-[11px] font-semibold cursor-pointer ${
+                          fieldDirection === 'into_screen'
+                            ? 'bg-slate-900 text-white'
+                            : 'bg-slate-100 text-slate-700'
+                        }`}
                       >
-                        F_ext = 0
+                        ⊗ Vào
                       </button>
-                      <span className="font-mono text-sky-700">
-                        {externalForceNewtons.toFixed(1)} N
-                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setFieldDirection('out_of_screen')}
+                        className={`px-2 py-1 rounded-md text-[11px] font-semibold cursor-pointer ${
+                          fieldDirection === 'out_of_screen'
+                            ? 'bg-slate-900 text-white'
+                            : 'bg-slate-100 text-slate-700'
+                        }`}
+                      >
+                        ⊙ Ra
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setMagneticFieldTesla(0)}
+                        className={`px-2 py-1 rounded-md text-[11px] font-semibold cursor-pointer ${
+                          magneticFieldTesla === 0
+                            ? 'bg-rose-600 text-white'
+                            : 'bg-slate-100 text-slate-700'
+                        }`}
+                      >
+                        B = 0
+                      </button>
                     </div>
                   </div>
-                  <input
-                    type="range"
-                    min={-20}
-                    max={20}
-                    step={0.2}
-                    value={externalForceNewtons}
-                    onChange={e => setExternalForceNewtons(Number(e.target.value))}
-                    className="w-full accent-sky-600 cursor-pointer"
-                  />
-                </div>
 
-                {/* 8. Friction Coefficient μ */}
-                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1.5">
-                  <div className="flex items-center justify-between text-xs font-bold text-slate-800">
-                    <span>
-                      <MathRenderer content="8. Hệ số ma sát trượt $\mu$ ($0\text{–}0{,}50$):" />
-                    </span>
-                    <span className="font-mono text-sky-700">
-                      {frictionCoefficientMu.toFixed(2)}
-                    </span>
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-xs text-slate-700">
+                      <MathRenderer content="Khối lượng thanh $m$" />
+                      <span className="font-mono font-semibold text-sky-700">{rodMassKg.toFixed(2)} kg</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.05}
+                      max={2.0}
+                      step={0.05}
+                      value={rodMassKg}
+                      onChange={e => setRodMassKg(Number(e.target.value))}
+                      className="w-full accent-sky-600 cursor-pointer"
+                    />
                   </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={0.5}
-                    step={0.01}
-                    value={frictionCoefficientMu}
-                    onChange={e => setFrictionCoefficientMu(Number(e.target.value))}
-                    className="w-full accent-sky-600 cursor-pointer"
-                  />
+
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-xs text-slate-700">
+                      <MathRenderer content="Góc nghiêng mặt ray $\theta$" />
+                      <span className="font-mono font-semibold text-sky-700">{inclinationAngleDeg.toFixed(0)}°</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={60}
+                      step={5}
+                      value={inclinationAngleDeg}
+                      onChange={e => setInclinationAngleDeg(Number(e.target.value))}
+                      className="w-full accent-sky-600 cursor-pointer"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-xs text-slate-700">
+                      <MathRenderer content="Ngoại lực kéo $F_{\text{ext}}$" />
+                      <span className="font-mono font-semibold text-sky-700">{externalForceNewtons.toFixed(1)} N</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={-20}
+                      max={20}
+                      step={0.2}
+                      value={externalForceNewtons}
+                      onChange={e => setExternalForceNewtons(Number(e.target.value))}
+                      className="w-full accent-sky-600 cursor-pointer"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-xs text-slate-700">
+                      <MathRenderer content="Hệ số ma sát trượt $\mu$" />
+                      <span className="font-mono font-semibold text-sky-700">{frictionCoefficientMu.toFixed(2)}</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={0.5}
+                      step={0.01}
+                      value={frictionCoefficientMu}
+                      onChange={e => setFrictionCoefficientMu(Number(e.target.value))}
+                      className="w-full accent-sky-600 cursor-pointer"
+                    />
+                  </div>
                 </div>
-              </div>
+              </LabCollapsibleSection>
             </div>
           </div>
 
           {/* =================================================================
-              LIVE RESULTS PANEL — ALL 9 REQUIRED QUANTITIES + ENERGY CLOSURE (PART 7)
+              COMPACT 4 PRIMARY REAL-TIME RESULTS + COLLAPSIBLE DETAILS & GRAPHS
              ================================================================= */}
-          <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-xs space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
-              <div className="flex items-center gap-2">
-                <Gauge className="w-4 h-4 text-sky-600" />
-                <h3 className="text-sm sm:text-base font-extrabold text-slate-900">
-                  <MathRenderer
-                    content={`Bảng Kết quả Đo lường Tức thời tại $t = ${pt.timeSeconds.toFixed(2)}\\,\\text{s}$ (9 Đại lượng Chuẩn SI & Bảo toàn Năng lượng)`}
-                  />
-                </h3>
-              </div>
-              <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
-                <span className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700">
-                  <MathRenderer
-                    content={`Hằng số thời gian $\\tau = \\frac{mR}{B^2 l^2} = ${
-                      Number.isFinite(simulationOutput.characteristicTimeConstantTauSeconds)
-                        ? `${simulationOutput.characteristicTimeConstantTauSeconds.toFixed(3)}\\,\\text{s}`
-                        : '\\infty'
-                    }$`}
-                  />
-                </span>
-                <span className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200">
-                  <MathRenderer
-                    content={`Vận tốc giới hạn $v_{\\text{terminal}} = ${
-                      Number.isFinite(simulationOutput.terminalVelocityMps)
-                        ? `${simulationOutput.terminalVelocityMps.toFixed(3)}\\,\\text{m/s}`
-                        : '\\infty'
-                    }$`}
-                  />
-                </span>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-              {/* 1. Velocity */}
-              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
-                <div className="text-[11px] font-bold text-slate-500">
-                  1. Vận tốc tức thời $v(t)$
-                </div>
-                <div className="text-lg font-extrabold text-slate-900 font-mono mt-0.5">
-                  {pt.velocityMps.toFixed(3)} m/s
-                </div>
-                <div className="text-[11px] text-slate-500 mt-0.5">
-                  <MathRenderer content={`Vị trí $x(t) = ${pt.positionMeters.toFixed(3)}\\,\\text{m}$`} />
-                </div>
-              </div>
-
-              {/* 2. Acceleration */}
-              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
-                <div className="text-[11px] font-bold text-slate-500">
-                  2. Gia tốc tức thời $a(t)$
-                </div>
-                <div className="text-lg font-extrabold text-slate-900 font-mono mt-0.5">
-                  {pt.accelerationMps2.toFixed(3)} m/s²
-                </div>
-                <div className="text-[11px] text-slate-500 mt-0.5">
-                  <MathRenderer content={`Hợp lực $F_{\\text{net}} = ${pt.netForceNewtons.toFixed(3)}\\,\\text{N}$`} />
-                </div>
-              </div>
-
-              {/* 3. Induced EMF */}
-              <div className="p-3.5 rounded-xl bg-sky-50/70 border border-sky-200">
-                <div className="text-[11px] font-bold text-sky-800">
-                  3. Suất điện động cảm ứng $|\varepsilon| = B l |v|$
-                </div>
-                <div className="text-lg font-extrabold text-sky-950 font-mono mt-0.5">
-                  {pt.inducedEmfMagnitudeVolts.toFixed(3)} V
-                </div>
-                <div className="text-[11px] text-sky-700 mt-0.5">
-                  <MathRenderer content={`Có dấu: $\\varepsilon = ${pt.signedInducedEmfVolts.toFixed(3)}\\,\\text{V}$`} />
-                </div>
-              </div>
-
-              {/* 4. Induced Current */}
-              <div className="p-3.5 rounded-xl bg-sky-50/70 border border-sky-200">
-                <div className="text-[11px] font-bold text-sky-800">
-                  <MathRenderer content="4. Cường độ dòng điện cảm ứng $I = \frac{|\varepsilon|}{R}$" />
-                </div>
-                <div className="text-lg font-extrabold text-sky-950 font-mono mt-0.5">
-                  {pt.inducedCurrentMagnitudeAmps.toFixed(3)} A
-                </div>
-                <div className="text-[11px] text-sky-700 mt-0.5">
-                  Chiều qua thanh: {pt.rodCurrentDirection === 'none' ? 'I = 0' : pt.rodCurrentDirection === 'N_to_M' ? 'N → M (Ngược KĐH)' : 'M → N (Cùng KĐH)'}
-                </div>
-              </div>
-
-              {/* 5. Magnetic Force */}
-              <div className="p-3.5 rounded-xl bg-rose-50/70 border border-rose-200">
-                <div className="text-[11px] font-bold text-rose-800">
-                  <MathRenderer content="5. Lực từ hãm $F_B = -\frac{B^2 l^2}{R} v$" />
-                </div>
-                <div className="text-lg font-extrabold text-rose-950 font-mono mt-0.5">
-                  {pt.signedMagneticForceNewtons.toFixed(3)} N
-                </div>
-                <div className="text-[11px] text-rose-700 mt-0.5">
-                  <MathRenderer content={`Độ lớn $|F_B| = ${pt.magneticForceMagnitudeNewtons.toFixed(3)}\\,\\text{N}$`} />
-                </div>
-              </div>
-
-              {/* 6. External Force & Gravity Component */}
-              <div className="p-3.5 rounded-xl bg-indigo-50/70 border border-indigo-200">
-                <div className="text-[11px] font-bold text-indigo-800">
-                  <MathRenderer content="6. Ngoại lực $F_{\text{ext}}$ & Trọng lực $mg\sin\theta$" />
-                </div>
-                <div className="text-lg font-extrabold text-indigo-950 font-mono mt-0.5">
-                  {pt.externalForceNewtons.toFixed(3)} N
-                </div>
-                <div className="text-[11px] text-indigo-700 mt-0.5">
-                  <MathRenderer content={`Thành phần dốc $mg\\sin\\theta = ${pt.gravityAlongRailsNewtons.toFixed(3)}\\,\\text{N}$`} />
-                </div>
-              </div>
-
-              {/* 7. Friction Force */}
-              <div className="p-3.5 rounded-xl bg-amber-50/70 border border-amber-200">
-                <div className="text-[11px] font-bold text-amber-800">
-                  <MathRenderer content="7. Lực ma sát $F_{\text{ms}}(v)$" />
-                </div>
-                <div className="text-lg font-extrabold text-amber-950 font-mono mt-0.5">
-                  {pt.signedFrictionForceNewtons.toFixed(3)} N
-                </div>
-                <div className="text-[11px] text-amber-700 mt-0.5">
-                  <MathRenderer content={`Ngưỡng $\\mu mg\\cos\\theta = ${simulationOutput.maxFrictionForceMagnitudeNewtons.toFixed(3)}\\,\\text{N}$`} />
-                </div>
-              </div>
-
-              {/* 8. Joule Heating Power */}
-              <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200">
-                <div className="text-[11px] font-bold text-emerald-800">
-                  <MathRenderer content="8. Công suất tỏa nhiệt $P_{\text{Joule}} = I^2 R$" />
-                </div>
-                <div className="text-lg font-extrabold text-emerald-950 font-mono mt-0.5">
-                  {pt.jouleHeatingPowerWatts.toFixed(3)} W
-                </div>
-                <div className="text-[11px] text-emerald-700 mt-0.5">
-                  <MathRenderer content={`Công suất lực từ $|F_B \\cdot v| = ${pt.jouleHeatingPowerWatts.toFixed(3)}\\,\\text{W}$`} />
-                </div>
-              </div>
-
-              {/* 9. Accumulated Joule Heat */}
-              <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200">
-                <div className="text-[11px] font-bold text-emerald-800">
-                  <MathRenderer content="9. Nhiệt lượng Joule tích lũy $Q_{\text{Joule}}(t)$" />
-                </div>
-                <div className="text-lg font-extrabold text-emerald-950 font-mono mt-0.5">
-                  {pt.accumulatedJouleHeatJoules.toFixed(3)} J
-                </div>
-                <div className="text-[11px] text-emerald-700 mt-0.5">
-                  <MathRenderer content={`Nhiệt ma sát $Q_{\\text{ms}}(t) = ${pt.accumulatedFrictionHeatJoules.toFixed(3)}\\,\\text{J}$`} />
-                </div>
-              </div>
-            </div>
-
-            {/* Energy Conservation Verification Strip */}
-            <div className="p-3.5 rounded-xl bg-slate-900 text-white flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs">
-              <div className="space-y-0.5">
-                <div className="font-extrabold text-emerald-400">
-                  Kiểm chứng Định luật Bảo toàn & Chuyển hóa Năng lượng tại t = {pt.timeSeconds.toFixed(2)} s:
-                </div>
-                <div className="text-slate-300">
-                  <MathRenderer
-                    content={`Động năng $E_k(t) = ${pt.kineticEnergyJoules.toFixed(3)}\\,\\text{J}$ • Độ biến thiên thế năng $\\Delta E_p = ${pt.potentialEnergyChangeJoules.toFixed(3)}\\,\\text{J}$ • Công ngoại lực $W_{\\text{ext}} = ${pt.workByExternalForceJoules.toFixed(3)}\\,\\text{J}$`}
-                  />
-                </div>
-              </div>
-              <div className="font-mono font-bold px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-sky-300 shrink-0">
-                Sai số khép kín năng lượng: |ΔE| = {Math.abs(pt.energyBalanceResidualJoules).toExponential(2)} J
-              </div>
-            </div>
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <LabMetricCard
+              label={<MathRenderer content="Vận tốc $v(t)$" />}
+              value={`${pt.velocityMps.toFixed(2)} m/s`}
+              sublabel={<MathRenderer content={`$a = ${pt.accelerationMps2.toFixed(2)}\\,\\text{m/s}^2$`} />}
+              accent="slate"
+            />
+            <LabMetricCard
+              label={<MathRenderer content="Suất điện động $|\varepsilon|$" />}
+              value={`${pt.inducedEmfMagnitudeVolts.toFixed(2)} V`}
+              sublabel={<MathRenderer content={`$I = ${pt.inducedCurrentMagnitudeAmps.toFixed(2)}\\,\\text{A}$`} />}
+              accent="sky"
+            />
+            <LabMetricCard
+              label={<MathRenderer content="Lực từ hãm $F_B$" />}
+              value={`${pt.signedMagneticForceNewtons.toFixed(2)} N`}
+              sublabel={<MathRenderer content={`$F_{\\text{net}} = ${pt.netForceNewtons.toFixed(2)}\\,\\text{N}$`} />}
+              accent="rose"
+            />
+            <LabMetricCard
+              label={<MathRenderer content="Nhiệt Joule $Q_{\text{Joule}}$" />}
+              value={`${pt.accumulatedJouleHeatJoules.toFixed(2)} J`}
+              sublabel={<MathRenderer content={`$P = ${pt.jouleHeatingPowerWatts.toFixed(2)}\\,\\text{W}$`} />}
+              accent="emerald"
+            />
           </div>
 
-          {/* =================================================================
-              6 SYNCHRONIZED REAL-TIME GRAPHS (PART 8)
-             ================================================================= */}
-          <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-xs space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
-              <div>
-                <h3 className="text-sm sm:text-base font-extrabold text-slate-900">
-                  6 Đồ thị Động lực học – Điện từ – Nhiệt lượng Đồng bộ Thời gian thực
-                </h3>
-                <p className="text-xs text-slate-500">
-                  <MathRenderer
-                    content={`Đường chuẩn thẳng đứng màu đỏ đánh dấu thời điểm khảo sát hiện tại $t = ${pt.timeSeconds.toFixed(2)}\\,\\text{s}$.`}
-                  />
-                </p>
+          <LabCollapsibleSection
+            title="Thông số đo chi tiết & Bảo toàn năng lượng"
+            subtitle={`Đầy đủ 9 đại lượng SI tại t = ${pt.timeSeconds.toFixed(2)} s · Sai số |ΔE| = ${Math.abs(pt.energyBalanceResidualJoules).toExponential(1)} J`}
+            icon={<Gauge className="w-4 h-4" />}
+            badge={9}
+          >
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs">
+              <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
+                <div className="text-slate-500">Vị trí x(t)</div>
+                <div className="font-mono font-bold text-slate-900">{pt.positionMeters.toFixed(3)} m</div>
+              </div>
+              <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
+                <div className="text-slate-500">Chiều dòng điện</div>
+                <div className="font-semibold text-slate-900">
+                  {pt.rodCurrentDirection === 'none'
+                    ? 'I = 0'
+                    : pt.rodCurrentDirection === 'N_to_M'
+                      ? 'N → M'
+                      : 'M → N'}
+                </div>
+              </div>
+              <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
+                <div className="text-slate-500">Lực ma sát F_ms</div>
+                <div className="font-mono font-bold text-slate-900">{pt.signedFrictionForceNewtons.toFixed(3)} N</div>
+              </div>
+              <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
+                <div className="text-slate-500">Hằng số thời gian τ</div>
+                <div className="font-mono font-bold text-slate-900">
+                  {Number.isFinite(simulationOutput.characteristicTimeConstantTauSeconds)
+                    ? `${simulationOutput.characteristicTimeConstantTauSeconds.toFixed(3)} s`
+                    : '∞'}
+                </div>
+              </div>
+              <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
+                <div className="text-slate-500">Vận tốc giới hạn</div>
+                <div className="font-mono font-bold text-emerald-700">
+                  {Number.isFinite(simulationOutput.terminalVelocityMps)
+                    ? `${simulationOutput.terminalVelocityMps.toFixed(3)} m/s`
+                    : '∞'}
+                </div>
+              </div>
+              <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
+                <div className="text-slate-500">Động năng E_k(t)</div>
+                <div className="font-mono font-bold text-slate-900">{pt.kineticEnergyJoules.toFixed(3)} J</div>
               </div>
             </div>
+          </LabCollapsibleSection>
+
+          {/* =================================================================
+              COLLAPSIBLE 6 SYNCHRONIZED REAL-TIME GRAPHS (PART 8)
+             ================================================================= */}
+          <LabCollapsibleSection
+            title="Biểu đồ & Đồ thị thời gian thực"
+            subtitle={`6 đồ thị đồng bộ v(t), x(t), I(t), |ε(t)|, F_B(t), P_Joule(t) tại t = ${pt.timeSeconds.toFixed(2)} s`}
+            icon={<TrendingUp className="w-4 h-4" />}
+            badge={6}
+          >
 
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
               {/* Graph 1: Velocity vs Time v(t) */}
@@ -2715,7 +2480,7 @@ export const THPTQGProblemLabView: React.FC<THPTQGProblemLabViewProps> = ({
                 </div>
               </div>
             </div>
-          </div>
+          </LabCollapsibleSection>
         </div>
       )}
 
@@ -2842,454 +2607,350 @@ export const THPTQGProblemLabView: React.FC<THPTQGProblemLabViewProps> = ({
       )}
 
       {/* =====================================================================
-          TAB 3: THPTQG EXAM PRACTICE MODES A, B, C (PART 10)
+          TAB 3: THPTQG EXAM PRACTICE MODES A, B, C (ONE QUESTION AT A TIME)
          ===================================================================== */}
-      {activeWorkspaceTab === 'practice' && (
-        <div className="space-y-6">
-          <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-xs space-y-4">
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-slate-100 pb-4">
-              <div>
-                <h3 className="text-base sm:text-lg font-extrabold text-slate-900">
-                  Phòng Luyện Đề Chuẩn Cấu Trúc Thi Tốt Nghiệp THPT (3 Định dạng Đề thi)
-                </h3>
-                <p className="text-xs text-slate-600">
-                  Luyện tập đầy đủ 3 phần trong đề thi Vật lí THPTQG: Phần I (Trắc nghiệm 4 phương án), Phần II (Trắc nghiệm Đúng/Sai 4 mệnh đề độc lập), Phần III (Trả lời ngắn điền số).
-                </p>
-              </div>
+      {activeWorkspaceTab === 'practice' && (() => {
+        const activeList =
+          practiceMode === 'modeA'
+            ? practiceQuestions.modeA
+            : practiceMode === 'modeB'
+              ? practiceQuestions.modeB
+              : practiceQuestions.modeC;
+        const safeIdx = Math.min(practiceQuestionIndex, Math.max(0, activeList.length - 1));
+        const statusMap: Record<number, 'correct' | 'incorrect' | 'answered' | undefined> = {};
+        if (practiceMode === 'modeA') {
+          practiceQuestions.modeA.forEach((q, idx) => {
+            const chosen = mcqSelections[q.id];
+            if (chosen) statusMap[idx] = chosen === q.correctOptionId ? 'correct' : 'incorrect';
+          });
+        } else if (practiceMode === 'modeB') {
+          practiceQuestions.modeB.forEach((q, idx) => {
+            const m = tfSelections[q.id];
+            if (m && Object.keys(m).length > 0) statusMap[idx] = 'answered';
+          });
+        } else {
+          practiceQuestions.modeC.forEach((q, idx) => {
+            if (shortAnswerSubmitted[q.id]) {
+              const v = validateSlidingRodShortAnswer(
+                shortAnswerInputs[q.id] ?? '',
+                q.expectedValue,
+                q.tolerance
+              );
+              statusMap[idx] = v.isCorrect ? 'correct' : 'incorrect';
+            }
+          });
+        }
 
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                {[
-                  {
-                    id: 'modeA' as const,
-                    label: 'Phần I: Trắc nghiệm 4 lựa chọn (Mode A)',
-                  },
-                  {
-                    id: 'modeB' as const,
-                    label: 'Phần II: Đúng / Sai 4 mệnh đề (Mode B)',
-                  },
-                  {
-                    id: 'modeC' as const,
-                    label: 'Phần III: Trả lời ngắn tính toán (Mode C)',
-                  },
-                ].map(m => (
+        return (
+        <div className="bg-white rounded-xl p-4 sm:p-5 border border-slate-200 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <LabSegmentedTabs<'modeA' | 'modeB' | 'modeC'>
+              activeTab={practiceMode}
+              onChange={m => {
+                setPracticeMode(m);
+                setPracticeQuestionIndex(0);
+              }}
+              tabs={[
+                { id: 'modeA', label: 'Trắc nghiệm', badge: practiceQuestions.modeA.length },
+                { id: 'modeB', label: 'Đúng / Sai', badge: practiceQuestions.modeB.length },
+                { id: 'modeC', label: 'Trả lời ngắn', badge: practiceQuestions.modeC.length },
+              ]}
+            />
+          </div>
+
+          <LabQuestionStepper
+            total={activeList.length}
+            currentIndex={safeIdx}
+            onChangeIndex={setPracticeQuestionIndex}
+            statusMap={statusMap}
+          />
+
+          {/* MODE A: MULTIPLE CHOICE (ONE AT A TIME) */}
+          {practiceMode === 'modeA' && practiceQuestions.modeA[safeIdx] && (() => {
+            const q = practiceQuestions.modeA[safeIdx];
+            const chosen = mcqSelections[q.id];
+            const isCorrect = chosen === q.correctOptionId;
+            return (
+              <div className="space-y-3">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="text-xs sm:text-sm font-semibold text-slate-900 leading-relaxed">
+                    <MathRenderer content={q.promptVi} />
+                  </div>
                   <button
-                    key={m.id}
-                    onClick={() => setPracticeMode(m.id)}
-                    className={`px-3.5 py-2 rounded-xl text-xs font-extrabold transition cursor-pointer ${
-                      practiceMode === m.id
-                        ? 'bg-slate-900 text-white'
-                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                    type="button"
+                    onClick={() => handleLoadPresetIntoSimulation(q.linkedPresetInput)}
+                    className="px-2.5 py-1.5 rounded-lg bg-slate-50 hover:bg-sky-50 text-sky-700 border border-slate-200 text-xs font-semibold shrink-0 cursor-pointer"
+                  >
+                    Mô phỏng
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {q.options.map(opt => {
+                    const isOptSelected = chosen === opt.id;
+                    const isOptRight = opt.id === q.correctOptionId;
+                    let cls = 'bg-white text-slate-800 border-slate-200 hover:border-sky-400';
+                    if (chosen) {
+                      if (isOptRight) cls = 'bg-emerald-50 text-emerald-950 border-emerald-400 font-semibold';
+                      else if (isOptSelected) cls = 'bg-rose-50 text-rose-950 border-rose-400';
+                    }
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() =>
+                          setMcqSelections(prev => ({ ...prev, [q.id]: opt.id }))
+                        }
+                        className={`p-3 rounded-xl border text-left text-xs transition cursor-pointer flex items-center gap-2.5 ${cls}`}
+                      >
+                        <span className="w-6 h-6 rounded-full bg-slate-100 border border-slate-200 flex items-center justify-center font-mono font-bold text-xs shrink-0">
+                          {opt.id}
+                        </span>
+                        <span>
+                          <MathRenderer content={opt.textVi} />
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {chosen && (
+                  <div
+                    className={`p-3 rounded-xl border text-xs space-y-1 ${
+                      isCorrect
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                        : 'bg-rose-50 border-rose-200 text-rose-950'
                     }`}
                   >
-                    {m.label}
-                  </button>
-                ))}
+                    <div className="font-bold flex items-center gap-1.5">
+                      {isCorrect ? (
+                        <>
+                          <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                          <span>Chính xác! Đáp án đúng là {q.correctOptionId}.</span>
+                        </>
+                      ) : (
+                        <>
+                          <XCircle className="w-4 h-4 text-rose-600" />
+                          <span>Chưa chính xác. Đáp án đúng là {q.correctOptionId}.</span>
+                        </>
+                      )}
+                    </div>
+                    <MathRenderer content={q.explanationVi} />
+                  </div>
+                )}
               </div>
-            </div>
+            );
+          })()}
 
-            {/* MODE A: MULTIPLE CHOICE (4 OPTIONS) */}
-            {practiceMode === 'modeA' && (
-              <div className="space-y-4">
-                {practiceQuestions.modeA.map(q => {
-                  const chosen = mcqSelections[q.id];
-                  const isCorrect = chosen === q.correctOptionId;
-                  return (
-                    <div
-                      key={q.id}
-                      className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3"
-                    >
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="text-xs sm:text-sm font-bold text-slate-900 leading-relaxed">
-                          <span className="px-2 py-0.5 rounded bg-slate-900 text-white font-mono text-xs mr-2">
-                            Câu {q.questionNumber}
-                          </span>
-                          <MathRenderer content={q.promptVi} />
-                        </div>
-                        <button
-                          onClick={() =>
-                            handleLoadPresetIntoSimulation(q.linkedPresetInput)
-                          }
-                          className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-sky-50 text-sky-700 border border-slate-200 text-[11px] font-bold shrink-0 cursor-pointer"
-                        >
-                          Mô phỏng câu này
-                        </button>
-                      </div>
+          {/* MODE B: TRUE / FALSE (ONE AT A TIME) */}
+          {practiceMode === 'modeB' && practiceQuestions.modeB[safeIdx] && (() => {
+            const q = practiceQuestions.modeB[safeIdx];
+            const userMap = tfSelections[q.id] ?? {};
+            return (
+              <div className="space-y-3">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="text-xs sm:text-sm font-semibold text-slate-900 leading-relaxed">
+                    <MathRenderer content={q.stemVi} />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleLoadPresetIntoSimulation(q.linkedPresetInput)}
+                    className="px-2.5 py-1.5 rounded-lg bg-slate-50 hover:bg-sky-50 text-sky-700 border border-slate-200 text-xs font-semibold shrink-0 cursor-pointer"
+                  >
+                    Mô phỏng
+                  </button>
+                </div>
 
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                        {q.options.map(opt => {
-                          const isOptSelected = chosen === opt.id;
-                          const isOptRight = opt.id === q.correctOptionId;
-                          let cls =
-                            'bg-white text-slate-800 border-slate-200 hover:border-sky-400';
-                          if (chosen) {
-                            if (isOptRight) {
-                              cls =
-                                'bg-emerald-50 text-emerald-900 border-emerald-400 font-bold';
-                            } else if (isOptSelected) {
-                              cls = 'bg-rose-50 text-rose-900 border-rose-400';
-                            }
-                          }
-                          return (
+                <div className="space-y-2">
+                  {q.statements.map(st => {
+                    const userVal = userMap[st.statementId];
+                    const hasAnswered = userVal !== undefined;
+                    const isStmtCorrect = hasAnswered && userVal === st.isTrue;
+                    return (
+                      <div
+                        key={st.statementId}
+                        className="p-3 rounded-xl bg-slate-50/70 border border-slate-200 space-y-2"
+                      >
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                          <div className="text-xs text-slate-800 leading-relaxed">
+                            <span className="font-mono font-bold text-slate-900 mr-1.5">
+                              {st.statementId})
+                            </span>
+                            <MathRenderer content={st.textVi} />
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
                             <button
-                              key={opt.id}
+                              type="button"
                               onClick={() =>
-                                setMcqSelections(prev => ({
+                                setTfSelections(prev => ({
                                   ...prev,
-                                  [q.id]: opt.id,
+                                  [q.id]: { ...(prev[q.id] ?? {}), [st.statementId]: true },
                                 }))
                               }
-                              className={`p-3 rounded-xl border text-left text-xs transition cursor-pointer flex items-center gap-2.5 ${cls}`}
+                              className={`px-3 py-1 rounded-lg text-xs font-semibold border cursor-pointer ${
+                                userVal === true
+                                  ? 'bg-emerald-600 text-white border-emerald-600'
+                                  : 'bg-white text-slate-700 border-slate-200 hover:bg-emerald-50'
+                              }`}
                             >
-                              <span className="w-6 h-6 rounded-full bg-slate-100 border border-slate-300 flex items-center justify-center font-mono font-bold text-xs shrink-0">
-                                {opt.id}
-                              </span>
-                              <span>
-                                <MathRenderer content={opt.textVi} />
-                              </span>
+                              Đúng
                             </button>
-                          );
-                        })}
-                      </div>
-
-                      {chosen && (
-                        <div
-                          className={`p-3 rounded-xl border text-xs space-y-1 ${
-                            isCorrect
-                              ? 'bg-emerald-50/90 border-emerald-200 text-emerald-950'
-                              : 'bg-rose-50/90 border-rose-200 text-rose-950'
-                          }`}
-                        >
-                          <div className="font-extrabold flex items-center gap-1.5">
-                            {isCorrect ? (
-                              <>
-                                <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                                <span>Chính xác! Đáp án đúng là {q.correctOptionId}.</span>
-                              </>
-                            ) : (
-                              <>
-                                <XCircle className="w-4 h-4 text-rose-600" />
-                                <span>
-                                  Chưa chính xác. Đáp án đúng là {q.correctOptionId}.
-                                </span>
-                              </>
-                            )}
-                          </div>
-                          <div>
-                            <MathRenderer content={q.explanationVi} />
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-
-            {/* MODE B: TRUE / FALSE (4 INDEPENDENT STATEMENTS PER QUESTION) */}
-            {practiceMode === 'modeB' && (
-              <div className="space-y-5">
-                {practiceQuestions.modeB.map(q => {
-                  const userMap = tfSelections[q.id] ?? {};
-                  return (
-                    <div
-                      key={q.id}
-                      className="p-4 sm:p-5 rounded-xl bg-slate-50 border border-slate-200 space-y-4"
-                    >
-                      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 border-b border-slate-200 pb-3">
-                        <div className="text-xs sm:text-sm font-bold text-slate-900 leading-relaxed">
-                          <span className="px-2.5 py-0.5 rounded bg-slate-900 text-white font-mono text-xs mr-2">
-                            Câu Đúng/Sai #{q.questionNumber}
-                          </span>
-                          <MathRenderer content={q.stemVi} />
-                        </div>
-                        <button
-                          onClick={() =>
-                            handleLoadPresetIntoSimulation(q.linkedPresetInput)
-                          }
-                          className="px-3 py-1.5 rounded-lg bg-white hover:bg-sky-50 text-sky-700 border border-slate-200 text-xs font-bold shrink-0 cursor-pointer"
-                        >
-                          Nạp vào Mô phỏng
-                        </button>
-                      </div>
-
-                      <div className="space-y-3">
-                        {q.statements.map(st => {
-                          const userVal = userMap[st.statementId];
-                          const hasAnswered = userVal !== undefined;
-                          const isStmtCorrect = hasAnswered && userVal === st.isTrue;
-
-                          return (
-                            <div
-                              key={st.statementId}
-                              className="p-3.5 rounded-xl bg-white border border-slate-200 space-y-2"
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setTfSelections(prev => ({
+                                  ...prev,
+                                  [q.id]: { ...(prev[q.id] ?? {}), [st.statementId]: false },
+                                }))
+                              }
+                              className={`px-3 py-1 rounded-lg text-xs font-semibold border cursor-pointer ${
+                                userVal === false
+                                  ? 'bg-rose-600 text-white border-rose-600'
+                                  : 'bg-white text-slate-700 border-slate-200 hover:bg-rose-50'
+                              }`}
                             >
-                              <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-                                <div className="text-xs text-slate-800 leading-relaxed">
-                                  <span className="font-mono font-extrabold text-slate-900 mr-1.5">
-                                    {st.statementId})
-                                  </span>
-                                  <MathRenderer content={st.textVi} />
-                                </div>
-
-                                <div className="flex items-center gap-2 shrink-0">
-                                  <button
-                                    onClick={() =>
-                                      setTfSelections(prev => ({
-                                        ...prev,
-                                        [q.id]: {
-                                          ...(prev[q.id] ?? {}),
-                                          [st.statementId]: true,
-                                        },
-                                      }))
-                                    }
-                                    className={`px-3 py-1.5 rounded-lg text-xs font-extrabold border transition cursor-pointer ${
-                                      userVal === true
-                                        ? 'bg-emerald-600 text-white border-emerald-600'
-                                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-emerald-50'
-                                    }`}
-                                  >
-                                    Đúng
-                                  </button>
-                                  <button
-                                    onClick={() =>
-                                      setTfSelections(prev => ({
-                                        ...prev,
-                                        [q.id]: {
-                                          ...(prev[q.id] ?? {}),
-                                          [st.statementId]: false,
-                                        },
-                                      }))
-                                    }
-                                    className={`px-3 py-1.5 rounded-lg text-xs font-extrabold border transition cursor-pointer ${
-                                      userVal === false
-                                        ? 'bg-rose-600 text-white border-rose-600'
-                                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-rose-50'
-                                    }`}
-                                  >
-                                    Sai
-                                  </button>
-                                </div>
-                              </div>
-
-                              {hasAnswered && (
-                                <div
-                                  className={`p-2.5 rounded-lg text-xs border ${
-                                    isStmtCorrect
-                                      ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
-                                      : 'bg-rose-50 border-rose-200 text-rose-950'
-                                  }`}
-                                >
-                                  <span className="font-extrabold mr-1.5">
-                                    {isStmtCorrect
-                                      ? '✓ Chính xác!'
-                                      : `✗ Chưa đúng (Đáp án chuẩn: ${st.isTrue ? 'Đúng' : 'Sai'}):`}
-                                  </span>
-                                  <MathRenderer content={st.explanationVi} />
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-
-            {/* MODE C: SHORT NUMERICAL ANSWER */}
-            {practiceMode === 'modeC' && (
-              <div className="space-y-4">
-                {practiceQuestions.modeC.map(q => {
-                  const rawInput = shortAnswerInputs[q.id] ?? '';
-                  const isSubmitted = shortAnswerSubmitted[q.id] ?? false;
-                  const validation = validateSlidingRodShortAnswer(
-                    rawInput,
-                    q.expectedValue,
-                    q.tolerance
-                  );
-
-                  return (
-                    <div
-                      key={q.id}
-                      className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3"
-                    >
-                      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
-                        <div className="text-xs sm:text-sm font-bold text-slate-900 leading-relaxed">
-                          <span className="px-2 py-0.5 rounded bg-slate-900 text-white font-mono text-xs mr-2">
-                            Câu trả lời ngắn #{q.questionNumber}
-                          </span>
-                          <MathRenderer content={q.promptVi} />
-                        </div>
-                        <button
-                          onClick={() =>
-                            handleLoadPresetIntoSimulation(q.linkedPresetInput)
-                          }
-                          className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-sky-50 text-sky-700 border border-slate-200 text-[11px] font-bold shrink-0 cursor-pointer"
-                        >
-                          Mô phỏng câu này
-                        </button>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-2.5">
-                        <input
-                          type="text"
-                          value={rawInput}
-                          onChange={e => {
-                            setShortAnswerInputs(prev => ({
-                              ...prev,
-                              [q.id]: e.target.value,
-                            }));
-                            setShortAnswerSubmitted(prev => ({
-                              ...prev,
-                              [q.id]: false,
-                            }));
-                          }}
-                          placeholder={`Nhập số (VD: ${q.expectedValue.toFixed(2)} hoặc ký hiệu khoa học)...`}
-                          className="w-64 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-mono font-bold text-slate-900 focus:outline-none focus:border-sky-500"
-                        />
-                        <span className="text-xs font-mono font-bold text-slate-600 bg-slate-200/80 px-2.5 py-2 rounded-xl">
-                          Đơn vị: {q.unit} (Dung sai ±{q.tolerance})
-                        </span>
-                        <button
-                          onClick={() =>
-                            setShortAnswerSubmitted(prev => ({
-                              ...prev,
-                              [q.id]: true,
-                            }))
-                          }
-                          className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-extrabold transition cursor-pointer"
-                        >
-                          Kiểm tra đáp số
-                        </button>
-                      </div>
-
-                      {isSubmitted && (
-                        <div
-                          className={`p-3 rounded-xl border text-xs space-y-1.5 ${
-                            validation.isCorrect
-                              ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
-                              : 'bg-rose-50 border-rose-200 text-rose-950'
-                          }`}
-                        >
-                          <div className="font-extrabold">
-                            {!validation.isValidNumber
-                              ? 'Vui lòng nhập một giá trị số hợp lệ (hỗ trợ dấu chấm, dấu phẩy hoặc ký hiệu 1.2e-2).'
-                              : validation.isCorrect
-                                ? `✓ Chính xác! Bạn đã nhập ${validation.parsedValue} ${q.unit} (Đáp số chuẩn: ${q.expectedValue.toFixed(2)} ${q.unit}).`
-                                : `✗ Chưa chính xác. Bạn đã nhập ${validation.parsedValue} ${q.unit} (Đáp số chuẩn: ${q.expectedValue.toFixed(2)} ${q.unit}).`}
-                          </div>
-                          <div>
-                            <MathRenderer content={q.explanationVi} />
+                              Sai
+                            </button>
                           </div>
                         </div>
-                      )}
-                    </div>
-                  );
-                })}
+                        {hasAnswered && (
+                          <div
+                            className={`p-2 rounded-lg text-xs border ${
+                              isStmtCorrect
+                                ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                                : 'bg-rose-50 border-rose-200 text-rose-950'
+                            }`}
+                          >
+                            <span className="font-bold mr-1">
+                              {isStmtCorrect
+                                ? '✓ Đúng:'
+                                : `✗ Sai (Đáp án: ${st.isTrue ? 'Đúng' : 'Sai'}):`}
+                            </span>
+                            <MathRenderer content={st.explanationVi} />
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
-            )}
-          </div>
+            );
+          })()}
+
+          {/* MODE C: SHORT NUMERICAL ANSWER (ONE AT A TIME) */}
+          {practiceMode === 'modeC' && practiceQuestions.modeC[safeIdx] && (() => {
+            const q = practiceQuestions.modeC[safeIdx];
+            const rawInput = shortAnswerInputs[q.id] ?? '';
+            const isSubmitted = shortAnswerSubmitted[q.id] ?? false;
+            const validation = validateSlidingRodShortAnswer(
+              rawInput,
+              q.expectedValue,
+              q.tolerance
+            );
+            return (
+              <div className="space-y-3">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="text-xs sm:text-sm font-semibold text-slate-900 leading-relaxed">
+                    <MathRenderer content={q.promptVi} />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleLoadPresetIntoSimulation(q.linkedPresetInput)}
+                    className="px-2.5 py-1.5 rounded-lg bg-slate-50 hover:bg-sky-50 text-sky-700 border border-slate-200 text-xs font-semibold shrink-0 cursor-pointer"
+                  >
+                    Mô phỏng
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    value={rawInput}
+                    onChange={e => {
+                      setShortAnswerInputs(prev => ({ ...prev, [q.id]: e.target.value }));
+                      setShortAnswerSubmitted(prev => ({ ...prev, [q.id]: false }));
+                    }}
+                    placeholder={`Nhập số (${q.unit})...`}
+                    className="w-56 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono font-semibold text-slate-900 focus:outline-none focus:border-sky-500"
+                  />
+                  <span className="text-xs font-mono text-slate-500">
+                    Đơn vị: {q.unit} (±{q.tolerance})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setShortAnswerSubmitted(prev => ({ ...prev, [q.id]: true }))
+                    }
+                    className="px-3.5 py-2 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold cursor-pointer"
+                  >
+                    Kiểm tra
+                  </button>
+                </div>
+
+                {isSubmitted && (
+                  <div
+                    className={`p-3 rounded-xl border text-xs space-y-1 ${
+                      validation.isCorrect
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                        : 'bg-rose-50 border-rose-200 text-rose-950'
+                    }`}
+                  >
+                    <div className="font-bold">
+                      {!validation.isValidNumber
+                        ? 'Vui lòng nhập số hợp lệ.'
+                        : validation.isCorrect
+                          ? `✓ Chính xác! Đáp số: ${q.expectedValue.toFixed(2)} ${q.unit}.`
+                          : `✗ Chưa đúng. Đáp số chuẩn: ${q.expectedValue.toFixed(2)} ${q.unit}.`}
+                    </div>
+                    <MathRenderer content={q.explanationVi} />
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </div>
-      )}
+        );
+      })()}
 
       {/* =====================================================================
-          TAB 4: 8-STEP GUIDED PROBLEM-SOLVING WORKFLOW & COMMON MISTAKES (PART 11)
+          TAB 4: 8-STEP GUIDED SOLUTION (CLEAN SEQUENTIAL ACCORDION)
          ===================================================================== */}
       {activeWorkspaceTab === 'solutions' && (
-        <div className="space-y-6">
-          <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-xs space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
-              <div>
-                <h3 className="text-base sm:text-lg font-extrabold text-slate-900">
-                  <MathRenderer
-                    content={`Quy trình Giải bài toán 8 Bước Chuẩn Phương pháp luận Vật lý (Tại $t = ${guidedSolution.evaluatedTimeSeconds.toFixed(2)}\\,\\text{s}$)`}
-                  />
-                </h3>
-                <p className="text-xs text-slate-600">
-                  Lời giải tự động đồng bộ 100% với bộ thông số hiện tại trong tab Mô phỏng tương tác. Mở dần từng bước để tự rèn luyện tư duy trước khi xem kết quả cuối cùng.
-                </p>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                <button
-                  onClick={() =>
-                    setRevealedStepCount(c =>
-                      Math.min(guidedSolution.steps.length, c + 1)
-                    )
-                  }
-                  disabled={revealedStepCount >= guidedSolution.steps.length}
-                  className="px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white text-xs font-extrabold transition cursor-pointer"
-                >
-                  Mở bước tiếp theo ({revealedStepCount}/{guidedSolution.steps.length})
-                </button>
-                <button
-                  onClick={() => setRevealedStepCount(guidedSolution.steps.length)}
-                  className="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition cursor-pointer"
-                >
-                  Hiển thị đủ 8 bước
-                </button>
-                <button
-                  onClick={() => setRevealedStepCount(1)}
-                  className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition cursor-pointer"
-                >
-                  Thu gọn về Bước 1
-                </button>
-              </div>
+        <div className="space-y-4">
+          <div className="bg-white rounded-xl p-4 sm:p-5 border border-slate-200 space-y-3">
+            <div className="text-xs text-slate-500">
+              <MathRenderer
+                content={`Đồng bộ trực tiếp với bộ thông số hiện tại tại $t = ${guidedSolution.evaluatedTimeSeconds.toFixed(2)}\\,\\text{s}$.`}
+              />
             </div>
-
-            <div className="space-y-3">
-              {guidedSolution.steps.slice(0, revealedStepCount).map(st => (
-                <div
-                  key={st.stepNumber}
-                  className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2"
-                >
-                  <div className="text-xs sm:text-sm font-extrabold text-slate-900">
-                    {st.titleVi}
-                  </div>
-                  <p className="text-xs text-slate-700 leading-relaxed">
-                    {st.contentVi}
-                  </p>
-                  {st.formulaLatex && (
-                    <div className="p-2.5 rounded-lg bg-white border border-slate-200 text-xs">
-                      <MathRenderer content={`$$${st.formulaLatex}$$`} block />
-                    </div>
-                  )}
-                </div>
-              ))}
-            </div>
+            <LabStepAccordionList steps={guidedSolution.steps} defaultOpenStep={1} />
           </div>
 
-          {/* Common Mistakes Panel */}
-          <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-xs space-y-4">
-            <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
-              <AlertTriangle className="w-4 h-4 text-amber-600" />
-              <h3 className="text-sm sm:text-base font-extrabold text-slate-900">
-                Các Sai lầm & Bẫy Tư duy Thường gặp trong Phòng thi THPTQG
-              </h3>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <LabCollapsibleSection
+            title="Các sai lầm & bẫy thường gặp trong đề thi"
+            subtitle={`${guidedSolution.commonMistakes.length} lưu ý cần tránh`}
+            icon={<AlertTriangle className="w-4 h-4 text-amber-600" />}
+            badge={guidedSolution.commonMistakes.length}
+          >
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               {guidedSolution.commonMistakes.map(cm => (
                 <div
                   key={cm.id}
-                  className="p-4 rounded-xl bg-amber-50/50 border border-amber-200 space-y-2"
+                  className="p-3.5 rounded-xl bg-amber-50/50 border border-amber-200 space-y-1.5 text-xs"
                 >
-                  <div className="text-xs sm:text-sm font-extrabold text-amber-950">
-                    ⚠️ {cm.mistakeTitleVi}
-                  </div>
-                  <div className="text-xs text-rose-900 leading-relaxed">
-                    <span className="font-bold">Nguyên nhân sai: </span>
+                  <div className="font-bold text-amber-950">{cm.mistakeTitleVi}</div>
+                  <div className="text-rose-900">
+                    <span className="font-semibold">Sai lầm: </span>
                     {cm.whyWrongVi}
                   </div>
-                  <div className="text-xs text-emerald-900 leading-relaxed pt-1 border-t border-amber-200/70">
-                    <span className="font-bold">Nguyên tắc chuẩn: </span>
+                  <div className="text-emerald-900 pt-1 border-t border-amber-200/60">
+                    <span className="font-semibold">Nguyên tắc đúng: </span>
                     {cm.correctPrincipleVi}
                   </div>
                 </div>
               ))}
             </div>
-          </div>
+          </LabCollapsibleSection>
         </div>
       )}
       </>

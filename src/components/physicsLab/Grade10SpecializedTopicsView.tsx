@@ -37,6 +37,7 @@ import {
   EARTH_AND_SKY_GEOGRAPHIC_PRESETS,
 } from './physicsEngine';
 import { enhanceMathTree } from '../common/MathRenderer';
+import { LabCollapsibleSection, LabCompactHeader } from './PhysicsLabUI';
 
 interface Grade10SpecializedTopicsViewProps {
   topic: SpecializedTopicMeta;
@@ -1391,115 +1392,77 @@ export const Grade10SpecializedTopicsView: React.FC<Grade10SpecializedTopicsView
   );
 
   return enhanceMathTree(
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-xs space-y-4">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="space-y-1.5">
-            <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-slate-500">
-              <button
-                onClick={onBack}
-                className="inline-flex items-center gap-1.5 text-sky-600 hover:text-sky-700 font-bold cursor-pointer"
-              >
-                <ArrowLeft className="w-4 h-4" />
-                <span>Quay lại Danh mục 9 Chuyên đề học tập</span>
-              </button>
-              <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
-              <span className="px-2 py-0.5 rounded bg-slate-900 text-white font-bold">
-                Vật lý Lớp {topic.grade} • {topic.code}
-              </span>
-              <span className="px-2.5 py-0.5 rounded bg-emerald-600 text-white font-bold">
-                Đã xác thực • Sẵn sàng học tập
-              </span>
-            </div>
-            <h2 className="text-xl sm:text-2xl font-extrabold text-slate-900">
-              {topic.code}: {topic.titleVi}
-              <span className="text-sm font-medium text-slate-400 ml-2">({topic.titleEn})</span>
-            </h2>
-            <p className="text-xs sm:text-sm text-slate-600 max-w-4xl">{topic.summary}</p>
-          </div>
+    <div className="space-y-4">
+      <LabCompactHeader
+        title={`${topic.code}: ${topic.titleVi}`}
+        description={topic.summary}
+        onBack={onBack}
+        backLabel="Chuyên đề"
+        breadcrumb={
+          <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold">
+            Vật lý Lớp {topic.grade}
+          </span>
+        }
+      />
 
-          <div className="flex items-center gap-2">
-            {topic.id === 'spec_10_1_physics_careers' && (
-              <Compass className="w-8 h-8 text-sky-600" />
-            )}
-            {topic.id === 'spec_10_2_earth_and_sky' && (
-              <Sun className="w-8 h-8 text-amber-500" />
-            )}
-            {topic.id === 'spec_10_3_physics_environment' && (
-              <Leaf className="w-8 h-8 text-emerald-600" />
-            )}
-          </div>
-        </div>
-
-        {/* 3 Textbook Series Alignment Bar */}
-        <div className="pt-3 border-t border-slate-100 grid grid-cols-1 md:grid-cols-3 gap-2.5">
-          {topic.textbookMappings.map(tm => {
-            const tbMeta = TEXTBOOK_SERIES_LIST.find(t => t.id === tm.textbookSeries);
-            return (
-              <div
-                key={tm.textbookSeries}
-                className="p-2.5 rounded-xl bg-slate-50 border border-slate-200/80 text-xs space-y-1"
-              >
-                <div className="flex items-center justify-between font-bold text-slate-800">
-                  <span className="flex items-center gap-1.5">
-                    <BookOpen className="w-3.5 h-3.5 text-sky-600" />
-                    <span>Sách CĐ {tbMeta?.titleVi}</span>
-                  </span>
-                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200">
-                    CT: Tạm thời
-                  </span>
-                </div>
-                <div className="text-slate-600">{tm.lessonTitle}</div>
-              </div>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Interactive Module Body */}
+      {/* Interactive Module Body (Visual Priority) */}
       {topic.id === 'spec_10_1_physics_careers' && (
         <PhysicsCareersModule onOpenExperiment={onOpenExperiment} />
       )}
       {topic.id === 'spec_10_2_earth_and_sky' && <EarthAndSkyModule />}
       {topic.id === 'spec_10_3_physics_environment' && <PhysicsEnvironmentModule />}
 
-      {/* Bottom Objectives & Related Experiments */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <div className="lg:col-span-7 bg-white rounded-2xl p-5 border border-slate-200 shadow-xs space-y-2.5">
-          <div className="text-xs font-bold uppercase tracking-wider text-slate-500">
-            Yêu cầu cần đạt của {topic.code} (Chương trình GDPT 2018):
+      {/* Collapsible Objectives, Textbook Mapping & Related Core Experiments */}
+      <LabCollapsibleSection
+        title="Mục tiêu học tập, Đối chiếu SGK & Thí nghiệm liên quan"
+        subtitle={`${topic.learningObjectives.length} yêu cầu cần đạt · ${relatedExps.length} thí nghiệm liên kết`}
+        icon={<BookOpen className="w-4 h-4" />}
+      >
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div className="space-y-1.5">
+            <div className="text-xs font-semibold text-slate-700">Yêu cầu cần đạt (GDPT 2018):</div>
+            <ul className="space-y-1 text-xs text-slate-600">
+              {topic.learningObjectives.map((obj, idx) => (
+                <li key={idx} className="flex items-start gap-1.5">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
+                  <span>{obj}</span>
+                </li>
+              ))}
+            </ul>
           </div>
-          <ul className="space-y-1.5 text-xs text-slate-700">
-            {topic.learningObjectives.map((obj, idx) => (
-              <li key={idx} className="flex items-start gap-2">
-                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                <span>{obj}</span>
-              </li>
-            ))}
-          </ul>
+          <div className="space-y-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              {topic.textbookMappings.map(tm => {
+                const tbMeta = TEXTBOOK_SERIES_LIST.find(t => t.id === tm.textbookSeries);
+                return (
+                  <div
+                    key={tm.textbookSeries}
+                    className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-[11px]"
+                  >
+                    <div className="font-semibold text-slate-800">{tbMeta?.titleVi}</div>
+                    <div className="text-slate-600 mt-0.5">{tm.lessonTitle}</div>
+                  </div>
+                );
+              })}
+            </div>
+            {relatedExps.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                {relatedExps.map(rel => (
+                  <button
+                    key={rel.id}
+                    type="button"
+                    onClick={() => onOpenExperiment(rel.id)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold cursor-pointer"
+                  >
+                    <span>#{rel.number}. {rel.titleVi}</span>
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
-
-        <div className="lg:col-span-5 bg-white rounded-2xl p-5 border border-slate-200 shadow-xs space-y-3">
-          <div className="text-xs font-bold uppercase tracking-wider text-slate-500">
-            Thí nghiệm cốt lõi Lớp 10 liên kết trực tiếp:
-          </div>
-          <div className="flex flex-wrap gap-2">
-            {relatedExps.map(rel => (
-              <button
-                key={rel.id}
-                onClick={() => onOpenExperiment(rel.id)}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition cursor-pointer"
-              >
-                <span>
-                  Mở #{rel.number}: {rel.titleVi}
-                </span>
-                <ChevronRight className="w-3.5 h-3.5" />
-              </button>
-            ))}
-          </div>
-        </div>
-      </div>
+      </LabCollapsibleSection>
     </div>
   ) as React.ReactElement;
 };
