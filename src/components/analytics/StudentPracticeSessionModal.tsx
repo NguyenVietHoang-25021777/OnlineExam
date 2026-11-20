@@ -14,6 +14,8 @@ import {
 } from 'lucide-react';
 import { PersonalizedPracticeSet, Question } from '../../types';
 import { completePracticeSet } from '../../services/dbService';
+import { MathRenderer } from '../common/MathRenderer';
+import { DiagramRenderer } from '../common/DiagramRenderer';
 
 interface StudentPracticeSessionModalProps {
   isOpen: boolean;
@@ -148,9 +150,14 @@ export const StudentPracticeSessionModal: React.FC<StudentPracticeSessionModalPr
                 </span>
               </div>
 
-              {/* Question Text */}
-              <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-sm font-semibold text-slate-900 leading-relaxed">
-                {currentQ.questionText}
+              {/* Question Text & Images */}
+              <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-sm font-semibold text-slate-900 leading-relaxed space-y-3">
+                <MathRenderer content={currentQ.questionText || currentQ.content || ''} />
+                <DiagramRenderer
+                  diagrams={currentQ.diagrams}
+                  images={currentQ.images}
+                  compact
+                />
               </div>
 
               {/* Options or Answer Input */}
@@ -159,26 +166,44 @@ export const StudentPracticeSessionModal: React.FC<StudentPracticeSessionModalPr
                   {currentQ.options.map((opt) => {
                     const isSelected = answers[currentQ.id] === opt.id;
                     return (
-                      <button
+                      <div
                         key={opt.id}
-                        type="button"
+                        role="button"
+                        tabIndex={0}
                         onClick={() => handleSelectOption(opt.id)}
-                        className={`w-full p-3.5 rounded-2xl border text-left text-xs font-medium transition flex items-center justify-between ${
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            handleSelectOption(opt.id);
+                          }
+                        }}
+                        className={`w-full p-3.5 rounded-2xl border text-left text-xs font-medium transition flex items-start justify-between gap-3 cursor-pointer ${
                           isSelected
                             ? 'bg-indigo-50 border-indigo-500 text-indigo-900 shadow-sm'
                             : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
                         }`}
                       >
-                        <div className="flex items-center gap-3">
-                          <span className={`w-6 h-6 rounded-full flex items-center justify-center font-bold text-xs ${
+                        <div className="flex items-start gap-3 flex-1 min-w-0">
+                          <span className={`w-6 h-6 rounded-full flex items-center justify-center font-bold text-xs shrink-0 ${
                             isSelected ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600'
                           }`}>
                             {opt.id}
                           </span>
-                          <span>{opt.text}</span>
+                          <div className="flex-1 min-w-0 space-y-1.5 pt-0.5">
+                            {(opt.text || opt.content) && (
+                              <MathRenderer content={opt.text || opt.content || ''} />
+                            )}
+                            {opt.diagrams && opt.diagrams.length > 0 && (
+                              <DiagramRenderer
+                                diagrams={opt.diagrams}
+                                compact
+                                variant="option"
+                              />
+                            )}
+                          </div>
                         </div>
-                        {isSelected && <CheckCircle2 className="w-4 h-4 text-indigo-600 shrink-0" />}
-                      </button>
+                        {isSelected && <CheckCircle2 className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />}
+                      </div>
                     );
                   })}
                 </div>

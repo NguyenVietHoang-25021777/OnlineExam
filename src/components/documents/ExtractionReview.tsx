@@ -22,9 +22,10 @@ import {
   Calendar,
   Users
 } from 'lucide-react';
-import { ExtractedQuestionDraft, Question, Subject, Topic, Skill, ClassRoom, Examination } from '../../types';
+import { ExtractedQuestionDraft, Question, QuestionDiagram, Subject, Topic, Skill, ClassRoom, Examination } from '../../types';
 import { MathRenderer } from '../common/MathRenderer';
 import { DiagramRenderer } from '../common/DiagramRenderer';
+import { OptionImageInput, PasteableQuestionTextarea } from '../common/PasteableQuestionFields';
 
 interface ExtractionReviewProps {
   documentTitle: string;
@@ -175,11 +176,23 @@ export const ExtractionReview: React.FC<ExtractionReviewProps> = ({
   };
 
   const handleOptionTextChange = (index: number, text: string) => {
-    const curOptions = editForm.options ? [...editForm.options] : [];
-    if (curOptions[index]) {
-      curOptions[index] = { ...curOptions[index], text };
-      setEditForm({ ...editForm, options: curOptions });
-    }
+    setEditForm(prev => {
+      const curOptions = prev.options ? [...prev.options] : [];
+      if (curOptions[index]) {
+        curOptions[index] = { ...curOptions[index], text, content: text };
+      }
+      return { ...prev, options: curOptions };
+    });
+  };
+
+  const handleOptionDiagramsChange = (index: number, nextDiagrams: QuestionDiagram[]) => {
+    setEditForm(prev => {
+      const curOptions = prev.options ? [...prev.options] : [];
+      if (curOptions[index]) {
+        curOptions[index] = { ...curOptions[index], diagrams: nextDiagrams };
+      }
+      return { ...prev, options: curOptions };
+    });
   };
 
   // Save to Question Bank
@@ -443,13 +456,43 @@ export const ExtractionReview: React.FC<ExtractionReviewProps> = ({
                   </div>
 
                   <div>
-                    <label className="block font-semibold text-slate-700 mb-1">Nội dung câu hỏi:</label>
-                    <textarea
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Nội dung câu hỏi (nhấn Ctrl+V để dán ảnh chụp trực tiếp):
+                    </label>
+                    <PasteableQuestionTextarea
                       rows={3}
                       value={editForm.questionText || ''}
-                      onChange={e => setEditForm({ ...editForm, questionText: e.target.value })}
+                      onChange={val => setEditForm(prev => ({ ...prev, questionText: val }))}
+                      diagrams={editForm.diagrams}
+                      images={editForm.images}
+                      onMediaChange={(nextDiagrams, nextImageUrls) =>
+                        setEditForm(prev => ({
+                          ...prev,
+                          diagrams: nextDiagrams,
+                          images: nextImageUrls,
+                        }))
+                      }
+                      placeholder="Nhập nội dung câu hỏi hoặc nhấn Ctrl+V để dán ảnh chụp..."
                       className="w-full p-2.5 rounded-xl border border-slate-300 font-mono text-xs"
                     />
+                    <div className="mt-2 p-3 rounded-xl bg-slate-50 border border-slate-200">
+                      <div className="text-[11px] font-bold text-slate-600 mb-2">
+                        Hình vẽ / Đồ thị minh họa câu hỏi:
+                      </div>
+                      <DiagramRenderer
+                        diagrams={editForm.diagrams}
+                        images={editForm.images}
+                        editable
+                        compact
+                        onChange={(nextDiagrams, nextImageUrls) =>
+                          setEditForm(prev => ({
+                            ...prev,
+                            diagrams: nextDiagrams,
+                            images: nextImageUrls,
+                          }))
+                        }
+                      />
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -513,19 +556,21 @@ export const ExtractionReview: React.FC<ExtractionReviewProps> = ({
 
                       <div className="space-y-2">
                         {(editForm.options || []).map((opt, oIdx) => (
-                          <div key={oIdx} className="flex items-center gap-2">
-                            <span className="w-6 font-bold text-center text-slate-600">{opt.id}.</span>
-                            <input
-                              type="text"
+                          <div key={oIdx} className="flex items-start gap-2">
+                            <span className="w-6 pt-2 font-bold text-center text-slate-600 shrink-0">{opt.id}.</span>
+                            <OptionImageInput
                               value={opt.text}
-                              onChange={e => handleOptionTextChange(oIdx, e.target.value)}
-                              placeholder={`Nội dung lựa chọn ${opt.id}...`}
-                              className="flex-1 p-2 rounded-lg border border-slate-300 bg-white text-xs"
+                              onChange={val => handleOptionTextChange(oIdx, val)}
+                              diagrams={opt.diagrams}
+                              onDiagramsChange={nextDiagrams => handleOptionDiagramsChange(oIdx, nextDiagrams)}
+                              optionLabel={opt.id}
+                              placeholder={`Nội dung lựa chọn ${opt.id} (Ctrl+V để dán ảnh)...`}
+                              inputClassName="flex-1 min-w-0 p-2 rounded-lg border border-slate-300 bg-white text-xs"
                             />
                             <button
                               type="button"
                               onClick={() => handleRemoveOption(oIdx)}
-                              className="p-1.5 text-slate-400 hover:text-rose-600 rounded"
+                              className="p-1.5 mt-0.5 text-slate-400 hover:text-rose-600 rounded shrink-0"
                             >
                               <X className="w-4 h-4" />
                             </button>
@@ -699,8 +744,11 @@ export const ExtractionReview: React.FC<ExtractionReviewProps> = ({
                             }`}>
                               {opt.id}
                             </span>
-                            <div className="flex-1">
-                              <MathRenderer content={opt.text} />
+                            <div className="flex-1 min-w-0 space-y-1.5">
+                              {opt.text && <MathRenderer content={opt.text} />}
+                              {opt.diagrams && opt.diagrams.length > 0 && (
+                                <DiagramRenderer diagrams={opt.diagrams} compact variant="option" />
+                              )}
                             </div>
                             {isCorrect && (
                               <span className="text-[10px] font-bold text-emerald-600 shrink-0">

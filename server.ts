@@ -16,7 +16,13 @@ import {
 } from './src/utils/examStandard.js';
 import type { ProtectedExamAnswerKeyDocument } from './src/utils/examStandard.js';
 import { parseLatexDeterministic } from './src/utils/latexParser.js';
+import crypto from 'crypto';
 import { extractAndRenderLatexDiagrams, svgToDataUrl } from './src/utils/tikzRenderer.js';
+import {
+  MAX_QUESTION_IMAGE_BYTES,
+  normalizeImageMimeType,
+  validateImageBuffer,
+} from './src/utils/clipboardImage.js';
 
 dotenv.config();
 
@@ -275,6 +281,47 @@ function isUserApprovedTeacher(uid: string, email?: string): boolean {
   const systemState = loadAdminSystemState();
   const approval = systemState.teacherApprovals[uid];
   return approval?.status === 'approved';
+}
+
+async function resolveAuthoritativeUserRole(
+  caller: VerifiedAuthUser,
+  authHeader?: string
+): Promise<'admin' | 'teacher' | 'student'> {
+  if (isUserAdmin(caller.uid, caller.email)) return 'admin';
+  if (isUserApprovedTeacher(caller.uid, caller.email)) return 'teacher';
+
+  if (authHeader) {
+    const authHeaders = {
+      Authorization: authHeader.startsWith('Bearer ') ? authHeader : `Bearer ${authHeader}`,
+    };
+    try {
+      const teacherResp = await fetch(
+        `${baseDocUrl}/teachers/${encodeURIComponent(caller.uid)}`,
+        { headers: authHeaders }
+      ).catch(() => null);
+      if (teacherResp && teacherResp.ok) {
+        return 'teacher';
+      }
+
+      const userResp = await fetch(
+        `${baseDocUrl}/users/${encodeURIComponent(caller.uid)}`,
+        { headers: authHeaders }
+      ).catch(() => null);
+      if (userResp && userResp.ok) {
+        const userDoc = await userResp.json().catch(() => null);
+        const fsRole = userDoc?.fields?.role?.stringValue;
+        const fsApproval = userDoc?.fields?.teacherApprovalStatus?.stringValue;
+        if (fsRole === 'admin') return 'admin';
+        if (fsRole === 'teacher' && fsApproval !== 'revoked' && fsApproval !== 'pending') {
+          return 'teacher';
+        }
+      }
+    } catch {
+      // Fallback safely to student if Firestore lookup fails
+    }
+  }
+
+  return 'student';
 }
 
 async function syncTeacherApprovalToFirestore(
@@ -1615,6 +1662,7 @@ const pendingUploadsMap = new Map<string, {
   originalName: string;
   mimeType: string;
   expectedSize: number;
+  purpose?: string;
   uploadedBy: string;
   uploadedByRole: 'teacher' | 'student';
   assignmentId?: string;
@@ -1663,46 +1711,107 @@ if (!IS_VERCEL) {
 app.put('/api/storage/direct-upload/:fileId', express.raw({ type: '*/*', limit: '30mb' }), (req, res) => {
   try {
     const { fileId } = req.params;
+    if (!fileId || !/^[a-zA-Z0-9_-]{6,80}$/.test(fileId)) {
+      return res.status(400).json({ error: 'Mã tệp tải lên không hợp lệ.' });
+    }
+
     const pending = pendingUploadsMap.get(fileId);
+    if (!pending) {
+      return res.status(404).json({ error: 'Phiên tải tệp không tồn tại hoặc đã hết hạn. Vui lòng thử lại.' });
+    }
+
     const bodyBuffer = Buffer.isBuffer(req.body) ? req.body : Buffer.from(req.body || '');
 
     if (!bodyBuffer || bodyBuffer.length === 0) {
       return res.status(400).json({ error: 'Nội dung tệp rỗng.' });
     }
 
-    const safeFileName = pending ? pending.originalName.replace(/[^a-zA-Z0-9._-]/g, '_') : 'file.bin';
-    const subFolder = pending?.uploadedByRole === 'student' ? 'submissions' : 'attachments';
-    const targetDir = path.join(UPLOADS_ROOT, subFolder);
+    const isQuestionImage = pending.purpose === 'question_images';
+    const maxAllowedBytes = isQuestionImage ? MAX_QUESTION_IMAGE_BYTES : 25 * 1024 * 1024;
+    if (bodyBuffer.length > maxAllowedBytes) {
+      return res.status(400).json({
+        error: `Dung lượng tệp vượt quá giới hạn tối đa ${Math.round(maxAllowedBytes / (1024 * 1024))}MB.`,
+      });
+    }
+
+    let safeExt = (pending.objectPath.split('.').pop() || 'bin')
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, '') || 'bin';
+
+    const normalizedMime = normalizeImageMimeType(pending.mimeType);
+    const shouldInspectImageMagicBytes =
+      isQuestionImage ||
+      (normalizedMime.startsWith('image/') && normalizedMime !== 'image/svg+xml');
+
+    if (shouldInspectImageMagicBytes) {
+      if (normalizedMime === 'image/svg+xml') {
+        const headText = bodyBuffer.subarray(0, 65536).toString('utf-8');
+        const hasUnsafeSvg =
+          /<script[\s>]/i.test(headText) ||
+          /<foreignObject[\s>]/i.test(headText) ||
+          /\bon[a-z]+\s*=/i.test(headText) ||
+          /javascript:/i.test(headText);
+        if (!/<svg[\s>]/i.test(headText) || hasUnsafeSvg) {
+          return res.status(400).json({ error: 'Tệp SVG không hợp lệ hoặc chứa nội dung không an toàn.' });
+        }
+        safeExt = 'svg';
+      } else {
+        const imgCheck = validateImageBuffer(
+          new Uint8Array(bodyBuffer),
+          normalizedMime || undefined,
+          { allowGif: true, maxBytes: maxAllowedBytes }
+        );
+        if (!imgCheck.valid || !imgCheck.detectedExt) {
+          return res.status(400).json({
+            error: imgCheck.error || 'Dữ liệu hình ảnh không hợp lệ hoặc sai định dạng.',
+          });
+        }
+        safeExt = imgCheck.detectedExt;
+      }
+    }
+
+    const subFolder =
+      isQuestionImage
+        ? 'question-images'
+        : pending.uploadedByRole === 'student'
+        ? 'submissions'
+        : 'attachments';
+    const targetDir = path.resolve(UPLOADS_ROOT, subFolder);
+    const resolvedUploadsRoot = path.resolve(UPLOADS_ROOT);
+    if (!targetDir.startsWith(resolvedUploadsRoot + path.sep)) {
+      return res.status(400).json({ error: 'Đường dẫn lưu trữ không hợp lệ.' });
+    }
     fs.mkdirSync(targetDir, { recursive: true });
 
-    const localFileName = `${Date.now()}_${safeFileName}`;
-    const destPath = path.join(targetDir, localFileName);
+    const localFileName = `${fileId}.${safeExt}`;
+    const destPath = path.resolve(targetDir, localFileName);
+    if (!destPath.startsWith(targetDir + path.sep)) {
+      return res.status(400).json({ error: 'Tên tệp lưu trữ không hợp lệ.' });
+    }
     fs.writeFileSync(destPath, bodyBuffer);
 
-    // Update pending record
-    if (pending) {
-      const records = loadRegistry().filter(r => r.fileId !== fileId);
-      const record: StoredFileMetadata = {
-        fileId,
-        originalName: pending.originalName,
-        storageProvider: 'server',
-        bucketName: SUPABASE_BUCKET,
-        objectPath: pending.objectPath,
-        mimeType: pending.mimeType,
-        fileSize: bodyBuffer.length,
-        uploadedBy: pending.uploadedBy,
-        uploadedByRole: pending.uploadedByRole,
-        classId: pending.classId,
-        assignmentId: pending.assignmentId,
-        examId: pending.examId,
-        createdAt: new Date().toISOString(),
-        status: 'verified',
-        localFilePath: destPath,
-        downloadUrl: `/uploads/${subFolder}/${localFileName}`
-      };
-      records.push(record);
-      saveRegistry(records);
-    }
+    const records = loadRegistry().filter(r => r.fileId !== fileId);
+    const record: StoredFileMetadata = {
+      fileId,
+      originalName: pending.originalName,
+      storageProvider: 'server',
+      bucketName: SUPABASE_BUCKET,
+      objectPath: pending.objectPath,
+      mimeType: pending.mimeType,
+      fileSize: bodyBuffer.length,
+      uploadedBy: pending.uploadedBy,
+      uploadedByRole: pending.uploadedByRole,
+      classId: pending.classId,
+      assignmentId: pending.assignmentId,
+      examId: pending.examId,
+      createdAt: new Date().toISOString(),
+      status: 'verified',
+      localFilePath: destPath,
+      downloadUrl: `/uploads/${subFolder}/${localFileName}`
+    };
+    records.push(record);
+    saveRegistry(records);
+    pendingUploadsMap.delete(fileId);
 
     console.log(`[Direct Upload Success] Saved ${bodyBuffer.length} bytes for ${fileId}`);
     return res.json({ success: true, fileId, size: bodyBuffer.length });
@@ -1767,7 +1876,7 @@ app.post('/api/storage/signed-upload-url', async (req, res) => {
       fileName,
       fileSize,
       mimeType,
-      purpose = 'attachments', // 'attachments' | 'submissions' | 'documents' | 'materials'
+      purpose = 'attachments', // 'attachments' | 'submissions' | 'documents' | 'materials' | 'question_images'
       userId = 'teacher_default',
       userRole = 'teacher',
       assignmentId,
@@ -1775,9 +1884,48 @@ app.post('/api/storage/signed-upload-url', async (req, res) => {
       examId
     } = req.body;
 
-    if (!fileName) {
+    if (!fileName || typeof fileName !== 'string') {
       return res.status(400).json({ error: 'Tên tệp không hợp lệ (fileName is required).' });
     }
+
+    const isQuestionImage = purpose === 'question_images';
+
+    // Authoritative token & role verification:
+    // - Strictly required for question_images (only authenticated teachers/admins may upload question images)
+    // - Also enforced whenever an Authorization header is supplied to prevent role spoofing
+    let effectiveUserId = userId;
+    let effectiveRole: 'teacher' | 'student' = userRole === 'student' ? 'student' : 'teacher';
+
+    const verifiedCaller = await verifyFirebaseTokenFromHeader(req.headers.authorization);
+    if (isQuestionImage && !verifiedCaller) {
+      return res.status(401).json({
+        error: 'Yêu cầu đăng nhập bằng tài khoản giáo viên để tải lên hình ảnh câu hỏi.'
+      });
+    }
+
+    if (verifiedCaller) {
+      effectiveUserId = verifiedCaller.uid;
+      const authRole = await resolveAuthoritativeUserRole(verifiedCaller, req.headers.authorization);
+      if (isQuestionImage && authRole !== 'teacher' && authRole !== 'admin') {
+        return res.status(403).json({
+          error: 'Truy cập bị từ chối: Chỉ giáo viên hoặc quản trị viên mới có quyền tải ảnh câu hỏi.'
+        });
+      }
+      if (authRole === 'student') {
+        effectiveRole = 'student';
+      } else {
+        effectiveRole = 'teacher';
+      }
+    }
+
+    const normalizedMime = normalizeImageMimeType(mimeType);
+    const QUESTION_IMAGE_MIME_TO_EXT: Record<string, string> = {
+      'image/png': 'png',
+      'image/jpeg': 'jpg',
+      'image/webp': 'webp',
+      'image/gif': 'gif',
+      'image/svg+xml': 'svg',
+    };
 
     const ext = (fileName.split('.').pop() || '').toLowerCase();
     const ALLOWED_EXTS = [
@@ -1802,22 +1950,39 @@ app.post('/api/storage/signed-upload-url', async (req, res) => {
       'zip',
     ];
 
-    if (!ALLOWED_EXTS.includes(ext)) {
-      return res.status(400).json({
-        error: `Định dạng tệp .${ext} không được hỗ trợ. Vui lòng chọn tệp PDF, DOCX, XLSX, PPTX, TEX, ZIP hoặc ảnh JPG/PNG/SVG.`
-      });
-    }
+    let safeExt = (ext.replace(/[^a-zA-Z0-9]/g, '') || 'bin').toLowerCase();
 
-    // Size limit check: max 25MB
-    const MAX_SIZE = 25 * 1024 * 1024;
-    if (typeof fileSize === 'number' && fileSize > MAX_SIZE) {
-      return res.status(400).json({
-        error: `Dung lượng tệp (${(fileSize / (1024 * 1024)).toFixed(1)}MB) vượt quá giới hạn tối đa cho phép là 25MB.`
-      });
+    if (isQuestionImage) {
+      const extFromMime = QUESTION_IMAGE_MIME_TO_EXT[normalizedMime];
+      if (!extFromMime) {
+        return res.status(400).json({
+          error: 'Định dạng ảnh không được hỗ trợ. Vui lòng dùng PNG, JPEG hoặc WebP.'
+        });
+      }
+      if (typeof fileSize === 'number' && fileSize > MAX_QUESTION_IMAGE_BYTES) {
+        return res.status(400).json({
+          error: `Dung lượng ảnh (${(fileSize / (1024 * 1024)).toFixed(1)}MB) vượt quá giới hạn tối đa 10MB.`
+        });
+      }
+      safeExt = extFromMime;
+    } else {
+      if (!ALLOWED_EXTS.includes(ext)) {
+        return res.status(400).json({
+          error: `Định dạng tệp .${ext} không được hỗ trợ. Vui lòng chọn tệp PDF, DOCX, XLSX, PPTX, TEX, ZIP hoặc ảnh JPG/PNG/WebP/SVG.`
+        });
+      }
+
+      // Size limit check: max 25MB
+      const MAX_SIZE = 25 * 1024 * 1024;
+      if (typeof fileSize === 'number' && fileSize > MAX_SIZE) {
+        return res.status(400).json({
+          error: `Dung lượng tệp (${(fileSize / (1024 * 1024)).toFixed(1)}MB) vượt quá giới hạn tối đa cho phép là 25MB.`
+        });
+      }
     }
 
     // Role-based security validation (Requirements 3 & 4)
-    if (userRole === 'student') {
+    if (effectiveRole === 'student') {
       if (purpose !== 'submissions') {
         return res.status(403).json({
           error: 'Học sinh chỉ được phép tải lên bài làm cho bài tập được giao (purpose must be submissions).'
@@ -1830,17 +1995,20 @@ app.post('/api/storage/signed-upload-url', async (req, res) => {
       }
     }
 
-    // Generate unique fileId and safe ASCII storage object path to prevent unicode/space S3 issues
-    // Format: exam-documents/{userId}/{uniqueFileId}.pdf (retaining full Vietnamese filename in metadata)
+    // Generate unique cryptographically randomized fileId and safe ASCII storage object path
     const timestamp = Date.now();
-    const fileId = `file_${timestamp}_${Math.random().toString(36).substring(2, 8)}`;
-    const safeExt = (ext.replace(/[^a-zA-Z0-9]/g, '') || 'bin').toLowerCase();
-    const safeUserId = (userId || 'user').replace(/[^a-zA-Z0-9_-]/g, '_');
+    const randHex = crypto.randomBytes(6).toString('hex');
+    const fileId = isQuestionImage
+      ? `qimg_${timestamp}_${randHex}`
+      : `file_${timestamp}_${randHex}`;
+    const safeUserId = (effectiveUserId || 'user').replace(/[^a-zA-Z0-9_-]/g, '_');
     const safeAssignmentId = (assignmentId || 'general').replace(/[^a-zA-Z0-9_-]/g, '_');
     const uniqueFileName = `${fileId}.${safeExt}`;
 
     let objectPath = '';
-    if (userRole === 'student' || purpose === 'submissions') {
+    if (isQuestionImage) {
+      objectPath = `question-images/${safeUserId}/${uniqueFileName}`;
+    } else if (effectiveRole === 'student' || purpose === 'submissions') {
       objectPath = `submissions/${safeAssignmentId}/${safeUserId}/${uniqueFileName}`;
     } else if (purpose === 'documents' || examId) {
       objectPath = `exam-documents/${safeUserId}/${uniqueFileName}`;
@@ -1855,10 +2023,10 @@ app.post('/api/storage/signed-upload-url', async (req, res) => {
       fileId,
       originalName: fileName,
       fileSize,
-      mimeType,
+      mimeType: normalizedMime || mimeType,
       purpose,
       safeUserId,
-      userRole,
+      userRole: effectiveRole,
       objectPath,
       provider: supabaseAdmin ? 'supabase' : 'server_fallback'
     });
@@ -1868,10 +2036,11 @@ app.post('/api/storage/signed-upload-url', async (req, res) => {
       fileId,
       objectPath,
       originalName: fileName,
-      mimeType: mimeType || 'application/octet-stream',
+      mimeType: normalizedMime || mimeType || 'application/octet-stream',
       expectedSize: fileSize || 0,
-      uploadedBy: userId,
-      uploadedByRole: userRole,
+      purpose,
+      uploadedBy: effectiveUserId,
+      uploadedByRole: effectiveRole,
       assignmentId,
       classId,
       examId,
@@ -1914,7 +2083,7 @@ app.post('/api/storage/signed-upload-url', async (req, res) => {
         signedUrl: data.signedUrl,
         token: data.token,
         uploadMethod: 'PUT',
-        fileName,
+        fileName: uniqueFileName,
         fileSize
       });
     }
@@ -1929,7 +2098,7 @@ app.post('/api/storage/signed-upload-url', async (req, res) => {
       storageProvider: 'server',
       signedUrl: `/api/storage/direct-upload/${fileId}`,
       uploadMethod: 'PUT',
-      fileName,
+      fileName: uniqueFileName,
       fileSize,
       notice: 'Hệ thống đang hoạt động với kho lưu trữ máy chủ an toàn.'
     });
@@ -1948,6 +2117,7 @@ app.post('/api/storage/verify-and-save', async (req, res) => {
       originalName,
       fileSize,
       mimeType,
+      purpose,
       uploadedBy,
       uploadedByRole = 'teacher',
       assignmentId,
@@ -1959,10 +2129,75 @@ app.post('/api/storage/verify-and-save', async (req, res) => {
       return res.status(400).json({ error: 'Thiếu thông tin fileId hoặc objectPath để xác thực.' });
     }
 
+    const isQuestionImage =
+      purpose === 'question_images' ||
+      (typeof objectPath === 'string' && objectPath.startsWith('question-images/'));
+
+    if (isQuestionImage) {
+      const verifiedCaller = await verifyFirebaseTokenFromHeader(req.headers.authorization);
+      if (!verifiedCaller) {
+        return res.status(401).json({ error: 'Yêu cầu đăng nhập để xác thực ảnh câu hỏi.' });
+      }
+      const authRole = await resolveAuthoritativeUserRole(verifiedCaller, req.headers.authorization);
+      if (authRole !== 'teacher' && authRole !== 'admin') {
+        return res.status(403).json({ error: 'Chỉ giáo viên hoặc quản trị viên mới có quyền lưu ảnh câu hỏi.' });
+      }
+      const safeCallerUid = verifiedCaller.uid.replace(/[^a-zA-Z0-9_-]/g, '_');
+      const validQImgPath =
+        typeof objectPath === 'string' &&
+        !objectPath.includes('..') &&
+        /^question-images\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9_.-]+\.(png|jpg|jpeg|webp|gif|svg)$/i.test(objectPath);
+      if (!validQImgPath) {
+        return res.status(400).json({ error: 'Đường dẫn lưu trữ hình ảnh câu hỏi không hợp lệ.' });
+      }
+      if (authRole !== 'admin' && !objectPath.startsWith(`question-images/${safeCallerUid}/`)) {
+        return res.status(403).json({ error: 'Không có quyền xác thực tệp thuộc tài khoản khác.' });
+      }
+    }
+
     let downloadUrl = '';
     const isSupabase = Boolean(supabaseAdmin);
 
     if (supabaseAdmin) {
+      // For question images uploaded directly to Supabase signed URL, inspect binary magic bytes or SVG safety server-side
+      if (isQuestionImage) {
+        const { data: blobData, error: dlError } = await supabaseAdmin.storage
+          .from(SUPABASE_BUCKET)
+          .download(objectPath);
+        if (dlError || !blobData) {
+          return res.status(404).json({
+            error: 'Xác thực ảnh thất bại: Không tìm thấy ảnh trong kho lưu trữ.',
+            details: dlError?.message
+          });
+        }
+        const arrBuf = await blobData.arrayBuffer();
+        const bytes = new Uint8Array(arrBuf);
+        if (normalizeImageMimeType(mimeType) === 'image/svg+xml') {
+          const headText = Buffer.from(bytes.subarray(0, 65536)).toString('utf-8');
+          const hasUnsafeSvg =
+            /<script[\s>]/i.test(headText) ||
+            /<foreignObject[\s>]/i.test(headText) ||
+            /\bon[a-z]+\s*=/i.test(headText) ||
+            /javascript:/i.test(headText);
+          if (bytes.length > MAX_QUESTION_IMAGE_BYTES || !/<svg[\s>]/i.test(headText) || hasUnsafeSvg) {
+            await supabaseAdmin.storage.from(SUPABASE_BUCKET).remove([objectPath]).catch(() => {});
+            return res.status(400).json({ error: 'Tệp SVG không hợp lệ hoặc chứa mã không an toàn.' });
+          }
+        } else {
+          const imgCheck = validateImageBuffer(bytes, normalizeImageMimeType(mimeType) || undefined, {
+            allowGif: true,
+            maxBytes: MAX_QUESTION_IMAGE_BYTES,
+          });
+          if (!imgCheck.valid) {
+            // Immediately remove rejected/spoofed object from Supabase Storage
+            await supabaseAdmin.storage.from(SUPABASE_BUCKET).remove([objectPath]).catch(() => {});
+            return res.status(400).json({
+              error: imgCheck.error || 'Tệp tải lên không phải hình ảnh hợp lệ.'
+            });
+          }
+        }
+      }
+
       // Verify that the object actually exists in the private Supabase Storage bucket
       const { data, error } = await supabaseAdmin.storage
         .from(SUPABASE_BUCKET)
@@ -1975,11 +2210,20 @@ app.post('/api/storage/verify-and-save', async (req, res) => {
           details: error?.message
         });
       }
-      downloadUrl = data.signedUrl;
+      // For question images, return a durable download redirect URL so saved questions keep working
+      // even after signed URLs expire or serverless instances cold-start.
+      downloadUrl = isQuestionImage
+        ? `/api/storage/download/${encodeURIComponent(fileId)}?path=${encodeURIComponent(objectPath)}`
+        : data.signedUrl;
     } else {
       // Local fallback verification
       const records = loadRegistry();
       const existing = records.find(r => r.fileId === fileId);
+      if (isQuestionImage && !existing) {
+        return res.status(404).json({
+          error: 'Xác thực ảnh thất bại: Không tìm thấy tệp đã tải lên trên máy chủ.'
+        });
+      }
       downloadUrl = existing?.downloadUrl || `/uploads/attachments/${fileId}`;
     }
 
@@ -2096,16 +2340,27 @@ app.get('/api/storage/download/:fileId', async (req, res) => {
     const registry = loadRegistry();
     const record = registry.find(r => r.fileId === fileId);
 
-    if (supabaseAdmin && record?.objectPath) {
+    const rawQueryPath = typeof req.query.path === 'string' ? req.query.path.trim() : '';
+    const isAllowedImagePath =
+      rawQueryPath.length > 0 &&
+      !rawQueryPath.includes('..') &&
+      /^(question-images|materials)\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9_.-]+\.(png|jpg|jpeg|webp|gif|svg)$/i.test(
+        rawQueryPath
+      );
+
+    const supabaseObjectPath =
+      record?.objectPath || (isAllowedImagePath ? rawQueryPath : '');
+
+    if (supabaseAdmin && supabaseObjectPath) {
       const { data, error } = await supabaseAdmin.storage
         .from(SUPABASE_BUCKET)
-        .createSignedUrl(record.objectPath, 3600);
+        .createSignedUrl(supabaseObjectPath, 3600);
       if (!error && data?.signedUrl) {
         return res.redirect(data.signedUrl);
       }
     }
 
-    if (record?.downloadUrl) {
+    if (record?.downloadUrl && !record.downloadUrl.startsWith('/api/storage/download/')) {
       return res.redirect(record.downloadUrl);
     }
 

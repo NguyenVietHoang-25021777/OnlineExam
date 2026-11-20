@@ -21,6 +21,10 @@ import {
 import { MathRenderer } from '../common/MathRenderer';
 import { DiagramRenderer } from '../common/DiagramRenderer';
 import {
+  OptionImageInput,
+  PasteableQuestionTextarea,
+} from '../common/PasteableQuestionFields';
+import {
   TRUE_FALSE_STATEMENT_KEYS,
   validateShortAnswerInput,
 } from '../../utils/examStandard';
@@ -102,6 +106,9 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
               text: txt,
               content: txt,
               isCorrect: stmts[key],
+              ...(existing?.diagrams && existing.diagrams.length > 0
+                ? { diagrams: existing.diagrams }
+                : {}),
             };
           })
         );
@@ -173,13 +180,17 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
       setPoints(1.0);
       setOptions(
         TRUE_FALSE_STATEMENT_KEYS.map((key, idx) => {
-          const existingTxt = options[idx]?.text ?? options[idx]?.content ?? '';
+          const existing = options[idx];
+          const existingTxt = existing?.text ?? existing?.content ?? '';
           return {
             id: key,
             label: key,
             text: existingTxt,
             content: existingTxt,
             isCorrect: statementAnswers[key],
+            ...(existing?.diagrams && existing.diagrams.length > 0
+              ? { diagrams: existing.diagrams }
+              : {}),
           };
         })
       );
@@ -188,13 +199,17 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
       const labels = ['A', 'B', 'C', 'D'];
       setOptions(
         labels.map((lbl, idx) => {
-          const existingTxt = options[idx]?.text ?? options[idx]?.content ?? '';
+          const existing = options[idx];
+          const existingTxt = existing?.text ?? existing?.content ?? '';
           return {
             id: lbl,
             label: lbl,
             text: existingTxt,
             content: existingTxt,
             isCorrect: idx === 0,
+            ...(existing?.diagrams && existing.diagrams.length > 0
+              ? { diagrams: existing.diagrams }
+              : {}),
           };
         })
       );
@@ -233,8 +248,8 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!questionText.trim()) {
-      setError('Vui lòng nhập nội dung câu hỏi.');
+    if (!questionText.trim() && diagrams.length === 0 && images.length === 0) {
+      setError('Vui lòng nhập nội dung câu hỏi hoặc dán ít nhất 1 hình ảnh minh họa.');
       return;
     }
 
@@ -267,13 +282,17 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
       const normalizedOptions =
         questionType === 'true_false'
           ? TRUE_FALSE_STATEMENT_KEYS.map((key, idx) => {
-              const txt = (options[idx]?.text ?? options[idx]?.content ?? '').trim();
+              const existing = options[idx];
+              const txt = (existing?.text ?? existing?.content ?? '').trim();
               return {
                 id: key,
                 label: key,
                 text: txt,
                 content: txt,
                 isCorrect: statementAnswers[key],
+                ...(existing?.diagrams && existing.diagrams.length > 0
+                  ? { diagrams: existing.diagrams }
+                  : {}),
               };
             })
           : ['single_choice', 'multiple_choice'].includes(questionType)
@@ -284,6 +303,7 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
                 label: o.label || o.id,
                 text: txt,
                 content: txt,
+                ...(o.diagrams && o.diagrams.length > 0 ? { diagrams: o.diagrams } : {}),
               };
             })
           : [];
@@ -483,12 +503,18 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
               </button>
             </div>
 
-            <textarea
+            <PasteableQuestionTextarea
               rows={3}
-              required
+              required={diagrams.length === 0 && images.length === 0}
               value={questionText}
-              onChange={(e) => setQuestionText(e.target.value)}
-              placeholder="VD: Cho hàm số $y = f(x) = x^3 - 3x^2 + 2$. Tìm giá trị cực đại của hàm số..."
+              onChange={setQuestionText}
+              diagrams={diagrams}
+              images={images}
+              onMediaChange={(nextDiagrams, nextImageUrls) => {
+                setDiagrams(nextDiagrams);
+                setImages(nextImageUrls);
+              }}
+              placeholder="VD: Cho hàm số $y = f(x) = x^3 - 3x^2 + 2$. Có thể nhấn Ctrl+V để dán trực tiếp ảnh chụp đề bài..."
               className="w-full p-3 text-xs border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500 font-mono"
             />
 
@@ -536,12 +562,12 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
               </div>
 
               {options.map((opt, idx) => (
-                <div key={idx} className="space-y-1">
-                  <div className="flex items-center space-x-2">
+                <div key={idx} className="space-y-1.5">
+                  <div className="flex items-start space-x-2">
                     <button
                       type="button"
                       onClick={() => toggleOptionCorrect(idx)}
-                      className={`w-8 h-8 rounded-lg text-xs font-bold flex items-center justify-center shrink-0 transition-colors ${
+                      className={`w-8 h-8 rounded-lg text-xs font-bold flex items-center justify-center shrink-0 transition-colors mt-0.5 ${
                         opt.isCorrect
                           ? 'bg-emerald-600 text-white shadow-xs'
                           : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
@@ -551,28 +577,41 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
                       {opt.id}
                     </button>
 
-                    <input
-                      type="text"
+                    <OptionImageInput
                       required
+                      optionLabel={opt.id}
                       value={opt.text ?? opt.content ?? ''}
-                      onChange={(e) => {
+                      onChange={(nextVal) => {
                         const updated = [...options];
                         updated[idx] = {
                           ...updated[idx],
-                          text: e.target.value,
-                          content: e.target.value,
+                          text: nextVal,
+                          content: nextVal,
                         };
                         setOptions(updated);
                       }}
-                      placeholder={`Nội dung phương án ${opt.id} (hỗ trợ LaTeX)...`}
-                      className="flex-1 p-2 text-xs border border-slate-300 rounded-xl font-mono focus:ring-2 focus:ring-blue-500"
+                      diagrams={opt.diagrams}
+                      onDiagramsChange={(nextDiagrams) => {
+                        setOptions((prev) =>
+                          prev.map((item, i) =>
+                            i === idx
+                              ? {
+                                  ...item,
+                                  diagrams: nextDiagrams.length > 0 ? nextDiagrams : undefined,
+                                }
+                              : item
+                          )
+                        );
+                      }}
+                      placeholder={`Nội dung phương án ${opt.id} (hỗ trợ LaTeX hoặc Ctrl+V dán ảnh)...`}
+                      inputClassName="flex-1 p-2 text-xs border border-slate-300 rounded-xl font-mono focus:ring-2 focus:ring-blue-500"
                     />
 
                     {options.length > 2 && (
                       <button
                         type="button"
                         onClick={() => removeOption(idx)}
-                        className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg"
+                        className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg mt-0.5"
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
@@ -609,29 +648,53 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
                     key={stmtKey}
                     className="p-3 rounded-xl border border-slate-200 bg-slate-50/70 space-y-1.5"
                   >
-                    <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-                      <span className="w-7 h-7 rounded-lg bg-slate-900 text-white text-xs font-bold flex items-center justify-center shrink-0">
+                    <div className="flex flex-col sm:flex-row sm:items-start gap-2">
+                      <span className="w-7 h-7 rounded-lg bg-slate-900 text-white text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">
                         {stmtKey})
                       </span>
-                      <input
-                        type="text"
+                      <OptionImageInput
                         required
+                        optionLabel={`mệnh đề ${stmtKey})`}
                         value={opt.text ?? opt.content ?? ''}
-                        onChange={(e) => {
-                          const updated = [...options];
-                          updated[idx] = {
-                            id: stmtKey,
-                            label: stmtKey,
-                            text: e.target.value,
-                            content: e.target.value,
-                            isCorrect: statementAnswers[stmtKey],
-                          };
-                          setOptions(updated);
+                        onChange={(nextVal) => {
+                          setOptions((prev) => {
+                            const updated = [...prev];
+                            const cur = updated[idx] || { id: stmtKey, label: stmtKey, text: '', content: '' };
+                            updated[idx] = {
+                              ...cur,
+                              id: stmtKey,
+                              label: stmtKey,
+                              text: nextVal,
+                              content: nextVal,
+                              isCorrect: statementAnswers[stmtKey],
+                            };
+                            return updated;
+                          });
                         }}
-                        placeholder={`Nhập nội dung mệnh đề ${stmtKey})...`}
-                        className="flex-1 p-2 text-xs border border-slate-300 rounded-lg font-mono bg-white"
+                        diagrams={opt.diagrams}
+                        onDiagramsChange={(nextDiagrams) => {
+                          setOptions((prev) => {
+                            const updated = [...prev];
+                            const cur = updated[idx] || {
+                              id: stmtKey,
+                              label: stmtKey,
+                              text: '',
+                              content: '',
+                              isCorrect: statementAnswers[stmtKey],
+                            };
+                            updated[idx] = {
+                              ...cur,
+                              id: stmtKey,
+                              label: stmtKey,
+                              diagrams: nextDiagrams.length > 0 ? nextDiagrams : undefined,
+                            };
+                            return updated;
+                          });
+                        }}
+                        placeholder={`Nhập nội dung mệnh đề ${stmtKey}) (Ctrl+V để dán ảnh)...`}
+                        inputClassName="flex-1 p-2 text-xs border border-slate-300 rounded-lg font-mono bg-white"
                       />
-                      <div className="flex items-center gap-1.5 shrink-0">
+                      <div className="flex items-center gap-1.5 shrink-0 mt-0.5">
                         <button
                           type="button"
                           onClick={() =>

@@ -505,6 +505,8 @@ export interface QuestionDiagram {
   boundingBox?: [number, number, number, number];
   /** Page index (0-based) if cropped from PDF */
   pageIndex?: number;
+  /** Optional display size preset for question/option image rendering */
+  displaySize?: 'sm' | 'md' | 'lg';
 }
 
 export interface QuestionOption {

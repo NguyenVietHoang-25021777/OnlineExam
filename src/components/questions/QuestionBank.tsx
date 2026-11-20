@@ -495,8 +495,13 @@ export const QuestionBank: React.FC<QuestionBankProps> = ({
                           >
                             {opt.id}
                           </span>
-                          <div className="flex-1 min-w-0">
-                            <MathRenderer content={opt.text} />
+                          <div className="flex-1 min-w-0 space-y-1.5">
+                            {(opt.text || opt.content) && (
+                              <MathRenderer content={opt.text || opt.content || ''} />
+                            )}
+                            {opt.diagrams && opt.diagrams.length > 0 && (
+                              <DiagramRenderer diagrams={opt.diagrams} compact variant="option" />
+                            )}
                           </div>
                           {showAnswerKeys && isCorrect && (
                             <span className="text-[10px] font-bold text-emerald-700 shrink-0">

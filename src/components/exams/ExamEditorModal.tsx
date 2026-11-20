@@ -42,6 +42,10 @@ import {
 } from '../../utils/examStandard';
 import { MathRenderer } from '../common/MathRenderer';
 import { DiagramRenderer } from '../common/DiagramRenderer';
+import {
+  OptionImageInput,
+  PasteableQuestionTextarea,
+} from '../common/PasteableQuestionFields';
 import { LatexImportModal } from '../questions/LatexImportModal';
 
 interface ExamEditorModalProps {
@@ -432,7 +436,12 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
 
     setExamQuestions((prev) => {
       // Replace any blank slots in matching sections first, then append
-      const existingNonBlank = prev.filter((q) => getQuestionStem(q).length > 0);
+      const existingNonBlank = prev.filter(
+        (q) =>
+          getQuestionStem(q).length > 0 ||
+          (Array.isArray(q.diagrams) && q.diagrams.length > 0) ||
+          (Array.isArray(q.images) && q.images.length > 0)
+      );
       return [...existingNonBlank, ...converted];
     });
     setActiveTab('questions');
@@ -1094,7 +1103,7 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                       <div className="text-sm text-slate-800">
                         <MathRenderer content={getQuestionStem(q)} />
                       </div>
-                      {q.diagrams && q.diagrams.length > 0 && <DiagramRenderer diagrams={q.diagrams} />}
+                      <DiagramRenderer diagrams={q.diagrams} images={q.images} />
                       {Array.isArray(q.options) && q.options.length > 0 && (
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
                           {q.options.map((opt, oIdx) => (
@@ -1105,7 +1114,18 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                               <span className="font-mono font-bold text-slate-900 shrink-0">
                                 {getOptionLabel(opt) || String.fromCharCode(65 + oIdx)}.
                               </span>
-                              <MathRenderer content={getOptionText(opt)} />
+                              <div className="flex-1 min-w-0 space-y-1.5">
+                                {getOptionText(opt) && (
+                                  <MathRenderer content={getOptionText(opt)} />
+                                )}
+                                {opt.diagrams && opt.diagrams.length > 0 && (
+                                  <DiagramRenderer
+                                    diagrams={opt.diagrams}
+                                    compact
+                                    variant="option"
+                                  />
+                                )}
+                              </div>
                             </div>
                           ))}
                         </div>
@@ -1345,17 +1365,27 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                             </button>
                           </div>
 
-                          <textarea
+                          <PasteableQuestionTextarea
                             rows={2}
                             value={stem}
-                            onChange={(e) =>
+                            onChange={(nextVal) =>
                               updateExamQuestion(q.id, (prev) => ({
                                 ...prev,
-                                questionText: e.target.value,
-                                content: e.target.value,
+                                questionText: nextVal,
+                                content: nextVal,
                               }))
                             }
-                            placeholder="Nhập nội dung câu hỏi (hỗ trợ LaTeX $...$)..."
+                            diagrams={q.diagrams}
+                            images={q.images}
+                            onMediaChange={(nextDiagrams, nextImageUrls) =>
+                              updateExamQuestion(q.id, (prev) => ({
+                                ...prev,
+                                diagrams: nextDiagrams,
+                                images: nextImageUrls,
+                              }))
+                            }
+                            compactStatus
+                            placeholder="Nhập nội dung câu hỏi (hỗ trợ LaTeX $...$ hoặc Ctrl+V dán ảnh chụp)..."
                             className="w-full p-2.5 text-xs font-mono border border-slate-300 rounded-lg"
                           />
                           {stem && (
@@ -1396,7 +1426,7 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                                 return (
                                   <div
                                     key={lbl}
-                                    className={`p-2 rounded-lg border flex items-center gap-2 ${
+                                    className={`p-2 rounded-lg border flex items-start gap-2 ${
                                       opt.isCorrect
                                         ? 'border-emerald-500 bg-emerald-50/40'
                                         : 'border-slate-200'
@@ -1418,12 +1448,15 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                                                 text: t,
                                                 content: t,
                                                 isCorrect: l === lbl,
+                                                ...(ex?.diagrams && ex.diagrams.length > 0
+                                                  ? { diagrams: ex.diagrams }
+                                                  : {}),
                                               };
                                             }
                                           ),
                                         }))
                                       }
-                                      className={`w-6 h-6 rounded text-xs font-bold shrink-0 ${
+                                      className={`w-6 h-6 rounded text-xs font-bold shrink-0 mt-0.5 ${
                                         opt.isCorrect
                                           ? 'bg-emerald-600 text-white'
                                           : 'bg-slate-100 text-slate-700'
@@ -1431,17 +1464,17 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                                     >
                                       {lbl}
                                     </button>
-                                    <input
-                                      type="text"
+                                    <OptionImageInput
+                                      optionLabel={lbl}
                                       value={optTxt}
-                                      onChange={(e) =>
+                                      onChange={(nextVal) =>
                                         updateExamQuestion(q.id, (prev) => {
                                           const base = (['A', 'B', 'C', 'D'] as const).map(
                                             (l, idx) => {
                                               const ex = prev.options?.[idx];
                                               const t =
                                                 idx === oIdx
-                                                  ? e.target.value
+                                                  ? nextVal
                                                   : ex
                                                   ? getOptionText(ex)
                                                   : '';
@@ -1451,14 +1484,40 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                                                 text: t,
                                                 content: t,
                                                 isCorrect: Boolean(ex?.isCorrect),
+                                                ...(ex?.diagrams && ex.diagrams.length > 0
+                                                  ? { diagrams: ex.diagrams }
+                                                  : {}),
                                               };
                                             }
                                           );
                                           return { ...prev, options: base };
                                         })
                                       }
-                                      placeholder={`Phương án ${lbl}...`}
-                                      className="flex-1 text-xs font-mono bg-transparent focus:outline-none"
+                                      diagrams={opt.diagrams}
+                                      onDiagramsChange={(nextDiagrams) =>
+                                        updateExamQuestion(q.id, (prev) => {
+                                          const base = (['A', 'B', 'C', 'D'] as const).map(
+                                            (l, idx) => {
+                                              const ex = prev.options?.[idx];
+                                              const t = ex ? getOptionText(ex) : '';
+                                              const diags = idx === oIdx ? nextDiagrams : ex?.diagrams;
+                                              return {
+                                                id: l,
+                                                label: l,
+                                                text: t,
+                                                content: t,
+                                                isCorrect: Boolean(ex?.isCorrect),
+                                                ...(diags && diags.length > 0
+                                                  ? { diagrams: diags }
+                                                  : {}),
+                                              };
+                                            }
+                                          );
+                                          return { ...prev, options: base };
+                                        })
+                                      }
+                                      placeholder={`Phương án ${lbl} (Ctrl+V dán ảnh)...`}
+                                      inputClassName="flex-1 min-w-0 py-1 text-xs font-mono bg-transparent focus:outline-none"
                                     />
                                   </div>
                                 );
@@ -1476,15 +1535,15 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                                 return (
                                   <div
                                     key={stmtKey}
-                                    className="p-2 rounded-lg border border-slate-200 bg-slate-50/50 flex items-center gap-2"
+                                    className="p-2 rounded-lg border border-slate-200 bg-slate-50/50 flex items-start gap-2"
                                   >
-                                    <span className="w-6 h-6 rounded bg-slate-900 text-white text-xs font-bold flex items-center justify-center shrink-0">
+                                    <span className="w-6 h-6 rounded bg-slate-900 text-white text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">
                                       {stmtKey})
                                     </span>
-                                    <input
-                                      type="text"
+                                    <OptionImageInput
+                                      optionLabel={`mệnh đề ${stmtKey})`}
                                       value={optTxt}
-                                      onChange={(e) =>
+                                      onChange={(nextVal) =>
                                         updateExamQuestion(q.id, (prev) => {
                                           const currentMap = extractStatementAnswersMap(prev);
                                           const boolMap: Record<TrueFalseStatementKey, boolean> = {
@@ -1500,8 +1559,8 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                                             idx === sIdx
                                               ? {
                                                   ...o,
-                                                  text: e.target.value,
-                                                  content: e.target.value,
+                                                  text: nextVal,
+                                                  content: nextVal,
                                                 }
                                               : o
                                           );
@@ -1512,8 +1571,39 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                                           };
                                         })
                                       }
-                                      placeholder={`Mệnh đề ${stmtKey})...`}
-                                      className="flex-1 px-2 py-1 text-xs font-mono bg-white border border-slate-200 rounded"
+                                      diagrams={opt?.diagrams}
+                                      onDiagramsChange={(nextDiagrams) =>
+                                        updateExamQuestion(q.id, (prev) => {
+                                          const currentMap = extractStatementAnswersMap(prev);
+                                          const boolMap: Record<TrueFalseStatementKey, boolean> = {
+                                            a: Boolean(currentMap.a),
+                                            b: Boolean(currentMap.b),
+                                            c: Boolean(currentMap.c),
+                                            d: Boolean(currentMap.d),
+                                          };
+                                          const nextOpts = ensureFourStatements(
+                                            prev.options,
+                                            boolMap
+                                          ).map((o, idx) =>
+                                            idx === sIdx
+                                              ? {
+                                                  ...o,
+                                                  diagrams:
+                                                    nextDiagrams.length > 0
+                                                      ? nextDiagrams
+                                                      : undefined,
+                                                }
+                                              : o
+                                          );
+                                          return {
+                                            ...prev,
+                                            options: nextOpts,
+                                            statementAnswers: boolMap,
+                                          };
+                                        })
+                                      }
+                                      placeholder={`Mệnh đề ${stmtKey}) (Ctrl+V dán ảnh)...`}
+                                      inputClassName="flex-1 min-w-0 px-2 py-1 text-xs font-mono bg-white border border-slate-200 rounded"
                                     />
                                     <button
                                       type="button"
@@ -1534,7 +1624,7 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                                           };
                                         })
                                       }
-                                      className={`px-2 py-1 rounded text-[11px] font-bold ${
+                                      className={`px-2 py-1 rounded text-[11px] font-bold shrink-0 mt-0.5 ${
                                         isTrue
                                           ? 'bg-emerald-600 text-white'
                                           : 'bg-white border border-slate-300 text-slate-600'
@@ -1561,7 +1651,7 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                                           };
                                         })
                                       }
-                                      className={`px-2 py-1 rounded text-[11px] font-bold ${
+                                      className={`px-2 py-1 rounded text-[11px] font-bold shrink-0 mt-0.5 ${
                                         !isTrue
                                           ? 'bg-rose-600 text-white'
                                           : 'bg-white border border-slate-300 text-slate-600'
@@ -1694,6 +1784,9 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                                           text: t,
                                           content: t,
                                           isCorrect: l === lbl,
+                                          ...(ex?.diagrams && ex.diagrams.length > 0
+                                            ? { diagrams: ex.diagrams }
+                                            : {}),
                                         };
                                       }),
                                     }))

@@ -47,6 +47,10 @@ import {
 import { uploadDocumentFile } from '../../services/dbService';
 import { MathRenderer } from '../common/MathRenderer';
 import { DiagramRenderer } from '../common/DiagramRenderer';
+import {
+  OptionImageInput,
+  PasteableQuestionTextarea,
+} from '../common/PasteableQuestionFields';
 
 // Configure pdfjs worker using local Vite bundle URL
 try {
@@ -876,8 +880,11 @@ export const LatexImportModal: React.FC<LatexImportModalProps> = ({
     }
 
     for (const d of selected) {
-      if (!d.content || !d.content.trim()) {
-        return `Câu ${d.number}: Nội dung câu hỏi không được để trống.`;
+      const hasStemMedia =
+        (Array.isArray(d.diagrams) && d.diagrams.length > 0) ||
+        (Array.isArray(d.images) && d.images.length > 0);
+      if ((!d.content || !d.content.trim()) && !hasStemMedia) {
+        return `Câu ${d.number}: Nội dung câu hỏi không được để trống (hoặc cần có ít nhất 1 hình ảnh).`;
       }
       const missingDiagram = (d.diagrams || []).find(
         (diag) => diag.status === 'missing_asset'
@@ -889,8 +896,14 @@ export const LatexImportModal: React.FC<LatexImportModalProps> = ({
       }
       if (d.type === 'multiple_choice') {
         const opts = d.options || [];
-        if (opts.some((o) => !o.content || !o.content.trim())) {
-          return `Câu ${d.number} (Phần I): Vui lòng nhập đầy đủ nội dung cho cả 4 phương án A, B, C, D.`;
+        if (
+          opts.some(
+            (o) =>
+              (!o.content || !o.content.trim()) &&
+              !(Array.isArray(o.diagrams) && o.diagrams.length > 0)
+          )
+        ) {
+          return `Câu ${d.number} (Phần I): Vui lòng nhập nội dung hoặc dán hình ảnh cho cả 4 phương án A, B, C, D.`;
         }
         if (!opts.some((o) => o.isCorrect)) {
           return `Câu ${d.number} (Phần I): Vui lòng chọn 1 phương án đúng (A, B, C hoặc D).`;
@@ -899,9 +912,13 @@ export const LatexImportModal: React.FC<LatexImportModalProps> = ({
         const opts = d.options || [];
         if (
           opts.length !== 4 ||
-          opts.some((o) => !o.content || !o.content.trim())
+          opts.some(
+            (o) =>
+              (!o.content || !o.content.trim()) &&
+              !(Array.isArray(o.diagrams) && o.diagrams.length > 0)
+          )
         ) {
-          return `Câu ${d.number} (Phần II): Vui lòng nhập đầy đủ nội dung cho 4 mệnh đề a), b), c), d).`;
+          return `Câu ${d.number} (Phần II): Vui lòng nhập nội dung hoặc dán hình ảnh cho 4 mệnh đề a), b), c), d).`;
         }
       } else if (d.type === 'short_answer' || d.type === 'fill_in_the_blank') {
         const ans = Array.isArray(d.correctAnswer)
@@ -946,6 +963,9 @@ export const LatexImportModal: React.FC<LatexImportModalProps> = ({
             text: txt,
             content: txt,
             isCorrect: Boolean(o.isCorrect),
+            ...(Array.isArray(o.diagrams) && o.diagrams.length > 0
+              ? { diagrams: o.diagrams }
+              : {}),
           };
         });
         const correctOpt = normalizedOptions.find((o) => o.isCorrect);
@@ -1600,18 +1620,34 @@ export const LatexImportModal: React.FC<LatexImportModalProps> = ({
                       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-4">
                         <div>
                           <label className="block text-xs font-bold text-slate-700 mb-1">
-                            Nội dung câu hỏi (LaTeX):
+                            Nội dung câu hỏi (LaTeX — nhấn Ctrl+V để dán ảnh):
                           </label>
-                          <textarea
+                          <PasteableQuestionTextarea
                             rows={3}
-                            value={draft.content}
-                            onChange={(e) =>
+                            value={draft.content || ''}
+                            onChange={(val) =>
                               updateDraft(draft.tempId, (prev) => ({
                                 ...prev,
-                                content: e.target.value,
-                                questionText: e.target.value,
+                                content: val,
+                                questionText: val,
                               }))
                             }
+                            diagrams={draft.diagrams}
+                            images={draft.images}
+                            onMediaChange={(nextDiagrams, nextImageUrls) => {
+                              updateDraft(draft.tempId, (prev) => {
+                                const anyDiagramError = nextDiagrams.some(
+                                  (diag) => diag.status !== 'rendered'
+                                );
+                                return {
+                                  ...prev,
+                                  diagrams: nextDiagrams,
+                                  images: nextImageUrls,
+                                  needsReview: anyDiagramError,
+                                };
+                              });
+                            }}
+                            placeholder="Nhập đề bài hoặc dán ảnh trực tiếp bằng Ctrl+V..."
                             className="w-full p-2.5 text-xs font-mono rounded-lg border border-slate-300 focus:ring-2 focus:ring-indigo-500"
                           />
                         </div>
@@ -1698,10 +1734,9 @@ export const LatexImportModal: React.FC<LatexImportModalProps> = ({
                                     )}
                                   </label>
                                 </div>
-                                <input
-                                  type="text"
-                                  value={opt.content}
-                                  onChange={(e) =>
+                                <OptionImageInput
+                                  value={opt.content || ''}
+                                  onChange={(val) =>
                                     updateDraft(draft.tempId, (prev) => ({
                                       ...prev,
                                       options: (prev.options || []).map(
@@ -1709,15 +1744,31 @@ export const LatexImportModal: React.FC<LatexImportModalProps> = ({
                                           idx === oIdx
                                             ? {
                                                 ...o,
-                                                content: e.target.value,
-                                                text: e.target.value,
+                                                content: val,
+                                                text: val,
                                               }
                                             : o
                                       ),
                                     }))
                                   }
-                                  placeholder={`Nội dung phương án ${opt.label}...`}
-                                  className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg"
+                                  diagrams={opt.diagrams}
+                                  onDiagramsChange={(nextOptDiagrams) =>
+                                    updateDraft(draft.tempId, (prev) => ({
+                                      ...prev,
+                                      options: (prev.options || []).map(
+                                        (o, idx) =>
+                                          idx === oIdx
+                                            ? {
+                                                ...o,
+                                                diagrams: nextOptDiagrams,
+                                              }
+                                            : o
+                                      ),
+                                    }))
+                                  }
+                                  optionLabel={opt.label}
+                                  placeholder={`Nội dung phương án ${opt.label} (Ctrl+V để dán ảnh)...`}
+                                  inputClassName="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg"
                                 />
                                 {opt.content && (
                                   <div className="text-xs text-slate-700 px-1">
@@ -1762,10 +1813,9 @@ export const LatexImportModal: React.FC<LatexImportModalProps> = ({
                                       {stmtKey})
                                     </span>
                                     <div className="flex-1 space-y-1">
-                                      <input
-                                        type="text"
-                                        value={opt.content}
-                                        onChange={(e) =>
+                                      <OptionImageInput
+                                        value={opt.content || ''}
+                                        onChange={(val) =>
                                           updateDraft(draft.tempId, (prev) => {
                                             const nextOpts =
                                               ensureFourStatements(
@@ -1775,8 +1825,8 @@ export const LatexImportModal: React.FC<LatexImportModalProps> = ({
                                                 idx === sIdx
                                                   ? {
                                                       ...o,
-                                                      content: e.target.value,
-                                                      text: e.target.value,
+                                                      content: val,
+                                                      text: val,
                                                     }
                                                   : o
                                               );
@@ -1786,8 +1836,30 @@ export const LatexImportModal: React.FC<LatexImportModalProps> = ({
                                             };
                                           })
                                         }
-                                        placeholder={`Nhập nội dung mệnh đề ${stmtKey})...`}
-                                        className="w-full px-3 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg"
+                                        diagrams={opt.diagrams}
+                                        onDiagramsChange={(nextOptDiagrams) =>
+                                          updateDraft(draft.tempId, (prev) => {
+                                            const nextOpts =
+                                              ensureFourStatements(
+                                                prev.options,
+                                                prev.statementAnswers
+                                              ).map((o, idx) =>
+                                                idx === sIdx
+                                                  ? {
+                                                      ...o,
+                                                      diagrams: nextOptDiagrams,
+                                                    }
+                                                  : o
+                                              );
+                                            return {
+                                              ...prev,
+                                              options: nextOpts,
+                                            };
+                                          })
+                                        }
+                                        optionLabel={`${stmtKey})`}
+                                        placeholder={`Nhập nội dung mệnh đề ${stmtKey}) (Ctrl+V để dán ảnh)...`}
+                                        inputClassName="flex-1 min-w-0 px-3 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg"
                                       />
                                       {opt.content && (
                                         <div className="text-xs text-slate-700 pl-1">

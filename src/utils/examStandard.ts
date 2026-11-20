@@ -205,6 +205,9 @@ export function ensureFourStatements(
       text: textVal,
       content: textVal,
       isCorrect,
+      ...(existing?.diagrams && existing.diagrams.length > 0
+        ? { diagrams: existing.diagrams }
+        : {}),
     };
   });
 }
@@ -317,12 +320,16 @@ export function validateExaminationForPublish(
     sectionCounts[secId] = (sectionCounts[secId] || 0) + 1;
     calculatedTotalPoints += Number(q.points || 0);
 
-    if (!stem) {
+    const hasStemMedia =
+      (Array.isArray(q.diagrams) && q.diagrams.length > 0) ||
+      (Array.isArray(q.images) && q.images.length > 0);
+
+    if (!stem && !hasStemMedia) {
       issues.push({
         sectionId: secId,
         questionId: q.id,
         questionOrder: qNum,
-        message: `Câu ${qNum}: Chưa nhập nội dung câu hỏi.`,
+        message: `Câu ${qNum}: Chưa nhập nội dung câu hỏi hoặc hình ảnh minh họa.`,
       });
     }
 
@@ -353,13 +360,15 @@ export function validateExaminationForPublish(
             message: `Câu ${qNum} (Phần I): Cần ít nhất 2 phương án lựa chọn (khuyến nghị 4 phương án A, B, C, D).`,
           });
         }
-        const emptyOpt = opts.find((o) => !getOptionText(o));
+        const emptyOpt = opts.find(
+          (o) => !getOptionText(o) && !(Array.isArray(o.diagrams) && o.diagrams.length > 0)
+        );
         if (emptyOpt) {
           issues.push({
             sectionId: secId,
             questionId: q.id,
             questionOrder: qNum,
-            message: `Câu ${qNum} (Phần I): Phương án ${getOptionLabel(emptyOpt)} chưa có nội dung.`,
+            message: `Câu ${qNum} (Phần I): Phương án ${getOptionLabel(emptyOpt)} chưa có nội dung hoặc hình ảnh.`,
           });
         }
         const correctOpts = opts.filter((o) => o.isCorrect);
@@ -400,12 +409,13 @@ export function validateExaminationForPublish(
         } else {
           opts.forEach((o, sIdx) => {
             const label = TRUE_FALSE_STATEMENT_KEYS[sIdx];
-            if (!getOptionText(o)) {
+            const hasOptMedia = Array.isArray(o.diagrams) && o.diagrams.length > 0;
+            if (!getOptionText(o) && !hasOptMedia) {
               issues.push({
                 sectionId: secId,
                 questionId: q.id,
                 questionOrder: qNum,
-                message: `Câu ${qNum} (Phần II): Mệnh đề ${label}) chưa có nội dung.`,
+                message: `Câu ${qNum} (Phần II): Mệnh đề ${label}) chưa có nội dung hoặc hình ảnh.`,
               });
             }
           });

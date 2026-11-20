@@ -157,8 +157,13 @@ export const QuestionPreviewModal: React.FC<QuestionPreviewModalProps> = ({
                     >
                       {opt.id}
                     </span>
-                    <div className="flex-1 min-w-0 pt-0.5">
-                      <MathRenderer content={opt.text} />
+                    <div className="flex-1 min-w-0 pt-0.5 space-y-1.5">
+                      {(opt.text || opt.content) && (
+                        <MathRenderer content={opt.text || opt.content || ''} />
+                      )}
+                      {opt.diagrams && opt.diagrams.length > 0 && (
+                        <DiagramRenderer diagrams={opt.diagrams} compact variant="option" />
+                      )}
                     </div>
                     {viewMode === 'teacher' && isCorrect && (
                       <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-md shrink-0">

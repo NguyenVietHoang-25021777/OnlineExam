@@ -12,6 +12,12 @@ import {
   onSnapshot
 } from 'firebase/firestore';
 import { db, auth, handleFirestoreError, OperationType } from '../firebase/config';
+import { parseApiJson } from '../utils/api';
+import {
+  MAX_QUESTION_IMAGE_BYTES,
+  normalizeClipboardImageFile,
+  validateImageFile,
+} from '../utils/clipboardImage';
 import {
   Student,
   ClassRoom,
@@ -1917,7 +1923,7 @@ export async function getStorageUsage(): Promise<StorageUsageInfo> {
 }
 
 export interface SupabaseUploadOptions {
-  purpose: 'attachments' | 'submissions' | 'documents' | 'materials';
+  purpose: 'attachments' | 'submissions' | 'documents' | 'materials' | 'question_images';
   uploaderId: string;
   uploaderRole: 'teacher' | 'student';
   assignmentId?: string;
@@ -1975,14 +1981,17 @@ export async function uploadFileToSupabaseStorage(
     })
   });
 
-  if (!prepRes.ok) {
-    const errData = await prepRes.json().catch(() => ({}));
-    const message = errData.error || `Lỗi yêu cầu cấp quyền tải tệp (mã ${prepRes.status})`;
-    const detail = errData.details ? ` (${errData.details})` : '';
-    throw new Error(`${message}${detail}`);
+  const parsedPrep = await parseApiJson(
+    prepRes,
+    'Lỗi yêu cầu cấp quyền tải tệp lên kho lưu trữ.'
+  );
+
+  if (!parsedPrep.ok || !parsedPrep.data) {
+    const detail = parsedPrep.data?.details ? ` (${parsedPrep.data.details})` : '';
+    throw new Error(`${parsedPrep.error || 'Lỗi yêu cầu cấp quyền tải tệp.'}${detail}`);
   }
 
-  const prepData = await prepRes.json();
+  const prepData = parsedPrep.data;
   const { signedUrl, fileId, objectPath, bucketName, storageProvider } = prepData;
 
   // Step 2: Direct browser-to-Storage upload using XMLHttpRequest for real-time progress
@@ -2034,6 +2043,7 @@ export async function uploadFileToSupabaseStorage(
       originalName: file.name,
       fileSize: file.size,
       mimeType: file.type || 'application/octet-stream',
+      purpose: options.purpose,
       uploadedBy: options.uploaderId,
       uploadedByRole: options.uploaderRole,
       assignmentId: options.assignmentId,
@@ -2042,12 +2052,16 @@ export async function uploadFileToSupabaseStorage(
     })
   });
 
-  if (!verifyRes.ok) {
-    const verifyErr = await verifyRes.json().catch(() => ({}));
-    throw new Error(verifyErr.error || 'Xác thực tệp sau khi tải lên thất bại.');
+  const parsedVerify = await parseApiJson(
+    verifyRes,
+    'Xác thực tệp sau khi tải lên thất bại.'
+  );
+
+  if (!parsedVerify.ok || !parsedVerify.data) {
+    throw new Error(parsedVerify.error || 'Xác thực tệp sau khi tải lên thất bại.');
   }
 
-  const { fileRecord } = await verifyRes.json();
+  const { fileRecord } = parsedVerify.data;
 
   // Step 4: Record file metadata in Firestore uploadedFiles collection (and uploaded_files)
   const firestoreRecord: UploadedFileRecord = {
@@ -2207,16 +2221,38 @@ export async function downloadFileWithAuth(att: {
   document.body.removeChild(link);
 }
 
-// Upload question illustrations and images
+// Upload question illustrations and pasted clipboard images through the shared storage pipeline
 export async function uploadQuestionImage(
   teacherId: string,
-  file: File,
-  onProgress?: (percent: number, loaded?: number, total?: number) => void
-): Promise<{ fileId: string; fileUrl: string; storagePath: string }> {
-  validateUploadFile(file);
-  const res = await uploadFileToSupabaseStorage(file, {
-    purpose: 'materials',
-    uploaderId: teacherId,
+  file: File | Blob,
+  onProgress?: (percent: number, loaded?: number, total?: number) => void,
+  options?: { allowSvg?: boolean; allowGif?: boolean }
+): Promise<{ fileId: string; fileUrl: string; storagePath: string; mimeType: string }> {
+  const validation = await validateImageFile(file, {
+    allowSvg: options?.allowSvg ?? true,
+    allowGif: options?.allowGif ?? true,
+    maxBytes: MAX_QUESTION_IMAGE_BYTES,
+  });
+
+  if (!validation.valid || !validation.detectedMimeType || !validation.detectedExt) {
+    throw new Error(
+      validation.error || 'Tệp hình ảnh không hợp lệ. Hỗ trợ PNG, JPEG, WebP (tối đa 10MB).'
+    );
+  }
+
+  const normalizedFile = normalizeClipboardImageFile(
+    file,
+    validation.detectedMimeType,
+    validation.detectedExt
+  );
+
+  const effectiveTeacherId =
+    auth.currentUser?.uid ||
+    (teacherId && teacherId !== 'teacher_user' ? teacherId : 'teacher_user');
+
+  const res = await uploadFileToSupabaseStorage(normalizedFile, {
+    purpose: 'question_images',
+    uploaderId: effectiveTeacherId,
     uploaderRole: 'teacher',
     onProgress
   });
@@ -2224,7 +2260,8 @@ export async function uploadQuestionImage(
   return {
     fileId: res.fileId,
     fileUrl: res.fileUrl,
-    storagePath: res.storagePath
+    storagePath: res.storagePath,
+    mimeType: validation.detectedMimeType,
   };
 }
 

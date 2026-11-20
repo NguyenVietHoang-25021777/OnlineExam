@@ -1143,7 +1143,7 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
                         <div
                           key={opt.id}
                           onClick={() => handleAnswerChange(currentQuestion.id, opt.id)}
-                          className={`p-3.5 rounded-xl border flex items-center gap-3 cursor-pointer transition-all ${
+                          className={`p-3.5 rounded-xl border flex items-start gap-3 cursor-pointer transition-all ${
                             isSelected
                               ? 'bg-indigo-50/80 border-indigo-500 text-indigo-950 font-medium shadow-xs'
                               : 'bg-white border-slate-200 hover:bg-slate-50 text-slate-800'
@@ -1158,8 +1158,17 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
                           >
                             {letter}
                           </div>
-                          <div className="text-sm flex-1">
-                            <MathRenderer content={opt.text || opt.content || ''} />
+                          <div className="text-sm flex-1 min-w-0 space-y-2 pt-0.5">
+                            {(opt.text || opt.content) && (
+                              <MathRenderer content={opt.text || opt.content || ''} />
+                            )}
+                            {opt.diagrams && opt.diagrams.length > 0 && (
+                              <DiagramRenderer
+                                diagrams={opt.diagrams}
+                                compact
+                                variant="option"
+                              />
+                            )}
                           </div>
                         </div>
                       );
@@ -1191,7 +1200,7 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
                         <div
                           key={opt.id}
                           onClick={toggleMulti}
-                          className={`p-3.5 rounded-xl border flex items-center gap-3 cursor-pointer transition-all ${
+                          className={`p-3.5 rounded-xl border flex items-start gap-3 cursor-pointer transition-all ${
                             isSelected
                               ? 'bg-indigo-50/80 border-indigo-500 text-indigo-950 font-medium shadow-xs'
                               : 'bg-white border-slate-200 hover:bg-slate-50 text-slate-800'
@@ -1201,7 +1210,7 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
                             type="checkbox"
                             checked={isSelected}
                             onChange={() => {}}
-                            className="rounded-sm text-indigo-600 focus:ring-indigo-500"
+                            className="mt-1.5 rounded-sm text-indigo-600 focus:ring-indigo-500 shrink-0"
                           />
                           <div
                             className={`w-7 h-7 rounded-lg flex items-center justify-center font-bold text-xs shrink-0 ${
@@ -1212,8 +1221,17 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
                           >
                             {letter}
                           </div>
-                          <div className="text-sm flex-1">
-                            <MathRenderer content={opt.text || opt.content || ''} />
+                          <div className="text-sm flex-1 min-w-0 space-y-2 pt-0.5">
+                            {(opt.text || opt.content) && (
+                              <MathRenderer content={opt.text || opt.content || ''} />
+                            )}
+                            {opt.diagrams && opt.diagrams.length > 0 && (
+                              <DiagramRenderer
+                                diagrams={opt.diagrams}
+                                compact
+                                variant="option"
+                              />
+                            )}
                           </div>
                         </div>
                       );
@@ -1248,10 +1266,19 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
                               <span className="w-7 h-7 rounded-lg bg-purple-100 text-purple-800 font-black text-xs flex items-center justify-center shrink-0 mt-0.5 uppercase">
                                 {stmtKey})
                               </span>
-                              <div className="text-sm text-slate-800 leading-relaxed">
-                                <MathRenderer
-                                  content={opt?.text || opt?.content || `Mệnh đề ${stmtKey}`}
-                                />
+                              <div className="text-sm text-slate-800 leading-relaxed flex-1 min-w-0 space-y-2">
+                                {(opt?.text || opt?.content || !(opt?.diagrams && opt.diagrams.length > 0)) && (
+                                  <MathRenderer
+                                    content={opt?.text || opt?.content || `Mệnh đề ${stmtKey}`}
+                                  />
+                                )}
+                                {opt?.diagrams && opt.diagrams.length > 0 && (
+                                  <DiagramRenderer
+                                    diagrams={opt.diagrams}
+                                    compact
+                                    variant="option"
+                                  />
+                                )}
                               </div>
                             </div>
 
