@@ -170,6 +170,8 @@ export type StudentLearningItemStatus = 'not_started' | 'in_progress' | 'submitt
 export interface Assignment {
   id: string;
   type?: 'homework' | 'examination';
+  assignmentMode?: 'file' | 'online_quiz';
+  linkedExamId?: string;
   teacherId: string;
   classIds: string[];
   classId?: string;
@@ -262,6 +264,12 @@ export interface ExamSectionScoreBreakdown {
 export interface Examination {
   id: string;
   type?: 'homework' | 'examination';
+  isHomeworkQuiz?: boolean;
+  gradeLevel?: string;
+  maxAttempts?: number;
+  allowLateSubmission?: boolean;
+  allowReviewAttempts?: boolean;
+  passingScore?: number;
   teacherId: string;
   title: string;
   description?: string;
@@ -329,6 +337,7 @@ export interface ExamAttempt {
   submittedAt?: string;
   completionTimeSeconds?: number;
   attemptNumber?: number;
+  isLate?: boolean;
   deadline: string;
   status: 'in_progress' | 'submitted' | 'graded' | 'timeout' | 'abandoned';
   answers: Record<string, any>; // map questionId -> StudentAnswerItem or raw answer

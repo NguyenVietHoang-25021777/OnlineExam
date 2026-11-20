@@ -825,59 +825,163 @@ export function gradeExaminationSubmission(
         : rawEntry;
 
     if (qType === 'multiple_choice' || qType === 'single_choice') {
-      const isUnanswered = rawAns === undefined || rawAns === null || String(rawAns).trim() === '';
-      const correctOption = (q.options || []).find((o) => o.isCorrect);
-      const expectedId = correctOption?.id;
-      const expectedLabel = correctOption ? getOptionLabel(correctOption) : undefined;
-      const expectedContent = correctOption ? getOptionText(correctOption) : undefined;
-      const fallbackCorrect = typeof q.correctAnswer === 'string' ? q.correctAnswer.trim() : '';
+      const correctOptions = (q.options || []).filter((o) => o.isCorrect);
+      const isMultiAnswer =
+        correctOptions.length > 1 ||
+        (Array.isArray(q.correctAnswer) && q.correctAnswer.length > 1);
 
-      let isCorrect = false;
-      if (!isUnanswered) {
-        const studentStr = String(rawAns).trim();
-        isCorrect = Boolean(
-          (expectedId && studentStr.toLowerCase() === expectedId.toLowerCase()) ||
-            (expectedLabel && studentStr.toLowerCase() === expectedLabel.toLowerCase()) ||
-            (expectedContent && studentStr.trim() === expectedContent.trim()) ||
-            (fallbackCorrect && studentStr.toLowerCase() === fallbackCorrect.toLowerCase())
+      if (isMultiAnswer) {
+        const expectedTokens = new Set<string>(
+          correctOptions.length > 0
+            ? correctOptions.map((o) => (getOptionLabel(o) || o.id || '').trim().toLowerCase())
+            : (Array.isArray(q.correctAnswer) ? q.correctAnswer : []).map((a) => String(a).trim().toLowerCase())
         );
-      }
+        const expectedIds = new Set<string>(
+          correctOptions.map((o) => String(o.id || '').trim().toLowerCase()).filter(Boolean)
+        );
+        const rawList: string[] = Array.isArray(rawAns)
+          ? rawAns.map((v) => String(v).trim()).filter(Boolean)
+          : typeof rawAns === 'string' && rawAns.trim()
+          ? rawAns
+              .split(',')
+              .map((v) => v.trim())
+              .filter(Boolean)
+          : [];
+        const uniqueSelected = Array.from(new Set(rawList.map((v) => v.toLowerCase())));
+        const isUnanswered = uniqueSelected.length === 0;
 
-      const earned = isCorrect ? qMaxPoints : 0;
-      totalScore += earned;
-      sectionTrackers[secId].score = Math.round((sectionTrackers[secId].score + earned) * 10000) / 10000;
+        let correctSelected = 0;
+        let incorrectSelected = 0;
+        for (const sel of uniqueSelected) {
+          if (expectedTokens.has(sel) || expectedIds.has(sel)) {
+            correctSelected += 1;
+          } else {
+            incorrectSelected += 1;
+          }
+        }
 
-      if (isUnanswered) {
-        unansweredCount += 1;
-      } else if (isCorrect) {
-        correctCount += 1;
-        mcqCorrectCount += 1;
-        sectionTrackers[secId].correctCount += 1;
+        const totalExpected = Math.max(1, expectedTokens.size);
+        const isFullyCorrect =
+          !isUnanswered && incorrectSelected === 0 && correctSelected === totalExpected;
+        const allowPartial = Boolean(
+          typeof q.gradingRule === 'object' && q.gradingRule !== null && q.gradingRule.allowPartialCredit
+        );
+        const isPartial =
+          !isFullyCorrect &&
+          allowPartial &&
+          incorrectSelected === 0 &&
+          correctSelected > 0;
+
+        const earned = isFullyCorrect
+          ? qMaxPoints
+          : isPartial
+          ? Math.round((correctSelected / totalExpected) * qMaxPoints * 100) / 100
+          : 0;
+
+        totalScore += earned;
+        sectionTrackers[secId].score =
+          Math.round((sectionTrackers[secId].score + earned) * 10000) / 10000;
+
+        if (isUnanswered) {
+          unansweredCount += 1;
+        } else if (isFullyCorrect) {
+          correctCount += 1;
+          mcqCorrectCount += 1;
+          sectionTrackers[secId].correctCount += 1;
+        } else {
+          wrongCount += 1;
+        }
+
+        const displayCorrect =
+          correctOptions.length > 0
+            ? correctOptions
+                .map((o) => `${getOptionLabel(o) ? `${getOptionLabel(o)}. ` : ''}${getOptionText(o)}`)
+                .join(' | ')
+            : (Array.isArray(q.correctAnswer) ? q.correctAnswer : []).join(', ');
+
+        gradingResults[qId] = {
+          questionId: qId,
+          questionType: qType,
+          sectionId: secId,
+          isCorrect: isFullyCorrect,
+          isPartial,
+          score: earned,
+          maxScore: qMaxPoints,
+          gradingStatus: isUnanswered
+            ? 'unanswered'
+            : isFullyCorrect
+            ? 'correct'
+            : isPartial
+            ? 'partial'
+            : 'incorrect',
+          studentAnswer: rawList,
+          correctAnswer: revealCorrectAnswers ? displayCorrect : undefined,
+          feedback: isUnanswered
+            ? 'Chưa trả lời (0 điểm).'
+            : isFullyCorrect
+            ? `Chính xác hoàn toàn (+${earned} điểm).`
+            : isPartial
+            ? `Đúng một phần (${correctSelected}/${totalExpected} đáp án đúng, +${earned} điểm).`
+            : incorrectSelected > 0
+            ? 'Có lựa chọn không chính xác (0 điểm).'
+            : 'Chưa chọn đủ các đáp án đúng (0 điểm).',
+          explanation: revealCorrectAnswers ? q.explanation || '' : '',
+        };
       } else {
-        wrongCount += 1;
+        const isUnanswered = rawAns === undefined || rawAns === null || String(rawAns).trim() === '';
+        const correctOption = correctOptions[0];
+        const expectedId = correctOption?.id;
+        const expectedLabel = correctOption ? getOptionLabel(correctOption) : undefined;
+        const expectedContent = correctOption ? getOptionText(correctOption) : undefined;
+        const fallbackCorrect = typeof q.correctAnswer === 'string' ? q.correctAnswer.trim() : '';
+
+        let isCorrect = false;
+        if (!isUnanswered) {
+          const studentStr = String(rawAns).trim();
+          isCorrect = Boolean(
+            (expectedId && studentStr.toLowerCase() === expectedId.toLowerCase()) ||
+              (expectedLabel && studentStr.toLowerCase() === expectedLabel.toLowerCase()) ||
+              (expectedContent && studentStr.trim() === expectedContent.trim()) ||
+              (fallbackCorrect && studentStr.toLowerCase() === fallbackCorrect.toLowerCase())
+          );
+        }
+
+        const earned = isCorrect ? qMaxPoints : 0;
+        totalScore += earned;
+        sectionTrackers[secId].score = Math.round((sectionTrackers[secId].score + earned) * 10000) / 10000;
+
+        if (isUnanswered) {
+          unansweredCount += 1;
+        } else if (isCorrect) {
+          correctCount += 1;
+          mcqCorrectCount += 1;
+          sectionTrackers[secId].correctCount += 1;
+        } else {
+          wrongCount += 1;
+        }
+
+        const displayCorrect = correctOption
+          ? `${expectedLabel ? `${expectedLabel}. ` : ''}${expectedContent || ''}`
+          : fallbackCorrect;
+
+        gradingResults[qId] = {
+          questionId: qId,
+          questionType: qType,
+          sectionId: secId,
+          isCorrect,
+          score: earned,
+          maxScore: qMaxPoints,
+          gradingStatus: isUnanswered ? 'unanswered' : isCorrect ? 'correct' : 'incorrect',
+          studentAnswer: rawAns,
+          correctAnswer: revealCorrectAnswers ? displayCorrect : undefined,
+          feedback: isUnanswered
+            ? 'Chưa trả lời (0 điểm).'
+            : isCorrect
+            ? `Chính xác (+${earned} điểm).`
+            : 'Không chính xác (0 điểm).',
+          explanation: revealCorrectAnswers ? q.explanation || '' : '',
+        };
       }
-
-      const displayCorrect = correctOption
-        ? `${expectedLabel ? `${expectedLabel}. ` : ''}${expectedContent || ''}`
-        : fallbackCorrect;
-
-      gradingResults[qId] = {
-        questionId: qId,
-        questionType: qType,
-        sectionId: secId,
-        isCorrect,
-        score: earned,
-        maxScore: qMaxPoints,
-        gradingStatus: isUnanswered ? 'unanswered' : isCorrect ? 'correct' : 'incorrect',
-        studentAnswer: rawAns,
-        correctAnswer: revealCorrectAnswers ? displayCorrect : undefined,
-        feedback: isUnanswered
-          ? 'Chưa trả lời (0 điểm).'
-          : isCorrect
-          ? `Chính xác (+${earned} điểm).`
-          : 'Không chính xác (0 điểm).',
-        explanation: revealCorrectAnswers ? q.explanation || '' : '',
-      };
     } else if (qType === 'true_false') {
       const stmtMap = extractStatementAnswersMap(q);
       const hasFourStatements =
@@ -1024,7 +1128,6 @@ export function gradeExaminationSubmission(
         };
       }
     } else if (qType === 'short_answer' || qType === 'fill_in_the_blank' || qType === 'numeric') {
-      const valRes = validateShortAnswerInput(rawAns, false);
       const primaryAnswers = Array.isArray(q.correctAnswer)
         ? q.correctAnswer
         : q.correctAnswer !== undefined && q.correctAnswer !== null
@@ -1043,25 +1146,68 @@ export function gradeExaminationSubmission(
         .filter(Boolean);
       const normalizedAccepted = allAcceptedRaw.map((a) => normalizeShortAnswer(a));
 
+      const rawText = rawAns === undefined || rawAns === null ? '' : String(rawAns).trim();
+      const isEmpty = rawText.length === 0;
+      const gradingRuleObj =
+        typeof q.gradingRule === 'object' && q.gradingRule !== null ? q.gradingRule : undefined;
+      const numericTol =
+        typeof gradingRuleObj?.numericTolerance === 'number' && gradingRuleObj.numericTolerance >= 0
+          ? gradingRuleObj.numericTolerance
+          : undefined;
+      const useNumericToleranceMode =
+        !isStandard10Pt && (qType === 'numeric' || numericTol !== undefined);
+
       let isCorrect = false;
+      let isInvalidFormat = false;
       let feedbackMsg = '';
 
-      if (valRes.isEmpty) {
+      if (isEmpty) {
         unansweredCount += 1;
         feedbackMsg = 'Chưa trả lời (0 điểm).';
-      } else if (!valRes.valid) {
-        wrongCount += 1;
-        feedbackMsg = valRes.error || 'Đáp án vượt quá 4 ký tự cho phép (0 điểm).';
-      } else {
-        isCorrect = normalizedAccepted.includes(valRes.normalized);
-        if (isCorrect) {
-          correctCount += 1;
-          shortAnswerCorrectCount += 1;
-          sectionTrackers[secId].correctCount += 1;
-          feedbackMsg = `Chính xác (+${qMaxPoints} điểm).`;
-        } else {
+      } else if (useNumericToleranceMode) {
+        // Strict numeric parser supporting comma/dot decimals and optional unit suffix
+        const cleaned = rawText.replace(/\s+/g, ' ').replace(',', '.');
+        const numMatch = cleaned.match(/^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)(?:\s*([a-zA-Z°Ωµμ/%²³·^-]+))?$/);
+        if (!numMatch) {
+          isInvalidFormat = true;
           wrongCount += 1;
-          feedbackMsg = 'Không chính xác (0 điểm).';
+          feedbackMsg = 'Giá trị nhập không phải định dạng số hợp lệ (0 điểm).';
+        } else {
+          const parsedStudent = Number(numMatch[1]);
+          const tol = numericTol ?? 1e-6;
+          isCorrect = allAcceptedRaw.some((acc) => {
+            const accMatch = acc.replace(',', '.').match(/^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)/);
+            if (!accMatch) return false;
+            const parsedExpected = Number(accMatch[1]);
+            return Number.isFinite(parsedExpected) && Math.abs(parsedStudent - parsedExpected) <= tol;
+          });
+          if (isCorrect) {
+            correctCount += 1;
+            shortAnswerCorrectCount += 1;
+            sectionTrackers[secId].correctCount += 1;
+            feedbackMsg = `Chính xác (+${qMaxPoints} điểm).`;
+          } else {
+            wrongCount += 1;
+            feedbackMsg = 'Không chính xác (0 điểm).';
+          }
+        }
+      } else {
+        const valRes = validateShortAnswerInput(rawAns, false);
+        if (!valRes.valid) {
+          isInvalidFormat = true;
+          wrongCount += 1;
+          feedbackMsg = valRes.error || 'Đáp án vượt quá 4 ký tự cho phép (0 điểm).';
+        } else {
+          isCorrect = normalizedAccepted.includes(valRes.normalized);
+          if (isCorrect) {
+            correctCount += 1;
+            shortAnswerCorrectCount += 1;
+            sectionTrackers[secId].correctCount += 1;
+            feedbackMsg = `Chính xác (+${qMaxPoints} điểm).`;
+          } else {
+            wrongCount += 1;
+            feedbackMsg = 'Không chính xác (0 điểm).';
+          }
         }
       }
 
@@ -1076,8 +1222,8 @@ export function gradeExaminationSubmission(
         isCorrect,
         score: earned,
         maxScore: qMaxPoints,
-        gradingStatus: valRes.isEmpty ? 'unanswered' : !valRes.valid ? 'invalid_length' : isCorrect ? 'correct' : 'incorrect',
-        studentAnswer: rawAns === undefined || rawAns === null ? '' : String(rawAns),
+        gradingStatus: isEmpty ? 'unanswered' : isInvalidFormat ? 'invalid_length' : isCorrect ? 'correct' : 'incorrect',
+        studentAnswer: rawText,
         correctAnswer: revealCorrectAnswers ? allAcceptedRaw.join(' hoặc ') : undefined,
         feedback: feedbackMsg,
         explanation: revealCorrectAnswers ? q.explanation || '' : '',

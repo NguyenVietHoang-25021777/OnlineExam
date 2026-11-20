@@ -27,18 +27,26 @@ import {
   UserCheck,
   AlertTriangle,
   RotateCcw,
-  Loader2
+  Loader2,
+  ClipboardCheck,
+  BarChart3
 } from 'lucide-react';
 import {
   Assignment,
+  Examination,
   HomeworkSubmission,
   ClassRoom,
   Subject,
+  Topic,
+  Skill,
+  Question,
   Student,
   FileAttachment,
   StorageUsageInfo,
   StorageConfigStatus
 } from '../../types';
+import { ExamEditorModal } from '../exams/ExamEditorModal';
+import { ExamLeaderboardModal } from '../exams/ExamLeaderboardModal';
 import {
   fetchAssignments,
   createAssignment,
@@ -61,6 +69,13 @@ interface HomeworkManagementProps {
   classes: ClassRoom[];
   subjects: Subject[];
   students: Student[];
+  examinations?: Examination[];
+  bankQuestions?: Question[];
+  topics?: Topic[];
+  skills?: Skill[];
+  onCreateExam?: (data: Omit<Examination, 'id' | 'teacherId' | 'createdAt' | 'updatedAt'>) => Promise<void>;
+  onUpdateExam?: (id: string, data: Partial<Examination>) => Promise<void>;
+  onDeleteExam?: (id: string) => Promise<void>;
   showToast: (msg: string, type?: 'success' | 'error') => void;
   onDataChanged?: () => void | Promise<void>;
 }
@@ -99,6 +114,13 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
   classes,
   subjects,
   students,
+  examinations = [],
+  bankQuestions = [],
+  topics = [],
+  skills = [],
+  onCreateExam,
+  onUpdateExam,
+  onDeleteExam,
   showToast,
   onDataChanged
 }) => {
@@ -107,6 +129,16 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
   const [searchTerm, setSearchTerm] = useState('');
   const [filterClass, setFilterClass] = useState<string>('all');
   const [filterSubject, setFilterSubject] = useState<string>('all');
+  const [filterType, setFilterType] = useState<'all' | 'file' | 'online_quiz'>('all');
+  const [filterStatus, setFilterStatus] = useState<'all' | 'active' | 'draft' | 'overdue'>('all');
+
+  // Online Quiz Homework Modal & Results States
+  const [isQuizModalOpen, setIsQuizModalOpen] = useState(false);
+  const [editingQuiz, setEditingQuiz] = useState<Examination | null>(null);
+  const [isSavingQuiz, setIsSavingQuiz] = useState(false);
+  const [resultsQuiz, setResultsQuiz] = useState<Examination | null>(null);
+  const [quizToDelete, setQuizToDelete] = useState<Examination | null>(null);
+  const [isDeletingQuiz, setIsDeletingQuiz] = useState(false);
 
   // Modal states
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
@@ -215,18 +247,100 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
     );
   }, [students, selectedClassIds]);
 
-  // Filtered assignments
+  // Filtered file-based assignments
   const filteredAssignments = useMemo(() => {
+    const now = Date.now();
     return assignments.filter(a => {
       if (filterClass !== 'all' && !a.classIds.includes(filterClass)) return false;
       if (filterSubject !== 'all' && a.subjectId !== filterSubject) return false;
+      if (filterStatus !== 'all') {
+        const isDraft = a.status === 'draft';
+        const isOverdue = !isDraft && new Date(a.deadline).getTime() < now;
+        if (filterStatus === 'draft' && !isDraft) return false;
+        if (filterStatus === 'overdue' && !isOverdue) return false;
+        if (filterStatus === 'active' && (isDraft || isOverdue || a.status === 'closed')) return false;
+      }
       if (searchTerm) {
         const text = (a.title + ' ' + (a.description || '')).toLowerCase();
         if (!text.includes(searchTerm.toLowerCase())) return false;
       }
       return true;
     });
-  }, [assignments, filterClass, filterSubject, searchTerm]);
+  }, [assignments, filterClass, filterSubject, filterStatus, searchTerm]);
+
+  // Filtered online quiz homeworks (reusing Examination records with isHomeworkQuiz / type === 'homework')
+  const filteredQuizHomeworks = useMemo(() => {
+    const now = Date.now();
+    return examinations
+      .filter(e => e.isHomeworkQuiz || e.type === 'homework')
+      .filter(e => {
+        if (filterClass !== 'all' && !(e.classIds || []).includes(filterClass)) return false;
+        if (filterSubject !== 'all' && e.subjectId !== filterSubject) return false;
+        if (filterStatus !== 'all') {
+          const isDraft = e.status === 'draft';
+          const deadlineMs = e.deadline ? new Date(e.deadline).getTime() : Infinity;
+          const isOverdue = !isDraft && deadlineMs < now;
+          if (filterStatus === 'draft' && !isDraft) return false;
+          if (filterStatus === 'overdue' && !isOverdue) return false;
+          if (filterStatus === 'active' && (isDraft || isOverdue || e.status === 'completed')) return false;
+        }
+        if (searchTerm) {
+          const text = (e.title + ' ' + (e.description || '')).toLowerCase();
+          if (!text.includes(searchTerm.toLowerCase())) return false;
+        }
+        return true;
+      });
+  }, [examinations, filterClass, filterSubject, filterStatus, searchTerm]);
+
+  const handleSaveQuizHomework = async (examData: any) => {
+    if (!onCreateExam && !onUpdateExam) {
+      showToast('Chức năng lưu bài tập trắc nghiệm chưa được cấu hình.', 'error');
+      return;
+    }
+    setIsSavingQuiz(true);
+    try {
+      const payload = {
+        ...examData,
+        isHomeworkQuiz: true,
+        type: 'homework' as const
+      };
+      if (editingQuiz && onUpdateExam) {
+        await onUpdateExam(editingQuiz.id, payload);
+        showToast(`Đã cập nhật bài tập trắc nghiệm "${payload.title}"!`);
+      } else if (onCreateExam) {
+        await onCreateExam(payload);
+        showToast(
+          payload.status === 'published'
+            ? `Đã giao bài tập trắc nghiệm "${payload.title}" tới học sinh!`
+            : `Đã lưu bản nháp bài tập trắc nghiệm "${payload.title}"!`
+        );
+      }
+      await onDataChanged?.();
+      setIsQuizModalOpen(false);
+      setEditingQuiz(null);
+    } catch (err: any) {
+      console.error('[Save Quiz Homework Error]', err);
+      showToast(err?.message || 'Lỗi khi lưu bài tập trắc nghiệm.', 'error');
+    } finally {
+      setIsSavingQuiz(false);
+    }
+  };
+
+  const handleConfirmDeleteQuiz = async () => {
+    if (!quizToDelete || !onDeleteExam) return;
+    setIsDeletingQuiz(true);
+    try {
+      await onDeleteExam(quizToDelete.id);
+      showToast(`Đã xóa bài tập trắc nghiệm "${quizToDelete.title}".`);
+      await onDataChanged?.();
+      setQuizToDelete(null);
+    } catch (err: any) {
+      console.error('[Delete Quiz Homework Error]', err);
+      showToast(err?.message || 'Lỗi khi xóa bài tập trắc nghiệm.', 'error');
+    } finally {
+      setIsDeletingQuiz(false);
+    }
+  };
 
   // Open create modal
   const handleOpenCreate = () => {
@@ -551,17 +665,34 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
             <span>Quản Lý Bài Tập Về Nhà</span>
           </h1>
           <p className="text-xs text-slate-500 mt-1">
-            Giao bài tập từ máy tính, đính kèm đa tệp (PDF, Word, Excel, Ảnh), thu bài và chấm điểm trực tuyến
+            Giao bài tập tải tệp (PDF, Word, Excel, Ảnh) hoặc bài tập trắc nghiệm trực tuyến chấm điểm tự động
           </p>
         </div>
 
-        <button
-          onClick={handleOpenCreate}
-          className="px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs flex items-center gap-2 transition-all shrink-0"
-        >
-          <Plus className="w-4 h-4" />
-          <span>Giao bài tập mới</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={handleOpenCreate}
+            className="px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-bold bg-white hover:bg-slate-50 text-indigo-700 border border-indigo-200 shadow-xs flex items-center gap-2 transition-all cursor-pointer"
+          >
+            <Upload className="w-4 h-4" />
+            <span>Bài tập tải tệp</span>
+          </button>
+
+          {(onCreateExam || onUpdateExam) && (
+            <button
+              type="button"
+              onClick={() => {
+                setEditingQuiz(null);
+                setIsQuizModalOpen(true);
+              }}
+              className="px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs flex items-center gap-2 transition-all cursor-pointer"
+            >
+              <ClipboardCheck className="w-4 h-4" />
+              <span>Bài tập Trắc nghiệm Online</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Supabase Storage Free Tier Usage & Status Bar (Requirement 8) */}
@@ -630,6 +761,27 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <select
+            value={filterType}
+            onChange={e => setFilterType(e.target.value as 'all' | 'file' | 'online_quiz')}
+            className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white font-medium text-slate-700"
+          >
+            <option value="all">Tất cả loại bài tập</option>
+            <option value="file">Bài tập tải tệp</option>
+            <option value="online_quiz">Trắc nghiệm Online</option>
+          </select>
+
+          <select
+            value={filterStatus}
+            onChange={e => setFilterStatus(e.target.value as 'all' | 'active' | 'draft' | 'overdue')}
+            className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white font-medium text-slate-700"
+          >
+            <option value="all">Tất cả trạng thái</option>
+            <option value="active">Đang giao</option>
+            <option value="draft">Bản nháp</option>
+            <option value="overdue">Quá hạn nộp</option>
+          </select>
+
+          <select
             value={filterClass}
             onChange={e => setFilterClass(e.target.value)}
             className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white"
@@ -657,20 +809,169 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
         </div>
       </div>
 
-      {/* List of Assignments */}
+      {/* List of Assignments (File-based + Online Quiz) */}
       {loading ? (
         <div className="p-12 text-center text-slate-400">Đang tải danh sách bài tập...</div>
-      ) : filteredAssignments.length === 0 ? (
+      ) : (filterType === 'file' ? filteredAssignments.length : filterType === 'online_quiz' ? filteredQuizHomeworks.length : filteredAssignments.length + filteredQuizHomeworks.length) === 0 ? (
         <div className="bg-white rounded-2xl border border-slate-200/80 p-12 text-center shadow-xs">
           <FileText className="w-10 h-10 text-slate-300 mx-auto mb-2" />
-          <p className="text-sm font-semibold text-slate-700">Chưa có bài tập nào được giao.</p>
+          <p className="text-sm font-semibold text-slate-700">Chưa có bài tập nào phù hợp bộ lọc.</p>
           <p className="text-xs text-slate-400 mt-1">
-            Bấm &quot;Giao bài tập mới&quot; để tải tệp bài tập từ máy tính và phân phối tới học sinh.
+            Chọn &quot;Bài tập tải tệp&quot; để đính kèm đề bài từ máy tính hoặc &quot;Bài tập Trắc nghiệm Online&quot; để giao đề tương tác tự chấm điểm.
           </p>
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-          {filteredAssignments.map(asg => {
+          {filterType !== 'file' &&
+            filteredQuizHomeworks.map(quiz => {
+              const isDraft = quiz.status === 'draft';
+              const isClosed = quiz.status === 'completed';
+              const isOverdue = !isDraft && Boolean(quiz.deadline) && new Date(quiz.deadline!).getTime() < Date.now();
+              const quizClassNames =
+                quiz.classNames && quiz.classNames.length > 0
+                  ? quiz.classNames
+                  : classes.filter(c => (quiz.classIds || []).includes(c.id)).map(c => c.name);
+
+              return (
+                <div
+                  key={`quiz_${quiz.id}`}
+                  className="bg-white rounded-2xl border border-blue-200/80 p-5 shadow-xs hover:shadow-md transition-shadow flex flex-col justify-between space-y-4"
+                >
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-blue-600 text-white inline-flex items-center gap-1">
+                          <ClipboardCheck className="w-3 h-3" />
+                          Trắc nghiệm Online
+                        </span>
+                        <span className="px-2.5 py-0.5 rounded-md text-[11px] font-bold bg-indigo-50 text-indigo-700">
+                          {quiz.subjectName || subjects.find(s => s.id === quiz.subjectId)?.name || 'Môn học'}
+                        </span>
+                      </div>
+
+                      <span
+                        className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
+                          isDraft
+                            ? 'bg-slate-100 text-slate-600'
+                            : isClosed
+                            ? 'bg-rose-100 text-rose-700'
+                            : isOverdue
+                            ? 'bg-amber-100 text-amber-700'
+                            : 'bg-emerald-100 text-emerald-700'
+                        }`}
+                      >
+                        {isDraft ? 'Bản nháp' : isClosed ? 'Đã đóng' : isOverdue ? 'Quá hạn nộp' : 'Đang giao'}
+                      </span>
+                    </div>
+
+                    <div>
+                      <h3 className="text-base font-bold text-slate-900 line-clamp-1">{quiz.title}</h3>
+                      <p className="text-xs text-slate-500 mt-1 line-clamp-2 leading-relaxed">
+                        {quiz.description || `${quiz.totalQuestions || quiz.questions?.length || 0} câu hỏi tương tác chấm điểm tự động.`}
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <span className="text-slate-400 font-medium">Lớp:</span>
+                      {quizClassNames.length > 0 ? (
+                        quizClassNames.map((cName, idx) => (
+                          <span key={idx} className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-semibold">
+                            {cName}
+                          </span>
+                        ))
+                      ) : (
+                        <span className="text-slate-500">Toàn khối</span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-100 text-center">
+                      <div className="p-2 rounded-xl bg-slate-50 border border-slate-100">
+                        <div className="text-[10px] text-slate-400">Số câu</div>
+                        <div className="text-xs font-bold text-slate-800">
+                          {quiz.totalQuestions || quiz.questions?.length || 0} câu
+                        </div>
+                      </div>
+                      <div className="p-2 rounded-xl bg-slate-50 border border-slate-100">
+                        <div className="text-[10px] text-slate-400">Thời lượng</div>
+                        <div className="text-xs font-bold text-slate-800">{quiz.durationMinutes || 30} phút</div>
+                      </div>
+                      <div className="p-2 rounded-xl bg-slate-50 border border-slate-100">
+                        <div className="text-[10px] text-slate-400">Lượt làm</div>
+                        <div className="text-xs font-bold text-indigo-700">{quiz.maxAttempts || 1} lượt</div>
+                      </div>
+                    </div>
+
+                    <div className="text-xs space-y-1 text-slate-500 pt-2 border-t border-slate-100">
+                      <div className="flex items-center justify-between">
+                        <span className="flex items-center gap-1 text-slate-400">
+                          <Clock className="w-3.5 h-3.5" />
+                          Hạn nộp:
+                        </span>
+                        <strong className="text-slate-700">
+                          {quiz.deadline
+                            ? new Date(quiz.deadline).toLocaleString('vi-VN', {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                                day: '2-digit',
+                                month: '2-digit',
+                                year: 'numeric'
+                              })
+                            : 'Không giới hạn'}
+                        </strong>
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <span className="flex items-center gap-1 text-slate-400">
+                          <Award className="w-3.5 h-3.5" />
+                          Thang điểm:
+                        </span>
+                        <strong className="text-indigo-600">
+                          {quiz.totalPoints || 10} điểm
+                          {quiz.allowLateSubmission ? ' • Cho nộp muộn' : ''}
+                        </strong>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setResultsQuiz(quiz)}
+                      className="flex-1 py-2 px-3 rounded-xl font-bold text-xs bg-blue-50 hover:bg-blue-100 text-blue-700 transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <BarChart3 className="w-4 h-4 text-blue-600" />
+                      <span>Kết quả & Thống kê</span>
+                    </button>
+
+                    {onUpdateExam && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingQuiz(quiz);
+                          setIsQuizModalOpen(true);
+                        }}
+                        title="Chỉnh sửa bài tập trắc nghiệm"
+                        className="p-2 text-slate-500 hover:text-indigo-600 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
+                      >
+                        <Edit2 className="w-4 h-4" />
+                      </button>
+                    )}
+
+                    {onDeleteExam && (
+                      <button
+                        type="button"
+                        onClick={() => setQuizToDelete(quiz)}
+                        title="Xóa bài tập trắc nghiệm"
+                        className="p-2 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+
+          {filterType !== 'online_quiz' && filteredAssignments.map(asg => {
             const isClosed = asg.status === 'closed';
             const isDraft = asg.status === 'draft';
             const isOverdue = new Date(asg.deadline).getTime() < Date.now();
@@ -682,9 +983,15 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
               >
                 <div className="space-y-3">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="px-2.5 py-0.5 rounded-md text-[11px] font-bold bg-indigo-50 text-indigo-700">
-                      {asg.subjectName}
-                    </span>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-slate-100 text-slate-700 inline-flex items-center gap-1">
+                        <Paperclip className="w-3 h-3" />
+                        Bài tập tệp
+                      </span>
+                      <span className="px-2.5 py-0.5 rounded-md text-[11px] font-bold bg-indigo-50 text-indigo-700">
+                        {asg.subjectName}
+                      </span>
+                    </div>
 
                     <span
                       className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
@@ -1560,6 +1867,82 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
                   <span>Xác nhận Lưu trữ</span>
                 ) : (
                   <span>Xác nhận Xóa vĩnh viễn</span>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Modal 4: Create / Edit Online Quiz Homework (reusing ExamEditorModal) */}
+      <ExamEditorModal
+        isOpen={isQuizModalOpen}
+        onClose={() => {
+          setIsQuizModalOpen(false);
+          setEditingQuiz(null);
+        }}
+        exam={editingQuiz}
+        isHomeworkQuizMode={true}
+        subjects={subjects}
+        topics={topics}
+        skills={skills}
+        classes={classes}
+        bankQuestions={bankQuestions}
+        onSave={handleSaveQuizHomework}
+        isSaving={isSavingQuiz}
+      />
+
+      {/* Modal 5: Online Quiz Homework Results & Analytics (reusing ExamLeaderboardModal) */}
+      {resultsQuiz && (
+        <ExamLeaderboardModal
+          isOpen={Boolean(resultsQuiz)}
+          onClose={() => setResultsQuiz(null)}
+          exam={resultsQuiz}
+          students={students}
+          classes={classes}
+          currentUserId={teacherId}
+          currentUserRole="teacher"
+          showToast={(msg, type) => showToast(msg, type === 'error' ? 'error' : 'success')}
+        />
+      )}
+
+      {/* Modal 6: Delete Online Quiz Homework Confirmation */}
+      {quizToDelete && (
+        <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full shadow-2xl border border-slate-100 overflow-hidden text-xs p-5 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="p-2.5 rounded-xl bg-rose-100 text-rose-600 shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">Xóa bài tập trắc nghiệm?</h3>
+                <p className="text-xs text-slate-500 mt-1">
+                  Bạn có chắc chắn muốn xóa bài tập <strong className="text-slate-800">&quot;{quizToDelete.title}&quot;</strong>? Học sinh sẽ không còn thấy bài tập này.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2.5 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setQuizToDelete(null)}
+                disabled={isDeletingQuiz}
+                className="px-4 py-2 font-semibold text-slate-600 hover:bg-slate-100 rounded-xl transition-colors"
+              >
+                Hủy bỏ
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDeleteQuiz}
+                disabled={isDeletingQuiz}
+                className="px-4 py-2 font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-xl shadow-xs flex items-center gap-1.5 transition-colors"
+              >
+                {isDeletingQuiz ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Đang xóa...</span>
+                  </>
+                ) : (
+                  <span>Xác nhận xóa</span>
                 )}
               </button>
             </div>

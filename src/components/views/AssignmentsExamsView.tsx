@@ -679,6 +679,13 @@ const AssignmentsExamsView: React.FC<AssignmentsExamsViewProps> = ({
           classes={classes}
           subjects={subjects}
           students={students}
+          examinations={examinations}
+          bankQuestions={questions}
+          topics={topics}
+          skills={skills}
+          onCreateExam={onCreateExam}
+          onUpdateExam={onUpdateExam}
+          onDeleteExam={onDeleteExam}
           showToast={showToast}
           onDataChanged={onRefreshData}
         />

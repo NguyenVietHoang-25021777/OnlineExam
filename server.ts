@@ -2566,7 +2566,43 @@ app.post('/api/exams/finalize-attempt', async (req, res) => {
     }
 
     const now = new Date().toISOString();
+    const nowMs = Date.now();
     const resolvedExamId = examId || examSnapshot?.id || '';
+    const resolvedStudentId = studentId || caller?.uid || 'student_test';
+
+    // Server-authoritative Attempt Limit enforcement (excluding duplicate submission of same attemptId handled above)
+    const configuredMaxAttempts = Number(examSnapshot?.maxAttempts);
+    if (Number.isFinite(configuredMaxAttempts) && configuredMaxAttempts > 0 && resolvedExamId) {
+      const priorFinalizedCount = attemptsRegistry.filter(
+        (a: any) =>
+          a.examId === resolvedExamId &&
+          (a.studentId === resolvedStudentId || (caller?.uid && a.studentUid === caller.uid)) &&
+          a.id !== attemptId &&
+          (a.status === 'submitted' || a.status === 'graded' || a.status === 'timeout')
+      ).length;
+      if (priorFinalizedCount >= configuredMaxAttempts) {
+        return res.status(403).json({
+          success: false,
+          error: `Bạn đã hết lượt làm bài cho phép (${priorFinalizedCount}/${configuredMaxAttempts} lần).`,
+        });
+      }
+    }
+
+    // Server-authoritative Deadline & Late Submission enforcement (60s grace for auto-submit clock skew)
+    let isLateSubmission = false;
+    const configuredDeadline = examSnapshot?.deadline || examSnapshot?.endTime;
+    if (configuredDeadline) {
+      const deadlineMs = new Date(configuredDeadline).getTime();
+      if (Number.isFinite(deadlineMs) && nowMs > deadlineMs + 60_000) {
+        if (!examSnapshot?.allowLateSubmission) {
+          return res.status(403).json({
+            success: false,
+            error: 'Đã quá hạn nộp bài và giáo viên không cho phép nộp muộn.',
+          });
+        }
+        isLateSubmission = true;
+      }
+    }
 
     // Normalize incoming questions into canonical Examination format
     const rawQuestions = Array.isArray(examSnapshot?.questions) ? examSnapshot.questions : [];
@@ -2631,14 +2667,21 @@ app.post('/api/exams/finalize-attempt', async (req, res) => {
     const finalScore = gradingOutput.totalScore;
     const maxPossibleScore = gradingOutput.maxScore;
     const percentage = gradingOutput.percentage;
-    const passed = percentage >= 50;
+    const configuredPassingScore =
+      typeof examSnapshot?.passingScore === 'number' && Number.isFinite(examSnapshot.passingScore)
+        ? examSnapshot.passingScore
+        : undefined;
+    const passed =
+      configuredPassingScore !== undefined
+        ? finalScore >= configuredPassingScore
+        : percentage >= 50;
     const hasEssayQuestions = gradingOutput.gradingPending;
     const finalStatus = reason === 'timeout' ? 'timeout' : (hasEssayQuestions ? 'submitted' : 'graded');
 
     const questionGradingResults = Object.values(gradingOutput.gradingResults).map((gr) => ({
       ...gr,
       questionType: examWithKeys.questions.find((q: any) => q.id === gr.questionId)?.type || 'multiple_choice',
-      needsTeacherReview: false,
+      needsTeacherReview: gr.gradingStatus === 'pending_review',
     }));
 
     const resolvedStartTime = startTime || existing?.startTime || existing?.createdAt || now;
@@ -2670,6 +2713,7 @@ app.post('/api/exams/finalize-attempt', async (req, res) => {
       startTime: resolvedStartTime,
       submitTime: now,
       submittedAt: now,
+      isLate: isLateSubmission,
       completionTimeSeconds: resolvedCompletionSec,
       score: finalScore,
       totalScore: finalScore,

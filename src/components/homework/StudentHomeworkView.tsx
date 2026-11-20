@@ -244,7 +244,13 @@ const StudentHomeworkView: React.FC<StudentHomeworkViewProps> = ({
             new Date(a.updatedAt || a.createdAt).getTime()
         );
       const att = matchingAttempts[0];
+      const completedAttemptsCount = matchingAttempts.filter(
+        a => a.status === 'submitted' || a.status === 'graded' || a.status === 'timeout'
+      ).length;
+      const maxAttempts = Math.max(1, exm.maxAttempts || 1);
       const deadlineMs = exm.deadline ? new Date(exm.deadline).getTime() : Infinity;
+      const isPastDeadline = nowMs > deadlineMs;
+      const allowLate = Boolean(exm.allowLateSubmission);
 
       let status: StudentLearningItemStatus = 'not_started';
       if (att) {
@@ -255,9 +261,14 @@ const StudentHomeworkView: React.FC<StudentHomeworkViewProps> = ({
         } else {
           status = 'submitted';
         }
-      } else if (nowMs > deadlineMs || exm.status === 'completed') {
+      } else if ((isPastDeadline && !allowLate) || exm.status === 'completed') {
         status = 'overdue';
       }
+
+      const canStartOrRetry =
+        exm.status !== 'completed' &&
+        (status === 'in_progress' ||
+          (completedAttemptsCount < maxAttempts && (!isPastDeadline || allowLate)));
 
       const itemClassIds = exm.classIds || (exm.classId ? [exm.classId] : []);
       const classNames = classes
@@ -287,6 +298,9 @@ const StudentHomeworkView: React.FC<StudentHomeworkViewProps> = ({
         status,
         grade: typeof att?.score === 'number' ? att.score : undefined,
         feedback: att?.feedback,
+        completedAttemptsCount,
+        maxAttempts,
+        canStartOrRetry,
         rawAssignment: undefined as Assignment | undefined,
         rawSubmission: undefined as HomeworkSubmission | undefined,
         rawExam: exm,
@@ -518,7 +532,11 @@ const StudentHomeworkView: React.FC<StudentHomeworkViewProps> = ({
                         ) : (
                           <>
                             <ClipboardList className="w-3.5 h-3.5" />
-                            <span>Bài thi ({item.durationMinutes}p)</span>
+                            <span>
+                              {item.rawExam?.isHomeworkQuiz
+                                ? `Bài tập Trắc nghiệm (${item.durationMinutes}p)`
+                                : `Bài thi (${item.durationMinutes}p)`}
+                            </span>
                           </>
                         )}
                       </span>
@@ -629,32 +647,37 @@ const StudentHomeworkView: React.FC<StudentHomeworkViewProps> = ({
                   )}
 
                   {item.type === 'examination' && item.rawExam && onStartExam && (
-                    <button
-                      disabled={
-                        item.status === 'submitted' ||
-                        item.status === 'graded' ||
-                        item.status === 'overdue'
-                      }
-                      onClick={() => onStartExam(item.rawExam!)}
-                      className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-1.5 ${
-                        item.status === 'submitted' || item.status === 'graded'
-                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 cursor-default'
-                          : item.status === 'overdue'
-                          ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
-                          : 'bg-blue-600 hover:bg-blue-700 text-white shadow-md shadow-blue-600/20 cursor-pointer'
-                      }`}
-                    >
-                      <Play className="w-3.5 h-3.5" />
-                      <span>
-                        {item.status === 'in_progress'
-                          ? 'Tiếp tục thi'
-                          : item.status === 'submitted' || item.status === 'graded'
-                          ? 'Đã hoàn thành'
-                          : item.status === 'overdue'
-                          ? 'Đã quá hạn'
-                          : 'Bắt đầu làm bài'}
-                      </span>
-                    </button>
+                    <div className="flex items-center gap-2">
+                      {'maxAttempts' in item && item.maxAttempts > 1 && (
+                        <span className="text-[11px] font-semibold px-2 py-1 rounded-lg bg-slate-100 text-slate-600">
+                          Lượt: {item.completedAttemptsCount}/{item.maxAttempts}
+                        </span>
+                      )}
+                      <button
+                        disabled={!('canStartOrRetry' in item && item.canStartOrRetry)}
+                        onClick={() => onStartExam(item.rawExam!)}
+                        className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-1.5 ${
+                          'canStartOrRetry' in item && item.canStartOrRetry
+                            ? 'bg-blue-600 hover:bg-blue-700 text-white shadow-md shadow-blue-600/20 cursor-pointer'
+                            : item.status === 'submitted' || item.status === 'graded'
+                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 cursor-default'
+                            : 'bg-slate-100 text-slate-400 cursor-not-allowed'
+                        }`}
+                      >
+                        <Play className="w-3.5 h-3.5" />
+                        <span>
+                          {item.status === 'in_progress'
+                            ? 'Tiếp tục làm bài'
+                            : 'canStartOrRetry' in item && item.canStartOrRetry && item.completedAttemptsCount > 0
+                            ? `Làm lại (${item.completedAttemptsCount}/${item.maxAttempts})`
+                            : item.status === 'submitted' || item.status === 'graded'
+                            ? ('maxAttempts' in item && item.maxAttempts > 1 ? 'Hết lượt làm bài' : 'Đã hoàn thành')
+                            : item.status === 'overdue'
+                            ? 'Đã quá hạn'
+                            : 'Bắt đầu làm bài'}
+                        </span>
+                      </button>
+                    </div>
                   )}
                 </div>
               </div>

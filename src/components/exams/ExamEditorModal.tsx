@@ -49,6 +49,7 @@ interface ExamEditorModalProps {
   onClose: () => void;
   exam?: Examination | null;
   initialTemplateType?: ExamTemplateType;
+  isHomeworkQuizMode?: boolean;
   subjects: Subject[];
   topics: Topic[];
   skills: Skill[];
@@ -63,6 +64,7 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
   onClose,
   exam,
   initialTemplateType,
+  isHomeworkQuizMode = false,
   subjects,
   topics,
   skills: _skills,
@@ -71,15 +73,23 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
   onSave,
   isSaving = false,
 }) => {
-  const [activeTab, setActiveTab] = useState<'settings' | 'questions' | 'answer_keys'>('settings');
+  const isQuizHomework = Boolean(isHomeworkQuizMode || exam?.isHomeworkQuiz);
+  const [activeTab, setActiveTab] = useState<'settings' | 'questions' | 'answer_keys' | 'preview'>('settings');
   const [title, setTitle] = useState(exam?.title || '');
   const [description, setDescription] = useState(exam?.description || '');
   const [examTemplateType, setExamTemplateType] = useState<ExamTemplateType>(
-    exam?.examTemplateType || exam?.templateType || initialTemplateType || 'standard_10pt'
+    exam?.examTemplateType || exam?.templateType || initialTemplateType || (isQuizHomework ? 'custom' : 'standard_10pt')
   );
   const [resultReleaseMode, setResultReleaseMode] = useState<ExamResultReleaseMode>(
-    exam?.resultReleaseMode || 'score_only'
+    exam?.resultReleaseMode || (isQuizHomework ? 'immediate_with_answers' : 'score_only')
   );
+  const [maxAttempts, setMaxAttempts] = useState<number>(exam?.maxAttempts || 1);
+  const [allowLateSubmission, setAllowLateSubmission] = useState<boolean>(exam?.allowLateSubmission ?? false);
+  const [allowReviewAttempts, setAllowReviewAttempts] = useState<boolean>(exam?.allowReviewAttempts ?? true);
+  const [passingScore, setPassingScore] = useState<string>(
+    typeof exam?.passingScore === 'number' ? String(exam.passingScore) : ''
+  );
+  const [gradeLevel, setGradeLevel] = useState<string>(exam?.gradeLevel || '');
   const [leaderboardVisibility, setLeaderboardVisibility] = useState<LeaderboardVisibilityMode>(
     exam?.leaderboardVisibility || 'immediate'
   );
@@ -491,9 +501,20 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
     });
 
     try {
+      const parsedPassing =
+        passingScore.trim() !== '' && Number.isFinite(Number(passingScore))
+          ? Number(passingScore)
+          : undefined;
       await onSave({
         title: title.trim(),
         description: description.trim(),
+        type: isQuizHomework ? 'homework' : 'examination',
+        isHomeworkQuiz: isQuizHomework,
+        gradeLevel: gradeLevel || undefined,
+        maxAttempts: Math.max(1, Number(maxAttempts) || 1),
+        allowLateSubmission,
+        allowReviewAttempts,
+        passingScore: parsedPassing,
         examTemplateType,
         templateType: examTemplateType,
         sections: examTemplateType === 'standard_10pt' ? STANDARD_10PT_SECTIONS : undefined,
@@ -536,10 +557,18 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
             </div>
             <div>
               <h2 className="text-lg font-bold">
-                {exam ? 'Chỉnh Sửa Đề Thi & Đáp Án Chuẩn' : 'Thiết Lập Đề Thi Trực Tuyến Chuẩn 10 Điểm'}
+                {isQuizHomework
+                  ? exam
+                    ? 'Chỉnh Sửa Bài Tập Trắc Nghiệm Online'
+                    : 'Tạo Bài Tập Trắc Nghiệm / Kiểm Tra Online'
+                  : exam
+                  ? 'Chỉnh Sửa Đề Thi & Đáp Án Chuẩn'
+                  : 'Thiết Lập Đề Thi Trực Tuyến Chuẩn 10 Điểm'}
               </h2>
               <p className="text-xs text-slate-300">
-                Hỗ trợ Đề chuẩn 10 điểm (28 câu: Phần I 4.5đ, Phần II 4.0đ, Phần III 1.5đ), Chuyển đổi LaTeX & Chấm điểm tự động tức thì
+                {isQuizHomework
+                  ? 'Hỗ trợ Trắc nghiệm 1/nhiều đáp án, Đúng/Sai 4 ý, Trả lời số có dung sai, Tự luận, Ngân hàng câu hỏi & Chấm tự động'
+                  : 'Hỗ trợ Đề chuẩn 10 điểm (28 câu: Phần I 4.5đ, Phần II 4.0đ, Phần III 1.5đ), Chuyển đổi LaTeX & Chấm điểm tự động tức thì'}
               </p>
             </div>
           </div>
@@ -605,6 +634,18 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                   {publishValidation.issues.length}
                 </span>
               )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('preview')}
+              className={`px-3.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors ${
+                activeTab === 'preview'
+                  ? 'bg-indigo-600 text-white shadow-xs'
+                  : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'
+              }`}
+            >
+              <Sparkles className="w-4 h-4" />
+              <span>4. Xem trước học sinh</span>
             </button>
           </div>
 
@@ -945,7 +986,134 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                   />
                   <span>Cho phép chuyển câu tự do giữa các phần</span>
                 </label>
+                <label className="flex items-center space-x-2 text-xs text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={allowLateSubmission}
+                    onChange={(e) => setAllowLateSubmission(e.target.checked)}
+                    className="rounded-sm text-indigo-600"
+                  />
+                  <span>Cho phép nộp bài muộn sau hạn chót</span>
+                </label>
+                <label className="flex items-center space-x-2 text-xs text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={allowReviewAttempts}
+                    onChange={(e) => setAllowReviewAttempts(e.target.checked)}
+                    className="rounded-sm text-indigo-600"
+                  />
+                  <span>Cho phép học sinh xem lại bài làm sau khi nộp</span>
+                </label>
               </div>
+
+              {/* Quiz Homework Attempt Limit, Passing Score & Grade Level */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-3 border-t border-slate-100">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Số lần làm bài tối đa
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={20}
+                    value={maxAttempts}
+                    onChange={(e) => setMaxAttempts(Math.max(1, Number(e.target.value) || 1))}
+                    className="w-full px-3 py-1.5 rounded-xl border border-slate-200 text-xs text-slate-800"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Điểm đạt tối thiểu (tùy chọn)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    step={0.5}
+                    value={passingScore}
+                    onChange={(e) => setPassingScore(e.target.value)}
+                    placeholder="Mặc định 50% tổng điểm"
+                    className="w-full px-3 py-1.5 rounded-xl border border-slate-200 text-xs text-slate-800"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Khối lớp (tùy chọn)
+                  </label>
+                  <select
+                    value={gradeLevel}
+                    onChange={(e) => setGradeLevel(e.target.value)}
+                    className="w-full px-3 py-1.5 rounded-xl border border-slate-200 text-xs text-slate-800 bg-white"
+                  >
+                    <option value="">Tất cả khối</option>
+                    <option value="10">Lớp 10</option>
+                    <option value="11">Lớp 11</option>
+                    <option value="12">Lớp 12</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'preview' && (
+            <div className="space-y-4">
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                <div>
+                  <div className="text-slate-500">Tổng số câu hỏi</div>
+                  <div className="text-base font-bold text-slate-900">{normalizedExamQuestions.length} câu</div>
+                </div>
+                <div>
+                  <div className="text-slate-500">Tổng điểm tối đa</div>
+                  <div className="text-base font-bold text-indigo-700">{publishValidation.totalPoints} điểm</div>
+                </div>
+                <div>
+                  <div className="text-slate-500">Thời gian / Số lượt</div>
+                  <div className="text-base font-bold text-slate-900">{durationMinutes} phút · {maxAttempts} lượt</div>
+                </div>
+                <div>
+                  <div className="text-slate-500">Hạn nộp / Lớp giao</div>
+                  <div className="text-xs font-bold text-slate-800 mt-0.5">
+                    {deadline ? new Date(deadline).toLocaleString('vi-VN') : 'Không giới hạn'} · {selectedClassIds.length} lớp
+                  </div>
+                </div>
+              </div>
+
+              {normalizedExamQuestions.length === 0 ? (
+                <div className="p-8 text-center text-xs text-slate-500 border border-dashed border-slate-200 rounded-xl">
+                  Chưa có câu hỏi nào. Hãy sang tab &ldquo;2. Biên soạn Câu hỏi&rdquo; để thêm câu hỏi trước khi xuất bản.
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {normalizedExamQuestions.map((q, idx) => (
+                    <div key={q.id} className="p-4 rounded-xl bg-white border border-slate-200 space-y-2.5">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-bold text-slate-900">Câu {idx + 1}</span>
+                        <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-600 font-semibold">
+                          {getQuestionType(q)} · {q.points || 1}đ
+                        </span>
+                      </div>
+                      <div className="text-sm text-slate-800">
+                        <MathRenderer content={getQuestionStem(q)} />
+                      </div>
+                      {q.diagrams && q.diagrams.length > 0 && <DiagramRenderer diagrams={q.diagrams} />}
+                      {Array.isArray(q.options) && q.options.length > 0 && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                          {q.options.map((opt, oIdx) => (
+                            <div
+                              key={opt.id || oIdx}
+                              className="p-2.5 rounded-lg border border-slate-200 bg-slate-50/70 text-xs text-slate-700 flex items-start gap-2"
+                            >
+                              <span className="font-mono font-bold text-slate-900 shrink-0">
+                                {getOptionLabel(opt) || String.fromCharCode(65 + oIdx)}.
+                              </span>
+                              <MathRenderer content={getOptionText(opt)} />
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
