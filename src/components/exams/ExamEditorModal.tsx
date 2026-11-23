@@ -22,6 +22,7 @@ import {
   Skill,
   ClassRoom,
   Question,
+  SharedStimulusGroup,
   StandardExamSectionId,
   TrueFalseStatementKey,
   LeaderboardVisibilityMode,
@@ -40,8 +41,15 @@ import {
   validateExaminationForPublish,
   validateShortAnswerInput,
 } from '../../utils/examStandard';
+import {
+  linkQuestionToGroup,
+  syncQuestionsAndStimulusGroups,
+  unlinkQuestionFromGroup,
+} from '../../utils/sharedStimulus';
 import { MathRenderer } from '../common/MathRenderer';
 import { DiagramRenderer } from '../common/DiagramRenderer';
+import { SharedStimulusCard } from '../common/SharedStimulusCard';
+import { SharedStimulusManager } from '../common/SharedStimulusManager';
 import {
   OptionImageInput,
   PasteableQuestionTextarea,
@@ -124,10 +132,16 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
   const [shuffleOptions, setShuffleOptions] = useState(exam?.shuffleOptions ?? false);
   const [allowNavigation, setAllowNavigation] = useState(exam?.allowNavigation ?? true);
 
-  // Working list of exam questions (stored directly as full objects so teacher can edit stems, options, and answer keys inline)
+  // Working list of exam questions & shared stimulus groups
   const [examQuestions, setExamQuestions] = useState<Question[]>(() => {
     if (exam?.questions && exam.questions.length > 0) {
       return JSON.parse(JSON.stringify(exam.questions));
+    }
+    return [];
+  });
+  const [stimulusGroups, setStimulusGroups] = useState<SharedStimulusGroup[]>(() => {
+    if (exam?.stimulusGroups && exam.stimulusGroups.length > 0) {
+      return JSON.parse(JSON.stringify(exam.stimulusGroups));
     }
     return [];
   });
@@ -509,6 +523,8 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
       };
     });
 
+    const syncedForSave = syncQuestionsAndStimulusGroups(stimulusGroups, finalQuestionsSnapshot);
+
     try {
       const parsedPassing =
         passingScore.trim() !== '' && Number.isFinite(Number(passingScore))
@@ -535,14 +551,15 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
         classIds: selectedClassIds,
         classNames,
         durationMinutes,
-        totalQuestions: finalQuestionsSnapshot.length,
+        totalQuestions: syncedForSave.questions.length,
         totalPoints: finalTotalPoints,
         status,
         deadline: deadline || undefined,
         shuffleQuestions,
         shuffleOptions,
         allowNavigation,
-        questions: finalQuestionsSnapshot,
+        questions: syncedForSave.questions,
+        stimulusGroups: syncedForSave.stimulusGroups,
       });
     } catch (err: any) {
       setErrorMsg(err?.message || 'Lỗi khi lưu kỳ thi.');
@@ -1092,46 +1109,76 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                 </div>
               ) : (
                 <div className="space-y-3">
-                  {normalizedExamQuestions.map((q, idx) => (
-                    <div key={q.id} className="p-4 rounded-xl bg-white border border-slate-200 space-y-2.5">
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="font-bold text-slate-900">Câu {idx + 1}</span>
-                        <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-600 font-semibold">
-                          {getQuestionType(q)} · {q.points || 1}đ
-                        </span>
-                      </div>
-                      <div className="text-sm text-slate-800">
-                        <MathRenderer content={getQuestionStem(q)} />
-                      </div>
-                      <DiagramRenderer diagrams={q.diagrams} images={q.images} />
-                      {Array.isArray(q.options) && q.options.length > 0 && (
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
-                          {q.options.map((opt, oIdx) => (
-                            <div
-                              key={opt.id || oIdx}
-                              className="p-2.5 rounded-lg border border-slate-200 bg-slate-50/70 text-xs text-slate-700 flex items-start gap-2"
-                            >
-                              <span className="font-mono font-bold text-slate-900 shrink-0">
-                                {getOptionLabel(opt) || String.fromCharCode(65 + oIdx)}.
-                              </span>
-                              <div className="flex-1 min-w-0 space-y-1.5">
-                                {getOptionText(opt) && (
-                                  <MathRenderer content={getOptionText(opt)} />
-                                )}
-                                {opt.diagrams && opt.diagrams.length > 0 && (
-                                  <DiagramRenderer
-                                    diagrams={opt.diagrams}
-                                    compact
-                                    variant="option"
-                                  />
-                                )}
-                              </div>
+                  {normalizedExamQuestions.map((q, idx) => {
+                    const prevQ = idx > 0 ? normalizedExamQuestions[idx - 1] : undefined;
+                    const group = q.stimulusGroupId
+                      ? stimulusGroups.find(g => g.id === q.stimulusGroupId)
+                      : undefined;
+                    const showGroupHeader = Boolean(group && prevQ?.stimulusGroupId !== group.id);
+                    const groupQuestionNums = group
+                      ? normalizedExamQuestions
+                          .map((item, i) => (item.stimulusGroupId === group.id ? i + 1 : -1))
+                          .filter(n => n > 0)
+                      : [];
+
+                    return (
+                      <React.Fragment key={q.id}>
+                        {showGroupHeader && group && (
+                          <SharedStimulusCard
+                            group={group}
+                            displayQuestionNumbers={groupQuestionNums}
+                            collapsible
+                            compact
+                          />
+                        )}
+                        <div className="p-4 rounded-xl bg-white border border-slate-200 space-y-2.5">
+                          <div className="flex items-center justify-between text-xs">
+                            <div className="flex items-center gap-2">
+                              <span className="font-bold text-slate-900">Câu {idx + 1}</span>
+                              {group && (
+                                <span className="px-2 py-0.5 rounded bg-sky-100 text-sky-900 text-[10px] font-bold">
+                                  {group.title}
+                                </span>
+                              )}
                             </div>
-                          ))}
+                            <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-600 font-semibold">
+                              {getQuestionType(q)} · {q.points || 1}đ
+                            </span>
+                          </div>
+                          <div className="text-sm text-slate-800">
+                            <MathRenderer content={getQuestionStem(q)} />
+                          </div>
+                          <DiagramRenderer diagrams={q.diagrams} images={q.images} />
+                          {Array.isArray(q.options) && q.options.length > 0 && (
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                              {q.options.map((opt, oIdx) => (
+                                <div
+                                  key={opt.id || oIdx}
+                                  className="p-2.5 rounded-lg border border-slate-200 bg-slate-50/70 text-xs text-slate-700 flex items-start gap-2"
+                                >
+                                  <span className="font-mono font-bold text-slate-900 shrink-0">
+                                    {getOptionLabel(opt) || String.fromCharCode(65 + oIdx)}.
+                                  </span>
+                                  <div className="flex-1 min-w-0 space-y-1.5">
+                                    {getOptionText(opt) && (
+                                      <MathRenderer content={getOptionText(opt)} />
+                                    )}
+                                    {opt.diagrams && opt.diagrams.length > 0 && (
+                                      <DiagramRenderer
+                                        diagrams={opt.diagrams}
+                                        compact
+                                        variant="option"
+                                      />
+                                    )}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
                         </div>
-                      )}
-                    </div>
-                  ))}
+                      </React.Fragment>
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -1139,6 +1186,16 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
 
           {activeTab === 'questions' && (
             <div className="space-y-5">
+              {/* Shared Stimulus Groups Manager inside Exam Editor */}
+              <SharedStimulusManager
+                stimulusGroups={stimulusGroups}
+                questions={normalizedExamQuestions}
+                compact
+                onChange={(nextGroups, nextQuestions) => {
+                  setStimulusGroups(nextGroups);
+                  setExamQuestions(nextQuestions);
+                }}
+              />
               {/* Section Filter & Quick Add Bar */}
               <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200">
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -1342,8 +1399,8 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                           key={q.id}
                           className="p-4 rounded-xl border border-slate-200 bg-white space-y-3 shadow-2xs"
                         >
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="flex items-center gap-2">
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <div className="flex items-center gap-2 flex-wrap">
                               <span className="px-2 py-0.5 rounded bg-slate-900 text-white text-xs font-bold">
                                 Câu {q.order}
                               </span>
@@ -1354,6 +1411,28 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                                   ? 'Phần II — Đúng/Sai 4 ý (1.0đ)'
                                   : 'Phần III — Trả lời ngắn (0.25đ)'}
                               </span>
+                              {stimulusGroups.length > 0 && (
+                                <select
+                                  value={q.stimulusGroupId || ''}
+                                  onChange={(e) => {
+                                    const nextGid = e.target.value;
+                                    const res = nextGid
+                                      ? linkQuestionToGroup(stimulusGroups, examQuestions, q.id, nextGid)
+                                      : unlinkQuestionFromGroup(stimulusGroups, examQuestions, q.id);
+                                    setStimulusGroups(res.stimulusGroups);
+                                    setExamQuestions(res.questions);
+                                  }}
+                                  title="Liên kết câu hỏi với nhóm dữ kiện dùng chung"
+                                  className="px-2 py-0.5 rounded-lg border border-sky-200 bg-sky-50/70 text-[10px] font-bold text-sky-900 max-w-[180px]"
+                                >
+                                  <option value="">Câu hỏi độc lập</option>
+                                  {stimulusGroups.map((g) => (
+                                    <option key={g.id} value={g.id}>
+                                      Dữ kiện: {g.title}
+                                    </option>
+                                  ))}
+                                </select>
+                              )}
                             </div>
                             <button
                               type="button"

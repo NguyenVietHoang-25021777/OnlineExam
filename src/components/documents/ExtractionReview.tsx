@@ -22,16 +22,33 @@ import {
   Calendar,
   Users
 } from 'lucide-react';
-import { ExtractedQuestionDraft, Question, QuestionDiagram, Subject, Topic, Skill, ClassRoom, Examination } from '../../types';
+import {
+  ExtractedQuestionDraft,
+  Question,
+  QuestionDiagram,
+  SharedStimulusGroup,
+  Subject,
+  Topic,
+  Skill,
+  ClassRoom,
+  Examination
+} from '../../types';
 import { MathRenderer } from '../common/MathRenderer';
 import { DiagramRenderer } from '../common/DiagramRenderer';
 import { OptionImageInput, PasteableQuestionTextarea } from '../common/PasteableQuestionFields';
+import { SharedStimulusManager } from '../common/SharedStimulusManager';
+import {
+  linkQuestionToGroup,
+  syncQuestionsAndStimulusGroups,
+  unlinkQuestionFromGroup,
+} from '../../utils/sharedStimulus';
 
 interface ExtractionReviewProps {
   documentTitle: string;
   sourceDocId?: string;
   sourceFileName?: string;
   initialQuestions: ExtractedQuestionDraft[];
+  initialStimulusGroups?: SharedStimulusGroup[];
   subjects: Subject[];
   topics: Topic[];
   skills: Skill[];
@@ -46,6 +63,7 @@ export const ExtractionReview: React.FC<ExtractionReviewProps> = ({
   sourceDocId,
   sourceFileName,
   initialQuestions,
+  initialStimulusGroups = [],
   subjects,
   topics,
   skills,
@@ -54,7 +72,11 @@ export const ExtractionReview: React.FC<ExtractionReviewProps> = ({
   onCreateExamFromQuestions,
   onBack
 }) => {
-  const [questions, setQuestions] = useState<ExtractedQuestionDraft[]>(initialQuestions);
+  const initialSynced = syncQuestionsAndStimulusGroups(initialStimulusGroups, initialQuestions);
+  const [stimulusGroups, setStimulusGroups] = useState<SharedStimulusGroup[]>(
+    initialSynced.stimulusGroups
+  );
+  const [questions, setQuestions] = useState<ExtractedQuestionDraft[]>(initialSynced.questions);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editForm, setEditForm] = useState<Partial<ExtractedQuestionDraft>>({});
   const [saving, setSaving] = useState(false);
@@ -85,30 +107,41 @@ export const ExtractionReview: React.FC<ExtractionReviewProps> = ({
   };
 
   const removeQuestion = (tempId: string) => {
-    setQuestions(prev => prev.filter(q => q.tempId !== tempId));
+    const remaining = questions.filter(q => q.tempId !== tempId);
+    const synced = syncQuestionsAndStimulusGroups(stimulusGroups, remaining);
+    setStimulusGroups(synced.stimulusGroups);
+    setQuestions(synced.questions);
   };
 
-  // Reordering
+  // Reordering (keeps group links synced in exact display order)
   const moveUp = (index: number) => {
     if (index === 0) return;
-    setQuestions(prev => {
-      const copy = [...prev];
-      const temp = copy[index];
-      copy[index] = copy[index - 1];
-      copy[index - 1] = temp;
-      return copy;
-    });
+    const copy = [...questions];
+    const temp = copy[index];
+    copy[index] = copy[index - 1];
+    copy[index - 1] = temp;
+    const synced = syncQuestionsAndStimulusGroups(stimulusGroups, copy);
+    setStimulusGroups(synced.stimulusGroups);
+    setQuestions(synced.questions);
   };
 
   const moveDown = (index: number) => {
     if (index >= questions.length - 1) return;
-    setQuestions(prev => {
-      const copy = [...prev];
-      const temp = copy[index];
-      copy[index] = copy[index + 1];
-      copy[index + 1] = temp;
-      return copy;
-    });
+    const copy = [...questions];
+    const temp = copy[index];
+    copy[index] = copy[index + 1];
+    copy[index + 1] = temp;
+    const synced = syncQuestionsAndStimulusGroups(stimulusGroups, copy);
+    setStimulusGroups(synced.stimulusGroups);
+    setQuestions(synced.questions);
+  };
+
+  const handleAssignQuestionGroup = (tempId: string, nextGroupId: string) => {
+    const res = nextGroupId
+      ? linkQuestionToGroup(stimulusGroups, questions, tempId, nextGroupId)
+      : unlinkQuestionFromGroup(stimulusGroups, questions, tempId);
+    setStimulusGroups(res.stimulusGroups);
+    setQuestions(res.questions);
   };
 
   // Add question
@@ -225,9 +258,17 @@ export const ExtractionReview: React.FC<ExtractionReviewProps> = ({
         tags: q.tags || [],
         diagrams: q.diagrams,
         images: q.images || [],
+        stimulusGroupId: q.stimulusGroupId,
+        hasSharedStimulus: Boolean(q.stimulusGroupId),
+        stimulusQuestionIndex: q.stimulusQuestionIndex,
+        hasIndividualMedia: Boolean(
+          (q.diagrams && q.diagrams.length > 0) || (q.images && q.images.length > 0)
+        ),
+        referencedFigureLabel: q.referencedFigureLabel,
         sourceDocumentId: sourceDocId,
         sourceFileName: sourceFileName || documentTitle,
         sourcePage: q.sourcePage || 1,
+        sourcePages: q.sourcePages,
         status: 'approved' as const,
         isUncertain: q.isUncertain,
         uncertaintyReason: q.uncertaintyReason,
@@ -275,9 +316,10 @@ export const ExtractionReview: React.FC<ExtractionReviewProps> = ({
         cid => classes.find(c => c.id === cid)?.name || 'Lớp'
       );
 
-      // Map approved drafts to frozen snapshot Question objects
-      const frozenQuestions: Question[] = approvedQuestions.map((q, idx) => ({
-        id: `qst_frozen_${Date.now()}_${idx}`,
+      // Map approved drafts to frozen snapshot Question objects while preserving shared stimulus links
+      const freezeSeed = Date.now();
+      const rawFrozenQuestions: Question[] = approvedQuestions.map((q, idx) => ({
+        id: `qst_frozen_${freezeSeed}_${idx}`,
         teacherId: '',
         questionText: q.questionText,
         subjectId: targetSubjectId,
@@ -295,11 +337,31 @@ export const ExtractionReview: React.FC<ExtractionReviewProps> = ({
         tags: q.tags || [],
         diagrams: q.diagrams,
         images: q.images || [],
+        stimulusGroupId: q.stimulusGroupId,
+        hasSharedStimulus: Boolean(q.stimulusGroupId),
+        stimulusQuestionIndex: q.stimulusQuestionIndex,
+        hasIndividualMedia: Boolean(
+          (q.diagrams && q.diagrams.length > 0) || (q.images && q.images.length > 0)
+        ),
+        referencedFigureLabel: q.referencedFigureLabel,
+        sourcePage: q.sourcePage,
+        sourcePages: q.sourcePages,
         usageCount: 1,
         status: 'approved',
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString()
       }));
+
+      // Keep only stimulus groups referenced by at least one approved question (or manually created with content)
+      const usedGroupIds = new Set(
+        rawFrozenQuestions.map(q => q.stimulusGroupId).filter((id): id is string => Boolean(id))
+      );
+      const activeStimulusGroups = stimulusGroups.filter(
+        g => usedGroupIds.has(g.id) || (g.linkedQuestionIds.length === 0 && g.content.trim().length > 0)
+      );
+      const syncedExamData = syncQuestionsAndStimulusGroups(activeStimulusGroups, rawFrozenQuestions);
+      const frozenQuestions = syncedExamData.questions;
+      const frozenStimulusGroups = syncedExamData.stimulusGroups;
 
       const totalPoints = frozenQuestions.reduce((sum, q) => sum + (q.points || 1), 0);
 
@@ -319,7 +381,8 @@ export const ExtractionReview: React.FC<ExtractionReviewProps> = ({
         shuffleQuestions,
         shuffleOptions,
         allowNavigation,
-        questions: frozenQuestions
+        questions: frozenQuestions,
+        stimulusGroups: frozenStimulusGroups
       });
 
       setIsExamModalOpen(false);
@@ -433,10 +496,23 @@ export const ExtractionReview: React.FC<ExtractionReviewProps> = ({
         </div>
       </div>
 
+      {/* Shared Stimulus Groups Manager (Review, Edit, Create, Merge, Split, Preview, Safe Delete) */}
+      <SharedStimulusManager
+        stimulusGroups={stimulusGroups}
+        questions={questions}
+        onChange={(nextGroups, nextQuestions) => {
+          setStimulusGroups(nextGroups);
+          setQuestions(nextQuestions);
+        }}
+      />
+
       {/* Questions Review List */}
       <div className="space-y-4">
         {questions.map((q, index) => {
           const isEditing = editingId === q.tempId;
+          const linkedGroup = q.stimulusGroupId
+            ? stimulusGroups.find(g => g.id === q.stimulusGroupId)
+            : undefined;
 
           return (
             <div
@@ -660,6 +736,32 @@ export const ExtractionReview: React.FC<ExtractionReviewProps> = ({
                       <span className="text-[11px] font-semibold text-indigo-600">
                         {q.points || 1} điểm
                       </span>
+
+                      {linkedGroup ? (
+                        <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-sky-100 text-sky-900 border border-sky-200">
+                          Dữ kiện chung: {linkedGroup.title}
+                        </span>
+                      ) : (
+                        <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-slate-100 text-slate-600">
+                          Câu hỏi độc lập
+                        </span>
+                      )}
+
+                      {stimulusGroups.length > 0 && (
+                        <select
+                          value={q.stimulusGroupId || ''}
+                          onChange={e => handleAssignQuestionGroup(q.tempId, e.target.value)}
+                          title="Chọn hoặc tách nhóm dữ kiện dùng chung cho câu hỏi này"
+                          className="px-2 py-0.5 rounded-lg border border-slate-200 bg-white text-[10px] font-semibold text-slate-700 max-w-[180px]"
+                        >
+                          <option value="">Độc lập (không dùng chung)</option>
+                          {stimulusGroups.map(g => (
+                            <option key={g.id} value={g.id}>
+                              Nhóm: {g.title}
+                            </option>
+                          ))}
+                        </select>
+                      )}
 
                       {q.isUncertain && (
                         <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 flex items-center gap-1">

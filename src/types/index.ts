@@ -299,6 +299,8 @@ export interface Examination {
   shuffleQuestions: boolean;
   shuffleOptions: boolean;
   allowNavigation: boolean;
+  /** Reusable shared stimulus groups (passages, experiments, diagrams, tables, formulas) linked to questions */
+  stimulusGroups?: SharedStimulusGroup[];
   questions: Question[]; // Immutable snapshot of questions at time of publishing
   submissionsCount?: number;
   averageScore?: number;
@@ -509,6 +511,48 @@ export interface QuestionDiagram {
   displaySize?: 'sm' | 'md' | 'lg';
 }
 
+export interface SharedStimulusTable {
+  id: string;
+  caption?: string;
+  headers: string[];
+  rows: string[][];
+}
+
+export interface SharedStimulusGroup {
+  /** Stable unique identifier for this shared stimulus group */
+  id: string;
+  /** Short teacher/student-facing label (e.g. "Dữ kiện dùng chung cho Câu 1 và Câu 2") */
+  title: string;
+  /** Original introductory cue line from source document if present */
+  introDirective?: string;
+  /** Shared text passage, physical parameters, constants, and LaTeX formulas */
+  content: string;
+  /** Shared diagrams and images belonging to this stimulus group */
+  diagrams?: QuestionDiagram[];
+  /** Shared image URLs for legacy compatibility */
+  images?: string[];
+  /** Structured shared data tables preserving headers, units, and values */
+  tables?: SharedStimulusTable[];
+  /** Ordered IDs (or tempIds during review) of questions linked to this shared stimulus */
+  linkedQuestionIds: string[];
+  /** Original 1-based question numbers referenced in source document (helpful during extraction/review) */
+  linkedQuestionNumbers?: number[];
+  /** Source page number(s) where this shared stimulus appeared */
+  sourcePages?: number[];
+  /** Original source excerpt shown to teachers when confidence is low */
+  sourceExcerpt?: string;
+  /** Detection confidence score (0..1) */
+  confidenceScore?: number;
+  /** Flagged when detection is uncertain and needs teacher confirmation */
+  needsReview?: boolean;
+  /** Human-readable explanation of why this group needs review */
+  reviewReason?: string;
+  /** How this group was detected or created */
+  detectionSource?: 'explicit_cue' | 'structural_context' | 'ai_multimodal' | 'manual';
+  createdAt?: string;
+  updatedAt?: string;
+}
+
 export interface QuestionOption {
   id: string; // 'A', 'B', 'C', 'D' or 'a', 'b', 'c', 'd'
   label?: string;
@@ -550,10 +594,21 @@ export interface Question {
   tags?: string[];
   images?: string[];
   diagrams?: QuestionDiagram[];
+  /** Foreign link to Examination.stimulusGroups[].id when this question belongs to a shared context */
+  stimulusGroupId?: string;
+  /** Explicit flag recording whether this question belongs to a shared stimulus group (false = independent) */
+  hasSharedStimulus?: boolean;
+  /** 1-based position of this question within its shared stimulus group */
+  stimulusQuestionIndex?: number;
+  /** Explicit flag indicating this question has its own individual image(s)/diagram(s) */
+  hasIndividualMedia?: boolean;
+  /** Optional reference to a figure or table label on a previous page */
+  referencedFigureLabel?: string;
   source?: string;
   sourceDocumentId?: string;
   sourceFileName?: string;
   sourcePage?: number;
+  sourcePages?: number[];
   status?: 'draft' | 'approved' | 'archived';
   usageCount?: number;
   isUncertain?: boolean;
@@ -573,6 +628,7 @@ export interface ExtractionChunkState {
   charLength: number;
   questionsCount: number;
   questions: ExtractedQuestionDraft[];
+  stimulusGroups?: SharedStimulusGroup[];
   error?: string;
   attempts: number;
   startedAt?: string;
@@ -599,6 +655,7 @@ export interface ExtractionJob {
   progressPercent: number;
   extractedQuestionsCount: number;
   questions: ExtractedQuestionDraft[];
+  stimulusGroups?: SharedStimulusGroup[];
   chunks: ExtractionChunkState[];
   error?: string;
   errorMessage?: string;
@@ -662,9 +719,16 @@ export interface ExtractedQuestionDraft {
   tags?: string[];
   images?: string[];
   diagrams?: QuestionDiagram[];
+  stimulusGroupId?: string;
+  hasSharedStimulus?: boolean;
+  stimulusQuestionIndex?: number;
+  hasIndividualMedia?: boolean;
+  referencedFigureLabel?: string;
+  sourceQuestionNumber?: number;
   sourceDocumentId?: string;
   sourceFileName?: string;
   sourcePage?: number;
+  sourcePages?: number[];
   status?: 'draft' | 'approved' | 'archived';
   isUncertain?: boolean;
   uncertaintyReason?: string;

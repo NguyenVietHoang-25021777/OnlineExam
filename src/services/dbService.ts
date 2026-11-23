@@ -19,6 +19,10 @@ import {
   validateImageFile,
 } from '../utils/clipboardImage';
 import {
+  buildGroupAwareQuestionOrder,
+  syncQuestionsAndStimulusGroups,
+} from '../utils/sharedStimulus';
+import {
   Student,
   ClassRoom,
   Subject,
@@ -2670,8 +2674,12 @@ export async function createExamination(
   const now = new Date().toISOString();
   const effectiveTeacherId = auth.currentUser?.uid || teacherId;
 
-  // Immutable snapshots of questions: copy them deeply
-  const frozenQuestions = JSON.parse(JSON.stringify(data.questions || []));
+  // Immutable snapshots of questions & shared stimulus groups: copy deeply and enforce bidirectional links
+  const rawFrozenQuestions: Question[] = JSON.parse(JSON.stringify(data.questions || []));
+  const rawFrozenStimulusGroups = JSON.parse(JSON.stringify(data.stimulusGroups || []));
+  const synced = syncQuestionsAndStimulusGroups(rawFrozenStimulusGroups, rawFrozenQuestions);
+  const frozenQuestions = synced.questions;
+  const frozenStimulusGroups = synced.stimulusGroups;
   const normalizedClassIds = Array.from(new Set(data.classIds || (data.classId ? [data.classId] : [])));
 
   const fullExam: Examination = {
@@ -2684,6 +2692,7 @@ export async function createExamination(
     classIds: normalizedClassIds,
     classId: normalizedClassIds[0] || '',
     questions: frozenQuestions,
+    ...(frozenStimulusGroups.length > 0 ? { stimulusGroups: frozenStimulusGroups } : { stimulusGroups: [] }),
     totalQuestions: frozenQuestions.length,
     submissionsCount: 0,
     createdAt: now,
@@ -2726,8 +2735,8 @@ export async function updateExamination(
       updatedAt: new Date().toISOString(),
     };
 
-    // If questions or status are updated, validate and protect answer keys
-    if (updates.questions || updates.status) {
+    // If questions, stimulusGroups, or status are updated, validate, sync links, and protect answer keys
+    if (updates.questions || updates.stimulusGroups || updates.status) {
       const existingSnap = await getDoc(docRef);
       const existingData = existingSnap.exists() ? (existingSnap.data() as Examination) : ({} as Examination);
       const keySnap = await getDoc(doc(db, EXAM_ANSWER_KEYS_COLLECTION, id)).catch(() => null);
@@ -2736,9 +2745,19 @@ export async function updateExamination(
           ? mergeAnswerKeysIntoExamination(existingData, keySnap.data() as ProtectedExamAnswerKeyDocument)
           : existingData;
 
+      const candidateQuestions = Array.isArray(updates.questions)
+        ? JSON.parse(JSON.stringify(updates.questions))
+        : JSON.parse(JSON.stringify(existingWithKeys.questions || []));
+      const candidateGroups = Array.isArray(updates.stimulusGroups)
+        ? JSON.parse(JSON.stringify(updates.stimulusGroups))
+        : JSON.parse(JSON.stringify(existingWithKeys.stimulusGroups || []));
+      const syncedUpdate = syncQuestionsAndStimulusGroups(candidateGroups, candidateQuestions);
+
       const candidateFullExam: Examination = {
         ...existingWithKeys,
         ...updates,
+        questions: syncedUpdate.questions,
+        stimulusGroups: syncedUpdate.stimulusGroups,
         id,
       } as Examination;
 
@@ -2749,10 +2768,11 @@ export async function updateExamination(
         }
       }
 
-      if (Array.isArray(updates.questions)) {
+      if (Array.isArray(updates.questions) || Array.isArray(updates.stimulusGroups)) {
         await persistProtectedExamAnswerKey(candidateFullExam);
         const stripped = stripAnswerKeysFromExamination(candidateFullExam);
         sanitizedUpdates.questions = stripped.questions;
+        sanitizedUpdates.stimulusGroups = stripped.stimulusGroups || [];
         sanitizedUpdates.totalQuestions = stripped.questions.length;
       }
     }
@@ -2926,11 +2946,13 @@ export async function getOrCreateExamAttempt(
     return existingAttempts[0];
   }
 
-  // Generate randomized question order and option orders if enabled
-  const questionIds = (exam.questions || []).map(q => q.id);
-  const randomizedQuestionIds = exam.shuffleQuestions
-    ? [...questionIds].sort(() => 0.5 - Math.random())
-    : questionIds;
+  // Generate group-preserving randomized question order (never splits shared-stimulus groups)
+  const orderedQuestions = buildGroupAwareQuestionOrder(
+    exam.questions || [],
+    exam.stimulusGroups,
+    Boolean(exam.shuffleQuestions)
+  );
+  const randomizedQuestionIds = orderedQuestions.map(q => q.id);
 
   const randomizedOptionsMap: Record<string, string[]> = {};
   if (exam.shuffleOptions) {

@@ -648,6 +648,9 @@ export function stripAnswerKeysFromExamination(exam: Examination): Examination {
             label: lbl,
             text: txt,
             content: txt,
+            ...(Array.isArray(opt.diagrams) && opt.diagrams.length > 0
+              ? { diagrams: opt.diagrams }
+              : {}),
           };
         })
       : [];
@@ -670,6 +673,9 @@ export function stripAnswerKeysFromExamination(exam: Examination): Examination {
 
   return {
     ...exam,
+    ...(Array.isArray(exam.stimulusGroups) && exam.stimulusGroups.length > 0
+      ? { stimulusGroups: exam.stimulusGroups }
+      : {}),
     questions: sanitizedQuestions,
   };
 }

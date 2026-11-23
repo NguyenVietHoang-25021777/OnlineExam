@@ -37,6 +37,7 @@ import {
 } from '../../services/dbService';
 import { MathRenderer } from '../common/MathRenderer';
 import { DiagramRenderer } from '../common/DiagramRenderer';
+import { SharedStimulusCard } from '../common/SharedStimulusCard';
 import {
   STANDARD_10PT_SECTIONS,
   inferStandardSectionId,
@@ -44,6 +45,7 @@ import {
   validateShortAnswerInput,
   shouldRevealAnswersToStudent
 } from '../../utils/examStandard';
+import { resolveOrderedExamQuestions } from '../../utils/sharedStimulus';
 import {
   computeExamLeaderboard,
   resolveLeaderboardVisibilityStatus,
@@ -228,29 +230,57 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
     );
   }, [leaderboardEntries, student, completedAttempt]);
 
-  // Questions in randomized or standard section order for this attempt
+  // Questions in group-preserving randomized or standard section order for this attempt
   const orderedQuestions: Question[] = useMemo(() => {
     const rawQuestions = exam.questions || [];
     if (isStandard10Pt) {
-      // Keep Part I -> Part II -> Part III order for standardized 10-point exam
-      const p1 = rawQuestions.filter(q => inferStandardSectionId(q) === 'part_1_mcq');
-      const p2 = rawQuestions.filter(q => inferStandardSectionId(q) === 'part_2_tf');
-      const p3 = rawQuestions.filter(q => inferStandardSectionId(q) === 'part_3_short');
+      // Keep Part I -> Part II -> Part III order while preserving shared-stimulus blocks inside each section
+      const p1 = resolveOrderedExamQuestions(
+        rawQuestions.filter(q => inferStandardSectionId(q) === 'part_1_mcq'),
+        exam.stimulusGroups
+      );
+      const p2 = resolveOrderedExamQuestions(
+        rawQuestions.filter(q => inferStandardSectionId(q) === 'part_2_tf'),
+        exam.stimulusGroups
+      );
+      const p3 = resolveOrderedExamQuestions(
+        rawQuestions.filter(q => inferStandardSectionId(q) === 'part_3_short'),
+        exam.stimulusGroups
+      );
       return [...p1, ...p2, ...p3];
     }
-    if (!attempt || !attempt.randomizedQuestionIds?.length) return rawQuestions;
-    const qMap = new Map(rawQuestions.map(q => [q.id, q]));
-    const mapped = attempt.randomizedQuestionIds
-      .map(id => qMap.get(id))
-      .filter((q): q is Question => q !== undefined);
-    return mapped.length === rawQuestions.length ? mapped : rawQuestions;
-  }, [attempt, exam.questions, isStandard10Pt]);
+    return resolveOrderedExamQuestions(
+      rawQuestions,
+      exam.stimulusGroups,
+      attempt?.randomizedQuestionIds
+    );
+  }, [attempt, exam.questions, exam.stimulusGroups, isStandard10Pt]);
 
   const currentQuestion = orderedQuestions[currentIndex] || orderedQuestions[0];
   const currentSectionId: StandardExamSectionId | undefined = useMemo(() => {
     if (!currentQuestion) return undefined;
     return inferStandardSectionId(currentQuestion);
   }, [currentQuestion]);
+
+  // Lookup shared stimulus group for current question (if any)
+  const currentStimulusContext = useMemo(() => {
+    if (!currentQuestion?.stimulusGroupId || !exam.stimulusGroups?.length) return null;
+    const group = exam.stimulusGroups.find(g => g.id === currentQuestion.stimulusGroupId);
+    if (!group) return null;
+    const groupDisplayIndices: number[] = [];
+    orderedQuestions.forEach((q, idx) => {
+      if (q.stimulusGroupId === group.id) {
+        groupDisplayIndices.push(idx + 1);
+      }
+    });
+    const positionInGroup = groupDisplayIndices.indexOf(currentIndex + 1) + 1;
+    return {
+      group,
+      displayQuestionNumbers: groupDisplayIndices,
+      positionInGroup: positionInGroup > 0 ? positionInGroup : 1,
+      totalInGroup: groupDisplayIndices.length || group.linkedQuestionIds.length,
+    };
+  }, [currentQuestion, currentIndex, exam.stimulusGroups, orderedQuestions]);
 
   // Clear short answer warning when switching questions
   useEffect(() => {
@@ -793,18 +823,28 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
                   const isFull = earned >= maxPts && maxPts > 0;
                   const isPartial = earned > 0 && earned < maxPts;
                   const tfCorrectCnt = res?.trueFalseCorrectCount ?? res?.correctStatementsCount;
+                  const prevQ = idx > 0 ? orderedQuestions[idx - 1] : undefined;
+                  const stimulusGroup = q.stimulusGroupId
+                    ? exam.stimulusGroups?.find(g => g.id === q.stimulusGroupId)
+                    : undefined;
+                  const showStimulusHeader = Boolean(
+                    stimulusGroup && prevQ?.stimulusGroupId !== stimulusGroup.id
+                  );
 
                   return (
-                    <div
-                      key={q.id}
-                      className={`p-4 rounded-2xl border text-xs transition-all ${
-                        isFull
-                          ? 'bg-emerald-50/40 border-emerald-200'
-                          : isPartial
-                          ? 'bg-amber-50/40 border-amber-200'
-                          : 'bg-rose-50/30 border-rose-200'
-                      }`}
-                    >
+                    <React.Fragment key={q.id}>
+                      {showStimulusHeader && stimulusGroup && (
+                        <SharedStimulusCard group={stimulusGroup} collapsible compact />
+                      )}
+                      <div
+                        className={`p-4 rounded-2xl border text-xs transition-all ${
+                          isFull
+                            ? 'bg-emerald-50/40 border-emerald-200'
+                            : isPartial
+                            ? 'bg-amber-50/40 border-amber-200'
+                            : 'bg-rose-50/30 border-rose-200'
+                        }`}
+                      >
                       <div className="flex items-center justify-between gap-2 mb-1.5">
                         <div className="flex items-center gap-2">
                           <span className="px-2.5 py-0.5 rounded-md font-bold bg-white border border-slate-200 text-slate-800">
@@ -853,7 +893,8 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
                           )}
                         </div>
                       )}
-                    </div>
+                      </div>
+                    </React.Fragment>
                   );
                 })}
               </div>
@@ -1113,6 +1154,17 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
                   <span>{isFlagged ? 'Đã đánh dấu xem lại' : 'Đánh dấu câu này'}</span>
                 </button>
               </div>
+
+              {/* Shared Stimulus Panel (collapsible on mobile/desktop, remains accessible across linked questions) */}
+              {currentStimulusContext && (
+                <SharedStimulusCard
+                  group={currentStimulusContext.group}
+                  questionPositionInGroup={currentStimulusContext.positionInGroup}
+                  totalQuestionsInGroup={currentStimulusContext.totalInGroup}
+                  displayQuestionNumbers={currentStimulusContext.displayQuestionNumbers}
+                  collapsible
+                />
+              )}
 
               {/* Question prompt text & diagrams with KaTeX MathRenderer and DiagramRenderer */}
               <div className="space-y-3">
@@ -1459,6 +1511,9 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
                 const isAnswered = isQuestionAnswered(q, ansItem);
                 const isMarked = ansItem?.markedForReview;
                 const isCurrent = idx === currentIndex;
+                const hasSharedGroup = Boolean(
+                  q.stimulusGroupId && exam.stimulusGroups?.some(g => g.id === q.stimulusGroupId)
+                );
 
                 return (
                   <button
@@ -1469,6 +1524,7 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
                       }
                     }}
                     disabled={!exam.allowNavigation && idx !== currentIndex}
+                    title={hasSharedGroup ? `Câu ${idx + 1} (Có dữ kiện dùng chung)` : `Câu ${idx + 1}`}
                     className={`relative h-9 rounded-xl text-xs font-bold transition-all flex items-center justify-center cursor-pointer ${
                       isCurrent ? 'ring-2 ring-indigo-600 ring-offset-2' : ''
                     } ${
@@ -1482,6 +1538,14 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
                     <span>{idx + 1}</span>
                     {isMarked && (
                       <Flag className="w-2.5 h-2.5 fill-amber-500 text-amber-500 absolute top-1 right-1" />
+                    )}
+                    {hasSharedGroup && (
+                      <span
+                        aria-hidden="true"
+                        className={`w-1.5 h-1.5 rounded-full absolute bottom-1 left-1/2 -translate-x-1/2 ${
+                          isAnswered ? 'bg-sky-200' : 'bg-sky-500'
+                        }`}
+                      />
                     )}
                   </button>
                 );
@@ -1502,6 +1566,14 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
                 <div className="w-3.5 h-3.5 rounded-sm bg-slate-100 shrink-0" />
                 <span>Chưa làm ({totalQuestions - answeredCount})</span>
               </div>
+              {exam.stimulusGroups && exam.stimulusGroups.length > 0 && (
+                <div className="flex items-center gap-2">
+                  <div className="w-3.5 h-3.5 rounded-sm bg-slate-100 flex items-end justify-center pb-0.5 shrink-0">
+                    <span className="w-1.5 h-1.5 rounded-full bg-sky-500" />
+                  </div>
+                  <span>Thuộc nhóm dữ kiện chung ({exam.stimulusGroups.length} nhóm)</span>
+                </div>
+              )}
             </div>
 
             {/* Security notice */}

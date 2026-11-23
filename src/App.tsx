@@ -119,8 +119,10 @@ import {
   ClassJoinRequest,
   ExtractionJob,
   ExtractionJobMode,
+  SharedStimulusGroup,
   UserProfile
 } from './types';
+import { syncQuestionsAndStimulusGroups } from './utils/sharedStimulus';
 
 import { AlertCircle, CheckCircle2, ShieldAlert } from 'lucide-react';
 
@@ -178,6 +180,7 @@ const MainApp: React.FC = () => {
     sourceDocId?: string;
     sourceFileName?: string;
     drafts: ExtractedQuestionDraft[];
+    stimulusGroups?: SharedStimulusGroup[];
   } | null>(null);
 
   const [loadingData, setLoadingData] = useState(true);
@@ -586,8 +589,9 @@ const MainApp: React.FC = () => {
 
   const openReviewFromJob = useCallback((docItem: UploadedDocument, job: ExtractionJob) => {
     const sub = subjects.find(s => s.id === (docItem.subjectId || job.subjectId)) || subjects[0];
-    const drafts: ExtractedQuestionDraft[] = (job.questions || []).map((q: any, idx: number) => ({
-      tempId: `draft_${Date.now()}_${idx}`,
+    const seed = Date.now();
+    const rawDrafts: ExtractedQuestionDraft[] = (job.questions || []).map((q: any, idx: number) => ({
+      tempId: q.tempId || `draft_${seed}_${idx}`,
       questionText: q.questionText,
       subjectId: sub?.id || docItem.subjectId || 'sub_default',
       subjectName: sub?.name || 'Môn học chung',
@@ -598,8 +602,16 @@ const MainApp: React.FC = () => {
       points: typeof q.points === 'number' ? q.points : 1,
       explanation: q.explanation || '',
       tags: q.tags || [],
+      diagrams: q.diagrams,
       images: q.images || [],
       sourcePage: q.sourcePage || 1,
+      sourcePages: q.sourcePages,
+      sourceQuestionNumber: q.sourceQuestionNumber,
+      stimulusGroupId: q.stimulusGroupId,
+      hasSharedStimulus: q.hasSharedStimulus,
+      stimulusQuestionIndex: q.stimulusQuestionIndex,
+      hasIndividualMedia: q.hasIndividualMedia,
+      referencedFigureLabel: q.referencedFigureLabel,
       status: 'draft',
       approved: true,
       isUncertain: Boolean(q.isUncertain),
@@ -607,11 +619,14 @@ const MainApp: React.FC = () => {
       confidenceScore: q.confidenceScore || 0.95
     }));
 
+    const synced = syncQuestionsAndStimulusGroups(job.stimulusGroups || [], rawDrafts);
+
     setActiveExtraction({
       docTitle: docItem.fileName.replace(/\.[^/.]+$/, ''),
       sourceDocId: docItem.id,
       sourceFileName: docItem.fileName,
-      drafts
+      drafts: synced.questions,
+      stimulusGroups: synced.stimulusGroups
     });
     setCurrentTab('extraction_review');
   }, [subjects]);
@@ -1531,6 +1546,7 @@ const MainApp: React.FC = () => {
                   sourceDocId={activeExtraction.sourceDocId}
                   sourceFileName={activeExtraction.sourceFileName}
                   initialQuestions={activeExtraction.drafts}
+                  initialStimulusGroups={activeExtraction.stimulusGroups}
                   subjects={subjects}
                   topics={topics}
                   skills={skills}

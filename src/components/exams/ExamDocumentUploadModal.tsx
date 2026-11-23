@@ -10,7 +10,13 @@ import {
   Zap,
   StopCircle
 } from 'lucide-react';
-import { Subject, ExtractedQuestionDraft, ExtractionJobMode, ExtractionJob } from '../../types';
+import {
+  Subject,
+  ExtractedQuestionDraft,
+  ExtractionJobMode,
+  ExtractionJob,
+  SharedStimulusGroup
+} from '../../types';
 import {
   uploadDocumentFile,
   startExtractionJob,
@@ -18,6 +24,7 @@ import {
   retryExtractionJob,
   cancelExtractionJob
 } from '../../services/dbService';
+import { syncQuestionsAndStimulusGroups } from '../../utils/sharedStimulus';
 
 interface ExamDocumentUploadModalProps {
   isOpen: boolean;
@@ -31,6 +38,7 @@ interface ExamDocumentUploadModalProps {
     subjectId: string;
     subjectName: string;
     drafts: ExtractedQuestionDraft[];
+    stimulusGroups?: SharedStimulusGroup[];
   }) => void;
   showToast: (msg: string, type?: 'success' | 'error') => void;
 }
@@ -97,8 +105,9 @@ export const ExamDocumentUploadModal: React.FC<ExamDocumentUploadModalProps> = (
   const finishWithJobResult = (job: ExtractionJob, fileUrl?: string) => {
     if (!selectedFile) return;
     const subjectObj = subjects.find(s => s.id === selectedSubjectId);
-    const drafts: ExtractedQuestionDraft[] = (job.questions || []).map((q: any, idx: number) => ({
-      tempId: `draft_${Date.now()}_${idx}`,
+    const seed = Date.now();
+    const rawDrafts: ExtractedQuestionDraft[] = (job.questions || []).map((q: any, idx: number) => ({
+      tempId: q.tempId || `draft_${seed}_${idx}`,
       questionText: q.questionText || `Câu ${idx + 1}`,
       subjectId: selectedSubjectId,
       subjectName: subjectObj?.name || 'Môn học chung',
@@ -114,8 +123,16 @@ export const ExamDocumentUploadModal: React.FC<ExamDocumentUploadModalProps> = (
       points: typeof q.points === 'number' ? q.points : 1,
       explanation: q.explanation || '',
       tags: q.tags || [],
+      diagrams: q.diagrams,
       images: q.images || [],
       sourcePage: q.sourcePage || 1,
+      sourcePages: q.sourcePages,
+      sourceQuestionNumber: q.sourceQuestionNumber,
+      stimulusGroupId: q.stimulusGroupId,
+      hasSharedStimulus: q.hasSharedStimulus,
+      stimulusQuestionIndex: q.stimulusQuestionIndex,
+      hasIndividualMedia: q.hasIndividualMedia,
+      referencedFigureLabel: q.referencedFigureLabel,
       status: 'draft',
       approved: true,
       isUncertain: Boolean(q.isUncertain),
@@ -123,7 +140,13 @@ export const ExamDocumentUploadModal: React.FC<ExamDocumentUploadModalProps> = (
       confidenceScore: q.confidenceScore || 0.95
     }));
 
-    showToast(`AI đã trích xuất thành công ${drafts.length} câu hỏi từ "${selectedFile.name}"!`);
+    const synced = syncQuestionsAndStimulusGroups(job.stimulusGroups || [], rawDrafts);
+    const groupSummary =
+      synced.stimulusGroups.length > 0
+        ? ` và ${synced.stimulusGroups.length} nhóm dữ kiện dùng chung`
+        : '';
+
+    showToast(`AI đã trích xuất thành công ${synced.questions.length} câu hỏi${groupSummary} từ "${selectedFile.name}"!`);
 
     onExtractionComplete({
       docTitle: selectedFile.name.replace(/\.[^/.]+$/, ''),
@@ -131,7 +154,8 @@ export const ExamDocumentUploadModal: React.FC<ExamDocumentUploadModalProps> = (
       fileUrl,
       subjectId: selectedSubjectId,
       subjectName: subjectObj?.name || 'Môn học chung',
-      drafts
+      drafts: synced.questions,
+      stimulusGroups: synced.stimulusGroups
     });
 
     onClose();
@@ -253,10 +277,10 @@ export const ExamDocumentUploadModal: React.FC<ExamDocumentUploadModalProps> = (
             </div>
             <div>
               <h3 className="font-bold text-sm text-slate-900">
-                Tạo Đề Thi Trực Tuyến Từ Tệp Tài Liệu (Gemini 3.8 Flash)
+                Tạo Đề Thi Trực Tuyến Từ Tệp Tài Liệu
               </h3>
               <p className="text-[11px] text-slate-500">
-                Xử lý phân đoạn thông minh không giới hạn thời gian, tự động ghép Bảng đáp án cuối đề
+                Nhận diện tự động dữ kiện dùng chung xuyên trang, công thức LaTeX &amp; tự động ghép Bảng đáp án
               </p>
             </div>
           </div>

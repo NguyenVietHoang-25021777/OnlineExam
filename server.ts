@@ -23,6 +23,11 @@ import {
   normalizeImageMimeType,
   validateImageBuffer,
 } from './src/utils/clipboardImage.js';
+import {
+  analyzeDocumentForSharedStimuli,
+  parseSharedStimulusDirective,
+  reconcileExtractedStimuli,
+} from './src/utils/sharedStimulus.js';
 
 dotenv.config();
 
@@ -3033,7 +3038,7 @@ export const EXTRACTION_AI_CONFIG: Record<
   }
 > = {
   quality: {
-    primaryModel: process.env.GEMINI_EXTRACTION_MODEL_QUALITY || 'gemini-3.8-flash',
+    primaryModel: process.env.GEMINI_EXTRACTION_MODEL_QUALITY || 'gemini-4-hydrogen',
     fallbackModel: 'gemini-3.8-flash',
     thinkingLevel: ThinkingLevel.HIGH,
     temperature: 0.1,
@@ -3041,7 +3046,7 @@ export const EXTRACTION_AI_CONFIG: Record<
     concurrency: 2
   },
   fast: {
-    primaryModel: process.env.GEMINI_EXTRACTION_MODEL_FAST || 'gemini-3.8-flash',
+    primaryModel: process.env.GEMINI_EXTRACTION_MODEL_FAST || 'gemini-4-hydrogen',
     fallbackModel: 'gemini-3.8-flash',
     thinkingLevel: ThinkingLevel.LOW,
     temperature: 0.1,
@@ -3057,6 +3062,7 @@ interface StoredExtractionChunk {
   rawText?: string;
   questionsCount: number;
   questions: any[];
+  stimulusGroups?: any[];
   error?: string;
   attempts: number;
   startedAt?: string;
@@ -3084,8 +3090,10 @@ interface StoredExtractionJob {
   progressPercent: number;
   extractedQuestionsCount: number;
   questions: any[];
+  stimulusGroups?: any[];
   chunks: StoredExtractionChunk[];
   answerKeyContext?: string;
+  fullCleanedText?: string;
   inlineMediaMimeType?: string;
   inlineMediaBase64?: string;
   error?: string;
@@ -3111,11 +3119,11 @@ function loadExtractionJobsRegistry(): Record<string, StoredExtractionJob> {
 
 function saveExtractionJobsRegistry(jobs: Record<string, StoredExtractionJob>): void {
   try {
-    // Strip large inlineMediaBase64 from completed jobs before writing to disk to keep registry compact
+    // Strip large inlineMediaBase64 and fullCleanedText from completed jobs before writing to disk
     const serializable: Record<string, StoredExtractionJob> = {};
     for (const [id, job] of Object.entries(jobs)) {
       if (job.status === 'completed' || job.status === 'cancelled') {
-        const { inlineMediaBase64, ...rest } = job;
+        const { inlineMediaBase64, fullCleanedText, ...rest } = job;
         serializable[id] = {
           ...rest,
           chunks: (rest.chunks || []).map(({ rawText, ...c }) => c)
@@ -3131,9 +3139,10 @@ function saveExtractionJobsRegistry(jobs: Record<string, StoredExtractionJob>): 
 }
 
 function sanitizeJobForClient(job: StoredExtractionJob) {
-  const { inlineMediaBase64, answerKeyContext, ...rest } = job;
+  const { inlineMediaBase64, answerKeyContext, fullCleanedText, ...rest } = job;
   return {
     ...rest,
+    stimulusGroups: Array.isArray(rest.stimulusGroups) ? rest.stimulusGroups : [],
     chunks: (rest.chunks || []).map(({ rawText, ...c }) => c)
   };
 }
@@ -3207,12 +3216,36 @@ async function resolveDocumentBuffer(params: {
     }
   }
 
-  // Fallback: HTTP fetch
+  // Fallback: HTTP fetch with SSRF validation
   if (fileUrl) {
     try {
       let fetchUrl = fileUrl;
-      if (fileUrl.startsWith('/')) {
+      const isRelativeLocal = fileUrl.startsWith('/uploads/') || fileUrl.startsWith('/api/storage/');
+      if (isRelativeLocal) {
         fetchUrl = `http://localhost:${process.env.PORT || 3000}${fileUrl}`;
+      } else {
+        const parsed = new URL(fileUrl);
+        if (parsed.protocol !== 'https:') {
+          console.warn('[Extraction] Blocked non-HTTPS external fileUrl');
+          return null;
+        }
+        const host = parsed.hostname.toLowerCase();
+        const isPrivateHost =
+          host === 'localhost' ||
+          host === '127.0.0.1' ||
+          host === '0.0.0.0' ||
+          host === '::1' ||
+          host === '169.254.169.254' ||
+          host.startsWith('10.') ||
+          host.startsWith('192.168.') ||
+          host.startsWith('169.254.') ||
+          /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
+          host.endsWith('.internal') ||
+          host.endsWith('.local');
+        if (isPrivateHost) {
+          console.warn('[Extraction] Blocked private/internal host in fileUrl:', host);
+          return null;
+        }
       }
       const fetchRes = await fetch(fetchUrl);
       if (fetchRes.ok) {
@@ -3227,13 +3260,15 @@ async function resolveDocumentBuffer(params: {
   return null;
 }
 
-// Helper: Extract global Answer Key section (BẢNG ĐÁP ÁN / ANSWER KEY) and split long text along question boundaries
+// Helper: Extract global Answer Key section (BẢNG ĐÁP ÁN / ANSWER KEY) and split long text along
+// question/stimulus boundaries while preserving multi-page shared stimulus continuity.
 function splitDocumentIntoSmartChunks(
   fullText: string,
   maxCharsPerChunk = 10000
-): { chunks: string[]; answerKeyContext: string } {
-  const cleaned = fullText.replace(/\r\n/g, '\n').trim();
-  if (!cleaned) return { chunks: [], answerKeyContext: '' };
+): { chunks: string[]; answerKeyContext: string; cleanedFullText: string } {
+  const preAnalysis = analyzeDocumentForSharedStimuli(fullText);
+  const cleaned = (preAnalysis.cleanedText || fullText.replace(/\r\n/g, '\n')).trim();
+  if (!cleaned) return { chunks: [], answerKeyContext: '', cleanedFullText: '' };
 
   // Detect global Answer Key / Scoring Guide at the bottom half of the document
   let answerKeyContext = '';
@@ -3244,14 +3279,13 @@ function splitDocumentIntoSmartChunks(
   }
 
   if (cleaned.length <= maxCharsPerChunk) {
-    return { chunks: [cleaned], answerKeyContext };
+    return { chunks: [cleaned], answerKeyContext, cleanedFullText: cleaned };
   }
 
   // Split by question headers ("Câu 1:", "Câu 1.", "Question 1:", "Bài 1:") so no question is cut in half
   const segments = cleaned.split(/(?=\n\s*(?:Câu|Question|Bài)\s+\d+\s*[:.)])/i);
 
   if (segments.length <= 1) {
-    // Fallback: split by paragraph boundaries
     const paragraphs = cleaned.split(/\n{2,}/);
     const chunks: string[] = [];
     let current = '';
@@ -3264,14 +3298,25 @@ function splitDocumentIntoSmartChunks(
       }
     }
     if (current.trim().length > 0) chunks.push(current.trim());
-    return { chunks, answerKeyContext };
+    return { chunks, answerKeyContext, cleanedFullText: cleaned };
   }
 
+  // Keep shared-stimulus preamble/directive attached to its following questions whenever possible
   const chunks: string[] = [];
   let currentChunk = '';
 
+  const endsWithSharedDirective = (text: string): boolean => {
+    const tailLines = text.trim().split('\n').slice(-6);
+    return tailLines.some((line) => parseSharedStimulusDirective(line).matched);
+  };
+
   for (const seg of segments) {
-    if (currentChunk.length + seg.length > maxCharsPerChunk && currentChunk.trim().length > 0) {
+    const wouldOverflow = currentChunk.length + seg.length > maxCharsPerChunk;
+    const mustStayAttached =
+      endsWithSharedDirective(currentChunk) &&
+      currentChunk.length + seg.length <= Math.round(maxCharsPerChunk * 1.35);
+
+    if (wouldOverflow && !mustStayAttached && currentChunk.trim().length > 0) {
       chunks.push(currentChunk.trim());
       currentChunk = seg;
     } else {
@@ -3282,7 +3327,7 @@ function splitDocumentIntoSmartChunks(
     chunks.push(currentChunk.trim());
   }
 
-  return { chunks, answerKeyContext };
+  return { chunks, answerKeyContext, cleanedFullText: cleaned };
 }
 
 // Helper: Validate, normalize, and deduplicate extracted questions
@@ -3389,7 +3434,19 @@ function normalizeAndValidateExtractedQuestions(rawQuestions: any[]): any[] {
     }
     seenKeys.add(dedupFingerprint);
 
+    const parsedSourcePages = Array.isArray(raw.sourcePages)
+      ? raw.sourcePages.filter((p: any) => typeof p === 'number' && p > 0)
+      : undefined;
+    const sourceQuestionNumber =
+      typeof raw.sourceQuestionNumber === 'number' && raw.sourceQuestionNumber > 0
+        ? raw.sourceQuestionNumber
+        : typeof raw.questionNumber === 'number' && raw.questionNumber > 0
+        ? raw.questionNumber
+        : undefined;
+
     normalizedList.push({
+      ...(raw.id ? { id: String(raw.id) } : {}),
+      ...(raw.tempId ? { tempId: String(raw.tempId) } : {}),
       questionText,
       questionType,
       difficulty,
@@ -3398,7 +3455,13 @@ function normalizeAndValidateExtractedQuestions(rawQuestions: any[]): any[] {
       points: typeof raw.points === 'number' && raw.points > 0 ? raw.points : 1,
       explanation: String(raw.explanation || '').trim(),
       tags: Array.isArray(raw.tags) ? raw.tags.map((t: any) => String(t).trim()).filter(Boolean) : [],
-      sourcePage: typeof raw.sourcePage === 'number' && raw.sourcePage > 0 ? raw.sourcePage : 1,
+      sourcePage: typeof raw.sourcePage === 'number' && raw.sourcePage > 0 ? raw.sourcePage : (parsedSourcePages?.[0] || 1),
+      ...(parsedSourcePages && parsedSourcePages.length > 0 ? { sourcePages: parsedSourcePages } : {}),
+      ...(sourceQuestionNumber ? { sourceQuestionNumber } : {}),
+      ...(raw.stimulusGroupId ? { stimulusGroupId: String(raw.stimulusGroupId).trim() } : {}),
+      ...(typeof raw.hasSharedStimulus === 'boolean' ? { hasSharedStimulus: raw.hasSharedStimulus } : {}),
+      ...(typeof raw.hasIndividualMedia === 'boolean' ? { hasIndividualMedia: raw.hasIndividualMedia } : {}),
+      ...(raw.referencedFigureLabel ? { referencedFigureLabel: String(raw.referencedFigureLabel).trim() } : {}),
       isUncertain,
       uncertaintyReason,
       confidenceScore: typeof raw.confidenceScore === 'number' ? raw.confidenceScore : isUncertain ? 0.65 : 0.95
@@ -3408,7 +3471,7 @@ function normalizeAndValidateExtractedQuestions(rawQuestions: any[]): any[] {
   return normalizedList;
 }
 
-// Helper: Extract questions from a single chunk or multimodal file using configured Gemini model
+// Helper: Extract questions AND shared stimulus groups from a single chunk or multimodal file
 async function extractQuestionsFromSingleChunk(params: {
   chunkText?: string;
   chunkIndex: number;
@@ -3420,7 +3483,7 @@ async function extractQuestionsFromSingleChunk(params: {
   subjectName?: string;
   gradeHint?: string;
   mode: ExtractionMode;
-}): Promise<any[]> {
+}): Promise<{ questions: any[]; stimulusGroups: any[] }> {
   const {
     chunkText,
     chunkIndex,
@@ -3438,29 +3501,41 @@ async function extractQuestionsFromSingleChunk(params: {
   const candidateModels = Array.from(new Set([modeConfig.primaryModel, modeConfig.fallbackModel]));
 
   const systemPrompt = `Bạn là chuyên gia sư phạm và hệ thống AI trích xuất đề thi chuẩn xác cao cho nền tảng giáo dục SmartExam Việt Nam.
-Nhiệm vụ của bạn là đọc kỹ nội dung đề thi / tài liệu học tập được cung cấp và trích xuất TẤT CẢ các câu hỏi theo đúng thứ tự xuất hiện trong tài liệu.
+Nhiệm vụ của bạn là đọc kỹ toàn bộ đề thi / tài liệu (xuyên suốt mọi trang như một tài liệu liên tục) và trích xuất:
+(A) TẤT CẢ các khối DỮ KIỆN DÙNG CHUNG (stimulusGroups) dùng chung cho từ 2 câu hỏi trở lên (hoặc hình/bảng nằm khác trang được câu hỏi tham chiếu).
+(B) TẤT CẢ các câu hỏi (questions) theo đúng thứ tự xuất hiện trong tài liệu, liên kết chính xác câu hỏi thuộc nhóm dữ kiện dùng chung bằng stimulusGroupId mà KHÔNG sao chép lặp lại toàn bộ đoạn dữ kiện chung vào từng câu hỏi.
 
 CÁC NGUYÊN TẮC BẮT BUỘC:
-1. TRUNG THỰC TUYỆT ĐỐI VỚI NGUỒN: Không bao giờ tự bịa đặt câu hỏi, phương án lựa chọn hoặc đáp án không có trong tài liệu.
-2. BẢO TOÀN ĐỊNH DẠNG & CÔNG THỨC TOÁN/KHOA HỌC:
-   - Giữ nguyên công thức Toán, Vật lý, Hóa học, Sinh học dưới dạng chuẩn LaTeX đặt trong dấu $...$ (ví dụ: $x^2 + 2x - 3 = 0$, $\\frac{-b \\pm \\sqrt{\\Delta}}{2a}$, $\\int_0^1 f(x)dx$, $\\text{Fe}_2\\text{O}_3$).
-   - Nếu câu hỏi có bảng số liệu, đoạn văn đọc hiểu, hoặc mô tả hình vẽ đi kèm, hãy đưa đầy đủ dữ liệu bảng/đoạn văn đó vào trường questionText của các câu hỏi liên quan để câu hỏi không bị mất ngữ cảnh.
-3. PHÂN LOẠI ĐÚNG DẠNG CÂU HỎI (questionType):
-   - 'single_choice': Trắc nghiệm 1 đáp án đúng (A, B, C, D)
-   - 'multiple_choice': Trắc nghiệm nhiều đáp án đúng
-   - 'true_false': Trắc nghiệm Đúng / Sai (bao gồm dạng 4 mệnh đề a, b, c, d; đưa từng mệnh đề vào options với id 'a', 'b', 'c', 'd' hoặc vào questionText)
-   - 'fill_in_the_blank': Điền khuyết / Điền từ hoặc cụm từ vào chỗ trống
-   - 'numeric': Trả lời ngắn bằng con số (ví dụ: tính giá trị biểu thức, điền kết quả số)
-   - 'short_answer': Trả lời ngắn bằng văn bản
-   - 'essay': Tự luận / Bài toán giải chi tiết (nếu một bài tự luận có nhiều ý nhỏ a, b, c thuộc cùng một đề bài chung, hãy giữ chung trong 1 câu hỏi essay hoặc tách rõ kèm giả thiết chung)
-4. ĐÁP ÁN ĐÚNG (correctAnswer) & LỜI GIẢI (explanation):
-   - Chỉ điền correctAnswer khi tài liệu hoặc BẢNG ĐÁP ÁN đính kèm có chỉ rõ đáp án của câu đó (ví dụ: có bảng đáp án 1-A, 2-C; hoặc có đánh dấu * / gạch chân / chữ "Đáp án: B").
-   - Nếu tài liệu KHÔNG có đáp án cho câu hỏi đó, bắt buộc để trống correctAnswer (không được tự giải hoặc đoán đáp án).
-   - Nếu tài liệu có phần "Lời giải" hoặc "Hướng dẫn giải", hãy trích xuất đầy đủ vào trường explanation.
-5. CẢNH BÁO CÂU HỎI KHÔNG CHẮC CHẮN (isUncertain):
-   - Đặt isUncertain = true và ghi rõ lý do bằng tiếng Việt vào uncertaintyReason nếu câu hỏi bị mờ, thiếu phương án lựa chọn, công thức bị lỗi ký tự, hoặc phụ thuộc vào hình vẽ không có mô tả.`;
+1. TRUNG THỰC TUYỆT ĐỐI VỚI NGUỒN:
+   - Không bao giờ tự bịa đặt câu hỏi, số liệu, hằng số, phương án lựa chọn hoặc đáp án không có trong tài liệu.
+   - Bảo toàn NGUYÊN VẸN mọi giá trị số, chữ số có nghĩa (ví dụ: 0,250 kg; -20,0 °C; 0,50 kW; 75%; 180 J/K; 480 s), đơn vị đo, ký hiệu và công thức. Không tự ý làm tròn hay viết lại số liệu.
+2. NHẬN DIỆN DỮ KIỆN DÙNG CHUNG (SHARED STIMULUS) & TÍNH LIÊN TỤC ĐA TRANG:
+   - Xem toàn bộ tài liệu nhiều trang là một mạch liên tục: BỎ QUA tiêu đề lặp lại, chân trang, số trang ("Trang 3/4", "Mã đề 201", dòng kẻ ngang) và KHÔNG cắt đứt nhóm câu hỏi dùng chung khi sang trang mới!
+   - Nhận diện các câu dẫn tường minh tiếng Việt & tiếng Anh:
+     * "Dùng thông tin sau cho câu X và câu Y", "Sử dụng thông tin sau cho câu X và câu Y", "Dựa vào thông tin sau để trả lời các câu từ X đến Y", "Đọc đoạn thông tin sau và trả lời các câu X, Y, Z", "Quan sát hình vẽ/đồ thị/bảng số liệu sau và trả lời các câu...", "Thí nghiệm sau dùng chung cho các câu...", "Use the following information for Questions X and Y", "Based on the passage/table/diagram below, answer Questions X–Y".
+   - Nhận diện ngữ cảnh dùng chung ẩn/cấu trúc (khi không có câu dẫn tường minh nhưng 2+ câu liên tiếp cùng dựa vào một bài toán thí nghiệm, bảng số liệu, đồ thị, đoạn văn đọc hiểu hoặc câu sau tiếp nối trạng thái từ câu trước như "Tiếp tục cung cấp điện năng trong 480 giây...", "Trong thí nghiệm trên...", "Từ đồ thị ở Hình 2...").
+   - Mỗi khối dữ kiện dùng chung đưa vào mảng \`stimulusGroups\` với:
+     * \`tempGroupId\`: mã ngắn gọn duy nhất trong phần này (VD: "SG_1", "SG_2").
+     * \`title\`: tiêu đề ngắn gọn dễ hiểu (VD: "Dữ kiện dùng chung cho Câu 1 – Câu 2").
+     * \`introDirective\`: nguyên văn câu dẫn nếu có.
+     * \`content\`: TOÀN BỘ văn bản, giả thiết, thông số vật lý, công thức LaTeX ($...$), mô tả hình vẽ/đồ thị dùng chung.
+     * \`tables\`: mảng bảng số liệu có cấu trúc (headers, rows, caption) nếu khối dữ kiện có bảng.
+     * \`linkedQuestionNumbers\`: danh sách số thứ tự các câu hỏi áp dụng (VD: [1, 2]).
+     * \`sourcePages\`: danh sách số trang chứa khối dữ kiện.
+     * \`sourceExcerpt\`: trích đoạn gốc để giáo viên đối chiếu.
+     * \`needsReview\` & \`reviewReason\`: đặt \`needsReview = true\` nếu câu dẫn mơ hồ/thiếu số câu, ranh giới nhóm không rõ ràng, hoặc dữ kiện nằm khác trang cần giáo viên xác nhận.
+   - Gán \`stimulusGroupId\` bằng đúng \`tempGroupId\` tương ứng cho các câu hỏi thuộc nhóm đó. KHÔNG gắn các câu hỏi độc lập vào nhóm dùng chung!
+   - Nếu một câu hỏi có hình vẽ/số liệu RIÊNG của riêng nó (không dùng chung), đặt \`hasIndividualMedia = true\` và KHÔNG gộp hình riêng đó vào nhóm dữ kiện chung.
+3. BẢO TOÀN ĐỊNH DẠNG & CÔNG THỨC TOÁN/KHOA HỌC:
+   - Giữ nguyên công thức Toán, Vật lý, Hóa học, Sinh học dưới dạng chuẩn LaTeX đặt trong dấu $...$ (ví dụ: $x^2 + 2x - 3 = 0$, $c = 4200\\text{ J/(kg.K)}$, $\\lambda = 3,34\\times 10^5\\text{ J/kg}$).
+4. PHÂN LOẠI ĐÚNG DẠNG CÂU HỎI (questionType):
+   - 'single_choice', 'multiple_choice', 'true_false', 'fill_in_the_blank', 'numeric', 'short_answer', 'essay'.
+5. ĐÁP ÁN ĐÚNG (correctAnswer) & LỜI GIẢI (explanation):
+   - Chỉ điền correctAnswer khi tài liệu hoặc BẢNG ĐÁP ÁN đính kèm có chỉ rõ đáp án. Nếu không có, bắt buộc để trống.
+6. CẢNH BÁO CÂU HỎI KHÔNG CHẮC CHẮN (isUncertain):
+   - Đặt isUncertain = true và ghi rõ lý do bằng tiếng Việt vào uncertaintyReason nếu câu hỏi mờ, thiếu lựa chọn, lỗi ký tự, hoặc phụ thuộc vào hình chưa trích xuất được.`;
 
-  let userPrompt = `Hãy trích xuất toàn bộ câu hỏi từ tài liệu dưới đây (Phần ${chunkIndex + 1}/${totalChunks}):
+  let userPrompt = `Hãy trích xuất toàn bộ các nhóm DỮ KIỆN DÙNG CHUNG (stimulusGroups) và toàn bộ CÂU HỎI (questions) từ tài liệu dưới đây (Phần ${chunkIndex + 1}/${totalChunks}):
 - Tên tài liệu: ${fileName || 'tailieu_dethi'}
 - Môn học gợi ý: ${subjectName || 'Tự động nhận diện'}
 - Khối lớp gợi ý: ${gradeHint || 'THPT / THCS'}
@@ -3469,7 +3544,7 @@ CÁC NGUYÊN TẮC BẮT BUỘC:
   if (chunkText) {
     userPrompt += `\n================ NỘI DUNG PHẦN ${chunkIndex + 1}/${totalChunks} ================\n${chunkText}\n`;
   } else {
-    userPrompt += `\nVui lòng đọc toàn bộ các trang của tệp đính kèm và trích xuất tất cả các câu hỏi có trong tài liệu.\n`;
+    userPrompt += `\nVui lòng đọc liên tục toàn bộ các trang của tệp đính kèm (xử lý xuyên trang, không ngắt nhóm dữ kiện dùng chung ở ranh giới trang) và trích xuất đầy đủ các khối dữ kiện dùng chung và toàn bộ câu hỏi.\n`;
   }
 
   if (answerKeyContext && (!chunkText || !chunkText.includes(answerKeyContext.substring(0, 120)))) {
@@ -3490,87 +3565,175 @@ CÁC NGUYÊN TẮC BẮT BUỘC:
   let lastError: any = null;
 
   for (const modelName of candidateModels) {
+    const isGemini4 = /^gemini-4/i.test(modelName);
     for (let attempt = 1; attempt <= 2; attempt++) {
       try {
         console.log(
           `[AI Extraction] Processing chunk ${chunkIndex + 1}/${totalChunks} with model=${modelName} (mode=${mode}, attempt=${attempt})`
         );
 
+        const requestConfig: Record<string, any> = {
+          systemInstruction: systemPrompt,
+          thinkingConfig: {
+            thinkingLevel: modeConfig.thinkingLevel
+          },
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              documentTitle: { type: Type.STRING },
+              subjectEstimated: { type: Type.STRING },
+              totalQuestions: { type: Type.INTEGER },
+              stimulusGroups: {
+                type: Type.ARRAY,
+                description: 'Danh sách các khối dữ kiện, đoạn văn, thí nghiệm, đồ thị, bảng số liệu dùng chung cho nhiều câu hỏi',
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    tempGroupId: { type: Type.STRING, description: 'Mã nhóm duy nhất, VD: SG_1' },
+                    title: { type: Type.STRING, description: 'Tiêu đề ngắn gọn, VD: Dữ kiện dùng chung cho Câu 1 – Câu 2' },
+                    introDirective: { type: Type.STRING, description: 'Nguyên văn câu dẫn nếu có' },
+                    content: { type: Type.STRING, description: 'Toàn bộ nội dung, giả thiết, thông số vật lý và công thức LaTeX dùng chung' },
+                    tables: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          id: { type: Type.STRING },
+                          caption: { type: Type.STRING },
+                          headers: { type: Type.ARRAY, items: { type: Type.STRING } },
+                          rows: {
+                            type: Type.ARRAY,
+                            items: { type: Type.ARRAY, items: { type: Type.STRING } }
+                          }
+                        },
+                        required: ['headers', 'rows']
+                      }
+                    },
+                    linkedQuestionNumbers: {
+                      type: Type.ARRAY,
+                      items: { type: Type.INTEGER },
+                      description: 'Số thứ tự các câu hỏi áp dụng khối dữ kiện này, VD: [1, 2]'
+                    },
+                    sourcePages: { type: Type.ARRAY, items: { type: Type.INTEGER } },
+                    sourceExcerpt: { type: Type.STRING },
+                    confidenceScore: { type: Type.NUMBER },
+                    needsReview: { type: Type.BOOLEAN },
+                    reviewReason: { type: Type.STRING }
+                  },
+                  required: ['tempGroupId', 'title', 'content', 'linkedQuestionNumbers']
+                }
+              },
+              questions: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    questionNumber: { type: Type.INTEGER, description: 'Số thứ tự câu hỏi trong đề gốc (VD: 1, 2, 3)' },
+                    questionText: {
+                      type: Type.STRING,
+                      description: 'Nội dung riêng của câu hỏi (giữ nguyên số thứ tự Câu X và công thức LaTeX $...$; KHÔNG chép lặp đoạn dữ kiện dùng chung đã tách vào stimulusGroups)'
+                    },
+                    questionType: {
+                      type: Type.STRING,
+                      enum: [
+                        'single_choice',
+                        'multiple_choice',
+                        'true_false',
+                        'fill_in_the_blank',
+                        'numeric',
+                        'short_answer',
+                        'essay'
+                      ]
+                    },
+                    difficulty: { type: Type.STRING, enum: ['easy', 'medium', 'hard'] },
+                    options: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          id: { type: Type.STRING, description: 'A, B, C, D' },
+                          text: { type: Type.STRING },
+                          isCorrect: { type: Type.BOOLEAN }
+                        },
+                        required: ['id', 'text']
+                      }
+                    },
+                    correctAnswer: {
+                      type: Type.STRING,
+                      description: 'Chỉ điền khi có đáp án rõ ràng trong đề hoặc bảng đáp án. Để trống nếu không có.'
+                    },
+                    points: { type: Type.NUMBER },
+                    explanation: { type: Type.STRING },
+                    tags: { type: Type.ARRAY, items: { type: Type.STRING } },
+                    stimulusGroupId: {
+                      type: Type.STRING,
+                      description: 'Mã tempGroupId của nhóm dữ kiện dùng chung nếu câu hỏi thuộc nhóm đó; để trống nếu câu hỏi độc lập'
+                    },
+                    hasIndividualMedia: { type: Type.BOOLEAN },
+                    referencedFigureLabel: { type: Type.STRING },
+                    sourcePage: { type: Type.INTEGER },
+                    sourcePages: { type: Type.ARRAY, items: { type: Type.INTEGER } },
+                    isUncertain: { type: Type.BOOLEAN },
+                    uncertaintyReason: { type: Type.STRING },
+                    confidenceScore: { type: Type.NUMBER }
+                  },
+                  required: ['questionText', 'questionType', 'difficulty', 'options', 'isUncertain']
+                }
+              }
+            },
+            required: ['questions']
+          }
+        };
+
+        // Gemini 4 models do not accept deprecated sampling parameters like temperature
+        if (!isGemini4) {
+          requestConfig.temperature = modeConfig.temperature;
+        }
+
         const response = await ai.models.generateContent({
           model: modelName,
           contents: { parts },
-          config: {
-            systemInstruction: systemPrompt,
-            temperature: modeConfig.temperature,
-            thinkingConfig: {
-              thinkingLevel: modeConfig.thinkingLevel
-            },
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                documentTitle: { type: Type.STRING },
-                subjectEstimated: { type: Type.STRING },
-                totalQuestions: { type: Type.INTEGER },
-                questions: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      questionText: {
-                        type: Type.STRING,
-                        description: 'Nội dung câu hỏi đầy đủ (giữ nguyên số thứ tự Câu X nếu có và công thức LaTeX $...$)'
-                      },
-                      questionType: {
-                        type: Type.STRING,
-                        enum: [
-                          'single_choice',
-                          'multiple_choice',
-                          'true_false',
-                          'fill_in_the_blank',
-                          'numeric',
-                          'short_answer',
-                          'essay'
-                        ]
-                      },
-                      difficulty: { type: Type.STRING, enum: ['easy', 'medium', 'hard'] },
-                      options: {
-                        type: Type.ARRAY,
-                        items: {
-                          type: Type.OBJECT,
-                          properties: {
-                            id: { type: Type.STRING, description: 'A, B, C, D' },
-                            text: { type: Type.STRING },
-                            isCorrect: { type: Type.BOOLEAN }
-                          },
-                          required: ['id', 'text']
-                        }
-                      },
-                      correctAnswer: {
-                        type: Type.STRING,
-                        description: 'Chỉ điền khi có đáp án rõ ràng trong đề hoặc bảng đáp án. Để trống nếu không có.'
-                      },
-                      points: { type: Type.NUMBER },
-                      explanation: { type: Type.STRING },
-                      tags: { type: Type.ARRAY, items: { type: Type.STRING } },
-                      sourcePage: { type: Type.INTEGER },
-                      isUncertain: { type: Type.BOOLEAN },
-                      uncertaintyReason: { type: Type.STRING },
-                      confidenceScore: { type: Type.NUMBER }
-                    },
-                    required: ['questionText', 'questionType', 'difficulty', 'options', 'isUncertain']
-                  }
-                }
-              },
-              required: ['questions']
-            }
-          }
+          config: requestConfig
         });
 
         const rawJsonStr = (response.text ?? '{}').trim();
         const parsed = JSON.parse(rawJsonStr);
         const rawQuestions = Array.isArray(parsed.questions) ? parsed.questions : [];
-        return normalizeAndValidateExtractedQuestions(rawQuestions);
+        const rawStimulusGroups = Array.isArray(parsed.stimulusGroups) ? parsed.stimulusGroups : [];
+        const chunkPrefix = `c${chunkIndex + 1}_`;
+
+        // Namespace chunk tempGroupIds so multiple chunks never collide on "SG_1"
+        const namespacedGroups = rawStimulusGroups.map((g: any, gIdx: number) => {
+          const origId = String(g?.tempGroupId || `SG_${gIdx + 1}`).trim();
+          const scopedId = `${chunkPrefix}${origId}`;
+          const normalizedTables = Array.isArray(g?.tables)
+            ? g.tables
+                .filter((t: any) => t && Array.isArray(t.headers) && Array.isArray(t.rows))
+                .map((t: any, tIdx: number) => ({
+                  id: String(t.id || `${scopedId}_tbl_${tIdx + 1}`),
+                  ...(t.caption ? { caption: String(t.caption).trim() } : {}),
+                  headers: t.headers.map((h: any) => String(h ?? '').trim()),
+                  rows: t.rows.map((r: any) => (Array.isArray(r) ? r.map((cell: any) => String(cell ?? '').trim()) : []))
+                }))
+            : [];
+          return {
+            ...g,
+            tempGroupId: scopedId,
+            tables: normalizedTables,
+            detectionSource: 'ai_multimodal' as const
+          };
+        });
+
+        const scopedQuestions = rawQuestions.map((q: any) => ({
+          ...q,
+          ...(q?.stimulusGroupId ? { stimulusGroupId: `${chunkPrefix}${String(q.stimulusGroupId).trim()}` } : {})
+        }));
+
+        return {
+          questions: normalizeAndValidateExtractedQuestions(scopedQuestions),
+          stimulusGroups: namespacedGroups
+        };
       } catch (err: any) {
         lastError = err;
         console.warn(
@@ -3623,17 +3786,33 @@ async function executeExtractionJobRunner(jobId: string): Promise<StoredExtracti
           ? Math.min(99, Math.round((completedChunks.length / currentJob.totalChunks) * 100))
           : 0;
 
-      // Combine questions in strict chunk order and deduplicate
+      // Combine questions & shared stimulus groups in strict chunk order and reconcile cross-chunk/cross-page links
       const orderedQuestions: any[] = [];
+      const orderedStimulusGroups: any[] = [];
       const sortedChunks = [...currentJob.chunks].sort((a, b) => a.chunkIndex - b.chunkIndex);
       for (const ch of sortedChunks) {
         if (Array.isArray(ch.questions)) {
           orderedQuestions.push(...ch.questions);
         }
+        if (Array.isArray(ch.stimulusGroups)) {
+          orderedStimulusGroups.push(...ch.stimulusGroups);
+        }
       }
-      const deduped = normalizeAndValidateExtractedQuestions(orderedQuestions);
-      currentJob.questions = deduped;
-      currentJob.extractedQuestionsCount = deduped.length;
+      const deduped = normalizeAndValidateExtractedQuestions(orderedQuestions).map((q, idx) => ({
+        ...q,
+        tempId: q.tempId || `ext_${currentJob.id}_q_${idx + 1}`
+      }));
+
+      const reconciled = reconcileExtractedStimuli({
+        questions: deduped,
+        aiStimulusGroups: orderedStimulusGroups,
+        rawDocumentText: currentJob.fullCleanedText,
+        idSeed: `stim_${currentJob.id}`
+      });
+
+      currentJob.questions = reconciled.questions;
+      currentJob.stimulusGroups = reconciled.stimulusGroups;
+      currentJob.extractedQuestionsCount = reconciled.questions.length;
       currentJob.updatedAt = new Date().toISOString();
     };
 
@@ -3658,7 +3837,7 @@ async function executeExtractionJobRunner(jobId: string): Promise<StoredExtracti
         saveExtractionJobsRegistry(latestJobs);
 
         try {
-          const chunkQuestions = await extractQuestionsFromSingleChunk({
+          const chunkResult = await extractQuestionsFromSingleChunk({
             chunkText: chunkObj.rawText,
             chunkIndex: chunkObj.chunkIndex,
             totalChunks: latestJob.totalChunks,
@@ -3678,8 +3857,9 @@ async function executeExtractionJobRunner(jobId: string): Promise<StoredExtracti
           const targetChunk = targetJob.chunks.find(c => c.chunkIndex === idx);
           if (targetChunk) {
             targetChunk.status = 'completed';
-            targetChunk.questions = chunkQuestions;
-            targetChunk.questionsCount = chunkQuestions.length;
+            targetChunk.questions = chunkResult.questions;
+            targetChunk.stimulusGroups = chunkResult.stimulusGroups;
+            targetChunk.questionsCount = chunkResult.questions.length;
             targetChunk.completedAt = new Date().toISOString();
             targetChunk.error = undefined;
           }
@@ -3844,10 +4024,12 @@ async function initializeExtractionJobFromRequest(params: {
 
   let chunks: StoredExtractionChunk[] = [];
   let answerKeyContext = '';
+  let fullCleanedText = '';
 
   if (contentToAnalyze) {
     const splitResult = splitDocumentIntoSmartChunks(contentToAnalyze, modeConfig.maxCharsPerChunk);
     answerKeyContext = splitResult.answerKeyContext;
+    fullCleanedText = splitResult.cleanedFullText;
     chunks = splitResult.chunks.map((textChunk, idx) => ({
       chunkIndex: idx,
       status: 'pending',
@@ -3855,6 +4037,7 @@ async function initializeExtractionJobFromRequest(params: {
       rawText: textChunk,
       questionsCount: 0,
       questions: [],
+      stimulusGroups: [],
       attempts: 0
     }));
   } else {
@@ -3866,6 +4049,7 @@ async function initializeExtractionJobFromRequest(params: {
         charLength: inlineMediaBase64 ? Math.round((inlineMediaBase64.length * 3) / 4) : 0,
         questionsCount: 0,
         questions: [],
+        stimulusGroups: [],
         attempts: 0
       }
     ];
@@ -3892,8 +4076,10 @@ async function initializeExtractionJobFromRequest(params: {
     progressPercent: 5,
     extractedQuestionsCount: 0,
     questions: [],
+    stimulusGroups: [],
     chunks,
     answerKeyContext,
+    ...(fullCleanedText ? { fullCleanedText } : {}),
     inlineMediaMimeType,
     inlineMediaBase64,
     createdAt: now,
