@@ -22,6 +22,7 @@ import {
   Examination,
   Assignment,
   ExamAttempt,
+  ExamLaunchMode,
   HomeworkSubmission,
   ClassJoinRequest,
 } from '../../types';
@@ -40,7 +41,7 @@ interface StudentDashboardProps {
   dataError?: string | null;
   onRefreshData?: () => void;
   onNavigateTab: (tab: any) => void;
-  onStartExam?: (exam: Examination) => void;
+  onStartExam?: (exam: Examination, options?: { mode?: ExamLaunchMode; attemptId?: string }) => void;
   onViewHomework?: () => void;
   onOpenJoinClass?: () => void;
 }
@@ -394,7 +395,31 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                   <div className="shrink-0">
                     {exam.status === 'active' || exam.status === 'published' ? (
                       <button
-                        onClick={() => onStartExam && onStartExam(exam)}
+                        onClick={() => {
+                          if (!onStartExam) return;
+                          const myExamAttempts = examAttempts.filter(
+                            a =>
+                              a.examId === exam.id &&
+                              (a.studentId === currentStudent.id ||
+                                a.studentUid === currentStudent.id ||
+                                (currentStudent.userId &&
+                                  (a.studentId === currentStudent.userId ||
+                                    a.studentUid === currentStudent.userId)))
+                          );
+                          const hasInProg = myExamAttempts.some(a => a.status === 'in_progress');
+                          const completedCnt = myExamAttempts.filter(
+                            a => a.status === 'submitted' || a.status === 'graded' || a.status === 'timeout'
+                          ).length;
+                          const isUnlimited = exam.maxAttempts === 0;
+                          const cap = isUnlimited ? Infinity : Math.max(1, Number(exam.maxAttempts) || 1);
+                          if (hasInProg) {
+                            onStartExam(exam, { mode: 'resume_or_start' });
+                          } else if (completedCnt > 0 && completedCnt < cap) {
+                            onStartExam(exam, { mode: 'retake' });
+                          } else {
+                            onStartExam(exam, { mode: 'resume_or_start' });
+                          }
+                        }}
                         className="w-full sm:w-auto px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs shadow-xs transition-colors flex items-center justify-center space-x-1.5 cursor-pointer"
                       >
                         <Play className="w-3.5 h-3.5 fill-current" />

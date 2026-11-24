@@ -352,6 +352,7 @@ test('Scenario 17: Teacher and student dashboard metrics deduplicate retakes and
     name: '12A1',
     code: '12A1',
     grade: '12',
+    academicYear: '2025-2026',
     subjectIds: ['sub_phys'],
     studentIds: ['stu_1'],
     status: 'active',
