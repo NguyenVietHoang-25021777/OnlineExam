@@ -15,12 +15,16 @@ import {
   ClipboardList,
   Play,
   Layers,
-  School
+  School,
+  RefreshCw,
+  History,
+  Eye
 } from 'lucide-react';
 import {
   Assignment,
   Examination,
   ExamAttempt,
+  ExamLaunchMode,
   HomeworkSubmission,
   Subject,
   ClassRoom,
@@ -34,6 +38,10 @@ import {
   uploadFileToSupabaseStorage,
   downloadFileWithAuth
 } from '../../services/dbService';
+import {
+  summarizeStudentExamAttempts,
+  formatMaxAttemptsLabel
+} from '../../utils/examAttempts';
 
 interface StudentHomeworkViewProps {
   assignments: Assignment[];
@@ -44,7 +52,7 @@ interface StudentHomeworkViewProps {
   classes: ClassRoom[];
   student: Student;
   approvedClassIds?: string[];
-  onStartExam?: (exam: Examination) => void;
+  onStartExam?: (exam: Examination, options?: { mode?: ExamLaunchMode; attemptId?: string }) => void;
   onRefresh?: () => void | Promise<void>;
   showToast: (msg: string, type?: 'success' | 'error' | 'info') => void;
 }
@@ -235,40 +243,27 @@ const StudentHomeworkView: React.FC<StudentHomeworkViewProps> = ({
       };
     });
 
+    const studentIdsSet = new Set([student.id, student.userId, (student as any).uid].filter(Boolean));
     const examItems = myExaminations.map(exm => {
-      const matchingAttempts = examAttempts
-        .filter(a => a.examId === exm.id && a.studentId === student.id)
-        .sort(
-          (a, b) =>
-            new Date(b.updatedAt || b.createdAt).getTime() -
-            new Date(a.updatedAt || a.createdAt).getTime()
-        );
-      const att = matchingAttempts[0];
-      const completedAttemptsCount = matchingAttempts.filter(
-        a => a.status === 'submitted' || a.status === 'graded' || a.status === 'timeout'
-      ).length;
-      const maxAttempts = Math.max(1, exm.maxAttempts || 1);
-      const deadlineMs = exm.deadline ? new Date(exm.deadline).getTime() : Infinity;
-      const isPastDeadline = nowMs > deadlineMs;
-      const allowLate = Boolean(exm.allowLateSubmission);
+      const matchingAttempts = examAttempts.filter(
+        a =>
+          a.examId === exm.id &&
+          (studentIdsSet.has(a.studentId) || (a.studentUid && studentIdsSet.has(a.studentUid)))
+      );
+      const attemptSummary = summarizeStudentExamAttempts(exm, matchingAttempts, nowMs);
+      const att = attemptSummary.inProgressAttempt || attemptSummary.officialAttempt || attemptSummary.latestAttempt || undefined;
 
       let status: StudentLearningItemStatus = 'not_started';
-      if (att) {
-        if (att.status === 'in_progress') {
-          status = 'in_progress';
-        } else if (typeof att.score === 'number') {
-          status = 'graded';
-        } else {
-          status = 'submitted';
-        }
-      } else if ((isPastDeadline && !allowLate) || exm.status === 'completed') {
+      if (attemptSummary.inProgressAttempt) {
+        status = 'in_progress';
+      } else if (attemptSummary.completedCount > 0) {
+        status = attemptSummary.officialScore !== null ? 'graded' : 'submitted';
+      } else if (
+        attemptSummary.blockedReasonCode === 'DEADLINE_PASSED' ||
+        attemptSummary.blockedReasonCode === 'EXAM_CLOSED'
+      ) {
         status = 'overdue';
       }
-
-      const canStartOrRetry =
-        exm.status !== 'completed' &&
-        (status === 'in_progress' ||
-          (completedAttemptsCount < maxAttempts && (!isPastDeadline || allowLate)));
 
       const itemClassIds = exm.classIds || (exm.classId ? [exm.classId] : []);
       const classNames = classes
@@ -296,11 +291,13 @@ const StudentHomeworkView: React.FC<StudentHomeworkViewProps> = ({
           storagePath?: string;
         }[],
         status,
-        grade: typeof att?.score === 'number' ? att.score : undefined,
-        feedback: att?.feedback,
-        completedAttemptsCount,
-        maxAttempts,
-        canStartOrRetry,
+        grade: attemptSummary.officialScore !== null ? attemptSummary.officialScore : undefined,
+        feedback: attemptSummary.officialAttempt?.feedback || attemptSummary.latestAttempt?.feedback,
+        completedAttemptsCount: attemptSummary.completedCount,
+        maxAttempts: attemptSummary.maxAttempts,
+        isUnlimitedAttempts: attemptSummary.isUnlimited,
+        canStartOrRetry: attemptSummary.canStartOrRetake,
+        attemptSummary,
         rawAssignment: undefined as Assignment | undefined,
         rawSubmission: undefined as HomeworkSubmission | undefined,
         rawExam: exm,
@@ -595,16 +592,25 @@ const StudentHomeworkView: React.FC<StudentHomeworkViewProps> = ({
 
                   {/* Grade & Feedback Display */}
                   {typeof item.grade === 'number' && (
-                    <div className="p-3.5 rounded-xl bg-emerald-50/80 border border-emerald-200 mb-3 space-y-1">
+                    <div className="p-3.5 rounded-xl bg-emerald-50/80 border border-emerald-200 mb-3 space-y-1.5">
                       <div className="flex items-center justify-between">
                         <span className="text-xs font-bold text-emerald-800 flex items-center gap-1.5">
                           <Award className="w-4 h-4 text-emerald-600" />
-                          Điểm đạt được:
+                          {'attemptSummary' in item && item.attemptSummary
+                            ? `Điểm chính thức (${item.attemptSummary.scoringPolicy === 'latest' ? 'Gần nhất' : 'Cao nhất'}):`
+                            : 'Điểm đạt được:'}
                         </span>
                         <span className="text-base font-black text-emerald-700">
                           {item.grade} / {item.totalPoints} điểm
                         </span>
                       </div>
+                      {'attemptSummary' in item && item.attemptSummary && item.attemptSummary.completedCount > 1 && (
+                        <div className="text-[11px] text-emerald-800 flex flex-wrap items-center gap-x-3 gap-y-0.5 pt-1 border-t border-emerald-200/70">
+                          <span>Cao nhất: <strong>{item.attemptSummary.highestScore} đ</strong></span>
+                          <span>Gần nhất: <strong>{item.attemptSummary.latestScore} đ</strong></span>
+                          <span>Trung bình: <strong>{item.attemptSummary.averageScore} đ</strong></span>
+                        </div>
+                      )}
                       {item.feedback && (
                         <p className="text-xs text-emerald-800 flex items-start gap-1.5 pt-1">
                           <MessageSquare className="w-3.5 h-3.5 shrink-0 mt-0.5 text-emerald-600" />
@@ -615,9 +621,71 @@ const StudentHomeworkView: React.FC<StudentHomeworkViewProps> = ({
                       )}
                     </div>
                   )}
+
+                  {/* Per-Attempt History List for Online Quizzes / Exams */}
+                  {'attemptSummary' in item && item.attemptSummary && item.attemptSummary.attempts.length > 0 && item.rawExam && onStartExam && (
+                    <div className="mb-3 p-2.5 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1.5">
+                      <div className="flex items-center justify-between text-[11px] text-slate-600">
+                        <span className="font-bold flex items-center gap-1">
+                          <History className="w-3.5 h-3.5 text-indigo-600" />
+                          Lịch sử làm bài ({item.attemptSummary.attempts.length} lượt)
+                        </span>
+                        <span className="font-semibold text-indigo-700">
+                          {formatMaxAttemptsLabel(item.rawExam)}
+                        </span>
+                      </div>
+                      <div className="space-y-1 max-h-28 overflow-y-auto pr-0.5">
+                        {item.attemptSummary.attemptsNewestFirst.map(attItem => {
+                          const isOff = attItem.id === item.attemptSummary!.officialAttemptId;
+                          const isInProg = attItem.status === 'in_progress';
+                          const ts = attItem.submitTime || attItem.submittedAt || attItem.startTime || attItem.createdAt;
+                          return (
+                            <div
+                              key={attItem.id}
+                              className="flex items-center justify-between gap-2 px-2 py-1 rounded-lg bg-white border border-slate-200/70 text-[11px]"
+                            >
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="font-bold text-slate-800">Lượt #{attItem.attemptNumber || 1}</span>
+                                {isOff && (
+                                  <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 font-bold text-[10px]">
+                                    Chính thức
+                                  </span>
+                                )}
+                                <span className="text-[10px] text-slate-400">
+                                  {ts ? new Date(ts).toLocaleString('vi-VN') : ''}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <span className="font-bold text-indigo-700">
+                                  {typeof attItem.score === 'number'
+                                    ? `${attItem.score}/${attItem.maxScore || item.totalPoints}`
+                                    : isInProg
+                                    ? 'Đang làm'
+                                    : '--'}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onStartExam(item.rawExam!, {
+                                      mode: isInProg ? 'resume_or_start' : 'view_result',
+                                      attemptId: attItem.id
+                                    })
+                                  }
+                                  className="px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Eye className="w-3 h-3" />
+                                  <span>{isInProg ? 'Tiếp tục' : 'Xem'}</span>
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                 </div>
 
-                <div className="pt-3 border-t border-slate-100 flex items-center justify-between">
+                <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
                   <div className="text-xs text-slate-500 space-y-0.5">
                     <div className="flex items-center gap-1.5">
                       <Calendar className="w-3.5 h-3.5 text-rose-500" />
@@ -646,32 +714,71 @@ const StudentHomeworkView: React.FC<StudentHomeworkViewProps> = ({
                     </button>
                   )}
 
-                  {item.type === 'examination' && item.rawExam && onStartExam && (
-                    <div className="flex items-center gap-2">
-                      {'maxAttempts' in item && item.maxAttempts > 1 && (
+                  {item.type === 'examination' && item.rawExam && 'attemptSummary' in item && item.attemptSummary && onStartExam && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      {(item.attemptSummary.isUnlimited || item.attemptSummary.maxAttempts > 1) && (
                         <span className="text-[11px] font-semibold px-2 py-1 rounded-lg bg-slate-100 text-slate-600">
-                          Lượt: {item.completedAttemptsCount}/{item.maxAttempts}
+                          {item.attemptSummary.isUnlimited
+                            ? `Đã nộp: ${item.attemptSummary.completedCount} (Không giới hạn)`
+                            : `Lượt: ${item.attemptSummary.completedCount}/${item.attemptSummary.maxAttempts}`}
                         </span>
                       )}
+                      {item.attemptSummary.completedCount > 0 && item.attemptSummary.officialAttempt && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onStartExam(item.rawExam!, {
+                              mode: 'view_result',
+                              attemptId: item.attemptSummary!.officialAttempt!.id
+                            })
+                          }
+                          className="px-3 py-2 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 transition cursor-pointer flex items-center gap-1.5"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          <span>Xem kết quả</span>
+                        </button>
+                      )}
                       <button
-                        disabled={!('canStartOrRetry' in item && item.canStartOrRetry)}
-                        onClick={() => onStartExam(item.rawExam!)}
+                        type="button"
+                        disabled={!item.attemptSummary.canStartOrRetake}
+                        onClick={() => {
+                          if (item.attemptSummary!.canResume && item.attemptSummary!.inProgressAttempt) {
+                            onStartExam(item.rawExam!, {
+                              mode: 'resume_or_start',
+                              attemptId: item.attemptSummary!.inProgressAttempt!.id
+                            });
+                          } else if (item.attemptSummary!.canRetake) {
+                            onStartExam(item.rawExam!, { mode: 'retake' });
+                          } else {
+                            onStartExam(item.rawExam!, { mode: 'resume_or_start' });
+                          }
+                        }}
                         className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-1.5 ${
-                          'canStartOrRetry' in item && item.canStartOrRetry
-                            ? 'bg-blue-600 hover:bg-blue-700 text-white shadow-md shadow-blue-600/20 cursor-pointer'
-                            : item.status === 'submitted' || item.status === 'graded'
+                          item.attemptSummary.canStartOrRetake
+                            ? item.attemptSummary.canRetake
+                              ? 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-md shadow-indigo-600/20 cursor-pointer'
+                              : 'bg-blue-600 hover:bg-blue-700 text-white shadow-md shadow-blue-600/20 cursor-pointer'
+                            : item.attemptSummary.completedCount > 0
                             ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 cursor-default'
                             : 'bg-slate-100 text-slate-400 cursor-not-allowed'
                         }`}
                       >
-                        <Play className="w-3.5 h-3.5" />
+                        {item.attemptSummary.canRetake ? (
+                          <RefreshCw className="w-3.5 h-3.5" />
+                        ) : (
+                          <Play className="w-3.5 h-3.5" />
+                        )}
                         <span>
-                          {item.status === 'in_progress'
-                            ? 'Tiếp tục làm bài'
-                            : 'canStartOrRetry' in item && item.canStartOrRetry && item.completedAttemptsCount > 0
-                            ? `Làm lại (${item.completedAttemptsCount}/${item.maxAttempts})`
-                            : item.status === 'submitted' || item.status === 'graded'
-                            ? ('maxAttempts' in item && item.maxAttempts > 1 ? 'Hết lượt làm bài' : 'Đã hoàn thành')
+                          {item.attemptSummary.canResume
+                            ? `Tiếp tục lượt #${item.attemptSummary.inProgressAttempt?.attemptNumber || item.attemptSummary.totalAttemptsCount}`
+                            : item.attemptSummary.canRetake
+                            ? item.attemptSummary.isUnlimited
+                              ? `Làm lại (Lượt #${item.attemptSummary.totalAttemptsCount + 1})`
+                              : `Làm lại (${item.attemptSummary.completedCount}/${item.attemptSummary.maxAttempts})`
+                            : item.attemptSummary.completedCount > 0
+                            ? item.attemptSummary.maxAttempts > 1
+                              ? 'Hết lượt làm bài'
+                              : 'Đã hoàn thành'
                             : item.status === 'overdue'
                             ? 'Đã quá hạn'
                             : 'Bắt đầu làm bài'}

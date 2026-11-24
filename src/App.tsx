@@ -161,7 +161,22 @@ const MainApp: React.FC = () => {
   const [homeworkSubmissions, setHomeworkSubmissions] = useState<HomeworkSubmission[]>([]);
   const [examAttempts, setExamAttempts] = useState<ExamAttempt[]>([]);
   const [takingExam, setTakingExam] = useState<Examination | null>(null);
+  const [examSessionOptions, setExamSessionOptions] = useState<{
+    mode?: 'resume_or_start' | 'retake' | 'view_result';
+    attemptId?: string;
+  }>({});
   const [isGeneratingExam, setIsGeneratingExam] = useState(false);
+
+  const handleLaunchExam = useCallback(
+    (
+      exam: Examination,
+      options?: { mode?: 'resume_or_start' | 'retake' | 'view_result'; attemptId?: string }
+    ) => {
+      setExamSessionOptions(options || { mode: 'resume_or_start' });
+      setTakingExam(exam);
+    },
+    []
+  );
   const [assignmentsInitialClassFilter, setAssignmentsInitialClassFilter] = useState<string>('all');
 
   // Phase 4 States
@@ -1472,12 +1487,29 @@ const MainApp: React.FC = () => {
             <OnlineExamEngine
               exam={takingExam}
               student={currentStudent}
+              launchMode={examSessionOptions.mode}
+              initialAttemptId={examSessionOptions.attemptId}
+              existingStudentAttempts={examAttempts.filter(
+                a =>
+                  a.examId === takingExam.id &&
+                  (a.studentId === currentStudent.id ||
+                    a.studentUid === currentStudent.id ||
+                    (currentStudent.userId &&
+                      (a.studentId === currentStudent.userId ||
+                        a.studentUid === currentStudent.userId)))
+              )}
+              onAttemptCreated={newAttempt => {
+                setExamAttempts(prev => [newAttempt, ...prev.filter(a => a.id !== newAttempt.id)]);
+              }}
               onFinishExam={attempt => {
                 setExamAttempts(prev => [attempt, ...prev.filter(a => a.id !== attempt.id)]);
-                showToast(`Đã nộp bài thi thành công! Điểm: ${attempt.score}/${attempt.maxScore || takingExam.totalPoints}`);
+                showToast(
+                  `Đã nộp bài thi lượt #${attempt.attemptNumber || 1} thành công! Điểm: ${attempt.score}/${attempt.maxScore || takingExam.totalPoints}`
+                );
               }}
               onExit={() => {
                 setTakingExam(null);
+                setExamSessionOptions({});
                 setCurrentTab('student_dashboard');
               }}
             />
@@ -1744,7 +1776,7 @@ const MainApp: React.FC = () => {
                   dataError={dataError}
                   onRefreshData={loadData}
                   onNavigateTab={setCurrentTab}
-                  onStartExam={exam => setTakingExam(exam)}
+                  onStartExam={handleLaunchExam}
                   onViewHomework={() => setCurrentTab('my_assignments')}
                   onOpenJoinClass={() => setCurrentTab('my_classes')}
                 />
@@ -1859,7 +1891,7 @@ const MainApp: React.FC = () => {
                   classes={classes}
                   student={currentStudent}
                   approvedClassIds={approvedClassIds}
-                  onStartExam={exam => setTakingExam(exam)}
+                  onStartExam={handleLaunchExam}
                   onRefresh={loadData}
                   showToast={showToast}
                 />
@@ -1873,7 +1905,7 @@ const MainApp: React.FC = () => {
                   homeworkSubmissions={homeworkSubmissions}
                   approvedClassIds={approvedClassIds}
                   student={currentStudent}
-                  onStartExam={exam => setTakingExam(exam)}
+                  onStartExam={handleLaunchExam}
                 />
               )}
 
@@ -1893,7 +1925,7 @@ const MainApp: React.FC = () => {
                   homeworkSubmissions={homeworkSubmissions}
                   examAttempts={examAttempts}
                   currentStudent={currentStudent}
-                  onStartExam={exam => setTakingExam(exam)}
+                  onStartExam={handleLaunchExam}
                   onRefresh={loadData}
                   showToast={showToast}
                   teacherProfiles={teacherProfiles}

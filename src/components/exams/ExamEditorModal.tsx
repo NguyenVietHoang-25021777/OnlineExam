@@ -95,7 +95,15 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
   const [resultReleaseMode, setResultReleaseMode] = useState<ExamResultReleaseMode>(
     exam?.resultReleaseMode || (isQuizHomework ? 'immediate_with_answers' : 'score_only')
   );
-  const [maxAttempts, setMaxAttempts] = useState<number>(exam?.maxAttempts || 1);
+  const [maxAttempts, setMaxAttempts] = useState<number>(
+    exam?.maxAttempts === 0 ? 3 : exam?.maxAttempts || 1
+  );
+  const [isUnlimitedAttempts, setIsUnlimitedAttempts] = useState<boolean>(
+    exam?.maxAttempts === 0
+  );
+  const [attemptScoringPolicy, setAttemptScoringPolicy] = useState<'highest' | 'latest'>(
+    exam?.attemptScoringPolicy === 'latest' ? 'latest' : 'highest'
+  );
   const [allowLateSubmission, setAllowLateSubmission] = useState<boolean>(exam?.allowLateSubmission ?? false);
   const [allowReviewAttempts, setAllowReviewAttempts] = useState<boolean>(exam?.allowReviewAttempts ?? true);
   const [passingScore, setPassingScore] = useState<string>(
@@ -536,7 +544,8 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
         type: isQuizHomework ? 'homework' : 'examination',
         isHomeworkQuiz: isQuizHomework,
         gradeLevel: gradeLevel || undefined,
-        maxAttempts: Math.max(1, Number(maxAttempts) || 1),
+        maxAttempts: isUnlimitedAttempts ? 0 : Math.max(1, Number(maxAttempts) || 1),
+        attemptScoringPolicy,
         allowLateSubmission,
         allowReviewAttempts,
         passingScore: parsedPassing,
@@ -1032,20 +1041,48 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                 </label>
               </div>
 
-              {/* Quiz Homework Attempt Limit, Passing Score & Grade Level */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-3 border-t border-slate-100">
+              {/* Quiz Homework Attempt Limit, Official Score Policy, Passing Score & Grade Level */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-3 border-t border-slate-100">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Số lần làm bài tối đa
-                  </label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-xs font-semibold text-slate-700">
+                      Số lần làm bài tối đa
+                    </label>
+                    <label className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={isUnlimitedAttempts}
+                        onChange={(e) => setIsUnlimitedAttempts(e.target.checked)}
+                        className="rounded-sm text-indigo-600"
+                      />
+                      <span>Không giới hạn</span>
+                    </label>
+                  </div>
                   <input
                     type="number"
                     min={1}
-                    max={20}
-                    value={maxAttempts}
+                    max={50}
+                    disabled={isUnlimitedAttempts}
+                    value={isUnlimitedAttempts ? '' : maxAttempts}
+                    placeholder={isUnlimitedAttempts ? 'Không giới hạn số lượt' : '1'}
                     onChange={(e) => setMaxAttempts(Math.max(1, Number(e.target.value) || 1))}
-                    className="w-full px-3 py-1.5 rounded-xl border border-slate-200 text-xs text-slate-800"
+                    className="w-full px-3 py-1.5 rounded-xl border border-slate-200 text-xs text-slate-800 disabled:bg-slate-100 disabled:text-slate-400"
                   />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Cách tính điểm chính thức
+                  </label>
+                  <select
+                    value={attemptScoringPolicy}
+                    onChange={(e) =>
+                      setAttemptScoringPolicy(e.target.value === 'latest' ? 'latest' : 'highest')
+                    }
+                    className="w-full px-3 py-1.5 rounded-xl border border-slate-200 text-xs text-slate-800 bg-white"
+                  >
+                    <option value="highest">Lấy điểm cao nhất</option>
+                    <option value="latest">Lấy điểm lần nộp gần nhất</option>
+                  </select>
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -1093,7 +1130,9 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                 </div>
                 <div>
                   <div className="text-slate-500">Thời gian / Số lượt</div>
-                  <div className="text-base font-bold text-slate-900">{durationMinutes} phút · {maxAttempts} lượt</div>
+                  <div className="text-base font-bold text-slate-900">
+                    {durationMinutes} phút · {isUnlimitedAttempts ? 'Không giới hạn' : `${maxAttempts} lượt`}
+                  </div>
                 </div>
                 <div>
                   <div className="text-slate-500">Hạn nộp / Lớp giao</div>

@@ -23,6 +23,12 @@ import {
   syncQuestionsAndStimulusGroups,
 } from '../utils/sharedStimulus';
 import {
+  evaluateAttemptStartEligibility,
+  generateUniqueAttemptId,
+  isCompletedAttemptStatus,
+  normalizeAttemptsOrder,
+} from '../utils/examAttempts';
+import {
   Student,
   ClassRoom,
   Subject,
@@ -2926,11 +2932,259 @@ export async function fetchExamAttempts(
     snapshot.forEach(docSnap => {
       attempts.push({ id: docSnap.id, ...docSnap.data() } as ExamAttempt);
     });
-    return attempts.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    return normalizeAttemptsOrder(attempts).reverse();
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, colPath);
     return [];
   }
+}
+
+export async function fetchExamAttemptById(attemptId: string): Promise<ExamAttempt | null> {
+  if (!attemptId || !isClientAuthorized()) return null;
+  const docPath = `${EXAM_ATTEMPTS_COLLECTION}/${attemptId}`;
+  try {
+    const snap = await getDoc(doc(db, EXAM_ATTEMPTS_COLLECTION, attemptId));
+    if (!snap.exists()) return null;
+    return { id: snap.id, ...snap.data() } as ExamAttempt;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, docPath);
+    return null;
+  }
+}
+
+export interface StartExamAttemptOptions {
+  teacherId?: string;
+  mode?: 'resume_or_start' | 'retake' | 'view_result';
+  targetAttemptId?: string;
+  classId?: string;
+  className?: string;
+}
+
+/**
+ * Fetches an existing specific attempt, resumes an active in_progress attempt,
+ * or authoritatively creates a brand-new attempt (with a unique ID and sequential attemptNumber)
+ * via the backend enforcement endpoint without ever overwriting prior attempts.
+ */
+export async function startExamAttempt(
+  exam: Examination,
+  studentId: string,
+  studentName: string,
+  options: StartExamAttemptOptions = {}
+): Promise<ExamAttempt> {
+  const {
+    teacherId = exam.teacherId,
+    mode = 'resume_or_start',
+    targetAttemptId,
+    classId = exam.classId || exam.classIds?.[0] || '',
+    className = exam.classNames?.[0] || '',
+  } = options;
+  const colPath = EXAM_ATTEMPTS_COLLECTION;
+  const currentUid = auth.currentUser?.uid || studentId;
+
+  // Fetch all existing attempts for this student & exam (matching both studentId and Firebase UID if they differ)
+  const rawExistingByStudentId = await fetchExamAttempts(exam.id, studentId);
+  const rawExistingByUid =
+    currentUid && currentUid !== studentId
+      ? await fetchExamAttempts(exam.id, currentUid)
+      : [];
+  const existingAttempts = normalizeAttemptsOrder([
+    ...rawExistingByStudentId,
+    ...rawExistingByUid,
+  ]);
+
+  // Case 1: Explicitly viewing a specific historical attempt result by attemptId
+  if (targetAttemptId) {
+    const fromList = existingAttempts.find(a => a.id === targetAttemptId);
+    if (fromList) return fromList;
+    const fetchedById = await fetchExamAttemptById(targetAttemptId);
+    if (fetchedById) return fetchedById;
+  }
+
+  // Case 2: Explicitly viewing result without a specific ID -> return latest completed attempt
+  if (mode === 'view_result') {
+    const completed = existingAttempts.filter(a => isCompletedAttemptStatus(a.status));
+    if (completed.length > 0) {
+      return completed[completed.length - 1];
+    }
+    if (existingAttempts.length > 0) {
+      return existingAttempts[existingAttempts.length - 1];
+    }
+  }
+
+  // Case 3: Always resume an existing in_progress attempt rather than creating duplicates (e.g. on refresh/double-click)
+  const activeInProgress = [...existingAttempts].reverse().find(a => a.status === 'in_progress');
+  if (activeInProgress) {
+    return activeInProgress;
+  }
+
+  // Case 4: In standard 'resume_or_start' mode, if the student already completed at least one attempt
+  // and did NOT explicitly request a retake, return the latest completed attempt to view results cleanly
+  const completedAttempts = existingAttempts.filter(a => isCompletedAttemptStatus(a.status));
+  if (mode === 'resume_or_start' && completedAttempts.length > 0) {
+    return completedAttempts[completedAttempts.length - 1];
+  }
+
+  // Case 5: Create a brand-new attempt (first attempt OR explicit retake)
+  // Authoritative backend validation, concurrency lock, and unique attempt ID generation
+  let token: string | null = null;
+  try {
+    if (auth.currentUser) {
+      token = await auth.currentUser.getIdToken();
+    }
+  } catch (e) {
+    console.warn('Could not get auth token for starting exam attempt:', e);
+  }
+
+  let createdAttempt: ExamAttempt | null = null;
+  let reusedFromBackend = false;
+
+  try {
+    const res = await fetch(`/api/exams/${encodeURIComponent(exam.id)}/attempts/start`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({
+        examId: exam.id,
+        studentId,
+        studentUid: currentUid,
+        studentName,
+        classId,
+        className,
+        mode: mode === 'retake' ? 'retake' : 'resume_or_start',
+        examSnapshot: exam,
+        knownAttempts: existingAttempts.map(a => ({
+          id: a.id,
+          examId: a.examId,
+          studentId: a.studentId,
+          studentUid: a.studentUid,
+          userId: a.userId,
+          status: a.status,
+          attemptNumber: a.attemptNumber,
+          startTime: a.startTime,
+          submitTime: a.submitTime,
+          submittedAt: a.submittedAt,
+          deadline: a.deadline,
+          score: a.score,
+          createdAt: a.createdAt,
+          updatedAt: a.updatedAt,
+        })),
+      }),
+    });
+
+    if (res.ok) {
+      const data = await res.json();
+      if (data?.attempt) {
+        createdAttempt = data.attempt as ExamAttempt;
+        reusedFromBackend = Boolean(data.reused);
+      }
+    } else if (res.status >= 400 && res.status < 500) {
+      // Authoritative backend refusal (attempt limit reached, deadline passed, closed, unauthorized)
+      const errBody = await res.json().catch(() => ({}));
+      const err = new Error(
+        errBody?.error || 'Không thể bắt đầu lượt làm bài mới theo quy định của kỳ thi.'
+      ) as Error & { reasonCode?: string };
+      err.reasonCode = errBody?.reasonCode;
+      throw err;
+    } else {
+      console.warn('[Backend Start Attempt Notice] Server returned status', res.status);
+    }
+  } catch (apiErr: any) {
+    // Re-throw authoritative 4xx policy refusals immediately — never bypass them!
+    if (apiErr?.reasonCode || apiErr?.message?.includes('hết lượt') || apiErr?.message?.includes('quá hạn') || apiErr?.message?.includes('từ chối')) {
+      throw apiErr;
+    }
+    console.warn('[Backend Start Attempt Fallback]', apiErr?.message || apiErr);
+  }
+
+  // Offline / transient server fallback using the exact same eligibility rules
+  if (!createdAttempt) {
+    const eligibility = evaluateAttemptStartEligibility(exam, existingAttempts, {
+      nowMs: Date.now(),
+      mode: mode === 'retake' ? 'retake' : 'resume_or_start',
+    });
+
+    if (!eligibility.allowed) {
+      const err = new Error(
+        eligibility.reasonMessage || 'Không thể bắt đầu lượt làm bài mới.'
+      ) as Error & { reasonCode?: string };
+      err.reasonCode = eligibility.reasonCode;
+      throw err;
+    }
+
+    if (eligibility.action === 'resume' && eligibility.activeInProgressAttempt) {
+      return eligibility.activeInProgressAttempt;
+    }
+
+    const orderedQuestions = buildGroupAwareQuestionOrder(
+      exam.questions || [],
+      exam.stimulusGroups,
+      Boolean(exam.shuffleQuestions)
+    );
+    const randomizedQuestionIds = orderedQuestions.map(q => q.id);
+
+    const randomizedOptionsMap: Record<string, string[]> = {};
+    if (exam.shuffleOptions) {
+      exam.questions.forEach(q => {
+        if (q.options && q.options.length > 0 && q.type !== 'true_false') {
+          randomizedOptionsMap[q.id] = [...q.options].map(o => o.id).sort(() => 0.5 - Math.random());
+        }
+      });
+    }
+
+    const now = new Date();
+    const deadlineDate = new Date(now.getTime() + (exam.durationMinutes || 45) * 60 * 1000);
+    const attemptNumber = eligibility.nextAttemptNumber;
+    const attemptId = generateUniqueAttemptId(exam.id, studentId, attemptNumber);
+
+    createdAttempt = {
+      id: attemptId,
+      examId: exam.id,
+      examTitle: exam.title,
+      subjectName: exam.subjectName,
+      examTemplateType: exam.examTemplateType || 'custom',
+      resultReleaseMode: exam.resultReleaseMode || 'score_only',
+      studentId,
+      studentUid: currentUid,
+      userId: currentUid,
+      studentName,
+      classId,
+      className,
+      teacherId,
+      attemptNumber,
+      startTime: now.toISOString(),
+      deadline: deadlineDate.toISOString(),
+      status: 'in_progress',
+      answers: {},
+      randomizedQuestionIds,
+      randomizedOptionsMap,
+      focusLossCount: 0,
+      lastSavedAt: now.toISOString(),
+      createdAt: now.toISOString(),
+      updatedAt: now.toISOString(),
+    };
+  }
+
+  // Persist the newly created (or backend-reused) attempt document in Firestore without touching any previous attempts
+  const firestoreAttempt: ExamAttempt = {
+    ...createdAttempt,
+    studentId: createdAttempt.studentId || studentId,
+    studentUid: createdAttempt.studentUid || currentUid,
+    userId: currentUid || createdAttempt.userId || createdAttempt.studentUid || studentId,
+    teacherId: createdAttempt.teacherId || teacherId,
+  };
+
+  if (!reusedFromBackend || !existingAttempts.some(a => a.id === firestoreAttempt.id)) {
+    try {
+      await setDoc(doc(db, colPath, firestoreAttempt.id), stripUndefinedFields(firestoreAttempt));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, `${colPath}/${firestoreAttempt.id}`);
+      throw error;
+    }
+  }
+
+  return firestoreAttempt;
 }
 
 export async function getOrCreateExamAttempt(
@@ -2939,63 +3193,10 @@ export async function getOrCreateExamAttempt(
   studentName: string,
   teacherId: string = exam.teacherId
 ): Promise<ExamAttempt> {
-  const colPath = EXAM_ATTEMPTS_COLLECTION;
-  // Check if existing attempt exists
-  const existingAttempts = await fetchExamAttempts(exam.id, studentId);
-  if (existingAttempts.length > 0) {
-    return existingAttempts[0];
-  }
-
-  // Generate group-preserving randomized question order (never splits shared-stimulus groups)
-  const orderedQuestions = buildGroupAwareQuestionOrder(
-    exam.questions || [],
-    exam.stimulusGroups,
-    Boolean(exam.shuffleQuestions)
-  );
-  const randomizedQuestionIds = orderedQuestions.map(q => q.id);
-
-  const randomizedOptionsMap: Record<string, string[]> = {};
-  if (exam.shuffleOptions) {
-    exam.questions.forEach(q => {
-      if (q.options && q.options.length > 0 && q.type !== 'true_false') {
-        randomizedOptionsMap[q.id] = [...q.options].map(o => o.id).sort(() => 0.5 - Math.random());
-      }
-    });
-  }
-
-  const now = new Date();
-  const deadlineDate = new Date(now.getTime() + exam.durationMinutes * 60 * 1000);
-
-  const attemptId = `att_${exam.id}_${studentId}`;
-  const newAttempt: ExamAttempt = {
-    id: attemptId,
-    examId: exam.id,
-    examTitle: exam.title,
-    subjectName: exam.subjectName,
-    examTemplateType: exam.examTemplateType || 'custom',
-    resultReleaseMode: exam.resultReleaseMode || 'score_only',
-    studentId,
-    studentName,
+  return startExamAttempt(exam, studentId, studentName, {
     teacherId,
-    startTime: now.toISOString(),
-    deadline: deadlineDate.toISOString(),
-    status: 'in_progress',
-    answers: {},
-    randomizedQuestionIds,
-    randomizedOptionsMap,
-    focusLossCount: 0,
-    lastSavedAt: now.toISOString(),
-    createdAt: now.toISOString(),
-    updatedAt: now.toISOString()
-  };
-
-  try {
-    await setDoc(doc(db, colPath, attemptId), stripUndefinedFields(newAttempt));
-    return newAttempt;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, `${colPath}/${attemptId}`);
-    throw error;
-  }
+    mode: 'resume_or_start',
+  });
 }
 
 // Autosave answers in background
@@ -3029,17 +3230,15 @@ export async function submitExamAttempt(
   const answers = ('questions' in arg2 ? arg3 : arg2) as Record<string, any>;
   const reason: 'submitted' | 'timeout' = typeof arg4 === 'boolean' ? (arg4 ? 'timeout' : 'submitted') : arg4;
 
-  // Read existing attempt from Firestore if available to preserve accurate startTime and prevent duplicate submissions
+  // Read existing attempt from Firestore if available to preserve accurate startTime, attemptNumber and prevent duplicate submissions
   let existingAttempt: ExamAttempt | null = null;
   try {
     const existingSnap = await getDoc(doc(db, EXAM_ATTEMPTS_COLLECTION, attemptId));
     if (existingSnap.exists()) {
       existingAttempt = { id: existingSnap.id, ...existingSnap.data() } as ExamAttempt;
-      // Idempotency guard: if already submitted/graded with a valid score, return immediately
+      // Idempotency & immutability guard: if already submitted/graded with a valid score, return immediately
       if (
-        (existingAttempt.status === 'submitted' ||
-          existingAttempt.status === 'graded' ||
-          existingAttempt.status === 'timeout') &&
+        isCompletedAttemptStatus(existingAttempt.status) &&
         typeof existingAttempt.score === 'number'
       ) {
         return existingAttempt;
@@ -3084,6 +3283,7 @@ export async function submitExamAttempt(
         studentName: existingAttempt?.studentName || auth.currentUser?.displayName || 'Học sinh',
         classId: existingAttempt?.classId || exam.classId || exam.classIds?.[0] || '',
         className: existingAttempt?.className || exam.classNames?.[0] || '',
+        attemptNumber: existingAttempt?.attemptNumber,
         startTime: effectiveStartTime,
         completionTimeSeconds,
         answers,
@@ -3096,15 +3296,25 @@ export async function submitExamAttempt(
     if (res.ok) {
       const data = await res.json();
       serverAttempt = data.attempt;
+    } else if (res.status >= 400 && res.status < 500) {
+      const errBody = await res.json().catch(() => ({}));
+      const err = new Error(
+        errBody?.error || 'Không thể nộp bài thi do vi phạm điều kiện kỳ thi.'
+      ) as Error & { reasonCode?: string };
+      err.reasonCode = errBody?.reasonCode;
+      throw err;
     } else {
       const err = await res.json().catch(() => ({}));
       console.warn('[Backend Finalize Notice]', err.error || res.status);
     }
   } catch (apiErr: any) {
+    if (apiErr?.reasonCode || apiErr?.message?.includes('hết lượt') || apiErr?.message?.includes('quá hạn') || apiErr?.message?.includes('từ chối')) {
+      throw apiErr;
+    }
     console.warn('[Backend Finalize Attempt Exception]', apiErr.message);
   }
 
-  // Fallback grading using the same authoritative grading function if backend was unreachable
+  // Fallback grading using the same authoritative grading function ONLY if backend was unreachable
   if (!serverAttempt) {
     const flatAnswers: Record<string, any> = {};
     if (answers && typeof answers === 'object') {
@@ -3135,10 +3345,12 @@ export async function submitExamAttempt(
       classId: existingAttempt?.classId || exam.classId || exam.classIds?.[0] || '',
       className: existingAttempt?.className || exam.classNames?.[0] || '',
       teacherId: exam.teacherId,
+      attemptNumber: existingAttempt?.attemptNumber || 1,
       startTime: effectiveStartTime,
       deadline: existingAttempt?.deadline || now,
       completionTimeSeconds,
       randomizedQuestionIds: existingAttempt?.randomizedQuestionIds || [],
+      randomizedOptionsMap: existingAttempt?.randomizedOptionsMap,
       status: reason === 'timeout' ? 'timeout' : gradingOut.gradingPending ? 'submitted' : 'graded',
       answers: flatAnswers,
       submitTime: now,
@@ -3147,7 +3359,10 @@ export async function submitExamAttempt(
       totalScore: gradingOut.totalScore,
       maxScore: gradingOut.maxScore,
       percentage: gradingOut.percentage,
-      passed: gradingOut.percentage >= 50,
+      passed:
+        typeof exam.passingScore === 'number' && Number.isFinite(exam.passingScore)
+          ? gradingOut.totalScore >= exam.passingScore
+          : gradingOut.percentage >= 50,
       correctCount: gradingOut.correctCount,
       wrongCount: gradingOut.wrongCount,
       unansweredCount: gradingOut.unansweredCount,
@@ -3162,8 +3377,17 @@ export async function submitExamAttempt(
       updatedAt: now
     };
   } else {
-    // Ensure startTime and completionTimeSeconds are always populated on serverAttempt
+    // Ensure startTime, attemptNumber, randomized order, and completionTimeSeconds are always preserved
+    serverAttempt.attemptNumber =
+      serverAttempt.attemptNumber || existingAttempt?.attemptNumber || 1;
     serverAttempt.startTime = serverAttempt.startTime || effectiveStartTime;
+    serverAttempt.deadline = serverAttempt.deadline || existingAttempt?.deadline || now;
+    serverAttempt.randomizedQuestionIds =
+      serverAttempt.randomizedQuestionIds?.length
+        ? serverAttempt.randomizedQuestionIds
+        : existingAttempt?.randomizedQuestionIds || [];
+    serverAttempt.randomizedOptionsMap =
+      serverAttempt.randomizedOptionsMap || existingAttempt?.randomizedOptionsMap;
     serverAttempt.completionTimeSeconds =
       serverAttempt.completionTimeSeconds || completionTimeSeconds;
     serverAttempt.studentUid =
@@ -3174,7 +3398,8 @@ export async function submitExamAttempt(
       serverAttempt.className || existingAttempt?.className || exam.classNames?.[0] || '';
   }
 
-  // Sync to Firestore so Exam Leaderboard updates immediately in real time
+  // Sync to Firestore so Exam Leaderboard & Attempt History update immediately in real time
+  // Never overwrite any prior attempt document — strictly writes to `attemptId`
   try {
     const firestorePayload = stripUndefinedFields({
       ...serverAttempt,

@@ -23,7 +23,9 @@ import {
   Award,
   MessageSquare,
   Filter,
-  Trophy
+  Trophy,
+  RefreshCw,
+  Eye
 } from 'lucide-react';
 import {
   ClassRoom,
@@ -33,6 +35,7 @@ import {
   Examination,
   HomeworkSubmission,
   ExamAttempt,
+  ExamLaunchMode,
   Student,
   StudentLearningItemStatus,
   UserProfile
@@ -50,6 +53,7 @@ import { openFloatingClassChat } from '../classes/FloatingClassChatWidget';
 import { ExamLeaderboardModal } from '../exams/ExamLeaderboardModal';
 import { getCanonicalClassStudents } from '../../utils/dashboardMetrics';
 import { resolveClassTeacherDisplayName } from '../../utils/teacherResolver';
+import { summarizeStudentExamAttempts } from '../../utils/examAttempts';
 
 interface StudentClassesViewProps {
   classes: ClassRoom[];
@@ -62,7 +66,7 @@ interface StudentClassesViewProps {
   homeworkSubmissions?: HomeworkSubmission[];
   examAttempts?: ExamAttempt[];
   currentStudent?: Student;
-  onStartExam?: (exam: Examination) => void;
+  onStartExam?: (exam: Examination, options?: { mode?: ExamLaunchMode; attemptId?: string }) => void;
   onRefresh: () => Promise<void>;
   showToast?: (message: string, type?: 'success' | 'error' | 'info') => void;
   teacherProfiles?: Record<string, UserProfile>;
@@ -346,26 +350,28 @@ const StudentClassesView: React.FC<StudentClassesViewProps> = ({
         };
       }),
       ...classExaminations.map(exm => {
-        const matchingAttempts = examAttempts
-          .filter(att => att.examId === exm.id && att.studentId === studentUid)
-          .sort(
-            (a, b) =>
-              new Date(b.updatedAt || b.createdAt).getTime() -
-              new Date(a.updatedAt || a.createdAt).getTime()
-          );
-        const attempt = matchingAttempts[0];
-        const deadlineMs = exm.deadline ? new Date(exm.deadline).getTime() : Infinity;
+        const stuIds = new Set([studentUid, currentStudent?.id, currentStudent?.userId].filter(Boolean));
+        const matchingAttempts = examAttempts.filter(
+          att =>
+            att.examId === exm.id &&
+            (stuIds.has(att.studentId) || (att.studentUid && stuIds.has(att.studentUid)))
+        );
+        const attemptSummary = summarizeStudentExamAttempts(exm, matchingAttempts, nowMs);
+        const attempt =
+          attemptSummary.inProgressAttempt ||
+          attemptSummary.officialAttempt ||
+          attemptSummary.latestAttempt ||
+          undefined;
 
         let itemStatus: StudentLearningItemStatus = 'not_started';
-        if (attempt) {
-          if (attempt.status === 'in_progress') {
-            itemStatus = 'in_progress';
-          } else if (typeof attempt.score === 'number') {
-            itemStatus = 'graded';
-          } else {
-            itemStatus = 'submitted';
-          }
-        } else if (nowMs > deadlineMs || exm.status === 'completed') {
+        if (attemptSummary.inProgressAttempt) {
+          itemStatus = 'in_progress';
+        } else if (attemptSummary.completedCount > 0) {
+          itemStatus = attemptSummary.officialScore !== null ? 'graded' : 'submitted';
+        } else if (
+          attemptSummary.blockedReasonCode === 'DEADLINE_PASSED' ||
+          attemptSummary.blockedReasonCode === 'EXAM_CLOSED'
+        ) {
           itemStatus = 'overdue';
         }
 
@@ -388,8 +394,9 @@ const StudentClassesView: React.FC<StudentClassesViewProps> = ({
             storagePath?: string;
           }[],
           status: itemStatus,
-          grade: typeof attempt?.score === 'number' ? attempt.score : undefined,
-          feedback: attempt?.feedback,
+          grade: attemptSummary.officialScore !== null ? attemptSummary.officialScore : undefined,
+          feedback: attemptSummary.officialAttempt?.feedback || attempt?.feedback,
+          attemptSummary,
           rawAssignment: undefined as Assignment | undefined,
           rawSubmission: undefined as HomeworkSubmission | undefined,
           rawExam: exm,
@@ -694,33 +701,70 @@ const StudentClassesView: React.FC<StudentClassesViewProps> = ({
                               <span>Bảng xếp hạng</span>
                             </button>
 
-                            {onStartExam && (
-                              <button
-                                disabled={
-                                  item.status === 'submitted' ||
-                                  item.status === 'graded' ||
-                                  item.status === 'overdue'
-                                }
-                                onClick={() => onStartExam(item.rawExam!)}
-                                className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold shadow-sm transition cursor-pointer ${
-                                  item.status === 'submitted' || item.status === 'graded'
-                                    ? 'bg-emerald-100 text-emerald-800 cursor-default'
-                                    : item.status === 'overdue'
-                                    ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
-                                    : 'bg-blue-600 hover:bg-blue-700 text-white'
-                                }`}
-                              >
-                                <Play className="w-4 h-4" />
-                                <span>
-                                  {item.status === 'in_progress'
-                                    ? 'Tiếp tục làm bài thi'
-                                    : item.status === 'submitted' || item.status === 'graded'
-                                    ? 'Đã hoàn thành bài thi'
-                                    : item.status === 'overdue'
-                                    ? 'Đã quá hạn thi'
-                                    : 'Bắt đầu làm bài thi'}
-                                </span>
-                              </button>
+                            {onStartExam && 'attemptSummary' in item && item.attemptSummary && (
+                              <>
+                                {item.attemptSummary.completedCount > 0 && item.attemptSummary.officialAttempt && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onStartExam(item.rawExam!, {
+                                        mode: 'view_result',
+                                        attemptId: item.attemptSummary!.officialAttempt!.id
+                                      })
+                                    }
+                                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition cursor-pointer"
+                                  >
+                                    <Eye className="w-4 h-4" />
+                                    <span>Xem kết quả ({item.attemptSummary.completedCount} lượt)</span>
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={!item.attemptSummary.canStartOrRetake}
+                                  onClick={() => {
+                                    if (item.attemptSummary!.canResume && item.attemptSummary!.inProgressAttempt) {
+                                      onStartExam(item.rawExam!, {
+                                        mode: 'resume_or_start',
+                                        attemptId: item.attemptSummary!.inProgressAttempt!.id
+                                      });
+                                    } else if (item.attemptSummary!.canRetake) {
+                                      onStartExam(item.rawExam!, { mode: 'retake' });
+                                    } else {
+                                      onStartExam(item.rawExam!, { mode: 'resume_or_start' });
+                                    }
+                                  }}
+                                  className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold shadow-sm transition ${
+                                    item.attemptSummary.canStartOrRetake
+                                      ? item.attemptSummary.canRetake
+                                        ? 'bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer'
+                                        : 'bg-blue-600 hover:bg-blue-700 text-white cursor-pointer'
+                                      : item.attemptSummary.completedCount > 0
+                                      ? 'bg-emerald-100 text-emerald-800 cursor-default'
+                                      : 'bg-slate-100 text-slate-400 cursor-not-allowed'
+                                  }`}
+                                >
+                                  {item.attemptSummary.canRetake ? (
+                                    <RefreshCw className="w-4 h-4" />
+                                  ) : (
+                                    <Play className="w-4 h-4" />
+                                  )}
+                                  <span>
+                                    {item.attemptSummary.canResume
+                                      ? `Tiếp tục lượt #${item.attemptSummary.inProgressAttempt?.attemptNumber || item.attemptSummary.totalAttemptsCount}`
+                                      : item.attemptSummary.canRetake
+                                      ? item.attemptSummary.isUnlimited
+                                        ? `Làm lại (Lượt #${item.attemptSummary.totalAttemptsCount + 1})`
+                                        : `Làm lại (${item.attemptSummary.completedCount}/${item.attemptSummary.maxAttempts})`
+                                      : item.attemptSummary.completedCount > 0
+                                      ? item.attemptSummary.maxAttempts > 1
+                                        ? 'Hết lượt làm bài'
+                                        : 'Đã hoàn thành bài thi'
+                                      : item.status === 'overdue'
+                                      ? 'Đã quá hạn thi'
+                                      : 'Bắt đầu làm bài thi'}
+                                  </span>
+                                </button>
+                              </>
                             )}
                           </div>
                         )}

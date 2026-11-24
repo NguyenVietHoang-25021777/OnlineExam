@@ -281,16 +281,32 @@ const ClassManagement: React.FC<ClassManagementProps> = ({
         }
       }
 
-      // Exam items for this student in this class
+      // Exam items for this student in this class (respects exam official scoring policy)
       const examItems = publishedExams.map(exm => {
-        const matchingAttempts = examAttempts
-          .filter(
-            att =>
-              att.examId === exm.id &&
-              (matchesStudentId(att.studentId) || matchesStudentId(att.studentUid))
-          )
-          .sort((a, b) => new Date(b.updatedAt || b.createdAt).getTime() - new Date(a.updatedAt || a.createdAt).getTime());
-        const att = matchingAttempts[0];
+        const matchingAttempts = examAttempts.filter(
+          att =>
+            att.examId === exm.id &&
+            (matchesStudentId(att.studentId) || matchesStudentId(att.studentUid))
+        );
+        const completed = matchingAttempts.filter(
+          a => a.status === 'submitted' || a.status === 'graded' || a.status === 'timeout'
+        );
+        const policy = exm.attemptScoringPolicy === 'latest' ? 'latest' : 'highest';
+        const att =
+          completed.length > 0
+            ? completed.reduce((chosen, curr) => {
+                if (policy === 'latest') {
+                  const chosenMs = new Date(chosen.submitTime || chosen.updatedAt || chosen.createdAt).getTime() || 0;
+                  const currMs = new Date(curr.submitTime || curr.updatedAt || curr.createdAt).getTime() || 0;
+                  return currMs >= chosenMs ? curr : chosen;
+                }
+                const chosenScore = typeof chosen.score === 'number' ? chosen.score : -1;
+                const currScore = typeof curr.score === 'number' ? curr.score : -1;
+                return currScore > chosenScore ? curr : chosen;
+              })
+            : matchingAttempts.sort(
+                (a, b) => new Date(b.updatedAt || b.createdAt).getTime() - new Date(a.updatedAt || a.createdAt).getTime()
+              )[0];
 
         let normalizedScore: number | null = null;
         if (att && (att.status === 'submitted' || att.status === 'graded' || att.status === 'timeout')) {
@@ -1045,16 +1061,24 @@ const ClassManagement: React.FC<ClassManagementProps> = ({
                 })}
 
                 {selectedClassData.classExams.map(exm => {
-                  const attCount = examAttempts.filter(
-                    a =>
-                      a.examId === exm.id &&
-                      (a.status === 'submitted' || a.status === 'graded' || a.status === 'timeout') &&
-                      selectedClassData.enrolledStudents.some(
-                        stu =>
-                          stu.id === a.studentId ||
-                          (stu.userId && (stu.userId === a.studentId || stu.userId === a.studentUid))
-                      )
-                  ).length;
+                  const uniqueSubmittedStudentIds = new Set<string>();
+                  examAttempts.forEach(a => {
+                    if (
+                      a.examId !== exm.id ||
+                      (a.status !== 'submitted' && a.status !== 'graded' && a.status !== 'timeout')
+                    ) {
+                      return;
+                    }
+                    const matchedStu = selectedClassData.enrolledStudents.find(
+                      stu =>
+                        stu.id === a.studentId ||
+                        (stu.userId && (stu.userId === a.studentId || stu.userId === a.studentUid))
+                    );
+                    if (matchedStu) {
+                      uniqueSubmittedStudentIds.add(matchedStu.id);
+                    }
+                  });
+                  const attCount = uniqueSubmittedStudentIds.size;
                   return (
                     <div
                       key={exm.id}

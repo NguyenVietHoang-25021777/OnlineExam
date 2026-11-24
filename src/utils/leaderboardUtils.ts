@@ -8,6 +8,7 @@ import {
   Student,
   UserRole,
 } from '../types';
+import { getAttemptScoringPolicy } from './examAttempts';
 
 /**
  * Formats completion time in seconds into human-readable Vietnamese string (e.g. "12p 35s" or "01g 05p 10s")
@@ -167,6 +168,7 @@ export function computeExamLeaderboard(
   );
 
   // Group valid attempts by canonical student identity to prevent duplicate rows
+  const scoringPolicy = getAttemptScoringPolicy(exam);
   const groupedByStudent = new Map<
     string,
     {
@@ -204,15 +206,21 @@ export function computeExamLeaderboard(
       });
     } else {
       existing.attemptCount += 1;
-      const cmp = compareLeaderboardAttempts(
-        { score, completionTimeSeconds, submitTimeMs },
-        {
-          score: existing.score,
-          completionTimeSeconds: existing.completionTimeSeconds,
-          submitTimeMs: existing.submitTimeMs,
-        }
-      );
-      if (cmp < 0) {
+      const shouldReplace =
+        scoringPolicy === 'latest'
+          ? submitTimeMs > existing.submitTimeMs ||
+            (submitTimeMs === existing.submitTimeMs &&
+              (att.attemptNumber || 0) >= (existing.bestAttempt.attemptNumber || 0))
+          : compareLeaderboardAttempts(
+              { score, completionTimeSeconds, submitTimeMs },
+              {
+                score: existing.score,
+                completionTimeSeconds: existing.completionTimeSeconds,
+                submitTimeMs: existing.submitTimeMs,
+              }
+            ) < 0;
+
+      if (shouldReplace) {
         existing.bestAttempt = att;
         existing.score = score;
         existing.completionTimeSeconds = completionTimeSeconds;

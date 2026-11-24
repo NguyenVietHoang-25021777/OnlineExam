@@ -11,13 +11,21 @@ import {
   Users,
   Activity,
   ArrowLeft,
-  WifiOff,
-  Maximize2,
-  Trophy
+  Trophy,
+  ChevronDown,
+  ChevronUp,
+  Award,
+  FileText,
+  History
 } from 'lucide-react';
 import { Examination, ExamAttempt, ExamMonitoringEvent, Student } from '../../types';
 import { fetchExamAttempts, fetchMonitoringLogs } from '../../services/dbService';
 import { ExamLeaderboardModal } from './ExamLeaderboardModal';
+import {
+  summarizeClassExamStatistics,
+  formatMaxAttemptsLabel
+} from '../../utils/examAttempts';
+import { formatCompletionTime } from '../../utils/leaderboardUtils';
 
 interface ExamMonitorDashboardProps {
   exam: Examination;
@@ -34,7 +42,9 @@ export const ExamMonitorDashboard: React.FC<ExamMonitorDashboardProps> = ({
   const [logs, setLogs] = useState<ExamMonitoringEvent[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
+  const [expandedStudentIds, setExpandedStudentIds] = useState<Record<string, boolean>>({});
   const [selectedAttempt, setSelectedAttempt] = useState<ExamAttempt | null>(null);
+  const [detailTab, setDetailTab] = useState<'answers' | 'logs'>('answers');
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [showLeaderboard, setShowLeaderboard] = useState(false);
 
@@ -56,45 +66,29 @@ export const ExamMonitorDashboard: React.FC<ExamMonitorDashboardProps> = ({
   useEffect(() => {
     loadMonitoringData();
     if (!autoRefresh) return;
-    const interval = setInterval(loadMonitoringData, 5000); // 5s live polling
+    const interval = setInterval(loadMonitoringData, 5000);
     return () => clearInterval(interval);
   }, [exam.id, autoRefresh]);
 
-  // Statistics
-  const stats = useMemo(() => {
-    const totalAssignedStudents = exam.classIds.reduce((acc, cid) => {
-      const clsStudents = students.filter(s => s.classIds?.includes(cid) || s.classId === cid);
-      return acc + clsStudents.length;
-    }, 0);
+  // Authoritative unique-student class statistics (never double-counts multiple attempts by one student)
+  const classStats = useMemo(
+    () => summarizeClassExamStatistics(exam, attempts, students),
+    [exam, attempts, students]
+  );
 
-    const activeAttempts = attempts.filter(a => a.status === 'in_progress');
-    const submittedAttempts = attempts.filter(a => a.status === 'submitted');
-    const timeoutAttempts = attempts.filter(a => a.status === 'timeout');
+  const filteredStudentRows = useMemo(() => {
+    if (!searchTerm.trim()) return classStats.studentRows;
+    const q = searchTerm.toLowerCase().trim();
+    return classStats.studentRows.filter(row =>
+      row.studentName.toLowerCase().includes(q)
+    );
+  }, [classStats.studentRows, searchTerm]);
 
-    // Suspicious attempts (focus loss >= 3 or specific alerts)
-    const flaggedAttempts = attempts.filter(a => (a.focusLossCount || 0) >= 3);
+  const toggleStudentExpand = (canonicalId: string) => {
+    setExpandedStudentIds(prev => ({ ...prev, [canonicalId]: !prev[canonicalId] }));
+  };
 
-    return {
-      totalAssigned: totalAssignedStudents,
-      active: activeAttempts.length,
-      submitted: submittedAttempts.length,
-      timeout: timeoutAttempts.length,
-      flagged: flaggedAttempts.length
-    };
-  }, [attempts, exam, students]);
-
-  // Filtered attempts
-  const filteredAttempts = useMemo(() => {
-    return attempts.filter(a => {
-      if (searchTerm) {
-        const text = (a.studentName || '').toLowerCase();
-        if (!text.includes(searchTerm.toLowerCase())) return false;
-      }
-      return true;
-    });
-  }, [attempts, searchTerm]);
-
-  // Get specific logs for an attempt
+  // Get specific logs for a selected attempt
   const attemptLogs = useMemo(() => {
     if (!selectedAttempt) return [];
     return logs.filter(l => l.attemptId === selectedAttempt.id);
@@ -130,15 +124,15 @@ export const ExamMonitorDashboard: React.FC<ExamMonitorDashboardProps> = ({
         <div className="flex items-start space-x-3">
           <button
             onClick={onBack}
-            className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition-colors"
+            className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition-colors cursor-pointer"
             title="Quay lại danh sách kỳ thi"
           >
             <ArrowLeft className="w-5 h-5" />
           </button>
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
-                Live Proctoring Dashboard
+                Live Proctoring & Attempts
               </span>
               <span className="flex items-center gap-1.5 text-xs text-emerald-400">
                 <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
@@ -147,8 +141,9 @@ export const ExamMonitorDashboard: React.FC<ExamMonitorDashboardProps> = ({
             </div>
             <h1 className="text-xl font-bold mt-1">{exam.title}</h1>
             <p className="text-xs text-slate-400 mt-0.5">
-              Môn: {exam.subjectName} | Thời lượng: {exam.durationMinutes} phút | Tổng số câu:{' '}
-              {exam.totalQuestions}
+              Môn: {exam.subjectName} | Thời lượng: {exam.durationMinutes} phút | Số câu:{' '}
+              {exam.totalQuestions} | Số lượt: {formatMaxAttemptsLabel(exam)} | Điểm chính thức:{' '}
+              {classStats.scoringPolicy === 'latest' ? 'Lần gần nhất' : 'Điểm cao nhất'}
             </p>
           </div>
         </div>
@@ -164,7 +159,7 @@ export const ExamMonitorDashboard: React.FC<ExamMonitorDashboardProps> = ({
           </button>
           <button
             onClick={() => setAutoRefresh(!autoRefresh)}
-            className={`px-3 py-1.5 rounded-xl text-xs font-semibold border flex items-center gap-1.5 transition-colors ${
+            className={`px-3 py-1.5 rounded-xl text-xs font-semibold border flex items-center gap-1.5 transition-colors cursor-pointer ${
               autoRefresh
                 ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
                 : 'bg-slate-800 text-slate-400 border-slate-700'
@@ -175,7 +170,7 @@ export const ExamMonitorDashboard: React.FC<ExamMonitorDashboardProps> = ({
           </button>
           <button
             onClick={loadMonitoringData}
-            className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white transition-colors"
+            className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white transition-colors cursor-pointer"
           >
             Làm mới ngay
           </button>
@@ -186,55 +181,72 @@ export const ExamMonitorDashboard: React.FC<ExamMonitorDashboardProps> = ({
       <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-start gap-3">
         <ShieldAlert className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
         <div>
-          <p className="font-bold">Chính sách minh bạch & liêm chính học thuật SmartExam:</p>
+          <p className="font-bold">Chính sách minh bạch & thống kê theo học sinh duy nhất:</p>
           <p className="text-amber-800 mt-0.5">
-            Học sinh được thông báo rõ ràng rằng hệ thống theo dõi trạng thái tab trình duyệt và mất tiêu
-            điểm (Focus Loss). Mọi chuyển tab, thu nhỏ cửa sổ hoặc mất kết nối đều được ghi nhận vào nhật ký
-            kiểm toán khách quan mà không can thiệp micro hay webcam bảo mật của học sinh.
+            Thống kê lớp học được tính theo từng học sinh duy nhất dựa trên chính sách điểm chính thức
+            ({classStats.scoringPolicy === 'latest' ? 'Lần nộp gần nhất' : 'Điểm cao nhất'}). Giáo viên có thể mở rộng từng học sinh để xem chi tiết mọi lượt làm bài.
           </p>
         </div>
       </div>
 
-      {/* Quick Stats Grid */}
+      {/* Quick Stats Grid — Strictly Unique Students */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
         <div className="bg-white p-4 rounded-xl border border-slate-200/80 shadow-xs">
           <div className="text-xs text-slate-500 font-medium flex items-center gap-1.5">
             <Users className="w-4 h-4 text-indigo-500" />
-            Đang làm bài
+            HS đang làm bài
           </div>
-          <div className="text-2xl font-bold text-indigo-600 mt-2">{stats.active}</div>
+          <div className="text-2xl font-bold text-indigo-600 mt-2">
+            {classStats.uniqueInProgressStudentsCount}
+          </div>
           <div className="text-[11px] text-slate-400 mt-0.5">Thí sinh đang kết nối</div>
         </div>
 
         <div className="bg-white p-4 rounded-xl border border-slate-200/80 shadow-xs">
           <div className="text-xs text-slate-500 font-medium flex items-center gap-1.5">
             <CheckCircle2 className="w-4 h-4 text-emerald-500" />
-            Đã hoàn thành nộp
+            HS đã nộp bài
           </div>
-          <div className="text-2xl font-bold text-emerald-600 mt-2">{stats.submitted}</div>
-          <div className="text-[11px] text-slate-400 mt-0.5">Đã nộp bài hợp lệ</div>
+          <div className="text-2xl font-bold text-emerald-600 mt-2">
+            {classStats.uniqueSubmittedStudentsCount}
+          </div>
+          <div className="text-[11px] text-slate-400 mt-0.5">
+            Tổng {classStats.totalCompletedAttemptsCount} lượt nộp hợp lệ
+          </div>
+        </div>
+
+        <div className="bg-white p-4 rounded-xl border border-slate-200/80 shadow-xs">
+          <div className="text-xs text-slate-500 font-medium flex items-center gap-1.5">
+            <Award className="w-4 h-4 text-amber-500" />
+            Điểm TB lớp (Chính thức)
+          </div>
+          <div className="text-2xl font-bold text-slate-800 mt-2">
+            {classStats.classAverageOfficialScore !== null
+              ? `${classStats.classAverageOfficialScore} / ${exam.totalPoints || 10}`
+              : '--'}
+          </div>
+          <div className="text-[11px] text-slate-400 mt-0.5">
+            {classStats.passRate !== null
+              ? `Tỷ lệ đạt: ${classStats.passRate}% (${classStats.passCount}/${classStats.uniqueSubmittedStudentsCount} HS)`
+              : 'Chưa có bài chấm'}
+          </div>
         </div>
 
         <div className="bg-white p-4 rounded-xl border border-slate-200/80 shadow-xs">
           <div className="text-xs text-slate-500 font-medium flex items-center gap-1.5">
             <AlertTriangle className="w-4 h-4 text-rose-500" />
-            Cảnh báo rời màn hình (≥3 lần)
+            HS cảnh báo rời tab (≥3)
           </div>
-          <div className="text-2xl font-bold text-rose-600 mt-2">{stats.flagged}</div>
-          <div className="text-[11px] text-slate-400 mt-0.5">Cần giáo viên lưu ý</div>
-        </div>
-
-        <div className="bg-white p-4 rounded-xl border border-slate-200/80 shadow-xs">
-          <div className="text-xs text-slate-500 font-medium flex items-center gap-1.5">
-            <Activity className="w-4 h-4 text-amber-500" />
-            Tổng sự kiện ghi nhận
+          <div className="text-2xl font-bold text-rose-600 mt-2">
+            {classStats.uniqueFlaggedStudentsCount}
           </div>
-          <div className="text-2xl font-bold text-slate-700 mt-2">{logs.length}</div>
-          <div className="text-[11px] text-slate-400 mt-0.5">Log chuyển tab & tiêu điểm</div>
+          <div className="text-[11px] text-slate-400 mt-0.5">
+            Tổng {logs.length} sự kiện giám sát
+          </div>
         </div>
       </div>
 
-      {/* Main Attempts Monitoring Table */}
+      {/* Grouped Per-Student Multi-Attempt Table */}
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
         <div className="p-4 border-b border-slate-200 bg-slate-50/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="relative flex-1 max-w-sm">
@@ -249,7 +261,8 @@ export const ExamMonitorDashboard: React.FC<ExamMonitorDashboardProps> = ({
           </div>
 
           <div className="text-xs text-slate-500">
-            Tổng cộng: <strong>{filteredAttempts.length}</strong> bài làm được ghi nhận
+            <strong>{filteredStudentRows.length}</strong> học sinh duy nhất •{' '}
+            <strong>{classStats.totalAttemptsCount}</strong> lượt làm bài
           </div>
         </div>
 
@@ -258,117 +271,246 @@ export const ExamMonitorDashboard: React.FC<ExamMonitorDashboardProps> = ({
             <thead className="bg-slate-50 text-slate-600 font-semibold uppercase tracking-wider border-b border-slate-200">
               <tr>
                 <th className="py-3 px-4">Học sinh</th>
-                <th className="py-3 px-4">Trạng thái thi</th>
-                <th className="py-3 px-4">Tiến độ làm bài</th>
-                <th className="py-3 px-4">Cảnh báo rời tab</th>
-                <th className="py-3 px-4">Thời gian nộp / Bắt đầu</th>
-                <th className="py-3 px-4">Điểm số</th>
-                <th className="py-3 px-4 text-right">Chi tiết giám sát</th>
+                <th className="py-3 px-4">Trạng thái & Số lượt</th>
+                <th className="py-3 px-4">Điểm chính thức</th>
+                <th className="py-3 px-4">Cao nhất / Gần nhất</th>
+                <th className="py-3 px-4">Rời tab (Cao nhất)</th>
+                <th className="py-3 px-4">Nộp gần nhất</th>
+                <th className="py-3 px-4 text-right">Thao tác</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {filteredAttempts.length === 0 ? (
+              {loading ? (
+                <tr>
+                  <td colSpan={7} className="py-12 text-center text-slate-400">
+                    Đang tải dữ liệu giám sát và các lượt làm bài...
+                  </td>
+                </tr>
+              ) : filteredStudentRows.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="py-12 text-center text-slate-400">
                     Chưa có học sinh nào bắt đầu làm bài thi này.
                   </td>
                 </tr>
               ) : (
-                filteredAttempts.map(attempt => {
-                  const answeredCount = Object.keys(attempt.answers || {}).length;
-                  const totalQ = exam.totalQuestions || 10;
-                  const percentProgress = Math.round((answeredCount / totalQ) * 100);
-                  const focusLoss = attempt.focusLossCount || 0;
+                filteredStudentRows.map(row => {
+                  const isExpanded = Boolean(expandedStudentIds[row.canonicalStudentId]);
+                  const primaryAttemptToInspect =
+                    row.officialAttempt || row.latestAttempt || row.inProgressAttempt || row.attemptsNewestFirst[0];
 
                   return (
-                    <tr key={attempt.id} className="hover:bg-slate-50/80 transition-colors">
-                      <td className="py-3 px-4 font-bold text-slate-900">
-                        {attempt.studentName}
-                        <div className="text-[10px] text-slate-400 font-normal">
-                          Mã bài: {attempt.id.slice(-8)}
-                        </div>
-                      </td>
-
-                      <td className="py-3 px-4">
-                        {attempt.status === 'in_progress' ? (
-                          <span className="px-2 py-0.5 rounded-full font-bold bg-blue-100 text-blue-700 inline-flex items-center gap-1">
-                            <span className="w-1.5 h-1.5 rounded-full bg-blue-600 animate-ping" />
-                            Đang làm bài
-                          </span>
-                        ) : attempt.status === 'submitted' ? (
-                          <span className="px-2 py-0.5 rounded-full font-bold bg-emerald-100 text-emerald-700">
-                            Đã nộp bài
-                          </span>
-                        ) : (
-                          <span className="px-2 py-0.5 rounded-full font-bold bg-rose-100 text-rose-700">
-                            Hết giờ
-                          </span>
-                        )}
-                      </td>
-
-                      <td className="py-3 px-4 min-w-[140px]">
-                        <div className="flex items-center justify-between text-[11px] mb-1">
-                          <span className="font-medium text-slate-700">
-                            {answeredCount}/{totalQ} câu
-                          </span>
-                          <span className="text-slate-400">{percentProgress}%</span>
-                        </div>
-                        <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
-                          <div
-                            className="h-full bg-indigo-600 rounded-full transition-all"
-                            style={{ width: `${percentProgress}%` }}
-                          />
-                        </div>
-                      </td>
-
-                      <td className="py-3 px-4">
-                        {focusLoss === 0 ? (
-                          <span className="px-2 py-0.5 rounded-full font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                            0 lần (Tốt)
-                          </span>
-                        ) : focusLoss <= 2 ? (
-                          <span className="px-2 py-0.5 rounded-full font-semibold bg-amber-50 text-amber-700 border border-amber-200">
-                            {focusLoss} lần (Nhắc nhở)
-                          </span>
-                        ) : (
-                          <span className="px-2 py-0.5 rounded-full font-bold bg-rose-50 text-rose-700 border border-rose-200 flex items-center gap-1 w-max">
-                            <AlertTriangle className="w-3 h-3 text-rose-600" />
-                            {focusLoss} lần (Nghi vấn)
-                          </span>
-                        )}
-                      </td>
-
-                      <td className="py-3 px-4 text-slate-500 text-[11px]">
-                        <div>
-                          Bắt đầu: {new Date(attempt.startTime).toLocaleTimeString('vi-VN')}
-                        </div>
-                        {attempt.submitTime && (
-                          <div className="text-emerald-600 font-medium">
-                            Nộp: {new Date(attempt.submitTime).toLocaleTimeString('vi-VN')}
+                    <React.Fragment key={row.canonicalStudentId}>
+                      <tr className="hover:bg-slate-50/80 transition-colors">
+                        <td className="py-3 px-4 font-bold text-slate-900">
+                          <div>{row.studentName}</div>
+                          <div className="text-[10px] text-slate-400 font-normal">
+                            ID: {row.studentId.slice(-8)}
                           </div>
-                        )}
-                      </td>
+                        </td>
 
-                      <td className="py-3 px-4 font-bold text-slate-800">
-                        {attempt.score !== undefined ? (
-                          <span className="text-emerald-600">
-                            {attempt.score} / {attempt.maxScore || 10} đ
-                          </span>
-                        ) : (
-                          <span className="text-slate-400">Chưa có</span>
-                        )}
-                      </td>
+                        <td className="py-3 px-4">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            {row.inProgressAttempt ? (
+                              <span className="px-2 py-0.5 rounded-full font-bold bg-blue-100 text-blue-700 inline-flex items-center gap-1">
+                                <span className="w-1.5 h-1.5 rounded-full bg-blue-600 animate-ping" />
+                                Đang làm lượt #{row.inProgressAttempt.attemptNumber || row.totalAttemptsCount}
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 rounded-full font-bold bg-emerald-100 text-emerald-700">
+                                Đã nộp ({row.completedAttemptsCount} lượt)
+                              </span>
+                            )}
+                            <span className="px-2 py-0.5 rounded-md font-semibold bg-slate-100 text-slate-600">
+                              Tổng {row.totalAttemptsCount} lượt
+                            </span>
+                          </div>
+                        </td>
 
-                      <td className="py-3 px-4 text-right">
-                        <button
-                          onClick={() => setSelectedAttempt(attempt)}
-                          className="px-2.5 py-1 text-xs font-semibold text-indigo-600 hover:text-indigo-800 hover:bg-indigo-50 rounded-lg transition-colors inline-flex items-center gap-1"
-                        >
-                          <Eye className="w-3.5 h-3.5" />
-                          <span>Nhật ký</span>
-                        </button>
-                      </td>
-                    </tr>
+                        <td className="py-3 px-4 font-bold">
+                          {row.officialScore !== null ? (
+                            <div>
+                              <span className="text-sm font-black text-emerald-600">
+                                {row.officialScore} / {exam.totalPoints || 10} đ
+                              </span>
+                              <div className="text-[10px] text-slate-400 font-normal">
+                                Lượt #{row.officialAttempt?.attemptNumber || 1} ({classStats.scoringPolicy === 'latest' ? 'Gần nhất' : 'Cao nhất'})
+                              </div>
+                            </div>
+                          ) : (
+                            <span className="text-slate-400">Chưa có</span>
+                          )}
+                        </td>
+
+                        <td className="py-3 px-4 text-slate-600">
+                          <div>
+                            Cao nhất:{' '}
+                            <strong className="text-indigo-700">
+                              {row.highestScore !== null ? `${row.highestScore} đ` : '--'}
+                            </strong>
+                          </div>
+                          <div>
+                            Gần nhất:{' '}
+                            <strong className="text-slate-800">
+                              {row.latestScore !== null ? `${row.latestScore} đ` : '--'}
+                            </strong>
+                          </div>
+                        </td>
+
+                        <td className="py-3 px-4">
+                          {row.maxFocusLossCount === 0 ? (
+                            <span className="px-2 py-0.5 rounded-full font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                              0 lần (Tốt)
+                            </span>
+                          ) : row.maxFocusLossCount <= 2 ? (
+                            <span className="px-2 py-0.5 rounded-full font-semibold bg-amber-50 text-amber-700 border border-amber-200">
+                              {row.maxFocusLossCount} lần
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded-full font-bold bg-rose-50 text-rose-700 border border-rose-200 inline-flex items-center gap-1">
+                              <AlertTriangle className="w-3 h-3 text-rose-600" />
+                              {row.maxFocusLossCount} lần
+                            </span>
+                          )}
+                        </td>
+
+                        <td className="py-3 px-4 text-slate-500 text-[11px]">
+                          {row.latestSubmittedAt
+                            ? new Date(row.latestSubmittedAt).toLocaleString('vi-VN')
+                            : 'Chưa nộp'}
+                        </td>
+
+                        <td className="py-3 px-4 text-right">
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => toggleStudentExpand(row.canonicalStudentId)}
+                              className="px-2.5 py-1 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <History className="w-3.5 h-3.5 text-indigo-600" />
+                              <span>{row.totalAttemptsCount} lượt</span>
+                              {isExpanded ? (
+                                <ChevronUp className="w-3.5 h-3.5" />
+                              ) : (
+                                <ChevronDown className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                            {primaryAttemptToInspect && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setDetailTab('answers');
+                                  setSelectedAttempt(primaryAttemptToInspect);
+                                }}
+                                className="px-2.5 py-1 text-xs font-semibold text-indigo-600 hover:text-indigo-800 hover:bg-indigo-50 rounded-lg transition-colors inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                                <span>Xem bài</span>
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+
+                      {/* Expanded Individual Attempts Sub-Rows */}
+                      {isExpanded && (
+                        <tr className="bg-slate-50/90">
+                          <td colSpan={7} className="px-6 py-3">
+                            <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+                              <div className="px-3.5 py-2 bg-slate-100/80 border-b border-slate-200 text-[11px] font-bold text-slate-700 flex items-center justify-between">
+                                <span>Chi tiết từng lượt làm bài của {row.studentName}</span>
+                                <span>{row.attempts.length} lượt được lưu độc lập</span>
+                              </div>
+                              <div className="divide-y divide-slate-100">
+                                {row.attemptsNewestFirst.map(att => {
+                                  const isOfficial = row.officialAttempt?.id === att.id;
+                                  const answeredCnt = Object.keys(att.answers || {}).length;
+                                  const totalQ = exam.totalQuestions || exam.questions?.length || 1;
+                                  const progressPct = Math.min(100, Math.round((answeredCnt / totalQ) * 100));
+
+                                  return (
+                                    <div
+                                      key={att.id}
+                                      className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs hover:bg-slate-50"
+                                    >
+                                      <div className="flex flex-wrap items-center gap-2">
+                                        <span className="font-bold text-slate-900">
+                                          Lượt #{att.attemptNumber || 1}
+                                        </span>
+                                        {isOfficial && (
+                                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800">
+                                            Điểm chính thức
+                                          </span>
+                                        )}
+                                        <span
+                                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                            att.status === 'in_progress'
+                                              ? 'bg-blue-100 text-blue-700'
+                                              : att.status === 'timeout'
+                                              ? 'bg-rose-100 text-rose-700'
+                                              : 'bg-emerald-100 text-emerald-700'
+                                          }`}
+                                        >
+                                          {att.status === 'in_progress'
+                                            ? 'Đang làm'
+                                            : att.status === 'timeout'
+                                            ? 'Hết giờ'
+                                            : 'Đã nộp'}
+                                        </span>
+                                        <span className="text-[11px] text-slate-500">
+                                          Bắt đầu: {new Date(att.startTime).toLocaleString('vi-VN')}
+                                          {att.submitTime
+                                            ? ` • Nộp: ${new Date(att.submitTime).toLocaleString('vi-VN')}`
+                                            : ''}
+                                        </span>
+                                      </div>
+
+                                      <div className="flex flex-wrap items-center gap-3">
+                                        <span className="text-[11px] text-slate-500">
+                                          {answeredCnt}/{totalQ} câu ({progressPct}%)
+                                        </span>
+                                        {att.completionTimeSeconds !== undefined && (
+                                          <span className="text-[11px] text-slate-500 flex items-center gap-1">
+                                            <Clock className="w-3 h-3" />
+                                            {formatCompletionTime(att.completionTimeSeconds)}
+                                          </span>
+                                        )}
+                                        <span className="font-black text-indigo-700">
+                                          {typeof att.score === 'number'
+                                            ? `${att.score} / ${att.maxScore || exam.totalPoints || 10} đ`
+                                            : '--'}
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setDetailTab('answers');
+                                            setSelectedAttempt(att);
+                                          }}
+                                          className="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer"
+                                        >
+                                          <FileText className="w-3 h-3" />
+                                          <span>Bài làm</span>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setDetailTab('logs');
+                                            setSelectedAttempt(att);
+                                          }}
+                                          className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-[11px] inline-flex items-center gap-1 cursor-pointer"
+                                        >
+                                          <Activity className="w-3 h-3" />
+                                          <span>Nhật ký ({att.focusLossCount || 0})</span>
+                                        </button>
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
                   );
                 })
               )}
@@ -377,33 +519,141 @@ export const ExamMonitorDashboard: React.FC<ExamMonitorDashboardProps> = ({
         </div>
       </div>
 
-      {/* Detailed Attempt Event Log Modal */}
+      {/* Detailed Attempt Inspection & Event Log Modal */}
       {selectedAttempt && (
         <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-xl w-full max-h-[85vh] flex flex-col shadow-2xl border border-slate-100 overflow-hidden">
+          <div className="bg-white rounded-2xl max-w-2xl w-full max-h-[85vh] flex flex-col shadow-2xl border border-slate-100 overflow-hidden">
             <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between">
               <div>
                 <h3 className="font-bold text-base flex items-center gap-2">
                   <Activity className="w-4 h-4 text-indigo-400" />
-                  Nhật Ký Giám Sát: {selectedAttempt.studentName}
+                  {selectedAttempt.studentName} — Lượt #{selectedAttempt.attemptNumber || 1}
                 </h3>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Tổng số lần mất tiêu điểm / chuyển tab: {selectedAttempt.focusLossCount || 0}
+                  Mã lượt: {selectedAttempt.id} • Điểm:{' '}
+                  {typeof selectedAttempt.score === 'number'
+                    ? `${selectedAttempt.score}/${selectedAttempt.maxScore || exam.totalPoints || 10}`
+                    : 'Chưa chấm'}{' '}
+                  • Rời tab: {selectedAttempt.focusLossCount || 0} lần
                 </p>
               </div>
               <button
                 onClick={() => setSelectedAttempt(null)}
-                className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
+                className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
+            <div className="px-6 pt-3 border-b border-slate-200 flex items-center gap-2 bg-slate-50">
+              <button
+                type="button"
+                onClick={() => setDetailTab('answers')}
+                className={`px-3 py-2 text-xs font-bold border-b-2 transition cursor-pointer ${
+                  detailTab === 'answers'
+                    ? 'border-indigo-600 text-indigo-700'
+                    : 'border-transparent text-slate-500 hover:text-slate-700'
+                }`}
+              >
+                Chi tiết câu trả lời ({Object.keys(selectedAttempt.answers || {}).length} câu)
+              </button>
+              <button
+                type="button"
+                onClick={() => setDetailTab('logs')}
+                className={`px-3 py-2 text-xs font-bold border-b-2 transition cursor-pointer ${
+                  detailTab === 'logs'
+                    ? 'border-indigo-600 text-indigo-700'
+                    : 'border-transparent text-slate-500 hover:text-slate-700'
+                }`}
+              >
+                Nhật ký giám sát ({attemptLogs.length})
+              </button>
+            </div>
+
             <div className="p-6 flex-1 overflow-y-auto space-y-3">
-              {attemptLogs.length === 0 ? (
+              {detailTab === 'answers' ? (
+                <>
+                  <div className="grid grid-cols-3 gap-2.5 text-center text-xs">
+                    <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200">
+                      <div className="text-emerald-700 font-semibold">Câu đúng</div>
+                      <div className="text-lg font-black text-emerald-700">
+                        {selectedAttempt.correctCount ?? '--'}
+                      </div>
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200">
+                      <div className="text-rose-700 font-semibold">Câu sai</div>
+                      <div className="text-lg font-black text-rose-700">
+                        {selectedAttempt.wrongCount ?? '--'}
+                      </div>
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-slate-100 border border-slate-200">
+                      <div className="text-slate-600 font-semibold">Chưa trả lời</div>
+                      <div className="text-lg font-black text-slate-700">
+                        {selectedAttempt.unansweredCount ?? '--'}
+                      </div>
+                    </div>
+                  </div>
+
+                  {(exam.questions || []).length === 0 ? (
+                    <div className="text-xs text-slate-500 text-center py-6">
+                      Không có danh sách câu hỏi đính kèm trong đề thi.
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {(exam.questions || []).map((q, idx) => {
+                        const rawAns = selectedAttempt.answers?.[q.id];
+                        const ansDisplay =
+                          rawAns && typeof rawAns === 'object' && 'answer' in rawAns
+                            ? rawAns.answer
+                            : rawAns;
+                        const gradingRes =
+                          selectedAttempt.gradingResults?.[q.id] ||
+                          selectedAttempt.questionGradingResults?.find(r => r.questionId === q.id);
+                        const earned = gradingRes?.earnedPoints ?? gradingRes?.score;
+                        const maxPts = gradingRes?.maxPoints ?? gradingRes?.maxScore ?? q.points;
+
+                        return (
+                          <div
+                            key={q.id}
+                            className="p-3 rounded-xl border border-slate-200 bg-slate-50/70 text-xs space-y-1"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-bold text-slate-800">Câu {idx + 1}</span>
+                              {earned !== undefined && (
+                                <span
+                                  className={`font-bold ${
+                                    earned >= (maxPts || 0) && (maxPts || 0) > 0
+                                      ? 'text-emerald-600'
+                                      : earned > 0
+                                      ? 'text-amber-600'
+                                      : 'text-rose-600'
+                                  }`}
+                                >
+                                  +{earned} / {maxPts ?? 0} đ
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-slate-600 line-clamp-2">
+                              {q.questionText || q.content}
+                            </div>
+                            <div className="text-[11px] text-indigo-700 font-semibold">
+                              HS chọn:{' '}
+                              {ansDisplay === undefined || ansDisplay === null || ansDisplay === ''
+                                ? 'Chưa trả lời'
+                                : typeof ansDisplay === 'object'
+                                ? JSON.stringify(ansDisplay)
+                                : String(ansDisplay)}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
+              ) : attemptLogs.length === 0 ? (
                 <div className="p-8 text-center text-xs text-slate-500">
                   <CheckCircle2 className="w-8 h-8 text-emerald-500 mx-auto mb-2" />
-                  Không ghi nhận sự kiện vi phạm hoặc rời tab nào trong quá trình làm bài.
+                  Không ghi nhận sự kiện vi phạm hoặc rời tab nào trong lượt làm bài này.
                 </div>
               ) : (
                 attemptLogs.map(log => {
@@ -439,7 +689,7 @@ export const ExamMonitorDashboard: React.FC<ExamMonitorDashboardProps> = ({
             <div className="px-6 py-3 bg-slate-50 border-t border-slate-200 flex justify-end">
               <button
                 onClick={() => setSelectedAttempt(null)}
-                className="px-4 py-1.5 text-xs font-semibold text-slate-700 bg-slate-200 hover:bg-slate-300 rounded-lg"
+                className="px-4 py-1.5 text-xs font-semibold text-slate-700 bg-slate-200 hover:bg-slate-300 rounded-lg cursor-pointer"
               >
                 Đóng
               </button>

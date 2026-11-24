@@ -9,6 +9,7 @@ import {
   Subject,
 } from '../types';
 import { isValidLeaderboardAttempt } from './leaderboardUtils';
+import { isCompletedAttemptStatus, selectOfficialAttempt } from './examAttempts';
 
 /**
  * Checks whether a student record is a seeded demo/sample student.
@@ -576,15 +577,11 @@ export function computeTeacherDashboardMetrics(params: {
   const validAssignmentIdSet = new Set<string>(validAssignments.map(a => a.id));
   const assignmentById = new Map<string, Assignment>(validAssignments.map(a => [a.id, a]));
 
-  // Deduplicate submitted/completed exam attempts by (examId, canonicalStudentId)
-  const latestExamAttemptByKey = new Map<string, ExamAttempt>();
+  // Group submitted/completed exam attempts by (examId, canonicalStudentId) and select official attempt per exam policy
+  const attemptsByExamStudent = new Map<string, ExamAttempt[]>();
   for (const att of examAttempts) {
     if (!att || !validExamIdSet.has(att.examId)) continue;
-    if (
-      att.status !== 'submitted' &&
-      att.status !== 'graded' &&
-      att.status !== 'timeout'
-    ) {
+    if (!isCompletedAttemptStatus(att.status)) {
       continue;
     }
     const rawStuId = att.studentUid || att.studentId;
@@ -602,19 +599,20 @@ export function computeTeacherDashboardMetrics(params: {
     }
 
     const key = `${att.examId}::${canonicalStuId}`;
-    const existing = latestExamAttemptByKey.get(key);
-    if (!existing) {
-      latestExamAttemptByKey.set(key, att);
+    const list = attemptsByExamStudent.get(key);
+    if (list) {
+      list.push(att);
     } else {
-      const existingTime = new Date(
-        existing.submitTime || existing.updatedAt || existing.createdAt
-      ).getTime() || 0;
-      const currTime = new Date(
-        att.submitTime || att.updatedAt || att.createdAt
-      ).getTime() || 0;
-      if (currTime >= existingTime) {
-        latestExamAttemptByKey.set(key, att);
-      }
+      attemptsByExamStudent.set(key, [att]);
+    }
+  }
+
+  const latestExamAttemptByKey = new Map<string, ExamAttempt>();
+  for (const [key, list] of attemptsByExamStudent.entries()) {
+    const examId = key.split('::')[0];
+    const official = selectOfficialAttempt(examById.get(examId), list);
+    if (official) {
+      latestExamAttemptByKey.set(key, official);
     }
   }
 
@@ -1066,8 +1064,9 @@ export function computeStudentDashboardMetrics(params: {
     return inClass || isDirect;
   });
 
-  // Deduplicate student's exam attempts by examId
-  const latestAttemptByExam = new Map<string, ExamAttempt>();
+  // Group student's exam attempts by examId and pick official completed attempt (or in_progress if none completed)
+  const examMapForStudent = new Map<string, Examination>(examinations.map(e => [e.id, e]));
+  const studentAttemptsByExam = new Map<string, ExamAttempt[]>();
   for (const att of examAttempts) {
     if (!att) continue;
     const matchesStudent =
@@ -1075,15 +1074,31 @@ export function computeStudentDashboardMetrics(params: {
       (att.studentUid && studentIdentityIds.has(att.studentUid));
     if (!matchesStudent) continue;
 
-    const existing = latestAttemptByExam.get(att.examId);
-    if (!existing) {
-      latestAttemptByExam.set(att.examId, att);
+    const list = studentAttemptsByExam.get(att.examId);
+    if (list) {
+      list.push(att);
     } else {
-      const prevTime = new Date(existing.submitTime || existing.updatedAt || existing.createdAt).getTime() || 0;
-      const currTime = new Date(att.submitTime || att.updatedAt || att.createdAt).getTime() || 0;
-      if (currTime >= prevTime) {
-        latestAttemptByExam.set(att.examId, att);
+      studentAttemptsByExam.set(att.examId, [att]);
+    }
+  }
+
+  const latestAttemptByExam = new Map<string, ExamAttempt>();
+  for (const [examId, list] of studentAttemptsByExam.entries()) {
+    const completed = list.filter(a => isCompletedAttemptStatus(a.status));
+    if (completed.length > 0) {
+      const official = selectOfficialAttempt(examMapForStudent.get(examId), completed);
+      if (official) {
+        latestAttemptByExam.set(examId, official);
+        continue;
       }
+    }
+    const newest = [...list].sort(
+      (a, b) =>
+        (new Date(b.updatedAt || b.createdAt).getTime() || 0) -
+        (new Date(a.updatedAt || a.createdAt).getTime() || 0)
+    )[0];
+    if (newest) {
+      latestAttemptByExam.set(examId, newest);
     }
   }
 

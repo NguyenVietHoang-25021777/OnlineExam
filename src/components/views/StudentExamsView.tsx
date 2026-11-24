@@ -10,15 +10,22 @@ import {
   FileText,
   MessageSquare,
   Trophy,
-  Lock
+  Lock,
+  RefreshCw,
+  History,
+  Eye
 } from 'lucide-react';
-import { Examination, ExamAttempt, Assignment, HomeworkSubmission, Student } from '../../types';
+import { Examination, ExamAttempt, ExamLaunchMode, Assignment, HomeworkSubmission, Student } from '../../types';
 import { ExamLeaderboardModal } from '../exams/ExamLeaderboardModal';
 import {
   computeExamLeaderboard,
   resolveLeaderboardVisibilityStatus,
   formatCompletionTime
 } from '../../utils/leaderboardUtils';
+import {
+  summarizeStudentExamAttempts,
+  formatMaxAttemptsLabel
+} from '../../utils/examAttempts';
 
 interface StudentExamsViewProps {
   examinations: Examination[];
@@ -27,7 +34,7 @@ interface StudentExamsViewProps {
   homeworkSubmissions?: HomeworkSubmission[];
   approvedClassIds?: string[];
   student: Student;
-  onStartExam: (exam: Examination) => void;
+  onStartExam: (exam: Examination, options?: { mode?: ExamLaunchMode; attemptId?: string }) => void;
 }
 
 const StudentExamsView: React.FC<StudentExamsViewProps> = ({
@@ -57,29 +64,41 @@ const StudentExamsView: React.FC<StudentExamsViewProps> = ({
     });
   }, [examinations, effectiveClassIds]);
 
-  const myAttempts = useMemo(
-    () => attempts.filter(a => a.studentId === student.id),
-    [attempts, student.id]
-  );
+  const myAttempts = useMemo(() => {
+    const stuIds = new Set([student.id, student.userId, (student as any).uid].filter(Boolean));
+    return attempts.filter(
+      a => stuIds.has(a.studentId) || (a.studentUid && stuIds.has(a.studentUid))
+    );
+  }, [attempts, student]);
 
   const myHomeworkSubmissions = useMemo(
     () => homeworkSubmissions.filter(s => s.studentId === student.id),
     [homeworkSubmissions, student.id]
   );
 
-  // Accurate Average Grade Calculation (Requirement 4):
-  // Only include valid, graded submissions (exclude unsubmitted & ungraded work, never treat missing grades as 0)
+  // Accurate Average Grade Calculation (uses each exam's official score per scoring policy)
   const gradeSummary = useMemo(() => {
     const scores10: number[] = [];
 
-    // Deduplicate exam attempts by examId
-    const seenExamIds = new Set<string>();
+    const examById = new Map<string, Examination>(examinations.map(e => [e.id, e]));
+    const attemptsByExamId = new Map<string, ExamAttempt[]>();
     for (const att of myAttempts) {
-      if (seenExamIds.has(att.examId)) continue;
-      if ((att.status === 'submitted' || att.status === 'timeout') && typeof att.score === 'number' && !Number.isNaN(att.score)) {
-        seenExamIds.add(att.examId);
-        const maxPts = att.maxScore && att.maxScore > 0 ? att.maxScore : 10;
-        scores10.push(Number(((att.score / maxPts) * 10).toFixed(2)));
+      const list = attemptsByExamId.get(att.examId);
+      if (list) list.push(att);
+      else attemptsByExamId.set(att.examId, [att]);
+    }
+
+    for (const [examId, list] of attemptsByExamId.entries()) {
+      const exm = examById.get(examId) || ({ id: examId } as Examination);
+      const summary = summarizeStudentExamAttempts(exm, list);
+      if (summary.officialAttempt && summary.officialScore !== null) {
+        const maxPts =
+          summary.officialAttempt.maxScore && summary.officialAttempt.maxScore > 0
+            ? summary.officialAttempt.maxScore
+            : exm.totalPoints && exm.totalPoints > 0
+            ? exm.totalPoints
+            : 10;
+        scores10.push(Number(((summary.officialScore / maxPts) * 10).toFixed(2)));
       }
     }
 
@@ -104,7 +123,7 @@ const StudentExamsView: React.FC<StudentExamsViewProps> = ({
       average,
       gradedCount: scores10.length
     };
-  }, [myAttempts, myHomeworkSubmissions, assignments]);
+  }, [myAttempts, myHomeworkSubmissions, assignments, examinations]);
 
   return (
     <div className="space-y-6 animate-fadeIn">
@@ -221,10 +240,11 @@ const StudentExamsView: React.FC<StudentExamsViewProps> = ({
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
             {myExams.map(exam => {
-              const attempt = myAttempts.find(a => a.examId === exam.id);
-              const isCompleted =
-                attempt && (attempt.status === 'submitted' || attempt.status === 'timeout' || attempt.status === 'graded');
-              const isInProgress = attempt && attempt.status === 'in_progress';
+              const myExamAttempts = myAttempts.filter(a => a.examId === exam.id);
+              const summary = summarizeStudentExamAttempts(exam, myExamAttempts);
+              const officialAttempt = summary.officialAttempt;
+              const isCompleted = summary.completedCount > 0;
+              const isInProgress = Boolean(summary.inProgressAttempt);
               const examAttempts = attempts.filter(a => a.examId === exam.id);
               const visibilityStatus = resolveLeaderboardVisibilityStatus(exam);
               const leaderboard = computeExamLeaderboard(exam, examAttempts, [student]);
@@ -246,22 +266,22 @@ const StudentExamsView: React.FC<StudentExamsViewProps> = ({
                       <span className="text-xs font-bold px-2.5 py-1 rounded-lg bg-blue-50 text-blue-700">
                         {exam.subjectName}
                       </span>
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-1.5 flex-wrap">
                         {isCompleted && visibilityStatus.isVisibleToStudents && myEntry && (
                           <span className="inline-flex items-center gap-1 text-xs font-extrabold px-2.5 py-1 rounded-full bg-amber-100 text-amber-800 border border-amber-200">
                             <Trophy className="w-3.5 h-3.5 text-amber-600" />
                             Hạng #{myEntry.rank}/{leaderboard.length}
                           </span>
                         )}
-                        {isCompleted ? (
-                          <span className="inline-flex items-center gap-1 text-xs font-bold px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-700">
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                            Đã hoàn thành
-                          </span>
-                        ) : isInProgress ? (
+                        {isInProgress ? (
                           <span className="inline-flex items-center gap-1 text-xs font-bold px-2.5 py-1 rounded-full bg-amber-100 text-amber-700">
                             <Clock className="w-3.5 h-3.5" />
-                            Đang làm dở
+                            Đang làm lượt #{summary.inProgressAttempt?.attemptNumber || summary.totalAttemptsCount}
+                          </span>
+                        ) : isCompleted ? (
+                          <span className="inline-flex items-center gap-1 text-xs font-bold px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-700">
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            Đã hoàn thành ({summary.completedCount} lượt)
                           </span>
                         ) : (
                           <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-slate-100 text-slate-700">
@@ -289,6 +309,16 @@ const StudentExamsView: React.FC<StudentExamsViewProps> = ({
                           Số câu: <strong>{exam.totalQuestions} câu</strong>
                         </span>
                       </div>
+                      <div className="col-span-2 flex items-center justify-between gap-2 text-slate-600 pt-1 border-t border-slate-200/70">
+                        <span>
+                          Lượt cho phép: <strong>{formatMaxAttemptsLabel(exam)}</strong>
+                        </span>
+                        <span className="text-[11px] font-semibold text-indigo-700">
+                          {summary.isUnlimited
+                            ? `Đã nộp: ${summary.completedCount}`
+                            : `Đã dùng: ${summary.completedCount}/${summary.maxAttempts} • Còn: ${summary.remainingAttempts ?? 0}`}
+                        </span>
+                      </div>
                       {exam.deadline && (
                         <div className="col-span-2 flex items-center gap-2 text-slate-600">
                           <Calendar className="w-4 h-4 text-rose-500" />
@@ -306,57 +336,162 @@ const StudentExamsView: React.FC<StudentExamsViewProps> = ({
                       </div>
                     )}
 
-                    {attempt?.feedback && (
+                    {/* Attempt History & Summary when student has attempts */}
+                    {summary.attempts.length > 0 && (
+                      <div className="mt-3 p-3 rounded-xl bg-slate-50/90 border border-slate-200/80 space-y-2">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="font-bold text-slate-700 flex items-center gap-1">
+                            <History className="w-3.5 h-3.5 text-indigo-600" />
+                            Lịch sử các lượt làm bài
+                          </span>
+                          {summary.completedCount > 1 && (
+                            <span className="text-slate-500">
+                              Cao nhất: <strong className="text-indigo-700">{summary.highestScore}</strong> • Gần nhất: <strong>{summary.latestScore}</strong> • TB: <strong>{summary.averageScore}</strong>
+                            </span>
+                          )}
+                        </div>
+                        <div className="space-y-1.5 max-h-36 overflow-y-auto pr-0.5">
+                          {summary.attemptsNewestFirst.map(att => {
+                            const isOfficial = att.id === summary.officialAttemptId;
+                            const isInProg = att.status === 'in_progress';
+                            const ts = att.submitTime || att.submittedAt || att.startTime || att.createdAt;
+                            return (
+                              <div
+                                key={att.id}
+                                className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-white border border-slate-200/80 text-[11px]"
+                              >
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <span className="font-bold text-slate-800">
+                                      Lượt #{att.attemptNumber || 1}
+                                    </span>
+                                    {isOfficial && (
+                                      <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 font-bold text-[10px]">
+                                        Chính thức
+                                      </span>
+                                    )}
+                                    {isInProg && (
+                                      <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-bold text-[10px]">
+                                        Đang làm
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="text-[10px] text-slate-400">
+                                    {ts ? new Date(ts).toLocaleString('vi-VN') : ''}
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-2 shrink-0">
+                                  <span className="font-black text-indigo-700">
+                                    {typeof att.score === 'number'
+                                      ? `${att.score}/${att.maxScore || exam.totalPoints || 10}`
+                                      : '--'}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onStartExam(exam, {
+                                        mode: isInProg ? 'resume_or_start' : 'view_result',
+                                        attemptId: att.id
+                                      })
+                                    }
+                                    className="px-2 py-1 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold inline-flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <Eye className="w-3 h-3" />
+                                    <span>{isInProg ? 'Tiếp tục' : 'Xem'}</span>
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {officialAttempt?.feedback && (
                       <div className="mt-3 p-3 rounded-xl bg-emerald-50/70 border border-emerald-200 text-xs text-emerald-900 flex items-start gap-2">
                         <MessageSquare className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
                         <div>
                           <span className="font-bold">Nhận xét của GV: </span>
-                          <span>{attempt.feedback}</span>
+                          <span>{officialAttempt.feedback}</span>
                         </div>
                       </div>
                     )}
                   </div>
 
                   <div className="pt-3 border-t border-slate-100 space-y-2.5">
-                    {isCompleted ? (
+                    {isCompleted && officialAttempt ? (
                       <>
                         <div className="flex items-center justify-between w-full">
                           <div>
                             <span className="text-xs text-slate-400 block">
-                              Điểm đạt được
-                              {attempt.completionTimeSeconds !== undefined
-                                ? ` • Hoàn thành: ${formatCompletionTime(attempt.completionTimeSeconds)}`
+                              Điểm chính thức ({summary.scoringPolicy === 'latest' ? 'Lần gần nhất' : 'Cao nhất'})
+                              {officialAttempt.completionTimeSeconds !== undefined
+                                ? ` • ${formatCompletionTime(officialAttempt.completionTimeSeconds)}`
                                 : ''}
                             </span>
                             <span className="text-lg font-black text-emerald-600">
-                              {attempt.score} / {attempt.maxScore} điểm ({attempt.percentage}%)
+                              {officialAttempt.score} / {officialAttempt.maxScore || exam.totalPoints || 10} điểm ({officialAttempt.percentage}%)
                             </span>
                           </div>
                           <span
                             className={`px-3 py-1 rounded-xl text-xs font-bold ${
-                              attempt.passed
+                              officialAttempt.passed
                                 ? 'bg-emerald-50 text-emerald-700'
                                 : 'bg-rose-50 text-rose-700'
                             }`}
                           >
-                            {attempt.passed ? 'ĐẠT YÊU CẦU' : 'CẦN CỐ GẮNG'}
+                            {officialAttempt.passed ? 'ĐẠT YÊU CẦU' : 'CẦN CỐ GẮNG'}
                           </span>
                         </div>
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          {summary.canResume && summary.inProgressAttempt && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onStartExam(exam, {
+                                  mode: 'resume_or_start',
+                                  attemptId: summary.inProgressAttempt!.id
+                                })
+                              }
+                              className="flex-1 py-2 px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-sm transition cursor-pointer"
+                            >
+                              <Play className="w-3.5 h-3.5 fill-current" />
+                              <span>Tiếp tục lượt #{summary.inProgressAttempt.attemptNumber || summary.totalAttemptsCount}</span>
+                            </button>
+                          )}
+                          {summary.canRetake && (
+                            <button
+                              type="button"
+                              onClick={() => onStartExam(exam, { mode: 'retake' })}
+                              className="flex-1 py-2 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-sm transition cursor-pointer"
+                            >
+                              <RefreshCw className="w-3.5 h-3.5" />
+                              <span>
+                                {summary.isUnlimited
+                                  ? `Làm lại (Lượt #${summary.totalAttemptsCount + 1})`
+                                  : `Làm lại (${summary.completedCount}/${summary.maxAttempts})`}
+                              </span>
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => setSelectedLeaderboardExam(exam)}
-                            className="flex-1 py-2 px-3 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer"
+                            className="py-2 px-3 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer"
                           >
                             <Trophy className="w-3.5 h-3.5 text-amber-600" />
-                            <span>Xem Bảng xếp hạng</span>
+                            <span>Bảng xếp hạng</span>
                           </button>
                           <button
                             type="button"
-                            onClick={() => onStartExam(exam)}
+                            onClick={() =>
+                              onStartExam(exam, {
+                                mode: 'view_result',
+                                attemptId: officialAttempt.id
+                              })
+                            }
                             className="py-2 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition cursor-pointer"
                           >
-                            Xem chi tiết bài làm
+                            Xem chi tiết
                           </button>
                         </div>
                       </>
@@ -364,11 +499,24 @@ const StudentExamsView: React.FC<StudentExamsViewProps> = ({
                       <div className="flex items-center gap-2">
                         <button
                           type="button"
-                          onClick={() => onStartExam(exam)}
-                          className="flex-1 flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-md shadow-blue-600/20 transition cursor-pointer"
+                          disabled={!summary.canStartOrRetake}
+                          onClick={() => onStartExam(exam, { mode: 'resume_or_start' })}
+                          className={`flex-1 flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl text-xs font-bold transition ${
+                            summary.canStartOrRetake
+                              ? 'bg-blue-600 hover:bg-blue-700 text-white shadow-md shadow-blue-600/20 cursor-pointer'
+                              : 'bg-slate-100 text-slate-400 cursor-not-allowed'
+                          }`}
                         >
                           <Play className="w-4 h-4 fill-current" />
-                          <span>{isInProgress ? 'Tiếp tục làm bài' : 'Bắt đầu làm bài ngay'}</span>
+                          <span>
+                            {isInProgress
+                              ? 'Tiếp tục làm bài'
+                              : summary.canStartFirst
+                              ? 'Bắt đầu làm bài ngay'
+                              : summary.blockedReasonCode === 'DEADLINE_PASSED'
+                              ? 'Đã quá hạn'
+                              : 'Không khả dụng'}
+                          </span>
                         </button>
                         <button
                           type="button"

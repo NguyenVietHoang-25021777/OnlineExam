@@ -25,9 +25,17 @@ import {
 } from './src/utils/clipboardImage.js';
 import {
   analyzeDocumentForSharedStimuli,
+  buildGroupAwareQuestionOrder,
   parseSharedStimulusDirective,
   reconcileExtractedStimuli,
 } from './src/utils/sharedStimulus.js';
+import {
+  evaluateAttemptStartEligibility,
+  generateUniqueAttemptId,
+  isCompletedAttemptStatus,
+  normalizeAttemptsOrder,
+  normalizeMaxAttempts,
+} from './src/utils/examAttempts.js';
 
 dotenv.config();
 
@@ -2788,6 +2796,253 @@ app.get('/api/exams/:examId/answer-key', async (req, res) => {
   }
 });
 
+// Atomic in-flight mutex per (examId, studentIdentity) to prevent duplicate retakes on concurrent requests
+const attemptOperationLocks = new Map<string, Promise<any>>();
+
+async function withAttemptOperationLock<T>(lockKey: string, task: () => Promise<T>): Promise<T> {
+  const previous = attemptOperationLocks.get(lockKey) || Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>(resolve => {
+    release = resolve;
+  });
+  const chained = previous.then(() => current);
+  attemptOperationLocks.set(lockKey, chained);
+
+  await previous;
+  try {
+    return await task();
+  } finally {
+    release();
+    if (attemptOperationLocks.get(lockKey) === chained) {
+      attemptOperationLocks.delete(lockKey);
+    }
+  }
+}
+
+function attemptBelongsToStudent(attempt: any, studentId: string, studentUid?: string): boolean {
+  if (!attempt) return false;
+  const ids = new Set([studentId, studentUid].filter(Boolean));
+  if (ids.size === 0) return false;
+  return (
+    (attempt.studentId && ids.has(String(attempt.studentId))) ||
+    (attempt.studentUid && ids.has(String(attempt.studentUid))) ||
+    (attempt.userId && ids.has(String(attempt.userId)))
+  );
+}
+
+// Authoritative Start / Retake Exam Attempt endpoint
+async function handleStartExamAttempt(req: express.Request, res: express.Response) {
+  try {
+    const caller = await verifyFirebaseTokenFromHeader(req.headers.authorization);
+    const {
+      examId: bodyExamId,
+      studentId,
+      studentUid,
+      studentName,
+      classId,
+      className,
+      mode = 'resume_or_start',
+      examSnapshot,
+      knownAttempts = [],
+    } = req.body || {};
+
+    const resolvedExamId = String(req.params.examId || bodyExamId || examSnapshot?.id || '').trim();
+    if (!resolvedExamId || !examSnapshot || typeof examSnapshot !== 'object') {
+      return res.status(400).json({
+        success: false,
+        error: 'Thiếu thông tin kỳ thi (examId hoặc examSnapshot).',
+        reasonCode: 'INVALID_EXAM',
+      });
+    }
+
+    const isCallerStaff = Boolean(caller && isUserApprovedTeacher(caller.uid, caller.email));
+    const requestedStudentId = String(studentId || caller?.uid || '').trim();
+    const requestedStudentUid = String(studentUid || caller?.uid || '').trim();
+
+    if (!requestedStudentId && !requestedStudentUid) {
+      return res.status(400).json({
+        success: false,
+        error: 'Thiếu thông tin học sinh (studentId).',
+      });
+    }
+
+    // Security ownership guard: authenticated students cannot start attempts on behalf of another student
+    if (caller && !isCallerStaff) {
+      const matchesCaller =
+        requestedStudentUid === caller.uid ||
+        requestedStudentId === caller.uid;
+      if (!matchesCaller) {
+        return res.status(403).json({
+          success: false,
+          error: 'Truy cập bị từ chối: Bạn chỉ có thể bắt đầu bài thi cho chính tài khoản của mình.',
+        });
+      }
+    }
+
+    const resolvedStudentId = requestedStudentId || caller?.uid || '';
+    const resolvedStudentUid = caller && !isCallerStaff
+      ? caller.uid
+      : requestedStudentUid || resolvedStudentId;
+    const lockKey = `${resolvedExamId}::${resolvedStudentUid || resolvedStudentId}`;
+
+    const result = await withAttemptOperationLock(lockKey, async () => {
+      const registry = loadAttemptsRegistry();
+
+      // Gather authoritative server attempts for this student + exam
+      const serverStudentAttempts = registry.filter(
+        (a: any) =>
+          a &&
+          a.examId === resolvedExamId &&
+          attemptBelongsToStudent(a, resolvedStudentId, resolvedStudentUid)
+      );
+
+      // Merge any Firestore-known attempts belonging strictly to this same exam & student
+      const validKnownAttempts = Array.isArray(knownAttempts)
+        ? knownAttempts.filter(
+            (a: any) =>
+              a &&
+              a.id &&
+              a.examId === resolvedExamId &&
+              attemptBelongsToStudent(a, resolvedStudentId, resolvedStudentUid)
+          )
+        : [];
+
+      const mergedStudentAttempts = normalizeAttemptsOrder([
+        ...validKnownAttempts,
+        ...serverStudentAttempts,
+      ]);
+
+      const normalizedMode: 'resume_or_start' | 'retake' =
+        mode === 'retake' ? 'retake' : 'resume_or_start';
+
+      const eligibility = evaluateAttemptStartEligibility(
+        { ...examSnapshot, id: resolvedExamId },
+        mergedStudentAttempts,
+        { nowMs: Date.now(), mode: normalizedMode }
+      );
+
+      if (!eligibility.allowed) {
+        return {
+          statusCode: 403,
+          body: {
+            success: false,
+            error: eligibility.reasonMessage || 'Không thể bắt đầu lượt làm bài mới.',
+            reasonCode: eligibility.reasonCode,
+            eligibility,
+          },
+        };
+      }
+
+      // If an in_progress attempt already exists, always resume it instead of creating a duplicate
+      if (eligibility.action === 'resume' && eligibility.activeInProgressAttempt) {
+        const activeAttempt = eligibility.activeInProgressAttempt;
+        // Ensure server registry knows about this active attempt
+        if (!registry.some((a: any) => a.id === activeAttempt.id)) {
+          registry.push(activeAttempt);
+          saveAttemptsRegistry(registry);
+        }
+        return {
+          statusCode: 200,
+          body: {
+            success: true,
+            reused: true,
+            attempt: activeAttempt,
+            eligibility,
+          },
+        };
+      }
+
+      // Create a brand-new, completely independent attempt record
+      const now = new Date();
+      const durationMinutes = Math.max(1, Number(examSnapshot.durationMinutes) || 45);
+      const deadlineDate = new Date(now.getTime() + durationMinutes * 60 * 1000);
+      const attemptNumber = eligibility.nextAttemptNumber;
+      const newAttemptId = generateUniqueAttemptId(
+        resolvedExamId,
+        resolvedStudentId,
+        attemptNumber
+      );
+
+      const rawQuestions = Array.isArray(examSnapshot.questions) ? examSnapshot.questions : [];
+      const orderedQuestions = buildGroupAwareQuestionOrder(
+        rawQuestions,
+        examSnapshot.stimulusGroups,
+        Boolean(examSnapshot.shuffleQuestions)
+      );
+      const randomizedQuestionIds = orderedQuestions.map((q: any) => q.id);
+
+      const randomizedOptionsMap: Record<string, string[]> = {};
+      if (examSnapshot.shuffleOptions) {
+        rawQuestions.forEach((q: any) => {
+          const qType = q.questionType || q.type;
+          if (Array.isArray(q.options) && q.options.length > 0 && qType !== 'true_false') {
+            randomizedOptionsMap[q.id] = [...q.options]
+              .map((o: any) => o.id)
+              .sort(() => 0.5 - Math.random());
+          }
+        });
+      }
+
+      const newAttempt = {
+        id: newAttemptId,
+        examId: resolvedExamId,
+        examTitle: examSnapshot.title || 'Kỳ thi trực tuyến',
+        subjectName: examSnapshot.subjectName || 'Môn học',
+        examTemplateType: examSnapshot.examTemplateType || examSnapshot.templateType || 'custom',
+        resultReleaseMode: examSnapshot.resultReleaseMode || 'score_only',
+        studentId: resolvedStudentId,
+        studentUid: resolvedStudentUid,
+        userId: resolvedStudentUid,
+        studentName: studentName || caller?.displayName || 'Học sinh',
+        classId: classId || examSnapshot.classId || examSnapshot.classIds?.[0] || '',
+        className: className || examSnapshot.classNames?.[0] || '',
+        teacherId: examSnapshot.teacherId || 'teacher_assigned',
+        attemptNumber,
+        startTime: now.toISOString(),
+        deadline: deadlineDate.toISOString(),
+        status: 'in_progress',
+        answers: {},
+        randomizedQuestionIds,
+        randomizedOptionsMap,
+        focusLossCount: 0,
+        lastSavedAt: now.toISOString(),
+        createdAt: now.toISOString(),
+        updatedAt: now.toISOString(),
+      };
+
+      // Append new attempt without ever modifying or deleting prior attempts
+      registry.push(newAttempt);
+      saveAttemptsRegistry(registry);
+
+      console.log(
+        `[Authoritative Attempt Created] Exam ${resolvedExamId} | Student ${resolvedStudentId} | Attempt #${attemptNumber} (${newAttemptId})`
+      );
+
+      return {
+        statusCode: 200,
+        body: {
+          success: true,
+          reused: false,
+          attempt: newAttempt,
+          eligibility,
+        },
+      };
+    });
+
+    return res.status(result.statusCode).json(result.body);
+  } catch (error: any) {
+    console.error('[Start Exam Attempt Error]', error);
+    return res.status(500).json({
+      success: false,
+      error: 'Lỗi máy chủ khi khởi tạo lượt làm bài thi.',
+      details: error.message,
+    });
+  }
+}
+
+app.post('/api/exams/attempts/start', handleStartExamAttempt);
+app.post('/api/exams/:examId/attempts/start', handleStartExamAttempt);
+
 app.post('/api/exams/finalize-attempt', async (req, res) => {
   try {
     const authHeader = req.headers.authorization;
@@ -2801,6 +3056,7 @@ app.post('/api/exams/finalize-attempt', async (req, res) => {
       studentName,
       classId,
       className,
+      attemptNumber,
       startTime,
       completionTimeSeconds,
       answers = {},
@@ -2812,41 +3068,104 @@ app.post('/api/exams/finalize-attempt', async (req, res) => {
       return res.status(400).json({ error: 'Thiếu mã bài làm (attemptId is required).' });
     }
 
-    // Idempotency: Check if this attempt has already been submitted or graded
-    const attemptsRegistry = loadAttemptsRegistry();
-    const existing = attemptsRegistry.find(a => a.id === attemptId);
-    if (existing && (existing.status === 'submitted' || existing.status === 'timeout' || existing.status === 'graded')) {
-      console.log(`[Exam Finalize Idempotency Hit] Attempt ${attemptId} is already finalized.`);
-      return res.json({
-        success: true,
-        message: 'Bài thi đã được nộp thành công trước đó.',
-        attempt: existing,
-        isIdempotent: true
-      });
-    }
+    const resolvedExamId = String(examId || examSnapshot?.id || '').trim();
+    const resolvedStudentId = String(studentId || caller?.uid || 'student_test').trim();
+    const resolvedStudentUid = String(caller?.uid || studentUid || resolvedStudentId).trim();
+    const isCallerStaff = Boolean(caller && isUserApprovedTeacher(caller.uid, caller.email));
 
-    const now = new Date().toISOString();
-    const nowMs = Date.now();
-    const resolvedExamId = examId || examSnapshot?.id || '';
-    const resolvedStudentId = studentId || caller?.uid || 'student_test';
-
-    // Server-authoritative Attempt Limit enforcement (excluding duplicate submission of same attemptId handled above)
-    const configuredMaxAttempts = Number(examSnapshot?.maxAttempts);
-    if (Number.isFinite(configuredMaxAttempts) && configuredMaxAttempts > 0 && resolvedExamId) {
-      const priorFinalizedCount = attemptsRegistry.filter(
-        (a: any) =>
-          a.examId === resolvedExamId &&
-          (a.studentId === resolvedStudentId || (caller?.uid && a.studentUid === caller.uid)) &&
-          a.id !== attemptId &&
-          (a.status === 'submitted' || a.status === 'graded' || a.status === 'timeout')
-      ).length;
-      if (priorFinalizedCount >= configuredMaxAttempts) {
+    if (caller && !isCallerStaff) {
+      const requestedMatchesCaller =
+        (!studentUid || studentUid === caller.uid) &&
+        (!studentId || studentId === caller.uid || studentUid === caller.uid);
+      if (!requestedMatchesCaller) {
         return res.status(403).json({
           success: false,
-          error: `Bạn đã hết lượt làm bài cho phép (${priorFinalizedCount}/${configuredMaxAttempts} lần).`,
+          error: 'Truy cập bị từ chối: Bạn không có quyền nộp bài làm của học sinh khác.',
         });
       }
     }
+
+    const lockKey = `${resolvedExamId || 'exam'}::${resolvedStudentUid || resolvedStudentId}`;
+
+    const outcome = await withAttemptOperationLock(lockKey, async () => {
+      // Idempotency & immutability: Check if this attempt has already been submitted or graded
+      const attemptsRegistry = loadAttemptsRegistry();
+      const existing = attemptsRegistry.find(a => a.id === attemptId);
+
+      // Ownership check against existing attempt record
+      if (existing && caller && !isCallerStaff) {
+        if (!attemptBelongsToStudent(existing, caller.uid, caller.uid)) {
+          return {
+            statusCode: 403,
+            body: {
+              success: false,
+              error: 'Truy cập bị từ chối: Bài làm này thuộc về tài khoản học sinh khác.',
+            },
+          };
+        }
+      }
+
+      if (existing && isCompletedAttemptStatus(existing.status)) {
+        console.log(`[Exam Finalize Idempotency Hit] Attempt ${attemptId} is already finalized.`);
+        return {
+          statusCode: 200,
+          body: {
+            success: true,
+            message: 'Bài thi đã được nộp thành công trước đó.',
+            attempt: existing,
+            isIdempotent: true,
+          },
+        };
+      }
+
+      const now = new Date().toISOString();
+      const nowMs = Date.now();
+
+      // Server-authoritative Attempt Limit enforcement (excluding duplicate submission of same attemptId handled above)
+      const limitConfig = normalizeMaxAttempts(examSnapshot);
+      const priorFinalizedAttempts = attemptsRegistry.filter(
+        (a: any) =>
+          a.examId === resolvedExamId &&
+          attemptBelongsToStudent(a, resolvedStudentId, resolvedStudentUid) &&
+          a.id !== attemptId &&
+          isCompletedAttemptStatus(a.status)
+      );
+      const priorFinalizedCount = priorFinalizedAttempts.length;
+
+      if (!limitConfig.isUnlimited && resolvedExamId && priorFinalizedCount >= limitConfig.limitNumber) {
+        return {
+          statusCode: 403,
+          body: {
+            success: false,
+            error: `Bạn đã hết lượt làm bài cho phép (${priorFinalizedCount}/${limitConfig.maxAttempts} lần).`,
+            reasonCode: 'MAX_ATTEMPTS_REACHED',
+          },
+        };
+      }
+
+      const resolvedAttemptNumber =
+        typeof existing?.attemptNumber === 'number' && existing.attemptNumber > 0
+          ? existing.attemptNumber
+          : typeof attemptNumber === 'number' && attemptNumber > 0
+          ? Math.floor(attemptNumber)
+          : priorFinalizedCount + 1;
+
+      return {
+        statusCode: 0,
+        context: {
+          existing,
+          now,
+          nowMs,
+          resolvedAttemptNumber,
+        },
+      };
+    });
+
+    if (outcome.statusCode !== 0) {
+      return res.status(outcome.statusCode).json(outcome.body);
+    }
+
+    const { existing, now, nowMs, resolvedAttemptNumber } = outcome.context!;
 
     // Server-authoritative Deadline & Late Submission enforcement (60s grace for auto-submit clock skew)
     let isLateSubmission = false;
@@ -2962,12 +3281,16 @@ app.post('/api/exams/finalize-attempt', async (req, res) => {
       subjectName: examSnapshot?.subjectName || 'Môn học',
       examTemplateType: examWithKeys.examTemplateType,
       resultReleaseMode: examWithKeys.resultReleaseMode,
-      studentId: studentId || caller?.uid || 'student_test',
-      studentUid: caller?.uid || studentUid || studentId || 'student_test',
-      studentName: studentName || caller?.displayName || 'Học sinh',
-      classId: classId || examSnapshot?.classId || examSnapshot?.classIds?.[0] || '',
-      className: className || examSnapshot?.classNames?.[0] || '',
-      teacherId: examSnapshot?.teacherId || 'teacher_assigned',
+      studentId: resolvedStudentId,
+      studentUid: resolvedStudentUid,
+      studentName: studentName || caller?.displayName || existing?.studentName || 'Học sinh',
+      classId: classId || existing?.classId || examSnapshot?.classId || examSnapshot?.classIds?.[0] || '',
+      className: className || existing?.className || examSnapshot?.classNames?.[0] || '',
+      teacherId: examSnapshot?.teacherId || existing?.teacherId || 'teacher_assigned',
+      attemptNumber: resolvedAttemptNumber,
+      randomizedQuestionIds: existing?.randomizedQuestionIds || [],
+      randomizedOptionsMap: existing?.randomizedOptionsMap,
+      deadline: existing?.deadline || now,
       answers: flatAnswers,
       status: finalStatus,
       startTime: resolvedStartTime,
@@ -2994,15 +3317,18 @@ app.post('/api/exams/finalize-attempt', async (req, res) => {
       questionGradingResults,
       updatedAt: now,
       createdAt: existing?.createdAt || resolvedStartTime,
-      userId: caller?.uid || studentUid || studentId
+      userId: resolvedStudentUid
     };
 
-    // Save to server registry
-    const updatedAttempts = attemptsRegistry.filter(a => a.id !== attemptId);
-    updatedAttempts.push(finalizedAttempt);
-    saveAttemptsRegistry(updatedAttempts);
+    // Save to server registry (re-read latest registry inside lock so concurrent writes from other attempts are never lost)
+    await withAttemptOperationLock(lockKey, async () => {
+      const latestRegistry = loadAttemptsRegistry();
+      const updatedAttempts = latestRegistry.filter(a => a.id !== attemptId);
+      updatedAttempts.push(finalizedAttempt);
+      saveAttemptsRegistry(updatedAttempts);
+    });
 
-    console.log(`[Authoritative Exam Finalize] Attempt ${attemptId} scored: ${finalScore}/${maxPossibleScore} (${percentage}%). Status: ${finalStatus}`);
+    console.log(`[Authoritative Exam Finalize] Attempt #${resolvedAttemptNumber} (${attemptId}) scored: ${finalScore}/${maxPossibleScore} (${percentage}%). Status: ${finalStatus}`);
 
     return res.json({
       success: true,

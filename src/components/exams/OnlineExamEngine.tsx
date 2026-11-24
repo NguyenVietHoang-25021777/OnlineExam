@@ -17,11 +17,15 @@ import {
   Check,
   X,
   Trophy,
-  Users
+  Users,
+  History,
+  RefreshCw,
+  Eye
 } from 'lucide-react';
 import {
   Examination,
   ExamAttempt,
+  ExamLaunchMode,
   Question,
   StudentAnswerItem,
   Student,
@@ -29,7 +33,9 @@ import {
   StandardExamSectionId
 } from '../../types';
 import {
-  getOrCreateExamAttempt,
+  startExamAttempt,
+  fetchExamAttempts,
+  fetchExamAttemptById,
   autosaveExamAnswers,
   submitExamAttempt,
   logExamMonitoringEvent,
@@ -51,11 +57,20 @@ import {
   resolveLeaderboardVisibilityStatus,
   formatCompletionTime
 } from '../../utils/leaderboardUtils';
+import {
+  isCompletedAttemptStatus,
+  summarizeStudentExamAttempts,
+  formatMaxAttemptsLabel
+} from '../../utils/examAttempts';
 import { ExamLeaderboardModal } from './ExamLeaderboardModal';
 
 interface OnlineExamEngineProps {
   exam: Examination;
   student: Student;
+  launchMode?: ExamLaunchMode;
+  initialAttemptId?: string;
+  existingStudentAttempts?: ExamAttempt[];
+  onAttemptCreated?: (attempt: ExamAttempt) => void;
   onFinishExam: (attempt: ExamAttempt) => void;
   onExit: () => void;
 }
@@ -121,11 +136,16 @@ function parseTrueFalseAnswerRecord(
 export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
   exam,
   student,
+  launchMode = 'resume_or_start',
+  initialAttemptId,
+  existingStudentAttempts = [],
+  onAttemptCreated,
   onFinishExam,
   onExit
 }) => {
   const [attempt, setAttempt] = useState<ExamAttempt | null>(null);
   const [loading, setLoading] = useState(true);
+  const [initError, setInitError] = useState<{ message: string; reasonCode?: string } | null>(null);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [answers, setAnswers] = useState<Record<string, StudentAnswerItem>>({});
   const [saveStatus, setSaveStatus] = useState<'saved' | 'saving' | 'error' | 'offline'>('saved');
@@ -139,48 +159,117 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
   const [submitErrorMsg, setSubmitErrorMsg] = useState<string | null>(null);
   const [shortAnswerWarning, setShortAnswerWarning] = useState<string | null>(null);
   const [examAttemptsList, setExamAttemptsList] = useState<ExamAttempt[]>([]);
+  const [studentAttemptsHistory, setStudentAttemptsHistory] = useState<ExamAttempt[]>(
+    existingStudentAttempts
+  );
   const [isLeaderboardModalOpen, setIsLeaderboardModalOpen] = useState(false);
+  const [isStartingRetake, setIsStartingRetake] = useState(false);
+  const [showRetakeConfirm, setShowRetakeConfirm] = useState(false);
+  const [retakeErrorMsg, setRetakeErrorMsg] = useState<string | null>(null);
+  const [loadingHistoryAttemptId, setLoadingHistoryAttemptId] = useState<string | null>(null);
 
   const isStandard10Pt =
     exam.examTemplateType === 'standard_10pt' || exam.templateType === 'standard_10pt';
 
-  // References for debounce and periodic autosave
+  // References for debounce, periodic autosave, and double-click retake guard
   const saveTimeoutRef = useRef<any>(null);
   const pendingAnswersRef = useRef<Record<string, StudentAnswerItem>>({});
   const attemptRef = useRef<ExamAttempt | null>(null);
+  const retakeInFlightRef = useRef<boolean>(false);
   attemptRef.current = attempt;
 
-  // Initialize attempt
+  const upsertStudentAttemptHistory = useCallback((incoming: ExamAttempt) => {
+    setStudentAttemptsHistory(prev => [
+      incoming,
+      ...prev.filter(a => a.id !== incoming.id),
+    ]);
+  }, []);
+
+  const activateFreshInProgressAttempt = useCallback((freshAttempt: ExamAttempt) => {
+    if (saveTimeoutRef.current) {
+      clearTimeout(saveTimeoutRef.current);
+      saveTimeoutRef.current = null;
+    }
+    setAttempt(freshAttempt);
+    const freshAnswers = (freshAttempt.answers || {}) as Record<string, StudentAnswerItem>;
+    setAnswers(freshAnswers);
+    pendingAnswersRef.current = freshAnswers;
+    setCurrentIndex(0);
+    setIsExamCompleted(false);
+    setCompletedAttempt(null);
+    setShowSubmitModal(false);
+    setShowRetakeConfirm(false);
+    setSubmitErrorMsg(null);
+    setShortAnswerWarning(null);
+    setFocusLossWarning(null);
+    setRetakeErrorMsg(null);
+    setInitError(null);
+    setSaveStatus('saved');
+
+    const deadlineTime = new Date(freshAttempt.deadline).getTime();
+    const now = Date.now();
+    const fallbackSeconds = Math.max(60, (exam.durationMinutes || 45) * 60);
+    const diffSeconds = Number.isFinite(deadlineTime)
+      ? Math.max(0, Math.floor((deadlineTime - now) / 1000))
+      : fallbackSeconds;
+    setTimeRemainingSeconds(diffSeconds);
+    setLastSavedTime(new Date().toLocaleTimeString('vi-VN'));
+  }, [exam.durationMinutes]);
+
+  // Initialize attempt according to launchMode ('resume_or_start' | 'retake' | 'view_result') and initialAttemptId
   useEffect(() => {
     let isMounted = true;
     async function init() {
       try {
         setLoading(true);
-        const userAttempt = await getOrCreateExamAttempt(exam, student.id, student.fullName);
+        setInitError(null);
+        setRetakeErrorMsg(null);
+        setShowRetakeConfirm(false);
+
+        const userAttempt = await startExamAttempt(exam, student.id, student.fullName, {
+          teacherId: exam.teacherId,
+          mode: launchMode,
+          targetAttemptId: initialAttemptId,
+        });
         if (!isMounted) return;
 
-        setAttempt(userAttempt);
-        setAnswers(userAttempt.answers || {});
-        pendingAnswersRef.current = userAttempt.answers || {};
+        // Fetch full attempt history for this student on this exam
+        const historyList = await fetchExamAttempts(exam.id, student.id).catch(() => []);
+        if (!isMounted) return;
+        const mergedHistory = [
+          userAttempt,
+          ...historyList.filter(a => a.id !== userAttempt.id),
+          ...existingStudentAttempts.filter(
+            a => a.id !== userAttempt.id && !historyList.some(h => h.id === a.id)
+          ),
+        ];
+        setStudentAttemptsHistory(mergedHistory);
 
-        if (
-          userAttempt.status === 'submitted' ||
-          userAttempt.status === 'graded' ||
-          userAttempt.status === 'timeout'
-        ) {
+        if (isCompletedAttemptStatus(userAttempt.status)) {
+          setAttempt(userAttempt);
+          setAnswers((userAttempt.answers || {}) as Record<string, StudentAnswerItem>);
+          pendingAnswersRef.current = (userAttempt.answers || {}) as Record<string, StudentAnswerItem>;
           setIsExamCompleted(true);
           setCompletedAttempt(userAttempt);
           setLoading(false);
           return;
         }
 
-        const deadlineTime = new Date(userAttempt.deadline).getTime();
-        const now = Date.now();
-        const diffSeconds = Math.max(0, Math.floor((deadlineTime - now) / 1000));
-        setTimeRemainingSeconds(diffSeconds);
-        setLastSavedTime(new Date().toLocaleTimeString('vi-VN'));
-      } catch (err) {
+        // Active in_progress attempt (new attempt #1, new retake #N, or resumed in_progress)
+        onAttemptCreated?.(userAttempt);
+        activateFreshInProgressAttempt(userAttempt);
+      } catch (err: any) {
         console.error('Failed to initialize exam attempt:', err);
+        if (!isMounted) return;
+        const historyList = await fetchExamAttempts(exam.id, student.id).catch(() => []);
+        if (!isMounted) return;
+        if (historyList.length > 0) {
+          setStudentAttemptsHistory(historyList);
+        }
+        setInitError({
+          message: err?.message || 'Không thể khởi tạo lượt làm bài thi. Vui lòng thử lại.',
+          reasonCode: err?.reasonCode,
+        });
       } finally {
         if (isMounted) setLoading(false);
       }
@@ -190,9 +279,9 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
     return () => {
       isMounted = false;
     };
-  }, [exam, student]);
+  }, [exam.id, student.id, student.fullName, launchMode, initialAttemptId]);
 
-  // Subscribe to all attempts for this exam when completed so rank & leaderboard update in real time
+  // Subscribe to all attempts for this exam when completed so rank, leaderboard & history update in real time
   useEffect(() => {
     if (!isExamCompleted || !exam?.id) return;
     const unsubscribe = subscribeToExamAttempts(exam.id, list => {
@@ -204,12 +293,86 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
   }, [isExamCompleted, exam?.id]);
 
   const mergedAttemptsForLeaderboard = useMemo(() => {
-    if (!completedAttempt) return examAttemptsList;
-    const exists = examAttemptsList.some(a => a.id === completedAttempt.id);
-    return exists
-      ? examAttemptsList.map(a => (a.id === completedAttempt.id ? completedAttempt : a))
-      : [completedAttempt, ...examAttemptsList];
-  }, [examAttemptsList, completedAttempt]);
+    const byId = new Map<string, ExamAttempt>();
+    for (const a of examAttemptsList) byId.set(a.id, a);
+    for (const a of studentAttemptsHistory) {
+      if (!byId.has(a.id)) byId.set(a.id, a);
+    }
+    if (completedAttempt) byId.set(completedAttempt.id, completedAttempt);
+    return Array.from(byId.values());
+  }, [examAttemptsList, studentAttemptsHistory, completedAttempt]);
+
+  const myStudentAttemptsForExam = useMemo(() => {
+    const targetIds = new Set(
+      [student.id, (student as any).uid, student.userId].filter(Boolean)
+    );
+    return mergedAttemptsForLeaderboard.filter(
+      a =>
+        a.examId === exam.id &&
+        (targetIds.has(a.studentId) ||
+          (a.studentUid && targetIds.has(a.studentUid)) ||
+          (a.userId && targetIds.has(a.userId)))
+    );
+  }, [mergedAttemptsForLeaderboard, exam.id, student]);
+
+  const attemptSummary = useMemo(
+    () => summarizeStudentExamAttempts(exam, myStudentAttemptsForExam),
+    [exam, myStudentAttemptsForExam]
+  );
+
+  // Start a genuine brand-new retake attempt from the completed result screen
+  const handleStartRetake = async () => {
+    if (retakeInFlightRef.current || isStartingRetake) return;
+    retakeInFlightRef.current = true;
+    setIsStartingRetake(true);
+    setRetakeErrorMsg(null);
+    try {
+      const freshAttempt = await startExamAttempt(exam, student.id, student.fullName, {
+        teacherId: exam.teacherId,
+        mode: 'retake',
+      });
+      upsertStudentAttemptHistory(freshAttempt);
+      onAttemptCreated?.(freshAttempt);
+      activateFreshInProgressAttempt(freshAttempt);
+    } catch (err: any) {
+      console.error('Retake attempt failed:', err);
+      setRetakeErrorMsg(
+        err?.message || 'Không thể bắt đầu lượt làm lại mới theo quy định của kỳ thi.'
+      );
+      setShowRetakeConfirm(false);
+    } finally {
+      retakeInFlightRef.current = false;
+      setIsStartingRetake(false);
+    }
+  };
+
+  // Switch between individual historical attempts on the result screen by exact attemptId
+  const handleViewHistoricalAttempt = async (target: ExamAttempt) => {
+    if (!target?.id) return;
+    if (target.status === 'in_progress') {
+      activateFreshInProgressAttempt(target);
+      return;
+    }
+    setLoadingHistoryAttemptId(target.id);
+    try {
+      let fullAttempt = target;
+      if (!target.gradingResults && !target.questionGradingResults) {
+        const fetched = await fetchExamAttemptById(target.id);
+        if (fetched) fullAttempt = fetched;
+      }
+      setAttempt(fullAttempt);
+      setCompletedAttempt(fullAttempt);
+      setIsExamCompleted(true);
+      setInitError(null);
+    } catch (err) {
+      console.warn('Could not load full historical attempt, showing summary:', err);
+      setAttempt(target);
+      setCompletedAttempt(target);
+      setIsExamCompleted(true);
+    } finally {
+      setLoadingHistoryAttemptId(null);
+    }
+  };
 
   const leaderboardVisibilityStatus = useMemo(
     () => resolveLeaderboardVisibilityStatus(exam),
@@ -550,7 +713,9 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
         pendingAnswersRef.current,
         isTimeout
       );
+      setAttempt(finalAttempt);
       setCompletedAttempt(finalAttempt);
+      upsertStudentAttemptHistory(finalAttempt);
       setIsExamCompleted(true);
       setShowSubmitModal(false);
       onFinishExam(finalAttempt);
@@ -581,10 +746,48 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
     return (
       <div className="min-h-[500px] flex flex-col items-center justify-center p-8 bg-white rounded-2xl border border-slate-200">
         <div className="w-10 h-10 border-4 border-indigo-200 border-t-indigo-600 rounded-full animate-spin mb-4" />
-        <h3 className="text-base font-bold text-slate-800">Đang chuẩn bị phòng thi bảo mật...</h3>
+        <h3 className="text-base font-bold text-slate-800">
+          {launchMode === 'retake'
+            ? 'Đang khởi tạo lượt làm bài mới...'
+            : 'Đang chuẩn bị phòng thi bảo mật...'}
+        </h3>
         <p className="text-xs text-slate-500 mt-1">
           Hệ thống đang đồng bộ đề thi cá nhân hóa và thiết lập cơ chế tự động sao lưu.
         </p>
+      </div>
+    );
+  }
+
+  // --- BLOCKED / ERROR STATE WHEN ATTEMPT START IS REFUSED ---
+  if (initError) {
+    return (
+      <div className="max-w-xl mx-auto my-12 bg-white rounded-3xl border border-rose-200 shadow-lg p-8 text-center space-y-4">
+        <div className="w-14 h-14 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center mx-auto">
+          <AlertCircle className="w-7 h-7" />
+        </div>
+        <h3 className="text-lg font-bold text-slate-900">Không thể bắt đầu lượt làm bài mới</h3>
+        <p className="text-sm text-rose-700 bg-rose-50 border border-rose-200 rounded-xl p-3.5">
+          {initError.message}
+        </p>
+        <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+          {attemptSummary.latestAttempt && (
+            <button
+              type="button"
+              onClick={() => handleViewHistoricalAttempt(attemptSummary.latestAttempt!)}
+              className="px-5 py-2.5 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm flex items-center gap-1.5 cursor-pointer"
+            >
+              <Eye className="w-4 h-4" />
+              <span>Xem kết quả lượt gần nhất (#{attemptSummary.latestAttempt.attemptNumber || 1})</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onExit}
+            className="px-5 py-2.5 rounded-xl text-xs font-bold bg-slate-900 hover:bg-slate-800 text-white cursor-pointer"
+          >
+            Quay lại
+          </button>
+        </div>
       </div>
     );
   }
@@ -598,6 +801,11 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
       : completedAttempt.gradingResults
       ? Object.values(completedAttempt.gradingResults)
       : [];
+    const viewingAttemptNum =
+      completedAttempt.attemptNumber ||
+      attemptSummary.attempts.find(a => a.id === completedAttempt.id)?.attemptNumber ||
+      1;
+    const isViewingOfficial = attemptSummary.officialAttemptId === completedAttempt.id;
 
     return (
       <div className="max-w-4xl mx-auto py-6 px-4 space-y-6">
@@ -606,11 +814,24 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
             <div className="w-16 h-16 rounded-2xl bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto mb-4">
               <Award className="w-8 h-8" />
             </div>
+            <div className="flex flex-wrap items-center justify-center gap-2 mb-2">
+              <span className="px-3 py-1 rounded-full text-xs font-bold bg-indigo-100 text-indigo-800 border border-indigo-200">
+                Lượt làm bài #{viewingAttemptNum}
+                {!attemptSummary.isUnlimited
+                  ? ` / ${attemptSummary.maxAttempts}`
+                  : ' • Không giới hạn'}
+              </span>
+              {isViewingOfficial && (
+                <span className="px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
+                  Điểm chính thức ({attemptSummary.scoringPolicy === 'latest' ? 'Lần gần nhất' : 'Điểm cao nhất'})
+                </span>
+              )}
+            </div>
             <h2 className="text-2xl font-bold text-slate-900">
               Bài Thi Đã Được Chấm Điểm Tự Động!
             </h2>
             <p className="text-xs text-slate-500 mt-1">
-              Mã bài nộp: <strong className="text-slate-700">{completedAttempt.id}</strong> | Thời
+              Mã lượt nộp: <strong className="text-slate-700">{completedAttempt.id}</strong> | Thời
               gian nộp:{' '}
               {completedAttempt.submitTime
                 ? new Date(completedAttempt.submitTime).toLocaleString('vi-VN')
@@ -901,7 +1122,200 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
             </div>
           )}
 
+          {/* Multi-Attempt Summary & Attempt History Panel */}
+          <div className="mt-6 rounded-2xl border border-slate-200 bg-slate-50/70 p-4 sm:p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-bold text-slate-800 flex items-center gap-2">
+                <History className="w-4 h-4 text-indigo-600" />
+                <span>Lịch sử các lượt làm bài ({attemptSummary.totalAttemptsCount})</span>
+              </h3>
+              <span className="text-xs font-semibold px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-slate-700">
+                {attemptSummary.isUnlimited
+                  ? `Đã nộp: ${attemptSummary.completedCount} lượt • Không giới hạn`
+                  : `Đã dùng: ${attemptSummary.completedCount}/${attemptSummary.maxAttempts} lượt • Còn lại: ${attemptSummary.remainingAttempts ?? 0}`}
+              </span>
+            </div>
+
+            {attemptSummary.completedCount > 0 && (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                <div className="p-3 rounded-xl bg-white border border-emerald-200">
+                  <div className="text-[11px] font-semibold text-emerald-700">
+                    Điểm chính thức ({attemptSummary.scoringPolicy === 'latest' ? 'Gần nhất' : 'Cao nhất'})
+                  </div>
+                  <div className="text-lg font-black text-emerald-700 mt-0.5">
+                    {attemptSummary.officialScore !== null ? `${attemptSummary.officialScore} đ` : '--'}
+                  </div>
+                </div>
+                <div className="p-3 rounded-xl bg-white border border-slate-200">
+                  <div className="text-[11px] font-semibold text-slate-500">Điểm cao nhất</div>
+                  <div className="text-lg font-black text-indigo-700 mt-0.5">
+                    {attemptSummary.highestScore !== null ? `${attemptSummary.highestScore} đ` : '--'}
+                  </div>
+                </div>
+                <div className="p-3 rounded-xl bg-white border border-slate-200">
+                  <div className="text-[11px] font-semibold text-slate-500">Điểm gần nhất</div>
+                  <div className="text-lg font-black text-slate-800 mt-0.5">
+                    {attemptSummary.latestScore !== null ? `${attemptSummary.latestScore} đ` : '--'}
+                  </div>
+                </div>
+                <div className="p-3 rounded-xl bg-white border border-slate-200">
+                  <div className="text-[11px] font-semibold text-slate-500">Điểm trung bình</div>
+                  <div className="text-lg font-black text-slate-800 mt-0.5">
+                    {attemptSummary.averageScore !== null ? `${attemptSummary.averageScore} đ` : '--'}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div className="divide-y divide-slate-200/80 rounded-xl border border-slate-200 bg-white overflow-hidden">
+              {attemptSummary.attemptsNewestFirst.map(attItem => {
+                const isSelected = attItem.id === completedAttempt.id;
+                const isOfficial = attItem.id === attemptSummary.officialAttemptId;
+                const isInProg = attItem.status === 'in_progress';
+                const attTime = attItem.submitTime || attItem.submittedAt || attItem.startTime || attItem.createdAt;
+                return (
+                  <div
+                    key={attItem.id}
+                    className={`px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs ${
+                      isSelected ? 'bg-indigo-50/70' : 'hover:bg-slate-50'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-bold text-slate-900">
+                        Lượt #{attItem.attemptNumber || 1}
+                      </span>
+                      {isOfficial && (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800">
+                          Điểm chính thức
+                        </span>
+                      )}
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                          isInProg
+                            ? 'bg-amber-100 text-amber-800'
+                            : attItem.status === 'timeout'
+                            ? 'bg-rose-100 text-rose-700'
+                            : 'bg-slate-100 text-slate-700'
+                        }`}
+                      >
+                        {isInProg
+                          ? 'Đang làm dở'
+                          : attItem.status === 'timeout'
+                          ? 'Hết giờ'
+                          : 'Đã nộp'}
+                      </span>
+                      <span className="text-slate-500">
+                        {attTime ? new Date(attTime).toLocaleString('vi-VN') : ''}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-3">
+                      <span className="font-black text-indigo-700">
+                        {typeof attItem.score === 'number'
+                          ? `${attItem.score}/${attItem.maxScore || exam.totalPoints || 10} đ`
+                          : '--'}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={isSelected || loadingHistoryAttemptId === attItem.id}
+                        onClick={() => handleViewHistoricalAttempt(attItem)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition ${
+                          isSelected
+                            ? 'bg-indigo-600 text-white cursor-default'
+                            : isInProg
+                            ? 'bg-amber-500 hover:bg-amber-600 text-white cursor-pointer'
+                            : 'bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer'
+                        }`}
+                      >
+                        {loadingHistoryAttemptId === attItem.id
+                          ? 'Đang tải...'
+                          : isSelected
+                          ? 'Đang xem'
+                          : isInProg
+                          ? 'Tiếp tục'
+                          : 'Xem kết quả'}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {retakeErrorMsg && (
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 font-medium flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{retakeErrorMsg}</span>
+              </div>
+            )}
+
+            {showRetakeConfirm && attemptSummary.canRetake && (
+              <div className="p-4 rounded-xl bg-indigo-50 border border-indigo-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="text-xs text-indigo-950">
+                  <div className="font-bold">
+                    Bắt đầu lượt làm bài mới (Lượt #{attemptSummary.totalAttemptsCount + 1})?
+                  </div>
+                  <div className="text-indigo-800 mt-0.5">
+                    Lượt làm bài mới sẽ có thời gian đếm ngược mới và bài làm trắng hoàn toàn. Kết quả các lượt trước vẫn được lưu giữ nguyên vẹn.
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={isStartingRetake}
+                    onClick={() => setShowRetakeConfirm(false)}
+                    className="px-3.5 py-2 rounded-xl text-xs font-bold bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  >
+                    Hủy
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isStartingRetake}
+                    onClick={handleStartRetake}
+                    className="px-4 py-2 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isStartingRetake ? 'animate-spin' : ''}`} />
+                    <span>{isStartingRetake ? 'Đang khởi tạo...' : 'Xác nhận làm lại'}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {!attemptSummary.canRetake && !attemptSummary.canResume && attemptSummary.blockedReasonMessage && (
+              <div className="text-[11px] text-slate-500 flex items-center gap-1.5">
+                <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                <span>{attemptSummary.blockedReasonMessage}</span>
+              </div>
+            )}
+          </div>
+
           <div className="mt-8 flex flex-wrap justify-center gap-3">
+            {attemptSummary.canResume && attemptSummary.inProgressAttempt && (
+              <button
+                type="button"
+                onClick={() => activateFreshInProgressAttempt(attemptSummary.inProgressAttempt!)}
+                className="px-6 py-2.5 rounded-xl text-sm font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-md flex items-center gap-2 transition-colors cursor-pointer"
+              >
+                <RefreshCw className="w-4 h-4" />
+                <span>Tiếp tục lượt #{attemptSummary.inProgressAttempt.attemptNumber || attemptSummary.totalAttemptsCount}</span>
+              </button>
+            )}
+            {attemptSummary.canRetake && (
+              <button
+                type="button"
+                disabled={isStartingRetake}
+                onClick={() => setShowRetakeConfirm(true)}
+                className="px-6 py-2.5 rounded-xl text-sm font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-md flex items-center gap-2 transition-colors cursor-pointer disabled:opacity-60"
+              >
+                <RefreshCw className={`w-4 h-4 ${isStartingRetake ? 'animate-spin' : ''}`} />
+                <span>
+                  {isStartingRetake
+                    ? 'Đang tạo lượt mới...'
+                    : attemptSummary.isUnlimited
+                    ? `Làm lại bài thi (Lượt #${attemptSummary.totalAttemptsCount + 1})`
+                    : `Làm lại bài thi (Còn ${attemptSummary.remainingAttempts} lượt)`}
+                </span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setIsLeaderboardModalOpen(true)}
@@ -963,10 +1377,13 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
             SE
           </div>
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <h1 className="text-sm sm:text-base font-bold text-slate-900 leading-tight">
                 {exam.title}
               </h1>
+              <span className="px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-indigo-100 text-indigo-800 border border-indigo-200">
+                Lượt làm bài #{attempt?.attemptNumber || 1} ({formatMaxAttemptsLabel(exam)})
+              </span>
               {isStandard10Pt && (
                 <span className="px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-purple-100 text-purple-800 border border-purple-200">
                   Chuẩn 10 điểm

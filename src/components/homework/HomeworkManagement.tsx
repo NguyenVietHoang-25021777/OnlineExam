@@ -897,7 +897,9 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
                       </div>
                       <div className="p-2 rounded-xl bg-slate-50 border border-slate-100">
                         <div className="text-[10px] text-slate-400">Lượt làm</div>
-                        <div className="text-xs font-bold text-indigo-700">{quiz.maxAttempts || 1} lượt</div>
+                        <div className="text-xs font-bold text-indigo-700">
+                          {quiz.maxAttempts === 0 ? 'Không giới hạn' : `${quiz.maxAttempts || 1} lượt`}
+                        </div>
                       </div>
                     </div>
 

@@ -261,12 +261,25 @@ export interface ExamSectionScoreBreakdown {
   totalStatementsCount?: number; // For Part II: 16
 }
 
+export type ExamAttemptScoringPolicy = 'highest' | 'latest';
+
+export type ExamLaunchMode = 'resume_or_start' | 'retake' | 'view_result';
+
+export interface ExamLaunchRequest {
+  exam: Examination;
+  mode?: ExamLaunchMode;
+  attemptId?: string;
+}
+
 export interface Examination {
   id: string;
   type?: 'homework' | 'examination';
   isHomeworkQuiz?: boolean;
   gradeLevel?: string;
+  /** Maximum attempts allowed. 0 = unlimited, >= 1 = exact limit, undefined = default 1 */
   maxAttempts?: number;
+  /** Official score policy when multiple attempts are allowed: 'highest' (default) or 'latest' */
+  attemptScoringPolicy?: ExamAttemptScoringPolicy;
   allowLateSubmission?: boolean;
   allowReviewAttempts?: boolean;
   passingScore?: number;
@@ -327,6 +340,7 @@ export interface ExamAttempt {
   answersReleased?: boolean;
   studentId: string;
   studentUid?: string;
+  userId?: string;
   studentCode?: string;
   studentName: string;
   studentEmail?: string;
