@@ -753,6 +753,38 @@ export interface AuthoritativeExamGradingOutput {
   gradingPending: boolean;
 }
 
+export function hasAuthoritativeAnswerKeys(exam: Partial<Examination> | null | undefined): boolean {
+  const questions = Array.isArray(exam?.questions) ? exam!.questions : [];
+  const objectiveQuestions = questions.filter((q) => {
+    const t = getQuestionType(q);
+    return t !== 'essay';
+  });
+  if (objectiveQuestions.length === 0) return true;
+
+  return objectiveQuestions.every((q) => {
+    const t = getQuestionType(q);
+    if (t === 'multiple_choice' || t === 'single_choice') {
+      const hasCorrectOpt = Array.isArray(q.options) && q.options.some((o) => o.isCorrect === true);
+      const hasCorrectAns = Array.isArray(q.correctAnswer)
+        ? q.correctAnswer.some((v) => String(v || '').trim().length > 0)
+        : typeof q.correctAnswer === 'string' && q.correctAnswer.trim().length > 0;
+      return hasCorrectOpt || hasCorrectAns;
+    }
+    if (t === 'true_false') {
+      const stmtMap = extractStatementAnswersMap(q);
+      if (TRUE_FALSE_STATEMENT_KEYS.some((k) => typeof stmtMap[k] === 'boolean')) return true;
+      const hasCorrectOpt = Array.isArray(q.options) && q.options.some((o) => typeof o.isCorrect === 'boolean');
+      const hasCorrectAns = typeof q.correctAnswer === 'string' && q.correctAnswer.trim().length > 0;
+      return hasCorrectOpt || hasCorrectAns;
+    }
+    // short_answer / numeric
+    const hasAccepted =
+      (Array.isArray(q.acceptedAnswers) && q.acceptedAnswers.some((a) => String(a || '').trim().length > 0)) ||
+      (typeof q.correctAnswer === 'string' && q.correctAnswer.trim().length > 0);
+    return hasAccepted;
+  });
+}
+
 export function gradeExaminationSubmission(
   examWithKeys: Examination,
   studentAnswers: Record<string, any>,
@@ -944,21 +976,68 @@ export function gradeExaminationSubmission(
           explanation: revealCorrectAnswers ? q.explanation || '' : '',
         };
       } else {
-        const isUnanswered = rawAns === undefined || rawAns === null || String(rawAns).trim() === '';
-        const correctOption = correctOptions[0];
-        const expectedId = correctOption?.id;
-        const expectedLabel = correctOption ? getOptionLabel(correctOption) : undefined;
+        // Normalize equivalent single-choice answer formats: "D", ["D"], option ID ("opt_3"), or option text
+        const normalizedRawSingle = Array.isArray(rawAns)
+          ? rawAns.length === 1
+            ? rawAns[0]
+            : rawAns.length === 0
+            ? ''
+            : null // Multiple selections on a single-choice question are never equivalent to a single answer
+          : rawAns;
+        const isInvalidMultiOnSingle = normalizedRawSingle === null;
+        const isUnanswered =
+          !isInvalidMultiOnSingle &&
+          (normalizedRawSingle === undefined ||
+            normalizedRawSingle === null ||
+            String(normalizedRawSingle).trim() === '');
+
+        const optionsList = Array.isArray(q.options) ? q.options : [];
+        const fallbackCorrect =
+          Array.isArray(q.correctAnswer) && q.correctAnswer.length === 1
+            ? String(q.correctAnswer[0] ?? '').trim()
+            : typeof q.correctAnswer === 'string'
+            ? q.correctAnswer.trim()
+            : '';
+
+        const findOptionByToken = (token: string) => {
+          const low = token.trim().toLowerCase();
+          if (!low) return undefined;
+          return optionsList.find((o, idx) => {
+            const oid = String(o.id || '').trim().toLowerCase();
+            const olbl = getOptionLabel(o, idx, false).trim().toLowerCase();
+            const otxt = getOptionText(o).trim().toLowerCase();
+            return (oid && oid === low) || (olbl && olbl === low) || (otxt && otxt === low);
+          });
+        };
+
+        const correctOption =
+          correctOptions[0] || (fallbackCorrect ? findOptionByToken(fallbackCorrect) : undefined);
+        const correctOptionIndex = correctOption ? optionsList.indexOf(correctOption) : -1;
+        const expectedId = correctOption?.id ? String(correctOption.id).trim() : undefined;
+        const expectedLabel = correctOption
+          ? getOptionLabel(correctOption, correctOptionIndex >= 0 ? correctOptionIndex : undefined, false)
+          : undefined;
         const expectedContent = correctOption ? getOptionText(correctOption) : undefined;
-        const fallbackCorrect = typeof q.correctAnswer === 'string' ? q.correctAnswer.trim() : '';
 
         let isCorrect = false;
-        if (!isUnanswered) {
-          const studentStr = String(rawAns).trim();
+        if (!isUnanswered && !isInvalidMultiOnSingle) {
+          const studentStr = String(normalizedRawSingle).trim();
+          const selectedOption = findOptionByToken(studentStr);
+          const selectedIdx = selectedOption ? optionsList.indexOf(selectedOption) : -1;
+          const selectedId = selectedOption?.id ? String(selectedOption.id).trim() : undefined;
+          const selectedLabel = selectedOption
+            ? getOptionLabel(selectedOption, selectedIdx >= 0 ? selectedIdx : undefined, false)
+            : undefined;
+
           isCorrect = Boolean(
-            (expectedId && studentStr.toLowerCase() === expectedId.toLowerCase()) ||
+            (selectedOption && correctOption && selectedOption === correctOption) ||
+              (expectedId && studentStr.toLowerCase() === expectedId.toLowerCase()) ||
+              (expectedId && selectedId && selectedId.toLowerCase() === expectedId.toLowerCase()) ||
               (expectedLabel && studentStr.toLowerCase() === expectedLabel.toLowerCase()) ||
+              (expectedLabel && selectedLabel && selectedLabel.toLowerCase() === expectedLabel.toLowerCase()) ||
               (expectedContent && studentStr.trim() === expectedContent.trim()) ||
-              (fallbackCorrect && studentStr.toLowerCase() === fallbackCorrect.toLowerCase())
+              (fallbackCorrect && studentStr.toLowerCase() === fallbackCorrect.toLowerCase()) ||
+              (fallbackCorrect && selectedLabel && selectedLabel.toLowerCase() === fallbackCorrect.toLowerCase())
           );
         }
 

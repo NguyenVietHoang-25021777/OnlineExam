@@ -11,6 +11,7 @@ import * as XLSX from 'xlsx';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import {
   gradeExaminationSubmission,
+  hasAuthoritativeAnswerKeys,
   mergeAnswerKeysIntoExamination,
   shouldRevealAnswersToStudent,
 } from './src/utils/examStandard.js';
@@ -2733,6 +2734,61 @@ function saveExamAnswerKeysRegistry(registry: Record<string, ProtectedExamAnswer
   }
 }
 
+function getDurableAnswerKeyStoragePath(examId: string): string {
+  const safeId = String(examId || '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
+  return `private/exam-answer-keys/${safeId}.json`;
+}
+
+async function persistAnswerKeyToDurableStorage(
+  examId: string,
+  keyDoc: ProtectedExamAnswerKeyDocument
+): Promise<void> {
+  if (!supabaseAdmin || !examId) return;
+  try {
+    const objectPath = getDurableAnswerKeyStoragePath(examId);
+    const payload = Buffer.from(JSON.stringify(keyDoc), 'utf-8');
+    const { error } = await supabaseAdmin.storage
+      .from(SUPABASE_BUCKET)
+      .upload(objectPath, payload, {
+        contentType: 'application/json',
+        upsert: true,
+      });
+    if (error) {
+      console.warn('[ExamAnswerKeys] Durable Supabase upload warning:', error.message);
+    }
+  } catch (err: any) {
+    console.warn('[ExamAnswerKeys] Durable Supabase upload exception:', err?.message || err);
+  }
+}
+
+async function loadProtectedAnswerKeyDurable(
+  examId: string
+): Promise<ProtectedExamAnswerKeyDocument | null> {
+  if (!examId) return null;
+  const registry = loadExamAnswerKeysRegistry();
+  if (registry[examId]) {
+    return registry[examId];
+  }
+  if (!supabaseAdmin) return null;
+  try {
+    const objectPath = getDurableAnswerKeyStoragePath(examId);
+    const { data, error } = await supabaseAdmin.storage
+      .from(SUPABASE_BUCKET)
+      .download(objectPath);
+    if (error || !data) return null;
+    const text = await data.text();
+    const parsed = JSON.parse(text) as ProtectedExamAnswerKeyDocument;
+    if (parsed && parsed.entries) {
+      registry[examId] = parsed;
+      saveExamAnswerKeysRegistry(registry);
+      return parsed;
+    }
+  } catch (err: any) {
+    console.warn('[ExamAnswerKeys] Durable Supabase download warning:', err?.message || err);
+  }
+  return null;
+}
+
 app.post('/api/exams/register-answer-key', async (req, res) => {
   try {
     const caller = await verifyFirebaseTokenFromHeader(req.headers.authorization);
@@ -2746,13 +2802,15 @@ app.post('/api/exams/register-answer-key', async (req, res) => {
       return res.status(400).json({ error: 'Thiếu examId hoặc dữ liệu đáp án (keyDoc).' });
     }
 
-    const registry = loadExamAnswerKeysRegistry();
-    registry[resolvedExamId] = {
+    const normalizedKeyDoc: ProtectedExamAnswerKeyDocument = {
       ...keyDoc,
       examId: resolvedExamId,
       updatedAt: new Date().toISOString(),
     };
+    const registry = loadExamAnswerKeysRegistry();
+    registry[resolvedExamId] = normalizedKeyDoc;
     saveExamAnswerKeysRegistry(registry);
+    await persistAnswerKeyToDurableStorage(resolvedExamId, normalizedKeyDoc);
 
     console.log(
       `[Protected Answer Key Saved] Exam ${resolvedExamId} (${Object.keys(keyDoc.entries || {}).length} keys) by ${caller?.email || 'teacher'}`
@@ -2784,8 +2842,7 @@ app.get('/api/exams/:examId/answer-key', async (req, res) => {
     }
 
     const { examId } = req.params;
-    const registry = loadExamAnswerKeysRegistry();
-    const keyDoc = registry[examId] || null;
+    const keyDoc = await loadProtectedAnswerKeyDurable(examId);
 
     return res.json({
       success: true,
@@ -3201,12 +3258,12 @@ app.post('/api/exams/finalize-attempt', async (req, res) => {
         type: mappedType,
         content: q.content || q.questionText || '',
         points: typeof q.points === 'number' && q.points > 0 ? q.points : 0.25,
-        options: Array.isArray(q.options)
+            options: Array.isArray(q.options)
           ? q.options.map((o: any, oIdx: number) => ({
               id: o.id || `opt_${idx}_${oIdx}`,
               label: o.label || (mappedType === 'true_false' ? ['a', 'b', 'c', 'd'][oIdx] : ['A', 'B', 'C', 'D'][oIdx]),
               content: o.content ?? o.text ?? '',
-              isCorrect: Boolean(o.isCorrect),
+              ...(typeof o.isCorrect === 'boolean' ? { isCorrect: o.isCorrect } : {}),
             }))
           : undefined,
       };
@@ -3221,10 +3278,24 @@ app.post('/api/exams/finalize-attempt', async (req, res) => {
       questions: normalizedQuestions,
     };
 
-    // Merge protected answer keys from server registry (so student-facing snapshots without answer keys still grade accurately)
-    const answerKeysRegistry = loadExamAnswerKeysRegistry();
-    const protectedKeyDoc = resolvedExamId ? answerKeysRegistry[resolvedExamId] : null;
+    // Merge protected answer keys from durable storage (private Supabase Storage + /tmp cache)
+    const protectedKeyDoc = resolvedExamId
+      ? await loadProtectedAnswerKeyDurable(resolvedExamId)
+      : null;
     const examWithKeys = mergeAnswerKeysIntoExamination(baseExam, protectedKeyDoc);
+
+    // Fail-safe: NEVER grade an exam as bogus 0/N if the authoritative answer key is missing on this instance
+    if (!hasAuthoritativeAnswerKeys(examWithKeys)) {
+      console.error(
+        `[Exam Finalize Blocked] Missing authoritative answer keys for exam ${resolvedExamId} (attempt ${attemptId}). Refusing to persist 0-score.`
+      );
+      return res.status(503).json({
+        success: false,
+        error:
+          'Bảng đáp án của đề thi chưa sẵn sàng trên máy chủ chấm bài. Vui lòng thử nộp lại sau giây lát hoặc báo giáo viên mở lại đề thi để đồng bộ đáp án.',
+        reasonCode: 'ANSWER_KEY_UNAVAILABLE',
+      });
+    }
 
     // Flatten answers map (handle both { [qId]: { answer: val } } and { [qId]: val })
     const flatAnswers: Record<string, any> = {};

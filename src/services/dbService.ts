@@ -71,6 +71,7 @@ import {
 import {
   buildProtectedAnswerKeyDocument,
   gradeExaminationSubmission,
+  hasAuthoritativeAnswerKeys,
   mergeAnswerKeysIntoExamination,
   ProtectedExamAnswerKeyDocument,
   shouldRevealAnswersToStudent,
@@ -2570,7 +2571,10 @@ export async function seedSampleQuestions(teacherId: string, subjects: Subject[]
 
 // --- PHASE 3: EXAMINATION SERVICES ---
 
-// Helper: Register protected answer keys in both Firestore (exam_answer_keys) and backend registry
+// Track which exams have already synced their Firestore answer key to the backend durable store in this teacher session
+const syncedAnswerKeyExamIds = new Set<string>();
+
+// Helper: Register protected answer keys in both Firestore (exam_answer_keys) and backend durable storage
 async function persistProtectedExamAnswerKey(exam: Examination): Promise<void> {
   const keyDoc = buildProtectedAnswerKeyDocument(exam);
   try {
@@ -2641,10 +2645,22 @@ export async function fetchExaminations(teacherId: string, isStudent = false): P
         try {
           const keySnap = await getDoc(doc(db, EXAM_ANSWER_KEYS_COLLECTION, exam.id));
           if (keySnap.exists()) {
-            return mergeAnswerKeysIntoExamination(
-              exam,
-              keySnap.data() as ProtectedExamAnswerKeyDocument
-            );
+            const keyDoc = keySnap.data() as ProtectedExamAnswerKeyDocument;
+            // Non-blocking backfill so existing exams created before durable storage get synced automatically
+            if (!syncedAnswerKeyExamIds.has(exam.id)) {
+              syncedAnswerKeyExamIds.add(exam.id);
+              auth.currentUser?.getIdToken().then((token) =>
+                fetch('/api/exams/register-answer-key', {
+                  method: 'POST',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+                  },
+                  body: JSON.stringify({ examId: exam.id, keyDoc }),
+                }).catch(() => {})
+              ).catch(() => {});
+            }
+            return mergeAnswerKeysIntoExamination(exam, keyDoc);
           }
           // Fallback: check server registry
           const token = await auth.currentUser?.getIdToken().catch(() => null);
@@ -3304,8 +3320,15 @@ export async function submitExamAttempt(
       err.reasonCode = errBody?.reasonCode;
       throw err;
     } else {
-      const err = await res.json().catch(() => ({}));
-      console.warn('[Backend Finalize Notice]', err.error || res.status);
+      const errBody = await res.json().catch(() => ({}));
+      if (errBody?.reasonCode === 'ANSWER_KEY_UNAVAILABLE') {
+        const err = new Error(
+          errBody?.error || 'Bảng đáp án của đề thi chưa sẵn sàng trên máy chủ chấm bài. Vui lòng thử nộp lại.'
+        ) as Error & { reasonCode?: string };
+        err.reasonCode = 'ANSWER_KEY_UNAVAILABLE';
+        throw err;
+      }
+      console.warn('[Backend Finalize Notice]', errBody.error || res.status);
     }
   } catch (apiErr: any) {
     if (apiErr?.reasonCode || apiErr?.message?.includes('hết lượt') || apiErr?.message?.includes('quá hạn') || apiErr?.message?.includes('từ chối')) {
@@ -3315,7 +3338,15 @@ export async function submitExamAttempt(
   }
 
   // Fallback grading using the same authoritative grading function ONLY if backend was unreachable
+  // AND the exam object actually carries authoritative answer keys (never silently grade a stripped student exam as 0!)
   if (!serverAttempt) {
+    if (!hasAuthoritativeAnswerKeys(exam)) {
+      const err = new Error(
+        'Không thể kết nối máy chủ chấm bài để đối chiếu bảng đáp án. Bài làm của bạn vẫn được giữ nguyên — vui lòng kiểm tra mạng và bấm Nộp bài lại.'
+      ) as Error & { reasonCode?: string };
+      err.reasonCode = 'ANSWER_KEY_UNAVAILABLE';
+      throw err;
+    }
     const flatAnswers: Record<string, any> = {};
     if (answers && typeof answers === 'object') {
       for (const [k, v] of Object.entries(answers)) {

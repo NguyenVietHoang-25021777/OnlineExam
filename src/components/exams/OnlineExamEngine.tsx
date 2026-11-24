@@ -361,12 +361,18 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
         if (fetched) fullAttempt = fetched;
       }
       setAttempt(fullAttempt);
+      const histAnswers = (fullAttempt.answers || {}) as Record<string, StudentAnswerItem>;
+      setAnswers(histAnswers);
+      pendingAnswersRef.current = histAnswers;
       setCompletedAttempt(fullAttempt);
       setIsExamCompleted(true);
       setInitError(null);
     } catch (err) {
       console.warn('Could not load full historical attempt, showing summary:', err);
       setAttempt(target);
+      const targetAnswers = (target.answers || {}) as Record<string, StudentAnswerItem>;
+      setAnswers(targetAnswers);
+      pendingAnswersRef.current = targetAnswers;
       setCompletedAttempt(target);
       setIsExamCompleted(true);
     } finally {
@@ -494,6 +500,20 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
   ) => {
     if (isExamCompleted) return;
 
+    const nowIso = new Date().toISOString();
+    const existingRef = pendingAnswersRef.current[questionId];
+    const nextRefSnapshot: Record<string, StudentAnswerItem> = {
+      ...pendingAnswersRef.current,
+      [questionId]: {
+        questionId,
+        answer: answerValue,
+        markedForReview: existingRef?.markedForReview || false,
+        updatedAt: nowIso
+      }
+    };
+    // Update ref synchronously BEFORE React state batching so an immediate Submit click never reads stale answers
+    pendingAnswersRef.current = nextRefSnapshot;
+
     setAnswers(prev => {
       const existing = prev[questionId];
       const updated: Record<string, StudentAnswerItem> = {
@@ -502,7 +522,7 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
           questionId,
           answer: answerValue,
           markedForReview: existing?.markedForReview || false,
-          updatedAt: new Date().toISOString()
+          updatedAt: nowIso
         }
       };
       pendingAnswersRef.current = updated;
@@ -707,10 +727,34 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
     setIsSubmitting(true);
     setSubmitErrorMsg(null);
     try {
+      // Cancel any pending debounced autosave so it cannot race with submission
+      if (saveTimeoutRef.current) {
+        clearTimeout(saveTimeoutRef.current);
+        saveTimeoutRef.current = null;
+      }
+
+      // Merge latest answers from both state and synchronous ref (keeping the newest timestamp per questionId)
+      const mergedAnswers: Record<string, StudentAnswerItem> = { ...answers };
+      for (const [qId, refItem] of Object.entries(pendingAnswersRef.current)) {
+        const stateItem = mergedAnswers[qId];
+        if (
+          !stateItem ||
+          (refItem?.updatedAt && (!stateItem.updatedAt || refItem.updatedAt >= stateItem.updatedAt))
+        ) {
+          mergedAnswers[qId] = refItem;
+        }
+      }
+      pendingAnswersRef.current = mergedAnswers;
+
+      // Best-effort flush latest answers to Firestore before authoritative grading
+      if (attempt.status === 'in_progress') {
+        await autosaveExamAnswers(attempt.id, mergedAnswers).catch(() => {});
+      }
+
       const finalAttempt = await submitExamAttempt(
         attempt.id,
         exam,
-        pendingAnswersRef.current,
+        mergedAnswers,
         isTimeout
       );
       setAttempt(finalAttempt);
