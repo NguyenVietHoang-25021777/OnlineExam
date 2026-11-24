@@ -753,6 +753,40 @@ export interface AuthoritativeExamGradingOutput {
   gradingPending: boolean;
 }
 
+/**
+ * Normalizes a standard single-choice MCQ answer value:
+ * - Single string -> trimmed string
+ * - Legacy 1-element array -> trimmed single string
+ * - Multi-element array -> null (explicitly invalid for single-choice; never awarded credit)
+ */
+export function normalizeSingleChoiceAnswer(raw: unknown): string | null {
+  if (raw === undefined || raw === null) return '';
+  if (Array.isArray(raw)) {
+    if (raw.length === 0) return '';
+    if (raw.length === 1) return String(raw[0] ?? '').trim();
+    return null;
+  }
+  return String(raw).trim();
+}
+
+/**
+ * Pure single-choice selection transition: selecting nextOptionId always replaces any prior selection
+ * with a single canonical string option ID (never an array or multiple selections).
+ */
+export function selectSingleChoiceOption(
+  currentAnswer: unknown,
+  nextOptionId: string,
+  allowDeselect: boolean = false
+): string {
+  const normalizedNext = String(nextOptionId || '').trim();
+  if (!normalizedNext) return '';
+  const normalizedCurrent = normalizeSingleChoiceAnswer(currentAnswer);
+  if (allowDeselect && normalizedCurrent && normalizedCurrent === normalizedNext) {
+    return '';
+  }
+  return normalizedNext;
+}
+
 export function hasAuthoritativeAnswerKeys(exam: Partial<Examination> | null | undefined): boolean {
   const questions = Array.isArray(exam?.questions) ? exam!.questions : [];
   const objectiveQuestions = questions.filter((q) => {

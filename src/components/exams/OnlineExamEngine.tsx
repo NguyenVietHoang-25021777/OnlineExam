@@ -48,6 +48,8 @@ import {
   STANDARD_10PT_SECTIONS,
   inferStandardSectionId,
   ensureFourStatements,
+  normalizeSingleChoiceAnswer,
+  selectSingleChoiceOption,
   validateShortAnswerInput,
   shouldRevealAnswersToStudent
 } from '../../utils/examStandard';
@@ -1643,87 +1645,45 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
 
               {/* Answer options based on Question Type */}
               <div className="pt-2">
-                {/* 1. Single Choice (Part I) */}
-                {currentQType === 'single_choice' && (
-                  <div className="space-y-2.5">
-                    {currentOptions.map((opt, oIdx) => {
-                      const letter = String.fromCharCode(65 + oIdx);
-                      const isSelected =
-                        currentAnswerValue === opt.id ||
-                        currentAnswerValue === letter ||
-                        currentAnswerValue === opt.text;
-                      return (
-                        <div
-                          key={opt.id}
-                          onClick={() => handleAnswerChange(currentQuestion.id, opt.id)}
-                          className={`p-3.5 rounded-xl border flex items-start gap-3 cursor-pointer transition-all ${
-                            isSelected
-                              ? 'bg-indigo-50/80 border-indigo-500 text-indigo-950 font-medium shadow-xs'
-                              : 'bg-white border-slate-200 hover:bg-slate-50 text-slate-800'
-                          }`}
-                        >
-                          <div
-                            className={`w-7 h-7 rounded-lg flex items-center justify-center font-bold text-xs shrink-0 ${
-                              isSelected
-                                ? 'bg-indigo-600 text-white'
-                                : 'bg-slate-100 text-slate-600'
-                            }`}
-                          >
-                            {letter}
-                          </div>
-                          <div className="text-sm flex-1 min-w-0 space-y-2 pt-0.5">
-                            {(opt.text || opt.content) && (
-                              <MathRenderer content={opt.text || opt.content || ''} />
-                            )}
-                            {opt.diagrams && opt.diagrams.length > 0 && (
-                              <DiagramRenderer
-                                diagrams={opt.diagrams}
-                                compact
-                                variant="option"
-                              />
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-
-                {/* 2. Multiple Choice */}
-                {currentQType === 'multiple_choice' && (
-                  <div className="space-y-2.5">
-                    <p className="text-xs text-indigo-600 font-semibold mb-1">
-                      (Có thể chọn nhiều đáp án)
+                {/* 1. Standard Single-Choice MCQ (applies to both 'single_choice' and standard 'multiple_choice') */}
+                {(currentQType === 'single_choice' || currentQType === 'multiple_choice') && (
+                  <div
+                    role="radiogroup"
+                    aria-label={`Chọn một đáp án đúng cho câu ${currentIndex + 1}`}
+                    className="space-y-2.5"
+                  >
+                    <p className="text-xs text-slate-500 font-medium mb-1">
+                      Chọn 1 đáp án đúng nhất
                     </p>
                     {currentOptions.map((opt, oIdx) => {
                       const letter = String.fromCharCode(65 + oIdx);
-                      const currentSelectedList = Array.isArray(currentAnswerValue)
-                        ? (currentAnswerValue as string[])
-                        : [];
-                      const isSelected = currentSelectedList.includes(opt.id);
-
-                      const toggleMulti = () => {
-                        const nextList = isSelected
-                          ? currentSelectedList.filter(id => id !== opt.id)
-                          : [...currentSelectedList, opt.id];
-                        handleAnswerChange(currentQuestion.id, nextList);
-                      };
-
+                      const normalizedCurrent = normalizeSingleChoiceAnswer(currentAnswerValue);
+                      const isSelected = Boolean(
+                        normalizedCurrent &&
+                          (normalizedCurrent === opt.id ||
+                            normalizedCurrent.toUpperCase() === letter ||
+                            (opt.text && normalizedCurrent === opt.text))
+                      );
+                      const radioName = `exam_q_${currentQuestion.id}`;
                       return (
-                        <div
+                        <label
                           key={opt.id}
-                          onClick={toggleMulti}
-                          className={`p-3.5 rounded-xl border flex items-start gap-3 cursor-pointer transition-all ${
+                          className={`p-3.5 rounded-xl border flex items-start gap-3 cursor-pointer transition-all focus-within:ring-2 focus-within:ring-indigo-500 focus-within:ring-offset-1 ${
                             isSelected
                               ? 'bg-indigo-50/80 border-indigo-500 text-indigo-950 font-medium shadow-xs'
                               : 'bg-white border-slate-200 hover:bg-slate-50 text-slate-800'
                           }`}
                         >
                           <input
-                            type="checkbox"
+                            type="radio"
+                            name={radioName}
+                            value={opt.id}
                             checked={isSelected}
-                            onChange={() => {}}
-                            className="mt-1.5 rounded-sm text-indigo-600 focus:ring-indigo-500 shrink-0"
+                            onChange={() => {
+                              const nextVal = selectSingleChoiceOption(currentAnswerValue, opt.id, false);
+                              handleAnswerChange(currentQuestion.id, nextVal);
+                            }}
+                            className="mt-1.5 h-4 w-4 text-indigo-600 border-slate-300 focus:ring-indigo-500 shrink-0 cursor-pointer"
                           />
                           <div
                             className={`w-7 h-7 rounded-lg flex items-center justify-center font-bold text-xs shrink-0 ${
@@ -1746,7 +1706,7 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
                               />
                             )}
                           </div>
-                        </div>
+                        </label>
                       );
                     })}
                   </div>
