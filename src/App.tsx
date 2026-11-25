@@ -274,7 +274,7 @@ const MainApp: React.FC = () => {
       ] = await Promise.all([
         fetchStudents(teacherId).catch(trackError),
         fetchClasses(teacherId, isStudent).catch(trackError),
-        fetchSubjects(teacherId).catch(trackError),
+        fetchSubjects(teacherId, isStudent).catch(trackError),
         fetchTopics(teacherId, undefined, isStudent).catch(() => []),
         fetchSkills(teacherId, undefined, isStudent).catch(() => []),
         isStudent ? Promise.resolve([]) : fetchDocuments(teacherId).catch(() => []),

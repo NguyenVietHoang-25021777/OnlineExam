@@ -165,19 +165,24 @@ export interface StorageConfigStatus {
 
 
 export type LearningItemType = 'homework' | 'examination';
-export type StudentLearningItemStatus = 'not_started' | 'in_progress' | 'submitted' | 'graded' | 'overdue';
 export type PracticeCategory = 'classroom_topic' | 'thptqg';
+export type StudentLearningItemStatus = 'not_started' | 'in_progress' | 'submitted' | 'graded' | 'overdue';
 
 export interface Assignment {
   id: string;
   type?: 'homework' | 'examination';
   assignmentMode?: 'file' | 'online_quiz';
   linkedExamId?: string;
+  /** Structured practice classification: 'classroom_topic' or 'thptqg' */
   practiceCategory?: PracticeCategory;
   gradeLevel?: string;
+  /** Reference ID to Topic (chapter) in Subject & Curriculum management */
   curriculumChapterId?: string;
+  /** Cached display fallback only; UI resolves live name by curriculumChapterId */
   curriculumChapterName?: string;
+  /** Optional reference ID to Skill (lesson/subtopic) within the chapter */
   curriculumLessonId?: string;
+  /** Cached display fallback only; UI resolves live name by curriculumLessonId */
   curriculumLessonName?: string;
   teacherId: string;
   classIds: string[];
@@ -282,11 +287,16 @@ export interface Examination {
   id: string;
   type?: 'homework' | 'examination';
   isHomeworkQuiz?: boolean;
+  /** Structured practice classification: 'classroom_topic' or 'thptqg' */
   practiceCategory?: PracticeCategory;
   gradeLevel?: string;
+  /** Reference ID to Topic (chapter) in Subject & Curriculum management */
   curriculumChapterId?: string;
+  /** Cached display fallback only; UI resolves live name by curriculumChapterId */
   curriculumChapterName?: string;
+  /** Optional reference ID to Skill (lesson/subtopic) within the chapter */
   curriculumLessonId?: string;
+  /** Cached display fallback only; UI resolves live name by curriculumLessonId */
   curriculumLessonName?: string;
   /** Maximum attempts allowed. 0 = unlimited, >= 1 = exact limit, undefined = default 1 */
   maxAttempts?: number;
@@ -463,6 +473,10 @@ export interface ExamMonitoringEvent {
 
 export interface ExamGeneratorCriteria {
   title: string;
+  practiceCategory?: PracticeCategory;
+  gradeLevel?: string;
+  curriculumChapterId?: string;
+  curriculumLessonId?: string;
   subjectId: string;
   topicId?: string;
   skillId?: string;

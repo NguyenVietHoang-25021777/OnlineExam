@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import {
   ExtractedQuestionDraft,
+  PracticeCategory,
   Question,
   QuestionDiagram,
   SharedStimulusGroup,
@@ -37,6 +38,11 @@ import { MathRenderer } from '../common/MathRenderer';
 import { DiagramRenderer } from '../common/DiagramRenderer';
 import { OptionImageInput, PasteableQuestionTextarea } from '../common/PasteableQuestionFields';
 import { SharedStimulusManager } from '../common/SharedStimulusManager';
+import { PracticeClassificationSelector } from '../common/PracticeClassificationSelector';
+import {
+  buildAndValidatePracticeClassification,
+  inferGradeLevelFromClasses,
+} from '../../utils/practiceClassification';
 import {
   linkQuestionToGroup,
   syncQuestionsAndStimulusGroups,
@@ -88,6 +94,13 @@ export const ExtractionReview: React.FC<ExtractionReviewProps> = ({
   const [examTitle, setExamTitle] = useState(`Đề kiểm tra: ${documentTitle}`);
   const [examDuration, setExamDuration] = useState(45);
   const [selectedClassIds, setSelectedClassIds] = useState<string[]>(classes.map(c => c.id));
+  const [practiceCategory, setPracticeCategory] = useState<PracticeCategory>('classroom_topic');
+  const [gradeLevel, setGradeLevel] = useState<string>(() =>
+    inferGradeLevelFromClasses(classes.map(c => c.id), classes)
+  );
+  const [curriculumChapterId, setCurriculumChapterId] = useState<string>('');
+  const [curriculumLessonId, setCurriculumLessonId] = useState<string>('');
+  const [classificationError, setClassificationError] = useState<string | null>(null);
   const [startTime, setStartTime] = useState('');
   const [deadline, setDeadline] = useState('');
   const [shuffleQuestions, setShuffleQuestions] = useState(true);
@@ -309,6 +322,23 @@ export const ExtractionReview: React.FC<ExtractionReviewProps> = ({
     const approvedQuestions = questions.filter(q => q.approved);
     if (approvedQuestions.length === 0) return;
 
+    const classificationValidation = buildAndValidatePracticeClassification({
+      practiceCategory,
+      subjectId: targetSubjectId,
+      gradeLevel,
+      curriculumChapterId,
+      curriculumLessonId,
+      topics,
+      skills,
+      subjects,
+      requireChapterIfAvailable: status !== 'draft'
+    });
+    if (!classificationValidation.valid) {
+      setClassificationError(classificationValidation.error || 'Vui lòng chọn chương cho đề ôn tập.');
+      return;
+    }
+    setClassificationError(null);
+
     setIsCreatingExam(true);
     try {
       const selectedSubject = subjects.find(s => s.id === targetSubjectId);
@@ -370,6 +400,7 @@ export const ExtractionReview: React.FC<ExtractionReviewProps> = ({
         description: `Đề thi trực tuyến được tạo từ tài liệu "${sourceFileName || documentTitle}" thông qua Document AI.`,
         subjectId: targetSubjectId,
         subjectName: selectedSubject?.name || 'Môn học chung',
+        ...classificationValidation.payload,
         classIds: selectedClassIds,
         classNames,
         durationMinutes: examDuration || 45,
@@ -920,6 +951,33 @@ export const ExtractionReview: React.FC<ExtractionReviewProps> = ({
                   className="w-full px-3 py-2 rounded-xl border border-slate-300 font-bold text-sm"
                 />
               </div>
+
+              <PracticeClassificationSelector
+                practiceCategory={practiceCategory}
+                onChangePracticeCategory={next => {
+                  setPracticeCategory(next);
+                  setClassificationError(null);
+                }}
+                subjectId={targetSubjectId}
+                onChangeSubjectId={nextSub => {
+                  setTargetSubjectId(nextSub);
+                  setClassificationError(null);
+                }}
+                gradeLevel={gradeLevel}
+                onChangeGradeLevel={setGradeLevel}
+                curriculumChapterId={curriculumChapterId}
+                onChangeCurriculumChapterId={nextCh => {
+                  setCurriculumChapterId(nextCh);
+                  setClassificationError(null);
+                }}
+                curriculumLessonId={curriculumLessonId}
+                onChangeCurriculumLessonId={setCurriculumLessonId}
+                subjects={subjects}
+                topics={topics}
+                skills={skills}
+                compact
+                validationError={classificationError}
+              />
 
               <div className="grid grid-cols-2 gap-3">
                 <div>

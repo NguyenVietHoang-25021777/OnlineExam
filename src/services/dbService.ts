@@ -1053,11 +1053,13 @@ export async function reconcileClassMemberships(
 
 // --- SUBJECT SERVICES ---
 
-export async function fetchSubjects(teacherId: string): Promise<Subject[]> {
+export async function fetchSubjects(teacherId: string, isStudent = false): Promise<Subject[]> {
   if (!isClientAuthorized()) return [];
   const colPath = SUBJECTS_COLLECTION;
   try {
-    const q = query(collection(db, colPath), where('teacherId', '==', teacherId));
+    const q = isStudent
+      ? query(collection(db, colPath))
+      : query(collection(db, colPath), where('teacherId', '==', teacherId));
     const snapshot = await getDocs(q);
     const subjects: Subject[] = [];
     snapshot.forEach(docSnap => {
@@ -1154,9 +1156,13 @@ export async function fetchTopics(
     if (isStudent) {
       q = subjectId
         ? query(collection(db, colPath), where('subjectId', '==', subjectId))
-        : collection(db, colPath);
+        : query(collection(db, colPath));
     } else if (subjectId) {
-      q = query(collection(db, colPath), where('teacherId', '==', teacherId), where('subjectId', '==', subjectId));
+      q = query(
+        collection(db, colPath),
+        where('teacherId', '==', teacherId),
+        where('subjectId', '==', subjectId)
+      );
     } else {
       q = query(collection(db, colPath), where('teacherId', '==', teacherId));
     }
@@ -1165,7 +1171,7 @@ export async function fetchTopics(
     snapshot.forEach(docSnap => {
       topics.push({ id: docSnap.id, ...docSnap.data() } as Topic);
     });
-    return topics.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    return topics.sort((a, b) => (a.order ?? 999) - (b.order ?? 999));
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, colPath);
     return [];
@@ -1233,9 +1239,13 @@ export async function fetchSkills(
     if (isStudent) {
       q = subjectId
         ? query(collection(db, colPath), where('subjectId', '==', subjectId))
-        : collection(db, colPath);
+        : query(collection(db, colPath));
     } else if (subjectId) {
-      q = query(collection(db, colPath), where('teacherId', '==', teacherId), where('subjectId', '==', subjectId));
+      q = query(
+        collection(db, colPath),
+        where('teacherId', '==', teacherId),
+        where('subjectId', '==', subjectId)
+      );
     } else {
       q = query(collection(db, colPath), where('teacherId', '==', teacherId));
     }
@@ -2959,10 +2969,18 @@ export async function generateExamFromBank(
     points: pointsPerQuestion
   }));
 
+  const practiceCategory = criteria.practiceCategory || (criteria.curriculumChapterId || criteria.topicId ? 'classroom_topic' : 'thptqg');
+  const chapterId = practiceCategory === 'classroom_topic' ? (criteria.curriculumChapterId || criteria.topicId || '') : '';
+  const lessonId = practiceCategory === 'classroom_topic' && chapterId ? (criteria.curriculumLessonId || criteria.skillId || '') : '';
+
   // Create immutable snapshot examination
   return await createExamination(teacherId, {
     title: criteria.title,
     description: `Đề thi tự động từ Ngân hàng câu hỏi (${criteria.easyPercent}% Dễ, ${criteria.mediumPercent}% Vừa, ${criteria.hardPercent}% Khó)`,
+    practiceCategory,
+    gradeLevel: criteria.gradeLevel || undefined,
+    curriculumChapterId: chapterId,
+    curriculumLessonId: lessonId,
     classIds: criteria.classIds,
     subjectId: criteria.subjectId,
     subjectName,
@@ -3860,7 +3878,7 @@ export async function createAssignment(
   };
 
   try {
-    await setDoc(doc(db, colPath, newId), newAssignment);
+    await setDoc(doc(db, colPath, newId), stripUndefinedFields(newAssignment));
     return newAssignment;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `${colPath}/${newId}`);
