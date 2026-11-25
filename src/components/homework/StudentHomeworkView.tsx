@@ -27,11 +27,21 @@ import {
   ExamLaunchMode,
   HomeworkSubmission,
   Subject,
+  Topic,
+  Skill,
+  PracticeCategory,
   ClassRoom,
   Student,
   FileAttachment,
   StudentLearningItemStatus
 } from '../../types';
+import {
+  PRACTICE_CATEGORY_META,
+  getChaptersForSubject,
+  resolveChapterName,
+  resolveLessonName,
+  resolvePracticeCategory
+} from '../../utils/practiceClassification';
 import {
   fetchHomeworkSubmissions,
   submitHomework,
@@ -49,6 +59,8 @@ interface StudentHomeworkViewProps {
   examAttempts?: ExamAttempt[];
   homeworkSubmissions?: HomeworkSubmission[];
   subjects: Subject[];
+  topics?: Topic[];
+  skills?: Skill[];
   classes: ClassRoom[];
   student: Student;
   approvedClassIds?: string[];
@@ -94,6 +106,8 @@ const StudentHomeworkView: React.FC<StudentHomeworkViewProps> = ({
   examAttempts = [],
   homeworkSubmissions = [],
   subjects,
+  topics = [],
+  skills = [],
   classes,
   student,
   approvedClassIds = [],
@@ -110,6 +124,9 @@ const StudentHomeworkView: React.FC<StudentHomeworkViewProps> = ({
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   // Unified filters
+  const [categoryTab, setCategoryTab] = useState<'all' | PracticeCategory>('all');
+  const [subjectFilter, setSubjectFilter] = useState<string>('all');
+  const [chapterFilter, setChapterFilter] = useState<string>('all');
   const [typeFilter, setTypeFilter] = useState<'all' | 'homework' | 'examination'>('all');
   const [classFilter, setClassFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | StudentLearningItemStatus>('all');
@@ -195,8 +212,8 @@ const StudentHomeworkView: React.FC<StudentHomeworkViewProps> = ({
     }
   }, [myAssignments.length, student.id, student.userId, homeworkSubmissions]);
 
-  // Unified learning items list
-  const unifiedLearningItems = useMemo(() => {
+  // Unified learning items list (unfiltered by category/subject/chapter for accurate tab counts)
+  const allUnifiedItems = useMemo(() => {
     const nowMs = Date.now();
 
     const hwItems = myAssignments.map(asg => {
@@ -225,7 +242,13 @@ const StudentHomeworkView: React.FC<StudentHomeworkViewProps> = ({
         type: 'homework' as const,
         title: asg.title,
         description: asg.description,
-        subjectName: subjects.find(s => s.id === asg.subjectId)?.name || 'Môn học',
+        subjectId: asg.subjectId,
+        subjectName: asg.subjectName || subjects.find(s => s.id === asg.subjectId)?.name || 'Môn học',
+        practiceCategory: resolvePracticeCategory(asg),
+        gradeLevel: asg.gradeLevel,
+        chapterId: asg.curriculumChapterId,
+        chapterName: resolveChapterName(asg, topics),
+        lessonName: resolveLessonName(asg, skills),
         classIds: itemClassIds,
         classNames,
         assignedDate: asg.createdAt,
@@ -275,7 +298,13 @@ const StudentHomeworkView: React.FC<StudentHomeworkViewProps> = ({
         type: 'examination' as const,
         title: exm.title,
         description: exm.description || `${exm.totalQuestions} câu hỏi • Làm bài trực tuyến`,
+        subjectId: exm.subjectId,
         subjectName: exm.subjectName || subjects.find(s => s.id === exm.subjectId)?.name || 'Môn học',
+        practiceCategory: resolvePracticeCategory(exm),
+        gradeLevel: exm.gradeLevel,
+        chapterId: exm.curriculumChapterId,
+        chapterName: resolveChapterName(exm, topics),
+        lessonName: resolveLessonName(exm, skills),
         classIds: itemClassIds,
         classNames,
         assignedDate: exm.createdAt,
@@ -305,26 +334,86 @@ const StudentHomeworkView: React.FC<StudentHomeworkViewProps> = ({
       };
     });
 
-    return [...hwItems, ...examItems]
-      .filter(item => {
-        if (typeFilter !== 'all' && item.type !== typeFilter) return false;
-        if (classFilter !== 'all' && !item.classIds.includes(classFilter)) return false;
-        if (statusFilter !== 'all' && item.status !== statusFilter) return false;
-        return true;
-      })
-      .sort((a, b) => new Date(b.assignedDate).getTime() - new Date(a.assignedDate).getTime());
+    return [...hwItems, ...examItems].sort(
+      (a, b) => new Date(b.assignedDate).getTime() - new Date(a.assignedDate).getTime()
+    );
   }, [
     myAssignments,
     myExaminations,
     submissionsMap,
     examAttempts,
     student.id,
+    student.userId,
     classes,
     subjects,
-    typeFilter,
-    classFilter,
-    statusFilter
+    topics,
+    skills
   ]);
+
+  const categoryCounts = useMemo(() => {
+    let classroom = 0;
+    let thptqg = 0;
+    for (const item of allUnifiedItems) {
+      if (item.practiceCategory === 'thptqg') thptqg += 1;
+      else classroom += 1;
+    }
+    return { all: allUnifiedItems.length, classroom_topic: classroom, thptqg };
+  }, [allUnifiedItems]);
+
+  const availableSubjects = useMemo(() => {
+    const map = new Map<string, string>();
+    allUnifiedItems.forEach(item => {
+      if (item.subjectId) map.set(item.subjectId, item.subjectName);
+    });
+    return Array.from(map.entries()).map(([id, name]) => ({ id, name }));
+  }, [allUnifiedItems]);
+
+  const availableChapters = useMemo(() => {
+    const baseChapters =
+      subjectFilter === 'all'
+        ? [...topics].sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+        : getChaptersForSubject(topics, subjectFilter);
+    const usedIds = new Set(
+      allUnifiedItems
+        .filter(item => subjectFilter === 'all' || item.subjectId === subjectFilter)
+        .map(item => item.chapterId)
+        .filter(Boolean) as string[]
+    );
+    return baseChapters.filter(ch => usedIds.has(ch.id));
+  }, [topics, subjectFilter, allUnifiedItems]);
+
+  const unifiedLearningItems = useMemo(() => {
+    return allUnifiedItems.filter(item => {
+      if (categoryTab !== 'all' && item.practiceCategory !== categoryTab) return false;
+      if (subjectFilter !== 'all' && item.subjectId !== subjectFilter) return false;
+      if (chapterFilter !== 'all' && item.chapterId !== chapterFilter) return false;
+      if (typeFilter !== 'all' && item.type !== typeFilter) return false;
+      if (classFilter !== 'all' && !item.classIds.includes(classFilter)) return false;
+      if (statusFilter !== 'all' && item.status !== statusFilter) return false;
+      return true;
+    });
+  }, [allUnifiedItems, categoryTab, subjectFilter, chapterFilter, typeFilter, classFilter, statusFilter]);
+
+  const groupedByChapter = useMemo(() => {
+    if (categoryTab !== 'classroom_topic') return null;
+    const groups = new Map<string, { key: string; subjectName: string; chapterLabel: string; items: typeof unifiedLearningItems }>();
+    for (const item of unifiedLearningItems) {
+      const chLabel = item.chapterName || 'Chưa gắn chương';
+      const key = `${item.subjectId || 'unknown'}::${item.chapterId || 'unchaptered'}`;
+      const existing = groups.get(key);
+      if (existing) {
+        existing.items.push(item);
+      } else {
+        groups.set(key, {
+          key,
+          subjectName: item.subjectName,
+          chapterLabel: chLabel,
+          items: [item]
+        });
+      }
+    }
+    return Array.from(groups.values());
+  }, [categoryTab, unifiedLearningItems]);
 
   const handleOpenSubmit = (asg: Assignment) => {
     setSelectedAssignment(asg);
@@ -481,6 +570,80 @@ const StudentHomeworkView: React.FC<StudentHomeworkViewProps> = ({
         </div>
       </div>
 
+      {/* Practice Category Navigation & Subject/Chapter Filters */}
+      <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          {(
+            [
+              { id: 'all', label: `Tất cả (${categoryCounts.all})` },
+              {
+                id: 'classroom_topic',
+                label: `${PRACTICE_CATEGORY_META.classroom_topic.label} (${categoryCounts.classroom_topic})`
+              },
+              {
+                id: 'thptqg',
+                label: `${PRACTICE_CATEGORY_META.thptqg.label} (${categoryCounts.thptqg})`
+              }
+            ] as const
+          ).map(tab => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => {
+                setCategoryTab(tab.id);
+                if (tab.id === 'thptqg') setChapterFilter('all');
+              }}
+              className={`px-3.5 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+                categoryTab === tab.id
+                  ? tab.id === 'classroom_topic'
+                    ? 'bg-teal-600 text-white shadow-sm'
+                    : tab.id === 'thptqg'
+                    ? 'bg-purple-600 text-white shadow-sm'
+                    : 'bg-slate-900 text-white shadow-sm'
+                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {availableSubjects.length > 0 && (
+            <select
+              value={subjectFilter}
+              onChange={e => {
+                setSubjectFilter(e.target.value);
+                setChapterFilter('all');
+              }}
+              className="px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 bg-slate-50"
+            >
+              <option value="all">Tất cả môn học</option>
+              {availableSubjects.map(s => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+          )}
+
+          {categoryTab !== 'thptqg' && availableChapters.length > 0 && (
+            <select
+              value={chapterFilter}
+              onChange={e => setChapterFilter(e.target.value)}
+              className="px-3 py-2 rounded-xl border border-teal-200 text-xs font-semibold text-teal-900 bg-teal-50/50 max-w-[240px]"
+            >
+              <option value="all">Tất cả chương học</option>
+              {availableChapters.map(ch => (
+                <option key={ch.id} value={ch.id}>
+                  {ch.name}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+      </div>
+
       {/* Items List */}
       {approvedClasses.length === 0 ? (
         <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center shadow-sm">
@@ -501,6 +664,173 @@ const StudentHomeworkView: React.FC<StudentHomeworkViewProps> = ({
           <p className="text-xs text-slate-400 mt-1">
             Hãy thử chuyển bộ lọc hoặc kiểm tra lại sau khi giáo viên phát hành bài mới.
           </p>
+        </div>
+      ) : groupedByChapter ? (
+        <div className="space-y-6">
+          {groupedByChapter.map(group => (
+            <div key={group.key} className="space-y-3">
+              <div className="flex items-center justify-between gap-2 px-4 py-2.5 rounded-xl bg-teal-50/80 border border-teal-200/80">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-teal-600 text-white shrink-0">
+                    {group.subjectName}
+                  </span>
+                  <h3 className="text-sm font-bold text-teal-950 truncate">{group.chapterLabel}</h3>
+                </div>
+                <span className="text-xs font-bold text-teal-700 shrink-0">
+                  {group.items.length} bài
+                </span>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                {group.items.map(item => {
+                  const badge = STATUS_BADGES[item.status];
+                  return (
+                    <div
+                      key={`${item.type}_${item.id}`}
+                      className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm flex flex-col justify-between gap-4 hover:border-blue-300 transition"
+                    >
+                      <div>
+                        <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-xs font-bold ${
+                                item.type === 'homework'
+                                  ? 'bg-indigo-50 text-indigo-700 border border-indigo-200'
+                                  : 'bg-blue-50 text-blue-700 border border-blue-200'
+                              }`}
+                            >
+                              {item.type === 'homework' ? (
+                                <>
+                                  <FileText className="w-3.5 h-3.5" />
+                                  <span>Bài tập</span>
+                                </>
+                              ) : (
+                                <>
+                                  <ClipboardList className="w-3.5 h-3.5" />
+                                  <span>
+                                    {item.rawExam?.isHomeworkQuiz
+                                      ? `Bài tập Trắc nghiệm (${item.durationMinutes}p)`
+                                      : `Bài thi (${item.durationMinutes}p)`}
+                                  </span>
+                                </>
+                              )}
+                            </span>
+                            {item.gradeLevel && (
+                              <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-slate-100 text-slate-700">
+                                {item.gradeLevel}
+                              </span>
+                            )}
+                            {item.lessonName && (
+                              <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-teal-50 text-teal-800 border border-teal-200/80">
+                                {item.lessonName}
+                              </span>
+                            )}
+                          </div>
+                          <span className={`text-xs font-bold px-2.5 py-1 rounded-full ${badge.className}`}>
+                            {badge.label}
+                          </span>
+                        </div>
+
+                        <h4 className="text-base font-bold text-slate-800 mb-1">{item.title}</h4>
+                        <p className="text-xs text-slate-600 whitespace-pre-line mb-3">{item.description}</p>
+
+                        {typeof item.grade === 'number' && (
+                          <div className="p-3 rounded-xl bg-emerald-50/80 border border-emerald-200 mb-3 flex items-center justify-between">
+                            <span className="text-xs font-bold text-emerald-800 flex items-center gap-1.5">
+                              <Award className="w-4 h-4 text-emerald-600" />
+                              Điểm:
+                            </span>
+                            <span className="text-sm font-black text-emerald-700">
+                              {item.grade} / {item.totalPoints}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2 flex-wrap">
+                        <span className="text-[11px] text-slate-500 flex items-center gap-1">
+                          <Clock className="w-3.5 h-3.5" />
+                          Hạn: {new Date(item.deadline).toLocaleString('vi-VN')}
+                        </span>
+
+                        {item.type === 'homework' && item.rawAssignment && (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenSubmit(item.rawAssignment!)}
+                            className="px-3.5 py-2 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white transition cursor-pointer flex items-center gap-1.5"
+                          >
+                            <FileText className="w-3.5 h-3.5" />
+                            <span>{item.rawSubmission ? 'Xem / Sửa bài nộp' : 'Làm & Nộp bài'}</span>
+                          </button>
+                        )}
+
+                        {item.type === 'examination' && item.rawExam && 'attemptSummary' in item && item.attemptSummary && onStartExam && (
+                          <div className="flex flex-wrap items-center gap-2">
+                            {item.attemptSummary.completedCount > 0 && item.attemptSummary.officialAttempt && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onStartExam(item.rawExam!, {
+                                    mode: 'view_result',
+                                    attemptId: item.attemptSummary!.officialAttempt!.id
+                                  })
+                                }
+                                className="px-3 py-2 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 transition cursor-pointer flex items-center gap-1.5"
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                                <span>Xem kết quả</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={!item.attemptSummary.canStartOrRetake}
+                              onClick={() => {
+                                if (item.attemptSummary!.canResume && item.attemptSummary!.inProgressAttempt) {
+                                  onStartExam(item.rawExam!, {
+                                    mode: 'resume_or_start',
+                                    attemptId: item.attemptSummary!.inProgressAttempt!.id
+                                  });
+                                } else if (item.attemptSummary!.canRetake) {
+                                  onStartExam(item.rawExam!, { mode: 'retake' });
+                                } else {
+                                  onStartExam(item.rawExam!, { mode: 'resume_or_start' });
+                                }
+                              }}
+                              className={`px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center gap-1.5 ${
+                                item.attemptSummary.canStartOrRetake
+                                  ? item.attemptSummary.canRetake
+                                    ? 'bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer'
+                                    : 'bg-blue-600 hover:bg-blue-700 text-white cursor-pointer'
+                                  : 'bg-slate-100 text-slate-400 cursor-not-allowed'
+                              }`}
+                            >
+                              {item.attemptSummary.canRetake ? (
+                                <RefreshCw className="w-3.5 h-3.5" />
+                              ) : (
+                                <Play className="w-3.5 h-3.5" />
+                              )}
+                              <span>
+                                {item.attemptSummary.canResume
+                                  ? `Tiếp tục lượt #${item.attemptSummary.inProgressAttempt?.attemptNumber || item.attemptSummary.totalAttemptsCount}`
+                                  : item.attemptSummary.canRetake
+                                  ? item.attemptSummary.isUnlimited
+                                    ? `Làm lại (Lượt #${item.attemptSummary.totalAttemptsCount + 1})`
+                                    : `Làm lại (${item.attemptSummary.completedCount}/${item.attemptSummary.maxAttempts})`
+                                  : item.attemptSummary.completedCount > 0
+                                  ? 'Đã hoàn thành'
+                                  : item.status === 'overdue'
+                                  ? 'Đã quá hạn'
+                                  : 'Bắt đầu làm bài'}
+                              </span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
@@ -555,7 +885,27 @@ const StudentHomeworkView: React.FC<StudentHomeworkViewProps> = ({
                     </span>
                   </div>
 
-                  <h3 className="text-base font-bold text-slate-800 mb-1.5">{item.title}</h3>
+                  <h3 className="text-base font-bold text-slate-800 mb-1">{item.title}</h3>
+                  <div className="flex flex-wrap items-center gap-1.5 mb-2">
+                    <span
+                      className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
+                        PRACTICE_CATEGORY_META[item.practiceCategory].badgeClassName
+                      }`}
+                    >
+                      {PRACTICE_CATEGORY_META[item.practiceCategory].shortLabel}
+                    </span>
+                    {item.gradeLevel && (
+                      <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-slate-100 text-slate-700">
+                        {item.gradeLevel}
+                      </span>
+                    )}
+                    {item.practiceCategory === 'classroom_topic' && item.chapterName && (
+                      <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-teal-50 text-teal-800 border border-teal-200/80">
+                        {item.chapterName}
+                        {item.lessonName ? ` • ${item.lessonName}` : ''}
+                      </span>
+                    )}
+                  </div>
                   <p className="text-xs text-slate-600 whitespace-pre-line mb-3">{item.description}</p>
 
                   {/* Teacher Attachments */}

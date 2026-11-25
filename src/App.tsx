@@ -33,6 +33,11 @@ import { VirtualPhysicsLabView } from './components/physicsLab/VirtualPhysicsLab
 import { computeTeacherDashboardMetrics } from './utils/dashboardMetrics';
 import { computeRealAnalytics, EMPTY_GRADED_RESULTS_MESSAGE } from './utils/analyticsEngine';
 import {
+  applyClassificationPatchToRecord,
+  ClassificationClearableField,
+  ClassificationPatch,
+} from './utils/practiceClassification';
+import {
   fetchStudents,
   createStudent,
   updateStudent,
@@ -67,12 +72,14 @@ import {
   fetchExaminations,
   createExamination,
   updateExamination,
+  updateExaminationClassification,
   deleteExamination,
   duplicateExamination,
   generateExamFromBank,
   fetchAssignments,
   createAssignment,
   updateAssignment,
+  updateAssignmentClassification,
   deleteAssignment,
   fetchHomeworkSubmissions,
   subscribeToHomeworkSubmissions,
@@ -268,8 +275,8 @@ const MainApp: React.FC = () => {
         fetchStudents(teacherId).catch(trackError),
         fetchClasses(teacherId, isStudent).catch(trackError),
         fetchSubjects(teacherId).catch(trackError),
-        fetchTopics(teacherId).catch(() => []),
-        fetchSkills(teacherId).catch(() => []),
+        fetchTopics(teacherId, undefined, isStudent).catch(() => []),
+        fetchSkills(teacherId, undefined, isStudent).catch(() => []),
         isStudent ? Promise.resolve([]) : fetchDocuments(teacherId).catch(() => []),
         fetchQuestions(teacherId).catch(() => []),
         fetchExaminations(teacherId, isStudent).catch(trackError),
@@ -991,6 +998,30 @@ const MainApp: React.FC = () => {
     setExaminations(prev => prev.map(e => e.id === id ? { ...e, ...updates } : e));
   };
 
+  const handleUpdateExamClassification = async (
+    id: string,
+    patch: ClassificationPatch,
+    clearedFields: ClassificationClearableField[]
+  ) => {
+    const updatedAt = await updateExaminationClassification(id, patch, clearedFields);
+    setExaminations(prev =>
+      prev.map(e => (e.id === id ? applyClassificationPatchToRecord(e, patch, updatedAt) : e))
+    );
+    showToast('Đã cập nhật phân loại và chương học cho bài thi!');
+  };
+
+  const handleUpdateAssignmentClassification = async (
+    id: string,
+    patch: ClassificationPatch,
+    clearedFields: ClassificationClearableField[]
+  ) => {
+    const updatedAt = await updateAssignmentClassification(id, patch, clearedFields);
+    setAssignments(prev =>
+      prev.map(a => (a.id === id ? applyClassificationPatchToRecord(a, patch, updatedAt) : a))
+    );
+    showToast('Đã cập nhật phân loại và chương học cho bài tập!');
+  };
+
   const handleDeleteExam = async (id: string) => {
     try {
       await deleteExamination(id);
@@ -1687,11 +1718,13 @@ const MainApp: React.FC = () => {
                   initialClassFilter={assignmentsInitialClassFilter}
                   onCreateExam={handleCreateExam}
                   onUpdateExam={handleUpdateExam}
+                  onUpdateExamClassification={handleUpdateExamClassification}
                   onDeleteExam={handleDeleteExam}
                   onDuplicateExam={handleDuplicateExam}
                   onGenerateExam={handleGenerateExam}
                   onCreateAssignment={handleCreateAssignment}
                   onUpdateAssignment={handleUpdateAssignment}
+                  onUpdateAssignmentClassification={handleUpdateAssignmentClassification}
                   onDeleteAssignment={handleDeleteAssignment}
                   onUploadProcessed={handleUploadProcessed}
                   onDeleteDocument={handleDeleteDocument}
@@ -1888,6 +1921,8 @@ const MainApp: React.FC = () => {
                   examAttempts={examAttempts}
                   homeworkSubmissions={homeworkSubmissions}
                   subjects={subjects}
+                  topics={topics}
+                  skills={skills}
                   classes={classes}
                   student={currentStudent}
                   approvedClassIds={approvedClassIds}
@@ -1903,6 +1938,9 @@ const MainApp: React.FC = () => {
                   attempts={examAttempts}
                   assignments={assignments}
                   homeworkSubmissions={homeworkSubmissions}
+                  subjects={subjects}
+                  topics={topics}
+                  skills={skills}
                   approvedClassIds={approvedClassIds}
                   student={currentStudent}
                   onStartExam={handleLaunchExam}

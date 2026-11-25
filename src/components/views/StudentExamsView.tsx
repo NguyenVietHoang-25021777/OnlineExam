@@ -15,7 +15,25 @@ import {
   History,
   Eye
 } from 'lucide-react';
-import { Examination, ExamAttempt, ExamLaunchMode, Assignment, HomeworkSubmission, Student } from '../../types';
+import {
+  Examination,
+  ExamAttempt,
+  ExamLaunchMode,
+  Assignment,
+  HomeworkSubmission,
+  Student,
+  Subject,
+  Topic,
+  Skill,
+  PracticeCategory
+} from '../../types';
+import {
+  PRACTICE_CATEGORY_META,
+  getChaptersForSubject,
+  resolveChapterName,
+  resolveLessonName,
+  resolvePracticeCategory
+} from '../../utils/practiceClassification';
 import { ExamLeaderboardModal } from '../exams/ExamLeaderboardModal';
 import {
   computeExamLeaderboard,
@@ -32,6 +50,9 @@ interface StudentExamsViewProps {
   attempts: ExamAttempt[];
   assignments?: Assignment[];
   homeworkSubmissions?: HomeworkSubmission[];
+  subjects?: Subject[];
+  topics?: Topic[];
+  skills?: Skill[];
   approvedClassIds?: string[];
   student: Student;
   onStartExam: (exam: Examination, options?: { mode?: ExamLaunchMode; attemptId?: string }) => void;
@@ -42,11 +63,17 @@ const StudentExamsView: React.FC<StudentExamsViewProps> = ({
   attempts,
   assignments = [],
   homeworkSubmissions = [],
+  subjects = [],
+  topics = [],
+  skills = [],
   approvedClassIds = [],
   student,
   onStartExam
 }) => {
   const [selectedLeaderboardExam, setSelectedLeaderboardExam] = useState<Examination | null>(null);
+  const [categoryTab, setCategoryTab] = useState<'all' | PracticeCategory>('all');
+  const [subjectFilter, setSubjectFilter] = useState<string>('all');
+  const [chapterFilter, setChapterFilter] = useState<string>('all');
 
   const effectiveClassIds = useMemo(() => {
     const set = new Set<string>(approvedClassIds);
@@ -75,6 +102,51 @@ const StudentExamsView: React.FC<StudentExamsViewProps> = ({
     () => homeworkSubmissions.filter(s => s.studentId === student.id),
     [homeworkSubmissions, student.id]
   );
+
+  const examCategoryCounts = useMemo(() => {
+    let classroom = 0;
+    let thptqg = 0;
+    for (const ex of myExams) {
+      if (resolvePracticeCategory(ex) === 'thptqg') thptqg += 1;
+      else classroom += 1;
+    }
+    return { all: myExams.length, classroom_topic: classroom, thptqg };
+  }, [myExams]);
+
+  const availableSubjects = useMemo(() => {
+    const map = new Map<string, string>();
+    myExams.forEach(ex => {
+      if (ex.subjectId) {
+        const name = ex.subjectName || subjects.find(s => s.id === ex.subjectId)?.name || 'Môn học';
+        map.set(ex.subjectId, name);
+      }
+    });
+    return Array.from(map.entries()).map(([id, name]) => ({ id, name }));
+  }, [myExams, subjects]);
+
+  const availableChapters = useMemo(() => {
+    const baseChapters =
+      subjectFilter === 'all'
+        ? [...topics].sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+        : getChaptersForSubject(topics, subjectFilter);
+    const usedIds = new Set(
+      myExams
+        .filter(ex => subjectFilter === 'all' || ex.subjectId === subjectFilter)
+        .map(ex => ex.curriculumChapterId)
+        .filter(Boolean) as string[]
+    );
+    return baseChapters.filter(ch => usedIds.has(ch.id));
+  }, [topics, subjectFilter, myExams]);
+
+  const filteredMyExams = useMemo(() => {
+    return myExams.filter(ex => {
+      const cat = resolvePracticeCategory(ex);
+      if (categoryTab !== 'all' && cat !== categoryTab) return false;
+      if (subjectFilter !== 'all' && ex.subjectId !== subjectFilter) return false;
+      if (chapterFilter !== 'all' && ex.curriculumChapterId !== chapterFilter) return false;
+      return true;
+    });
+  }, [myExams, categoryTab, subjectFilter, chapterFilter]);
 
   // Accurate Average Grade Calculation (uses each exam's official score per scoring policy)
   const gradeSummary = useMemo(() => {
@@ -227,19 +299,94 @@ const StudentExamsView: React.FC<StudentExamsViewProps> = ({
 
       {/* Section 2: Examinations & Attempts */}
       <div className="space-y-3">
-        <h3 className="text-base font-bold text-slate-800 flex items-center gap-2">
-          <ClipboardList className="w-5 h-5 text-blue-600" />
-          <span>Kết quả Bài thi trực tuyến ({myExams.length})</span>
-        </h3>
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <h3 className="text-base font-bold text-slate-800 flex items-center gap-2">
+            <ClipboardList className="w-5 h-5 text-blue-600" />
+            <span>Kết quả Bài thi trực tuyến ({filteredMyExams.length})</span>
+          </h3>
 
-        {myExams.length === 0 ? (
+          <div className="flex flex-wrap items-center gap-2">
+            {(
+              [
+                { id: 'all', label: `Tất cả (${examCategoryCounts.all})` },
+                {
+                  id: 'classroom_topic',
+                  label: `${PRACTICE_CATEGORY_META.classroom_topic.shortLabel} (${examCategoryCounts.classroom_topic})`
+                },
+                {
+                  id: 'thptqg',
+                  label: `${PRACTICE_CATEGORY_META.thptqg.shortLabel} (${examCategoryCounts.thptqg})`
+                }
+              ] as const
+            ).map(tab => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => {
+                  setCategoryTab(tab.id);
+                  if (tab.id === 'thptqg') setChapterFilter('all');
+                }}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                  categoryTab === tab.id
+                    ? tab.id === 'classroom_topic'
+                      ? 'bg-teal-600 text-white shadow-xs'
+                      : tab.id === 'thptqg'
+                      ? 'bg-purple-600 text-white shadow-xs'
+                      : 'bg-slate-900 text-white shadow-xs'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+
+            {availableSubjects.length > 0 && (
+              <select
+                value={subjectFilter}
+                onChange={e => {
+                  setSubjectFilter(e.target.value);
+                  setChapterFilter('all');
+                }}
+                className="px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 bg-white"
+              >
+                <option value="all">Tất cả môn học</option>
+                {availableSubjects.map(s => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            {categoryTab !== 'thptqg' && availableChapters.length > 0 && (
+              <select
+                value={chapterFilter}
+                onChange={e => setChapterFilter(e.target.value)}
+                className="px-3 py-1.5 rounded-xl border border-teal-200 text-xs font-semibold text-teal-900 bg-teal-50/50 max-w-[220px]"
+              >
+                <option value="all">Tất cả chương học</option>
+                {availableChapters.map(ch => (
+                  <option key={ch.id} value={ch.id}>
+                    {ch.name}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+        </div>
+
+        {filteredMyExams.length === 0 ? (
           <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center">
             <ClipboardList className="w-10 h-10 text-slate-300 mx-auto mb-2" />
-            <h4 className="text-sm font-bold text-slate-700">Chưa có bài thi nào trong lớp của bạn</h4>
+            <h4 className="text-sm font-bold text-slate-700">
+              {myExams.length === 0
+                ? 'Chưa có bài thi nào trong lớp của bạn'
+                : 'Không có bài thi nào thuộc phân loại hoặc bộ lọc đã chọn'}
+            </h4>
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-            {myExams.map(exam => {
+            {filteredMyExams.map(exam => {
               const myExamAttempts = myAttempts.filter(a => a.examId === exam.id);
               const summary = summarizeStudentExamAttempts(exam, myExamAttempts);
               const officialAttempt = summary.officialAttempt;
@@ -292,6 +439,30 @@ const StudentExamsView: React.FC<StudentExamsViewProps> = ({
                     </div>
 
                     <h3 className="text-base font-bold text-slate-800 mb-1">{exam.title}</h3>
+                    {(() => {
+                      const exCat = resolvePracticeCategory(exam);
+                      const catMeta = PRACTICE_CATEGORY_META[exCat];
+                      const chName = resolveChapterName(exam, topics);
+                      const lsName = resolveLessonName(exam, skills);
+                      return (
+                        <div className="flex flex-wrap items-center gap-1.5 mb-2">
+                          <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${catMeta.badgeClassName}`}>
+                            {catMeta.shortLabel}
+                          </span>
+                          {exam.gradeLevel && (
+                            <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-slate-100 text-slate-700">
+                              {exam.gradeLevel}
+                            </span>
+                          )}
+                          {exCat === 'classroom_topic' && chName && (
+                            <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-teal-50 text-teal-800 border border-teal-200/80">
+                              {chName}
+                              {lsName ? ` • ${lsName}` : ''}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })()}
                     <p className="text-xs text-slate-500 line-clamp-2 mb-4">
                       {exam.description || 'Đề kiểm tra kiến thức trực tuyến.'}
                     </p>

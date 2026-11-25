@@ -17,7 +17,8 @@ import {
   Users,
   Eye,
   Trash2,
-  Trophy
+  Trophy,
+  Tag
 } from 'lucide-react';
 import {
   Examination,
@@ -36,7 +37,24 @@ import {
 import { ExamManagement } from '../exams/ExamManagement';
 import { HomeworkManagement } from '../homework/HomeworkManagement';
 import { ExamLeaderboardModal } from '../exams/ExamLeaderboardModal';
-import { getStorageUsage, getStorageProviderStatus } from '../../services/dbService';
+import {
+  ClassificationEditableItem,
+  ClassificationEditorModal
+} from '../common/ClassificationEditorModal';
+import {
+  ClassificationClearableField,
+  ClassificationPatch,
+  PRACTICE_CATEGORY_META,
+  resolveChapterName,
+  resolveLessonName,
+  resolvePracticeCategory
+} from '../../utils/practiceClassification';
+import {
+  getStorageUsage,
+  getStorageProviderStatus,
+  updateAssignmentClassification,
+  updateExaminationClassification
+} from '../../services/dbService';
 
 interface AssignmentsExamsViewProps {
   examinations: Examination[];
@@ -54,6 +72,11 @@ interface AssignmentsExamsViewProps {
   // Exam handlers
   onCreateExam: (data: Omit<Examination, 'id' | 'teacherId' | 'createdAt' | 'updatedAt'>) => Promise<void>;
   onUpdateExam: (id: string, data: Partial<Examination>) => Promise<void>;
+  onUpdateExamClassification?: (
+    id: string,
+    patch: ClassificationPatch,
+    clearedFields: ClassificationClearableField[]
+  ) => Promise<void>;
   onDeleteExam: (id: string) => Promise<void>;
   onDuplicateExam: (exam: Examination) => Promise<void>;
   onGenerateExam: (criteria: ExamGeneratorCriteria) => Promise<Examination>;
@@ -63,6 +86,11 @@ interface AssignmentsExamsViewProps {
     data: Omit<Assignment, 'id' | 'teacherId' | 'createdAt' | 'updatedAt' | 'submissionsCount'>
   ) => Promise<void>;
   onUpdateAssignment: (id: string, data: Partial<Assignment>) => Promise<void>;
+  onUpdateAssignmentClassification?: (
+    id: string,
+    patch: ClassificationPatch,
+    clearedFields: ClassificationClearableField[]
+  ) => Promise<void>;
   onDeleteAssignment: (id: string) => Promise<void>;
   // Document upload handlers
   onUploadProcessed: (
@@ -89,11 +117,13 @@ const AssignmentsExamsView: React.FC<AssignmentsExamsViewProps> = ({
   initialClassFilter = 'all',
   onCreateExam,
   onUpdateExam,
+  onUpdateExamClassification,
   onDeleteExam,
   onDuplicateExam,
   onGenerateExam,
   onCreateAssignment,
   onUpdateAssignment,
+  onUpdateAssignmentClassification,
   onDeleteAssignment,
   onUploadProcessed,
   onDeleteDocument,
@@ -114,6 +144,10 @@ const AssignmentsExamsView: React.FC<AssignmentsExamsViewProps> = ({
   } | null>(null);
   const [isDeletingItem, setIsDeletingItem] = useState(false);
   const [leaderboardExam, setLeaderboardExam] = useState<Examination | null>(null);
+  const [classifyingItem, setClassifyingItem] = useState<{
+    kind: 'homework' | 'examination';
+    editable: ClassificationEditableItem;
+  } | null>(null);
 
   const handleConfirmDeleteUnified = async () => {
     if (!confirmDeleteItem) return;
@@ -547,6 +581,35 @@ const AssignmentsExamsView: React.FC<AssignmentsExamsViewProps> = ({
                       </div>
 
                       <h3 className="text-base font-bold text-slate-900">{item.title}</h3>
+                      {(() => {
+                        const raw =
+                          item.type === 'homework'
+                            ? assignments.find(a => a.id === item.id)
+                            : examinations.find(e => e.id === item.id);
+                        if (!raw) return null;
+                        const cat = resolvePracticeCategory(raw);
+                        const meta = PRACTICE_CATEGORY_META[cat];
+                        const chName = resolveChapterName(raw, topics);
+                        const lsName = resolveLessonName(raw, skills);
+                        return (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${meta.badgeClassName}`}>
+                              {meta.shortLabel}
+                            </span>
+                            {raw.gradeLevel && (
+                              <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-slate-100 text-slate-700">
+                                {raw.gradeLevel}
+                              </span>
+                            )}
+                            {cat === 'classroom_topic' && chName && (
+                              <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-teal-50 text-teal-800 border border-teal-200/80">
+                                {chName}
+                                {lsName ? ` • ${lsName}` : ''}
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })()}
                       <p className="text-xs text-slate-500 line-clamp-2">
                         {item.description || 'Không có mô tả chi tiết.'}
                       </p>
@@ -585,7 +648,55 @@ const AssignmentsExamsView: React.FC<AssignmentsExamsViewProps> = ({
                         </span>
                       </span>
 
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (item.type === 'homework') {
+                              const foundAsg = assignments.find(a => a.id === item.id);
+                              if (foundAsg) {
+                                setClassifyingItem({
+                                  kind: 'homework',
+                                  editable: {
+                                    id: foundAsg.id,
+                                    title: foundAsg.title,
+                                    itemTypeLabel: 'Bài tập tải tệp',
+                                    practiceCategory: foundAsg.practiceCategory,
+                                    subjectId: foundAsg.subjectId,
+                                    gradeLevel: foundAsg.gradeLevel,
+                                    curriculumChapterId: foundAsg.curriculumChapterId,
+                                    curriculumLessonId: foundAsg.curriculumLessonId
+                                  }
+                                });
+                              }
+                            } else {
+                              const foundExam = examinations.find(e => e.id === item.id);
+                              if (foundExam) {
+                                setClassifyingItem({
+                                  kind: 'examination',
+                                  editable: {
+                                    id: foundExam.id,
+                                    title: foundExam.title,
+                                    itemTypeLabel: foundExam.isHomeworkQuiz ? 'Bài tập Trắc nghiệm Online' : 'Bài thi Online',
+                                    practiceCategory: foundExam.practiceCategory,
+                                    subjectId: foundExam.subjectId,
+                                    gradeLevel: foundExam.gradeLevel,
+                                    curriculumChapterId: foundExam.curriculumChapterId,
+                                    curriculumLessonId: foundExam.curriculumLessonId,
+                                    examTemplateType: foundExam.examTemplateType,
+                                    templateType: foundExam.templateType,
+                                    isHomeworkQuiz: foundExam.isHomeworkQuiz
+                                  }
+                                });
+                              }
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 font-bold transition cursor-pointer"
+                          title="Chỉnh sửa phân loại & chương học"
+                        >
+                          <Tag className="w-3.5 h-3.5 text-teal-600" />
+                          <span>Phân loại</span>
+                        </button>
                         {item.type === 'examination' && (
                           <button
                             type="button"
@@ -685,6 +796,8 @@ const AssignmentsExamsView: React.FC<AssignmentsExamsViewProps> = ({
           skills={skills}
           onCreateExam={onCreateExam}
           onUpdateExam={onUpdateExam}
+          onUpdateExamClassification={onUpdateExamClassification}
+          onUpdateAssignmentClassification={onUpdateAssignmentClassification}
           onDeleteExam={onDeleteExam}
           showToast={showToast}
           onDataChanged={onRefreshData}
@@ -703,6 +816,7 @@ const AssignmentsExamsView: React.FC<AssignmentsExamsViewProps> = ({
           bankQuestions={questions}
           onCreateExam={onCreateExam}
           onUpdateExam={onUpdateExam}
+          onUpdateExamClassification={onUpdateExamClassification}
           onDeleteExam={onDeleteExam}
           onDuplicateExam={onDuplicateExam}
           onGenerateExam={async criteria => {
@@ -710,6 +824,35 @@ const AssignmentsExamsView: React.FC<AssignmentsExamsViewProps> = ({
           }}
           onSeedSampleData={async () => {}}
           showToast={showToast}
+        />
+      )}
+
+      {classifyingItem && (
+        <ClassificationEditorModal
+          isOpen={true}
+          onClose={() => setClassifyingItem(null)}
+          item={classifyingItem.editable}
+          subjects={subjects}
+          topics={topics}
+          skills={skills}
+          onSave={async (patch, clearedFields) => {
+            if (classifyingItem.kind === 'homework') {
+              if (onUpdateAssignmentClassification) {
+                await onUpdateAssignmentClassification(classifyingItem.editable.id, patch, clearedFields);
+              } else {
+                await updateAssignmentClassification(classifyingItem.editable.id, patch, clearedFields);
+                showToast('Đã cập nhật phân loại bài tập!', 'success');
+              }
+            } else {
+              if (onUpdateExamClassification) {
+                await onUpdateExamClassification(classifyingItem.editable.id, patch, clearedFields);
+              } else {
+                await updateExaminationClassification(classifyingItem.editable.id, patch, clearedFields);
+                showToast('Đã cập nhật phân loại bài thi!', 'success');
+              }
+            }
+            await onRefreshData?.();
+          }}
         />
       )}
 

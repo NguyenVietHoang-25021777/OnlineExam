@@ -19,10 +19,12 @@ import {
   Sliders,
   ShieldAlert,
   UploadCloud,
-  Trophy
+  Trophy,
+  Tag
 } from 'lucide-react';
 import {
   Examination,
+  PracticeCategory,
   Subject,
   Topic,
   Skill,
@@ -31,11 +33,22 @@ import {
   ExamGeneratorCriteria,
   Student
 } from '../../types';
+import {
+  ClassificationClearableField,
+  ClassificationPatch,
+  PRACTICE_CATEGORY_META,
+  getChaptersForSubject,
+  resolveChapterName,
+  resolveLessonName,
+  resolvePracticeCategory
+} from '../../utils/practiceClassification';
+import { updateExaminationClassification } from '../../services/dbService';
 import { ExamGeneratorModal } from './ExamGeneratorModal';
 import { ExamEditorModal } from './ExamEditorModal';
 import { ExamMonitorDashboard } from './ExamMonitorDashboard';
 import { ExamDocumentUploadModal } from './ExamDocumentUploadModal';
 import { ExamLeaderboardModal } from './ExamLeaderboardModal';
+import { ClassificationEditorModal } from '../common/ClassificationEditorModal';
 
 interface ExamManagementProps {
   teacherId: string;
@@ -48,6 +61,11 @@ interface ExamManagementProps {
   bankQuestions: Question[];
   onCreateExam: (data: any) => Promise<void>;
   onUpdateExam: (id: string, updates: any) => Promise<void>;
+  onUpdateExamClassification?: (
+    id: string,
+    patch: ClassificationPatch,
+    clearedFields: ClassificationClearableField[]
+  ) => Promise<void>;
   onDeleteExam: (id: string) => Promise<void>;
   onDuplicateExam: (original: Examination) => Promise<void>;
   onGenerateExam: (criteria: ExamGeneratorCriteria) => Promise<void>;
@@ -69,6 +87,7 @@ export const ExamManagement: React.FC<ExamManagementProps> = ({
   bankQuestions,
   onCreateExam,
   onUpdateExam,
+  onUpdateExamClassification,
   onDeleteExam,
   onDuplicateExam,
   onGenerateExam,
@@ -79,7 +98,10 @@ export const ExamManagement: React.FC<ExamManagementProps> = ({
   showToast
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
+  const [filterCategory, setFilterCategory] = useState<'all' | PracticeCategory>('all');
   const [filterSubject, setFilterSubject] = useState<string>('all');
+  const [filterChapter, setFilterChapter] = useState<string>('all');
+  const [filterClass, setFilterClass] = useState<string>('all');
   const [filterStatus, setFilterStatus] = useState<string>('all');
 
   // Modals state
@@ -89,6 +111,7 @@ export const ExamManagement: React.FC<ExamManagementProps> = ({
   const [editingExam, setEditingExam] = useState<Examination | null>(null);
   const [monitoringExam, setMonitoringExam] = useState<Examination | null>(null);
   const [leaderboardExam, setLeaderboardExam] = useState<Examination | null>(null);
+  const [classifyingExam, setClassifyingExam] = useState<Examination | null>(null);
   const [confirmDeleteExam, setConfirmDeleteExam] = useState<Examination | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
@@ -114,18 +137,28 @@ export const ExamManagement: React.FC<ExamManagementProps> = ({
     return { active, scheduled, drafts, total };
   }, [examinations]);
 
+  const availableFilterChapters = useMemo(
+    () => getChaptersForSubject(topics, filterSubject === 'all' ? undefined : filterSubject),
+    [topics, filterSubject]
+  );
+
   // Filtered exams
   const filteredExams = useMemo(() => {
     return examinations.filter(e => {
+      const cat = resolvePracticeCategory(e);
+      if (filterCategory !== 'all' && cat !== filterCategory) return false;
       if (filterSubject !== 'all' && e.subjectId !== filterSubject) return false;
+      if (filterChapter !== 'all' && e.curriculumChapterId !== filterChapter) return false;
+      if (filterClass !== 'all' && !(e.classIds || []).includes(filterClass)) return false;
       if (filterStatus !== 'all' && e.status !== filterStatus) return false;
       if (searchTerm) {
-        const text = (e.title + ' ' + (e.description || '')).toLowerCase();
+        const chapterLabel = resolveChapterName(e, topics) || '';
+        const text = (e.title + ' ' + (e.description || '') + ' ' + chapterLabel).toLowerCase();
         if (!text.includes(searchTerm.toLowerCase())) return false;
       }
       return true;
     });
-  }, [examinations, filterSubject, filterStatus, searchTerm]);
+  }, [examinations, filterCategory, filterSubject, filterChapter, filterClass, filterStatus, searchTerm, topics]);
 
   // Handlers
   const handleOpenCreateManual = () => {
@@ -257,14 +290,59 @@ export const ExamManagement: React.FC<ExamManagementProps> = ({
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <select
+            value={filterCategory}
+            onChange={e => {
+              const next = e.target.value as 'all' | PracticeCategory;
+              setFilterCategory(next);
+              if (next === 'thptqg') setFilterChapter('all');
+            }}
+            className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white font-semibold text-slate-700"
+          >
+            <option value="all">Tất cả phân loại</option>
+            <option value="classroom_topic">Ôn tập chuyên đề trên lớp</option>
+            <option value="thptqg">Luyện đề THPTQG</option>
+          </select>
+
+          <select
             value={filterSubject}
-            onChange={e => setFilterSubject(e.target.value)}
+            onChange={e => {
+              setFilterSubject(e.target.value);
+              setFilterChapter('all');
+            }}
             className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white"
           >
             <option value="all">Tất cả môn học</option>
             {subjects.map(s => (
               <option key={s.id} value={s.id}>
                 {s.name}
+              </option>
+            ))}
+          </select>
+
+          {filterCategory !== 'thptqg' && availableFilterChapters.length > 0 && (
+            <select
+              value={filterChapter}
+              onChange={e => setFilterChapter(e.target.value)}
+              className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white max-w-[200px]"
+            >
+              <option value="all">Tất cả chương học</option>
+              {availableFilterChapters.map(ch => (
+                <option key={ch.id} value={ch.id}>
+                  {ch.name}
+                </option>
+              ))}
+            </select>
+          )}
+
+          <select
+            value={filterClass}
+            onChange={e => setFilterClass(e.target.value)}
+            className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white"
+          >
+            <option value="all">Tất cả lớp học</option>
+            {classes.map(c => (
+              <option key={c.id} value={c.id}>
+                {c.name}
               </option>
             ))}
           </select>
@@ -298,6 +376,10 @@ export const ExamManagement: React.FC<ExamManagementProps> = ({
             const isActive = exam.status === 'active';
             const isDraft = exam.status === 'draft';
             const isArchived = exam.status === 'archived';
+            const category = resolvePracticeCategory(exam);
+            const catMeta = PRACTICE_CATEGORY_META[category];
+            const chapterName = resolveChapterName(exam, topics);
+            const lessonName = resolveLessonName(exam, skills);
 
             return (
               <div
@@ -307,9 +389,17 @@ export const ExamManagement: React.FC<ExamManagementProps> = ({
                 <div className="space-y-3">
                   <div className="flex items-center justify-between gap-2 flex-wrap">
                     <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${catMeta.badgeClassName}`}>
+                        {catMeta.shortLabel}
+                      </span>
                       <span className="px-2.5 py-0.5 rounded-md text-[11px] font-bold bg-indigo-50 text-indigo-700">
                         {exam.subjectName}
                       </span>
+                      {chapterName && (
+                        <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-slate-100 text-slate-700 truncate max-w-[180px]" title={lessonName ? `${chapterName} · ${lessonName}` : chapterName}>
+                          {chapterName}{lessonName ? ` · ${lessonName}` : ''}
+                        </span>
+                      )}
                       {(exam.examTemplateType === 'standard_10pt' || exam.templateType === 'standard_10pt') && (
                         <span className="px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-purple-100 text-purple-800 border border-purple-200">
                           Chuẩn 10 điểm (28 câu)
@@ -405,6 +495,16 @@ export const ExamManagement: React.FC<ExamManagementProps> = ({
 
                   <div className="flex items-center justify-between text-slate-400 pt-1">
                     <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setClassifyingExam(exam)}
+                        className="px-2 py-1 text-[11px] font-bold text-teal-700 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-lg transition-colors flex items-center gap-1 cursor-pointer"
+                        title="Chỉnh sửa phân loại & chương học"
+                      >
+                        <Tag className="w-3.5 h-3.5" />
+                        <span>Phân loại</span>
+                      </button>
+
                       <button
                         onClick={() => handleOpenEdit(exam)}
                         className="p-1.5 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors"
@@ -545,6 +645,37 @@ export const ExamManagement: React.FC<ExamManagementProps> = ({
             onUpdateExam(leaderboardExam.id, updates);
           }}
           showToast={showToast}
+        />
+      )}
+      {/* Exam Classification Editor Modal (Partial metadata-only update) */}
+      {classifyingExam && (
+        <ClassificationEditorModal
+          isOpen={true}
+          onClose={() => setClassifyingExam(null)}
+          item={{
+            id: classifyingExam.id,
+            title: classifyingExam.title,
+            itemTypeLabel: classifyingExam.isHomeworkQuiz ? 'Bài tập Trắc nghiệm Online' : 'Bài thi Online',
+            practiceCategory: classifyingExam.practiceCategory,
+            subjectId: classifyingExam.subjectId,
+            gradeLevel: classifyingExam.gradeLevel,
+            curriculumChapterId: classifyingExam.curriculumChapterId,
+            curriculumLessonId: classifyingExam.curriculumLessonId,
+            examTemplateType: classifyingExam.examTemplateType,
+            templateType: classifyingExam.templateType,
+            isHomeworkQuiz: classifyingExam.isHomeworkQuiz
+          }}
+          subjects={subjects}
+          topics={topics}
+          skills={skills}
+          onSave={async (patch, clearedFields) => {
+            if (onUpdateExamClassification) {
+              await onUpdateExamClassification(classifyingExam.id, patch, clearedFields);
+            } else {
+              await updateExaminationClassification(classifyingExam.id, patch, clearedFields);
+              showToast('Đã cập nhật phân loại và chương học cho kỳ thi!');
+            }
+          }}
         />
       )}
     </div>

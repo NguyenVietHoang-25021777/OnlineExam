@@ -5,6 +5,7 @@ import {
   setDoc,
   updateDoc,
   deleteDoc,
+  deleteField,
   query,
   where,
   getDoc,
@@ -79,6 +80,11 @@ import {
   validateExaminationForPublish,
 } from '../utils/examStandard';
 import { calculateCompletionTimeSeconds } from '../utils/leaderboardUtils';
+import {
+  CLASSIFICATION_CLEARABLE_FIELDS,
+  ClassificationClearableField,
+  ClassificationPatch,
+} from '../utils/practiceClassification';
 
 // Collections constants
 export const USERS_COLLECTION = 'users';
@@ -1136,20 +1142,30 @@ export async function deleteSubject(id: string): Promise<void> {
 
 // --- TOPIC SERVICES ---
 
-export async function fetchTopics(teacherId: string, subjectId?: string): Promise<Topic[]> {
+export async function fetchTopics(
+  teacherId: string,
+  subjectId?: string,
+  isStudent: boolean = false
+): Promise<Topic[]> {
   if (!isClientAuthorized()) return [];
   const colPath = TOPICS_COLLECTION;
   try {
-    let q = query(collection(db, colPath), where('teacherId', '==', teacherId));
-    if (subjectId) {
+    let q;
+    if (isStudent) {
+      q = subjectId
+        ? query(collection(db, colPath), where('subjectId', '==', subjectId))
+        : collection(db, colPath);
+    } else if (subjectId) {
       q = query(collection(db, colPath), where('teacherId', '==', teacherId), where('subjectId', '==', subjectId));
+    } else {
+      q = query(collection(db, colPath), where('teacherId', '==', teacherId));
     }
     const snapshot = await getDocs(q);
     const topics: Topic[] = [];
     snapshot.forEach(docSnap => {
       topics.push({ id: docSnap.id, ...docSnap.data() } as Topic);
     });
-    return topics.sort((a, b) => a.order - b.order);
+    return topics.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, colPath);
     return [];
@@ -1205,13 +1221,23 @@ export async function deleteTopic(id: string): Promise<void> {
 
 // --- SKILL SERVICES ---
 
-export async function fetchSkills(teacherId: string, subjectId?: string): Promise<Skill[]> {
+export async function fetchSkills(
+  teacherId: string,
+  subjectId?: string,
+  isStudent: boolean = false
+): Promise<Skill[]> {
   if (!isClientAuthorized()) return [];
   const colPath = SKILLS_COLLECTION;
   try {
-    let q = query(collection(db, colPath), where('teacherId', '==', teacherId));
-    if (subjectId) {
+    let q;
+    if (isStudent) {
+      q = subjectId
+        ? query(collection(db, colPath), where('subjectId', '==', subjectId))
+        : collection(db, colPath);
+    } else if (subjectId) {
       q = query(collection(db, colPath), where('teacherId', '==', teacherId), where('subjectId', '==', subjectId));
+    } else {
+      q = query(collection(db, colPath), where('teacherId', '==', teacherId));
     }
     const snapshot = await getDocs(q);
     const skills: Skill[] = [];
@@ -2806,6 +2832,39 @@ export async function updateExamination(
   }
 }
 
+export async function updateExaminationClassification(
+  id: string,
+  patch: ClassificationPatch,
+  clearedFields: ClassificationClearableField[] = []
+): Promise<string> {
+  const docPath = `${EXAMS_COLLECTION}/${id}`;
+  const updatedAt = new Date().toISOString();
+  try {
+    const docRef = doc(db, EXAMS_COLLECTION, id);
+    const firestorePayload: Record<string, any> = {
+      practiceCategory: patch.practiceCategory,
+      subjectId: patch.subjectId,
+      ...(patch.subjectName ? { subjectName: patch.subjectName } : {}),
+      updatedAt,
+    };
+
+    for (const key of CLASSIFICATION_CLEARABLE_FIELDS) {
+      const value = patch[key];
+      if (value !== undefined && value !== '') {
+        firestorePayload[key] = value;
+      } else if (clearedFields.includes(key) || value === undefined) {
+        firestorePayload[key] = deleteField();
+      }
+    }
+
+    await updateDoc(docRef, firestorePayload);
+    return updatedAt;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, docPath);
+    throw error;
+  }
+}
+
 export async function deleteExamination(id: string): Promise<void> {
   const docPath = `${EXAMS_COLLECTION}/${id}`;
   try {
@@ -3816,12 +3875,52 @@ export async function updateAssignment(
   const docPath = `${ASSIGNMENTS_COLLECTION}/${id}`;
   try {
     const docRef = doc(db, ASSIGNMENTS_COLLECTION, id);
-    await updateDoc(docRef, {
+    const payload: Record<string, any> = stripUndefinedFields({
       ...updates,
       updatedAt: new Date().toISOString()
     });
+    for (const key of CLASSIFICATION_CLEARABLE_FIELDS) {
+      if (key in updates && (updates as any)[key] === undefined) {
+        payload[key] = deleteField();
+      }
+    }
+    await updateDoc(docRef, payload);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, docPath);
+    throw error;
+  }
+}
+
+export async function updateAssignmentClassification(
+  id: string,
+  patch: ClassificationPatch,
+  clearedFields: ClassificationClearableField[] = []
+): Promise<string> {
+  const docPath = `${ASSIGNMENTS_COLLECTION}/${id}`;
+  const updatedAt = new Date().toISOString();
+  try {
+    const docRef = doc(db, ASSIGNMENTS_COLLECTION, id);
+    const firestorePayload: Record<string, any> = {
+      practiceCategory: patch.practiceCategory,
+      subjectId: patch.subjectId,
+      ...(patch.subjectName ? { subjectName: patch.subjectName } : {}),
+      updatedAt,
+    };
+
+    for (const key of CLASSIFICATION_CLEARABLE_FIELDS) {
+      const value = patch[key];
+      if (value !== undefined && value !== '') {
+        firestorePayload[key] = value;
+      } else if (clearedFields.includes(key) || value === undefined) {
+        firestorePayload[key] = deleteField();
+      }
+    }
+
+    await updateDoc(docRef, firestorePayload);
+    return updatedAt;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, docPath);
+    throw error;
   }
 }
 

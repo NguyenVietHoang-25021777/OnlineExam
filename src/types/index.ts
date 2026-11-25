@@ -166,12 +166,19 @@ export interface StorageConfigStatus {
 
 export type LearningItemType = 'homework' | 'examination';
 export type StudentLearningItemStatus = 'not_started' | 'in_progress' | 'submitted' | 'graded' | 'overdue';
+export type PracticeCategory = 'classroom_topic' | 'thptqg';
 
 export interface Assignment {
   id: string;
   type?: 'homework' | 'examination';
   assignmentMode?: 'file' | 'online_quiz';
   linkedExamId?: string;
+  practiceCategory?: PracticeCategory;
+  gradeLevel?: string;
+  curriculumChapterId?: string;
+  curriculumChapterName?: string;
+  curriculumLessonId?: string;
+  curriculumLessonName?: string;
   teacherId: string;
   classIds: string[];
   classId?: string;
@@ -275,7 +282,12 @@ export interface Examination {
   id: string;
   type?: 'homework' | 'examination';
   isHomeworkQuiz?: boolean;
+  practiceCategory?: PracticeCategory;
   gradeLevel?: string;
+  curriculumChapterId?: string;
+  curriculumChapterName?: string;
+  curriculumLessonId?: string;
+  curriculumLessonName?: string;
   /** Maximum attempts allowed. 0 = unlimited, >= 1 = exact limit, undefined = default 1 */
   maxAttempts?: number;
   /** Official score policy when multiple attempts are allowed: 'highest' (default) or 'latest' */

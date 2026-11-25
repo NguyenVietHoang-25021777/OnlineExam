@@ -22,11 +22,19 @@ import {
   Skill,
   ClassRoom,
   Question,
+  PracticeCategory,
   SharedStimulusGroup,
   StandardExamSectionId,
   TrueFalseStatementKey,
   LeaderboardVisibilityMode,
 } from '../../types';
+import {
+  PRACTICE_CATEGORY_META,
+  getChaptersForSubject,
+  getLessonsForChapter,
+  normalizeClassificationForSave,
+  resolvePracticeCategory,
+} from '../../utils/practiceClassification';
 import {
   createBlankStandard10PtQuestions,
   ensureFourStatements,
@@ -79,7 +87,7 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
   isHomeworkQuizMode = false,
   subjects,
   topics,
-  skills: _skills,
+  skills,
   classes,
   bankQuestions,
   onSave,
@@ -91,6 +99,21 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
   const [description, setDescription] = useState(exam?.description || '');
   const [examTemplateType, setExamTemplateType] = useState<ExamTemplateType>(
     exam?.examTemplateType || exam?.templateType || initialTemplateType || (isQuizHomework ? 'custom' : 'standard_10pt')
+  );
+  const [practiceCategory, setPracticeCategory] = useState<PracticeCategory>(
+    exam
+      ? resolvePracticeCategory(exam)
+      : isQuizHomework
+      ? 'classroom_topic'
+      : (initialTemplateType || 'standard_10pt') === 'standard_10pt'
+      ? 'thptqg'
+      : 'classroom_topic'
+  );
+  const [curriculumChapterId, setCurriculumChapterId] = useState<string>(
+    exam?.curriculumChapterId || ''
+  );
+  const [curriculumLessonId, setCurriculumLessonId] = useState<string>(
+    exam?.curriculumLessonId || ''
   );
   const [resultReleaseMode, setResultReleaseMode] = useState<ExamResultReleaseMode>(
     exam?.resultReleaseMode || (isQuizHomework ? 'immediate_with_answers' : 'score_only')
@@ -533,6 +556,21 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
 
     const syncedForSave = syncQuestionsAndStimulusGroups(stimulusGroups, finalQuestionsSnapshot);
 
+    const classificationCheck = normalizeClassificationForSave({
+      practiceCategory,
+      subjectId,
+      gradeLevel,
+      curriculumChapterId,
+      curriculumLessonId,
+      topics,
+      skills,
+    });
+    if (!classificationCheck.valid) {
+      setErrorMsg(classificationCheck.error || 'Vui lòng chọn chương học hợp lệ.');
+      setActiveTab('settings');
+      return;
+    }
+
     try {
       const parsedPassing =
         passingScore.trim() !== '' && Number.isFinite(Number(passingScore))
@@ -543,7 +581,7 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
         description: description.trim(),
         type: isQuizHomework ? 'homework' : 'examination',
         isHomeworkQuiz: isQuizHomework,
-        gradeLevel: gradeLevel || undefined,
+        ...classificationCheck.payload,
         maxAttempts: isUnlimitedAttempts ? 0 : Math.max(1, Number(maxAttempts) || 1),
         attemptScoringPolicy,
         allowLateSubmission,
@@ -863,7 +901,11 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                   <label className="block text-xs font-semibold text-slate-700 mb-1">Môn học *</label>
                   <select
                     value={subjectId}
-                    onChange={(e) => setSubjectId(e.target.value)}
+                    onChange={(e) => {
+                      setSubjectId(e.target.value);
+                      setCurriculumChapterId('');
+                      setCurriculumLessonId('');
+                    }}
                     className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 focus:ring-2 focus:ring-indigo-500"
                   >
                     {subjects.map((s) => (
@@ -872,6 +914,125 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                       </option>
                     ))}
                   </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Khối lớp (tùy chọn)
+                  </label>
+                  <select
+                    value={gradeLevel}
+                    onChange={(e) => setGradeLevel(e.target.value)}
+                    className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 focus:ring-2 focus:ring-indigo-500"
+                  >
+                    <option value="">-- Không giới hạn khối --</option>
+                    <option value="Khối 10">Khối 10</option>
+                    <option value="Khối 11">Khối 11</option>
+                    <option value="Khối 12">Khối 12</option>
+                  </select>
+                </div>
+
+                {/* Practice Category & Curriculum Chapter Classification */}
+                <div className="sm:col-span-2 p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-800 mb-1.5">
+                      Phân loại hình thức luyện tập <span className="text-rose-500">*</span>
+                    </label>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      {(['classroom_topic', 'thptqg'] as PracticeCategory[]).map((cat) => {
+                        const meta = PRACTICE_CATEGORY_META[cat];
+                        const active = practiceCategory === cat;
+                        return (
+                          <button
+                            key={cat}
+                            type="button"
+                            onClick={() => {
+                              setPracticeCategory(cat);
+                              if (cat === 'thptqg') {
+                                setCurriculumChapterId('');
+                                setCurriculumLessonId('');
+                              }
+                            }}
+                            className={`text-left p-3 rounded-xl border-2 transition-all cursor-pointer ${
+                              active
+                                ? cat === 'classroom_topic'
+                                  ? 'border-teal-500 bg-teal-50/70'
+                                  : 'border-purple-500 bg-purple-50/70'
+                                : 'border-slate-200 bg-white hover:border-slate-300'
+                            }`}
+                          >
+                            <div className="text-xs font-bold text-slate-900">{meta.label}</div>
+                            <div className="text-[11px] text-slate-500 mt-0.5 leading-snug">
+                              {meta.description}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {practiceCategory === 'classroom_topic' && (() => {
+                    const subjectChapters = getChaptersForSubject(topics, subjectId);
+                    const chapterLessons = getLessonsForChapter(skills, subjectId, curriculumChapterId);
+                    return (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-200/80">
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-700 mb-1">
+                            Chương học (từ Quản lý Môn học) {subjectChapters.length > 0 && <span className="text-rose-500">*</span>}
+                          </label>
+                          <select
+                            value={curriculumChapterId}
+                            onChange={(e) => {
+                              setCurriculumChapterId(e.target.value);
+                              setCurriculumLessonId('');
+                            }}
+                            className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 bg-white focus:ring-2 focus:ring-teal-500"
+                          >
+                            <option value="">
+                              {subjectChapters.length > 0
+                                ? '-- Chọn chương học --'
+                                : '-- Môn học chưa có chương nào --'}
+                            </option>
+                            {subjectChapters.map((ch) => (
+                              <option key={ch.id} value={ch.id}>
+                                {ch.name}
+                              </option>
+                            ))}
+                          </select>
+                          {subjectChapters.length === 0 && (
+                            <p className="text-[11px] text-amber-700 mt-1">
+                              Chưa có chương nào cho môn này trong Quản lý Môn học &amp; Chương trình. Bạn vẫn có thể lưu và gắn chương sau.
+                            </p>
+                          )}
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-700 mb-1">
+                            Bài học / Kỹ năng chi tiết (tùy chọn)
+                          </label>
+                          <select
+                            value={curriculumLessonId}
+                            onChange={(e) => setCurriculumLessonId(e.target.value)}
+                            disabled={!curriculumChapterId || chapterLessons.length === 0}
+                            className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 bg-white focus:ring-2 focus:ring-teal-500 disabled:bg-slate-100 disabled:text-slate-400"
+                          >
+                            <option value="">
+                              {!curriculumChapterId
+                                ? '-- Chọn chương trước --'
+                                : chapterLessons.length > 0
+                                ? '-- Toàn bộ chương (không chọn bài cụ thể) --'
+                                : '-- Chương này chưa có bài/kỹ năng con --'}
+                            </option>
+                            {chapterLessons.map((sk) => (
+                              <option key={sk.id} value={sk.id}>
+                                {sk.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 <div>
