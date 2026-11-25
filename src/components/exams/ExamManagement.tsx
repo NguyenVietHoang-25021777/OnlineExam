@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import {
   Examination,
+  PracticeCategory,
   Subject,
   Topic,
   Skill,
@@ -36,6 +37,12 @@ import { ExamEditorModal } from './ExamEditorModal';
 import { ExamMonitorDashboard } from './ExamMonitorDashboard';
 import { ExamDocumentUploadModal } from './ExamDocumentUploadModal';
 import { ExamLeaderboardModal } from './ExamLeaderboardModal';
+import {
+  formatGradeLevelLabel,
+  getChaptersForSubject,
+  matchesPracticeFilters,
+  resolvePracticeClassification
+} from '../../utils/practiceClassification';
 
 interface ExamManagementProps {
   teacherId: string;
@@ -79,7 +86,10 @@ export const ExamManagement: React.FC<ExamManagementProps> = ({
   showToast
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
+  const [filterCategory, setFilterCategory] = useState<'all' | PracticeCategory>('all');
   const [filterSubject, setFilterSubject] = useState<string>('all');
+  const [filterChapter, setFilterChapter] = useState<string>('all');
+  const [filterClass, setFilterClass] = useState<string>('all');
   const [filterStatus, setFilterStatus] = useState<string>('all');
 
   // Modals state
@@ -114,18 +124,37 @@ export const ExamManagement: React.FC<ExamManagementProps> = ({
     return { active, scheduled, drafts, total };
   }, [examinations]);
 
+  const filterChaptersList = useMemo(() => {
+    if (filterSubject !== 'all') {
+      return getChaptersForSubject(topics, filterSubject, undefined, subjects);
+    }
+    return [...topics].sort((a, b) => (a.order ?? 999) - (b.order ?? 999) || a.name.localeCompare(b.name, 'vi'));
+  }, [topics, filterSubject, subjects]);
+
   // Filtered exams
   const filteredExams = useMemo(() => {
     return examinations.filter(e => {
-      if (filterSubject !== 'all' && e.subjectId !== filterSubject) return false;
-      if (filterStatus !== 'all' && e.status !== filterStatus) return false;
-      if (searchTerm) {
-        const text = (e.title + ' ' + (e.description || '')).toLowerCase();
-        if (!text.includes(searchTerm.toLowerCase())) return false;
+      if (
+        !matchesPracticeFilters(
+          e,
+          {
+            practiceCategory: filterCategory,
+            subjectId: filterSubject,
+            chapterId: filterCategory === 'thptqg' ? 'all' : filterChapter,
+            classId: filterClass,
+            searchQuery: searchTerm
+          },
+          topics,
+          skills,
+          subjects
+        )
+      ) {
+        return false;
       }
+      if (filterStatus !== 'all' && e.status !== filterStatus) return false;
       return true;
     });
-  }, [examinations, filterSubject, filterStatus, searchTerm]);
+  }, [examinations, filterCategory, filterSubject, filterChapter, filterClass, filterStatus, searchTerm, topics, skills, subjects]);
 
   // Handlers
   const handleOpenCreateManual = () => {
@@ -257,14 +286,60 @@ export const ExamManagement: React.FC<ExamManagementProps> = ({
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <select
+            value={filterCategory}
+            onChange={e => {
+              const nextCat = e.target.value as 'all' | PracticeCategory;
+              setFilterCategory(nextCat);
+              if (nextCat === 'thptqg') setFilterChapter('all');
+            }}
+            className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white font-semibold text-slate-800"
+          >
+            <option value="all">Tất cả phân loại</option>
+            <option value="classroom_topic">Ôn tập theo chương trình học</option>
+            <option value="thptqg">Ôn thi tốt nghiệp THPTQG</option>
+          </select>
+
+          <select
             value={filterSubject}
-            onChange={e => setFilterSubject(e.target.value)}
+            onChange={e => {
+              setFilterSubject(e.target.value);
+              setFilterChapter('all');
+            }}
             className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white"
           >
             <option value="all">Tất cả môn học</option>
             {subjects.map(s => (
               <option key={s.id} value={s.id}>
                 {s.name}
+              </option>
+            ))}
+          </select>
+
+          {filterCategory !== 'thptqg' && (
+            <select
+              value={filterChapter}
+              onChange={e => setFilterChapter(e.target.value)}
+              className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white max-w-[220px]"
+            >
+              <option value="all">Tất cả chương</option>
+              {filterChaptersList.map(t => (
+                <option key={t.id} value={t.id}>
+                  {t.name}
+                </option>
+              ))}
+              <option value="unassigned">Chưa phân loại chương</option>
+            </select>
+          )}
+
+          <select
+            value={filterClass}
+            onChange={e => setFilterClass(e.target.value)}
+            className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white"
+          >
+            <option value="all">Tất cả lớp học</option>
+            {classes.map(c => (
+              <option key={c.id} value={c.id}>
+                {c.name}
               </option>
             ))}
           </select>
@@ -298,6 +373,8 @@ export const ExamManagement: React.FC<ExamManagementProps> = ({
             const isActive = exam.status === 'active';
             const isDraft = exam.status === 'draft';
             const isArchived = exam.status === 'archived';
+            const classification = resolvePracticeClassification(exam, topics, skills);
+            const gradeLabel = formatGradeLevelLabel(classification.gradeLevel);
 
             return (
               <div
@@ -336,6 +413,22 @@ export const ExamManagement: React.FC<ExamManagementProps> = ({
                         ? 'Lưu trữ'
                         : 'Lên lịch'}
                     </span>
+                  </div>
+
+                  <div className="text-[11px] text-slate-600 bg-slate-50 border border-slate-200/70 rounded-lg px-2.5 py-1.5 space-y-0.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className={`font-semibold ${classification.category === 'thptqg' ? 'text-amber-700' : 'text-indigo-700'}`}>
+                        {classification.categoryMeta.labelVi}
+                      </span>
+                      {gradeLabel && <span className="text-slate-500 font-medium">{gradeLabel}</span>}
+                    </div>
+                    {classification.category === 'classroom_topic' && (
+                      <div className="text-slate-600 truncate">
+                        {classification.chapterName
+                          ? `${classification.chapterName}${classification.lessonName ? ` · ${classification.lessonName}` : ''}`
+                          : 'Chưa gắn chương cụ thể'}
+                      </div>
+                    )}
                   </div>
 
                   <h3 className="text-base font-bold text-slate-900 line-clamp-2">{exam.title}</h3>

@@ -36,6 +36,7 @@ import {
   Examination,
   HomeworkSubmission,
   ClassRoom,
+  PracticeCategory,
   Subject,
   Topic,
   Skill,
@@ -47,6 +48,15 @@ import {
 } from '../../types';
 import { ExamEditorModal } from '../exams/ExamEditorModal';
 import { ExamLeaderboardModal } from '../exams/ExamLeaderboardModal';
+import { PracticeClassificationSelector } from '../common/PracticeClassificationSelector';
+import {
+  buildAndValidatePracticeClassification,
+  formatGradeLevelLabel,
+  getChaptersForSubject,
+  inferGradeLevelFromClasses,
+  matchesPracticeFilters,
+  resolvePracticeClassification
+} from '../../utils/practiceClassification';
 import {
   fetchAssignments,
   createAssignment,
@@ -129,6 +139,8 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
   const [searchTerm, setSearchTerm] = useState('');
   const [filterClass, setFilterClass] = useState<string>('all');
   const [filterSubject, setFilterSubject] = useState<string>('all');
+  const [filterCategory, setFilterCategory] = useState<'all' | PracticeCategory>('all');
+  const [filterChapter, setFilterChapter] = useState<string>('all');
   const [filterType, setFilterType] = useState<'all' | 'file' | 'online_quiz'>('all');
   const [filterStatus, setFilterStatus] = useState<'all' | 'active' | 'draft' | 'overdue'>('all');
 
@@ -163,6 +175,11 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [subjectId, setSubjectId] = useState(subjects[0]?.id || '');
+  const [practiceCategory, setPracticeCategory] = useState<PracticeCategory>('classroom_topic');
+  const [gradeLevel, setGradeLevel] = useState('');
+  const [curriculumChapterId, setCurriculumChapterId] = useState('');
+  const [curriculumLessonId, setCurriculumLessonId] = useState('');
+  const [classificationError, setClassificationError] = useState<string | null>(null);
   const [selectedClassIds, setSelectedClassIds] = useState<string[]>(classes.map(c => c.id));
   const [assignTargetType, setAssignTargetType] = useState<'all' | 'custom'>('all');
   const [selectedStudentIds, setSelectedStudentIds] = useState<string[]>([]);
@@ -247,12 +264,35 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
     );
   }, [students, selectedClassIds]);
 
+  // Available curriculum chapters for the list filter bar
+  const filterChaptersList = useMemo(() => {
+    if (filterSubject !== 'all') {
+      return getChaptersForSubject(topics, filterSubject, undefined, subjects);
+    }
+    return [...topics].sort((a, b) => (a.order ?? 999) - (b.order ?? 999) || a.name.localeCompare(b.name, 'vi'));
+  }, [topics, filterSubject, subjects]);
+
   // Filtered file-based assignments
   const filteredAssignments = useMemo(() => {
     const now = Date.now();
     return assignments.filter(a => {
-      if (filterClass !== 'all' && !a.classIds.includes(filterClass)) return false;
-      if (filterSubject !== 'all' && a.subjectId !== filterSubject) return false;
+      if (
+        !matchesPracticeFilters(
+          a,
+          {
+            practiceCategory: filterCategory,
+            subjectId: filterSubject,
+            chapterId: filterCategory === 'thptqg' ? 'all' : filterChapter,
+            classId: filterClass,
+            searchQuery: searchTerm
+          },
+          topics,
+          skills,
+          subjects
+        )
+      ) {
+        return false;
+      }
       if (filterStatus !== 'all') {
         const isDraft = a.status === 'draft';
         const isOverdue = !isDraft && new Date(a.deadline).getTime() < now;
@@ -260,13 +300,9 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
         if (filterStatus === 'overdue' && !isOverdue) return false;
         if (filterStatus === 'active' && (isDraft || isOverdue || a.status === 'closed')) return false;
       }
-      if (searchTerm) {
-        const text = (a.title + ' ' + (a.description || '')).toLowerCase();
-        if (!text.includes(searchTerm.toLowerCase())) return false;
-      }
       return true;
     });
-  }, [assignments, filterClass, filterSubject, filterStatus, searchTerm]);
+  }, [assignments, filterCategory, filterChapter, filterClass, filterSubject, filterStatus, searchTerm, topics, skills, subjects]);
 
   // Filtered online quiz homeworks (reusing Examination records with isHomeworkQuiz / type === 'homework')
   const filteredQuizHomeworks = useMemo(() => {
@@ -274,8 +310,23 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
     return examinations
       .filter(e => e.isHomeworkQuiz || e.type === 'homework')
       .filter(e => {
-        if (filterClass !== 'all' && !(e.classIds || []).includes(filterClass)) return false;
-        if (filterSubject !== 'all' && e.subjectId !== filterSubject) return false;
+        if (
+          !matchesPracticeFilters(
+            e,
+            {
+              practiceCategory: filterCategory,
+              subjectId: filterSubject,
+              chapterId: filterCategory === 'thptqg' ? 'all' : filterChapter,
+              classId: filterClass,
+              searchQuery: searchTerm
+            },
+            topics,
+            skills,
+            subjects
+          )
+        ) {
+          return false;
+        }
         if (filterStatus !== 'all') {
           const isDraft = e.status === 'draft';
           const deadlineMs = e.deadline ? new Date(e.deadline).getTime() : Infinity;
@@ -284,13 +335,9 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
           if (filterStatus === 'overdue' && !isOverdue) return false;
           if (filterStatus === 'active' && (isDraft || isOverdue || e.status === 'completed')) return false;
         }
-        if (searchTerm) {
-          const text = (e.title + ' ' + (e.description || '')).toLowerCase();
-          if (!text.includes(searchTerm.toLowerCase())) return false;
-        }
         return true;
       });
-  }, [examinations, filterClass, filterSubject, filterStatus, searchTerm]);
+  }, [examinations, filterCategory, filterChapter, filterClass, filterSubject, filterStatus, searchTerm, topics, skills, subjects]);
 
   const handleSaveQuizHomework = async (examData: any) => {
     if (!onCreateExam && !onUpdateExam) {
@@ -348,7 +395,13 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
     setTitle('');
     setDescription('');
     setSubjectId(subjects[0]?.id || '');
-    setSelectedClassIds(classes.map(c => c.id));
+    const defaultClassIds = classes.map(c => c.id);
+    setPracticeCategory('classroom_topic');
+    setGradeLevel(inferGradeLevelFromClasses(defaultClassIds, classes));
+    setCurriculumChapterId('');
+    setCurriculumLessonId('');
+    setClassificationError(null);
+    setSelectedClassIds(defaultClassIds);
     setAssignTargetType('all');
     setSelectedStudentIds([]);
     // Default deadline 7 days from now formatted for datetime-local
@@ -369,10 +422,16 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
 
   // Open edit modal
   const handleOpenEdit = (asg: Assignment) => {
+    const resolved = resolvePracticeClassification(asg, topics, skills);
     setEditingAssignment(asg);
     setTitle(asg.title);
     setDescription(asg.description || '');
     setSubjectId(asg.subjectId);
+    setPracticeCategory(resolved.category);
+    setGradeLevel(resolved.gradeLevel || inferGradeLevelFromClasses(asg.classIds || [], classes));
+    setCurriculumChapterId(resolved.chapterId || '');
+    setCurriculumLessonId(resolved.lessonId || '');
+    setClassificationError(null);
     setSelectedClassIds(asg.classIds || []);
     if (asg.studentIds && asg.studentIds.length > 0) {
       setAssignTargetType('custom');
@@ -545,6 +604,25 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
       return;
     }
 
+    const classificationValidation = buildAndValidatePracticeClassification({
+      practiceCategory,
+      subjectId,
+      gradeLevel,
+      curriculumChapterId,
+      curriculumLessonId,
+      topics,
+      skills,
+      subjects,
+      requireChapterIfAvailable: status === 'published'
+    });
+
+    if (!classificationValidation.valid) {
+      setClassificationError(classificationValidation.error || 'Vui lòng hoàn tất thông tin phân loại.');
+      showToast(classificationValidation.error || 'Vui lòng chọn chương cho bài tập.', 'error');
+      return;
+    }
+    setClassificationError(null);
+
     setIsSaving(true);
     try {
       const sub = subjects.find(s => s.id === subjectId);
@@ -553,13 +631,15 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
       );
 
       const targetStudentIds = assignTargetType === 'custom' ? selectedStudentIds : [];
+      const classificationPayload = classificationValidation.payload;
 
       if (editingAssignment) {
-        await updateAssignment(editingAssignment.id, {
+        const updatePayload = {
           title: title.trim(),
           description: description.trim(),
           subjectId,
           subjectName: sub?.name || 'Môn học',
+          ...classificationPayload,
           classIds: selectedClassIds,
           classNames,
           studentIds: targetStudentIds,
@@ -568,25 +648,16 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
           submissionRequirements: requirements.trim(),
           attachments,
           status
-        });
+        };
+        await updateAssignment(editingAssignment.id, updatePayload);
 
         setAssignments(prev =>
           prev.map(a =>
             a.id === editingAssignment.id
               ? {
                   ...a,
-                  title: title.trim(),
-                  description: description.trim(),
-                  subjectId,
-                  subjectName: sub?.name || 'Môn học',
-                  classIds: selectedClassIds,
-                  classNames,
-                  studentIds: targetStudentIds,
-                  deadline: deadline ? new Date(deadline).toISOString() : a.deadline,
-                  totalPoints,
-                  submissionRequirements: requirements.trim(),
-                  attachments,
-                  status
+                  ...updatePayload,
+                  deadline: deadline ? new Date(deadline).toISOString() : a.deadline
                 }
               : a
           )
@@ -598,6 +669,7 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
           description: description.trim(),
           subjectId,
           subjectName: sub?.name || 'Môn học',
+          ...classificationPayload,
           classIds: selectedClassIds,
           classNames,
           studentIds: targetStudentIds,
@@ -761,11 +833,57 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <select
+            value={filterCategory}
+            onChange={e => {
+              const nextCat = e.target.value as 'all' | PracticeCategory;
+              setFilterCategory(nextCat);
+              if (nextCat === 'thptqg') setFilterChapter('all');
+            }}
+            className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white font-semibold text-slate-800"
+          >
+            <option value="all">Tất cả phân loại</option>
+            <option value="classroom_topic">Ôn tập theo chương trình học</option>
+            <option value="thptqg">Ôn thi tốt nghiệp THPTQG</option>
+          </select>
+
+          <select
+            value={filterSubject}
+            onChange={e => {
+              setFilterSubject(e.target.value);
+              setFilterChapter('all');
+            }}
+            className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white"
+          >
+            <option value="all">Tất cả môn học</option>
+            {subjects.map(s => (
+              <option key={s.id} value={s.id}>
+                {s.name}
+              </option>
+            ))}
+          </select>
+
+          {filterCategory !== 'thptqg' && (
+            <select
+              value={filterChapter}
+              onChange={e => setFilterChapter(e.target.value)}
+              className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white max-w-[220px]"
+            >
+              <option value="all">Tất cả chương</option>
+              {filterChaptersList.map(t => (
+                <option key={t.id} value={t.id}>
+                  {t.name}
+                </option>
+              ))}
+              <option value="unassigned">Chưa phân loại chương</option>
+            </select>
+          )}
+
+          <select
             value={filterType}
             onChange={e => setFilterType(e.target.value as 'all' | 'file' | 'online_quiz')}
             className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white font-medium text-slate-700"
           >
-            <option value="all">Tất cả loại bài tập</option>
+            <option value="all">Tất cả hình thức</option>
             <option value="file">Bài tập tải tệp</option>
             <option value="online_quiz">Trắc nghiệm Online</option>
           </select>
@@ -790,19 +908,6 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
             {classes.map(c => (
               <option key={c.id} value={c.id}>
                 {c.name}
-              </option>
-            ))}
-          </select>
-
-          <select
-            value={filterSubject}
-            onChange={e => setFilterSubject(e.target.value)}
-            className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white"
-          >
-            <option value="all">Tất cả môn học</option>
-            {subjects.map(s => (
-              <option key={s.id} value={s.id}>
-                {s.name}
               </option>
             ))}
           </select>
@@ -831,6 +936,8 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
                 quiz.classNames && quiz.classNames.length > 0
                   ? quiz.classNames
                   : classes.filter(c => (quiz.classIds || []).includes(c.id)).map(c => c.name);
+              const quizClassification = resolvePracticeClassification(quiz, topics, skills);
+              const quizGradeLabel = formatGradeLevelLabel(quizClassification.gradeLevel);
 
               return (
                 <div
@@ -862,6 +969,22 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
                       >
                         {isDraft ? 'Bản nháp' : isClosed ? 'Đã đóng' : isOverdue ? 'Quá hạn nộp' : 'Đang giao'}
                       </span>
+                    </div>
+
+                    <div className="text-[11px] text-slate-600 bg-slate-50 border border-slate-200/70 rounded-lg px-2.5 py-1.5 space-y-0.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className={`font-semibold ${quizClassification.category === 'thptqg' ? 'text-amber-700' : 'text-indigo-700'}`}>
+                          {quizClassification.categoryMeta.labelVi}
+                        </span>
+                        {quizGradeLabel && <span className="text-slate-500 font-medium">{quizGradeLabel}</span>}
+                      </div>
+                      {quizClassification.category === 'classroom_topic' && (
+                        <div className="text-slate-600 truncate">
+                          {quizClassification.chapterName
+                            ? `${quizClassification.chapterName}${quizClassification.lessonName ? ` · ${quizClassification.lessonName}` : ''}`
+                            : 'Chưa gắn chương cụ thể'}
+                        </div>
+                      )}
                     </div>
 
                     <div>
@@ -977,6 +1100,8 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
             const isClosed = asg.status === 'closed';
             const isDraft = asg.status === 'draft';
             const isOverdue = new Date(asg.deadline).getTime() < Date.now();
+            const asgClassification = resolvePracticeClassification(asg, topics, skills);
+            const asgGradeLabel = formatGradeLevelLabel(asgClassification.gradeLevel);
 
             return (
               <div
@@ -1008,6 +1133,22 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
                     >
                       {isDraft ? 'Bản nháp' : isClosed ? 'Đã đóng' : isOverdue ? 'Quá hạn nộp' : 'Đang giao'}
                     </span>
+                  </div>
+
+                  <div className="text-[11px] text-slate-600 bg-slate-50 border border-slate-200/70 rounded-lg px-2.5 py-1.5 space-y-0.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className={`font-semibold ${asgClassification.category === 'thptqg' ? 'text-amber-700' : 'text-indigo-700'}`}>
+                        {asgClassification.categoryMeta.labelVi}
+                      </span>
+                      {asgGradeLabel && <span className="text-slate-500 font-medium">{asgGradeLabel}</span>}
+                    </div>
+                    {asgClassification.category === 'classroom_topic' && (
+                      <div className="text-slate-600 truncate">
+                        {asgClassification.chapterName
+                          ? `${asgClassification.chapterName}${asgClassification.lessonName ? ` · ${asgClassification.lessonName}` : ''}`
+                          : 'Chưa gắn chương cụ thể'}
+                      </div>
+                    )}
                   </div>
 
                   <div>
@@ -1158,25 +1299,35 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
                 />
               </div>
 
-              {/* Subject & Points */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Môn học <span className="text-rose-500">*</span>
-                  </label>
-                  <select
-                    value={subjectId}
-                    onChange={e => setSubjectId(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white"
-                  >
-                    {subjects.map(s => (
-                      <option key={s.id} value={s.id}>
-                        {s.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+              {/* Practice Classification (Classroom Topic vs THPTQG) */}
+              <PracticeClassificationSelector
+                practiceCategory={practiceCategory}
+                onChangePracticeCategory={next => {
+                  setPracticeCategory(next);
+                  setClassificationError(null);
+                }}
+                subjectId={subjectId}
+                onChangeSubjectId={nextSub => {
+                  setSubjectId(nextSub);
+                  setClassificationError(null);
+                }}
+                gradeLevel={gradeLevel}
+                onChangeGradeLevel={setGradeLevel}
+                curriculumChapterId={curriculumChapterId}
+                onChangeCurriculumChapterId={nextCh => {
+                  setCurriculumChapterId(nextCh);
+                  setClassificationError(null);
+                }}
+                curriculumLessonId={curriculumLessonId}
+                onChangeCurriculumLessonId={setCurriculumLessonId}
+                subjects={subjects}
+                topics={topics}
+                skills={skills}
+                validationError={classificationError}
+              />
 
+              {/* Points & Deadline */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">
                     Thang điểm tối đa
@@ -1190,20 +1341,19 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
                     className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-bold text-indigo-600"
                   />
                 </div>
-              </div>
 
-              {/* Deadline */}
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">
-                  Hạn chót nộp bài (Deadline) <span className="text-rose-500">*</span>
-                </label>
-                <input
-                  type="datetime-local"
-                  required
-                  value={deadline}
-                  onChange={e => setDeadline(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-semibold"
-                />
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Hạn chót nộp bài (Deadline) <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="datetime-local"
+                    required
+                    value={deadline}
+                    onChange={e => setDeadline(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-semibold"
+                  />
+                </div>
               </div>
 
               {/* Description & Submission requirements */}

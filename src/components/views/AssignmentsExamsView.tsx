@@ -22,6 +22,7 @@ import {
 import {
   Examination,
   Assignment,
+  PracticeCategory,
   Question,
   Subject,
   Topic,
@@ -37,6 +38,12 @@ import { ExamManagement } from '../exams/ExamManagement';
 import { HomeworkManagement } from '../homework/HomeworkManagement';
 import { ExamLeaderboardModal } from '../exams/ExamLeaderboardModal';
 import { getStorageUsage, getStorageProviderStatus } from '../../services/dbService';
+import {
+  formatGradeLevelLabel,
+  getChaptersForSubject,
+  matchesPracticeFilters,
+  resolvePracticeClassification
+} from '../../utils/practiceClassification';
 
 interface AssignmentsExamsViewProps {
   examinations: Examination[];
@@ -104,8 +111,11 @@ const AssignmentsExamsView: React.FC<AssignmentsExamsViewProps> = ({
     initialSubTab
   );
   const [typeFilter, setTypeFilter] = useState<'all' | 'homework' | 'examination'>('all');
+  const [categoryFilter, setCategoryFilter] = useState<'all' | PracticeCategory>('all');
   const [classFilter, setClassFilter] = useState<string>(initialClassFilter);
   const [subjectFilter, setSubjectFilter] = useState<string>('all');
+  const [chapterFilter, setChapterFilter] = useState<string>('all');
+  const [statusFilter, setStatusFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [confirmDeleteItem, setConfirmDeleteItem] = useState<{
     id: string;
@@ -161,6 +171,13 @@ const AssignmentsExamsView: React.FC<AssignmentsExamsViewProps> = ({
   const activeExamsCount = examinations.filter(e => e.status === 'active' || e.status === 'published').length;
   const publishedHwCount = assignments.filter(a => a.status === 'published').length;
 
+  const filterChaptersList = useMemo(() => {
+    if (subjectFilter !== 'all') {
+      return getChaptersForSubject(topics, subjectFilter, undefined, subjects);
+    }
+    return [...topics].sort((a, b) => (a.order ?? 999) - (b.order ?? 999) || a.name.localeCompare(b.name, 'vi'));
+  }, [topics, subjectFilter, subjects]);
+
   // Unified items combining Homework (type: 'homework') and Examinations (type: 'examination')
   const unifiedItems = useMemo(() => {
     const hwItems = assignments
@@ -179,7 +196,14 @@ const AssignmentsExamsView: React.FC<AssignmentsExamsViewProps> = ({
         status: a.status,
         submissionsCount: a.submissionsCount || 0,
         attachmentsCount: a.attachments?.length || 0,
-        createdAt: a.createdAt
+        createdAt: a.createdAt,
+        practiceCategory: a.practiceCategory,
+        gradeLevel: a.gradeLevel,
+        curriculumChapterId: a.curriculumChapterId,
+        curriculumChapterName: a.curriculumChapterName,
+        curriculumLessonId: a.curriculumLessonId,
+        curriculumLessonName: a.curriculumLessonName,
+        classification: resolvePracticeClassification(a, topics, skills)
       }));
 
     const examItems = examinations.map(e => ({
@@ -196,28 +220,43 @@ const AssignmentsExamsView: React.FC<AssignmentsExamsViewProps> = ({
       status: e.status,
       submissionsCount: e.submissionsCount || 0,
       attachmentsCount: 0,
-      createdAt: e.createdAt
+      createdAt: e.createdAt,
+      practiceCategory: e.practiceCategory,
+      gradeLevel: e.gradeLevel,
+      curriculumChapterId: e.curriculumChapterId,
+      curriculumChapterName: e.curriculumChapterName,
+      curriculumLessonId: e.curriculumLessonId,
+      curriculumLessonName: e.curriculumLessonName,
+      examTemplateType: e.examTemplateType,
+      templateType: e.templateType,
+      classification: resolvePracticeClassification(e, topics, skills)
     }));
 
     return [...hwItems, ...examItems]
       .filter(item => {
         if (typeFilter !== 'all' && item.type !== typeFilter) return false;
-        if (classFilter !== 'all' && !item.classIds.includes(classFilter)) return false;
-        if (subjectFilter !== 'all' && item.subjectId !== subjectFilter) return false;
-        if (searchQuery.trim()) {
-          const q = searchQuery.toLowerCase().trim();
-          if (
-            !item.title.toLowerCase().includes(q) &&
-            !item.description.toLowerCase().includes(q) &&
-            !item.subjectName.toLowerCase().includes(q)
-          ) {
-            return false;
-          }
+        if (statusFilter !== 'all') {
+          const isActive = item.status === 'published' || item.status === 'active';
+          if (statusFilter === 'active' && !isActive) return false;
+          if (statusFilter === 'draft' && item.status !== 'draft') return false;
+          if (statusFilter === 'scheduled' && item.status !== 'scheduled') return false;
         }
-        return true;
+        return matchesPracticeFilters(
+          item,
+          {
+            practiceCategory: categoryFilter,
+            subjectId: subjectFilter,
+            chapterId: categoryFilter === 'thptqg' ? 'all' : chapterFilter,
+            classId: classFilter,
+            searchQuery
+          },
+          topics,
+          skills,
+          subjects
+        );
       })
       .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-  }, [assignments, examinations, subjects, typeFilter, classFilter, subjectFilter, searchQuery]);
+  }, [assignments, examinations, subjects, topics, skills, typeFilter, categoryFilter, classFilter, subjectFilter, chapterFilter, statusFilter, searchQuery]);
 
   return (
     <div className="space-y-6 animate-fadeIn">
@@ -427,6 +466,52 @@ const AssignmentsExamsView: React.FC<AssignmentsExamsViewProps> = ({
               </div>
 
               <select
+                value={categoryFilter}
+                onChange={e => {
+                  const nextCat = e.target.value as 'all' | PracticeCategory;
+                  setCategoryFilter(nextCat);
+                  if (nextCat === 'thptqg') setChapterFilter('all');
+                }}
+                className="px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-800 bg-slate-50"
+              >
+                <option value="all">Tất cả phân loại</option>
+                <option value="classroom_topic">Ôn tập theo chương trình học</option>
+                <option value="thptqg">Ôn thi tốt nghiệp THPTQG</option>
+              </select>
+
+              <select
+                value={subjectFilter}
+                onChange={e => {
+                  setSubjectFilter(e.target.value);
+                  setChapterFilter('all');
+                }}
+                className="px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 bg-slate-50"
+              >
+                <option value="all">Tất cả môn học</option>
+                {subjects.map(sub => (
+                  <option key={sub.id} value={sub.id}>
+                    {sub.name}
+                  </option>
+                ))}
+              </select>
+
+              {categoryFilter !== 'thptqg' && (
+                <select
+                  value={chapterFilter}
+                  onChange={e => setChapterFilter(e.target.value)}
+                  className="px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 bg-slate-50 max-w-[220px]"
+                >
+                  <option value="all">Tất cả chương</option>
+                  {filterChaptersList.map(t => (
+                    <option key={t.id} value={t.id}>
+                      {t.name}
+                    </option>
+                  ))}
+                  <option value="unassigned">Chưa phân loại chương</option>
+                </select>
+              )}
+
+              <select
                 value={classFilter}
                 onChange={e => setClassFilter(e.target.value)}
                 className="px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 bg-slate-50"
@@ -440,16 +525,14 @@ const AssignmentsExamsView: React.FC<AssignmentsExamsViewProps> = ({
               </select>
 
               <select
-                value={subjectFilter}
-                onChange={e => setSubjectFilter(e.target.value)}
+                value={statusFilter}
+                onChange={e => setStatusFilter(e.target.value)}
                 className="px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 bg-slate-50"
               >
-                <option value="all">Tất cả môn học</option>
-                {subjects.map(sub => (
-                  <option key={sub.id} value={sub.id}>
-                    {sub.name}
-                  </option>
-                ))}
+                <option value="all">Tất cả trạng thái</option>
+                <option value="active">Đã phát hành</option>
+                <option value="draft">Bản nháp</option>
+                <option value="scheduled">Lên lịch</option>
               </select>
 
               <button
@@ -544,6 +627,31 @@ const AssignmentsExamsView: React.FC<AssignmentsExamsViewProps> = ({
                             ? 'Bản nháp'
                             : item.status}
                         </span>
+                      </div>
+
+                      <div className="text-[11px] text-slate-600 bg-slate-50 border border-slate-200/70 rounded-lg px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2">
+                        <span
+                          className={`font-semibold ${
+                            item.classification.category === 'thptqg'
+                              ? 'text-amber-700'
+                              : 'text-indigo-700'
+                          }`}
+                        >
+                          {item.classification.categoryMeta.labelVi}
+                          {item.classification.category === 'classroom_topic' &&
+                            (item.classification.chapterName
+                              ? ` · ${item.classification.chapterName}${
+                                  item.classification.lessonName
+                                    ? ` · ${item.classification.lessonName}`
+                                    : ''
+                                }`
+                              : ' · Chưa gắn chương')}
+                        </span>
+                        {formatGradeLevelLabel(item.classification.gradeLevel) && (
+                          <span className="text-slate-500 font-medium">
+                            {formatGradeLevelLabel(item.classification.gradeLevel)}
+                          </span>
+                        )}
                       </div>
 
                       <h3 className="text-base font-bold text-slate-900">{item.title}</h3>

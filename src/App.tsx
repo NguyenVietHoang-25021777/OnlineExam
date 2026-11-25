@@ -267,9 +267,9 @@ const MainApp: React.FC = () => {
       ] = await Promise.all([
         fetchStudents(teacherId).catch(trackError),
         fetchClasses(teacherId, isStudent).catch(trackError),
-        fetchSubjects(teacherId).catch(trackError),
-        fetchTopics(teacherId).catch(() => []),
-        fetchSkills(teacherId).catch(() => []),
+        fetchSubjects(teacherId, isStudent).catch(trackError),
+        fetchTopics(teacherId, undefined, isStudent).catch(() => []),
+        fetchSkills(teacherId, undefined, isStudent).catch(() => []),
         isStudent ? Promise.resolve([]) : fetchDocuments(teacherId).catch(() => []),
         fetchQuestions(teacherId).catch(() => []),
         fetchExaminations(teacherId, isStudent).catch(trackError),
@@ -1888,6 +1888,8 @@ const MainApp: React.FC = () => {
                   examAttempts={examAttempts}
                   homeworkSubmissions={homeworkSubmissions}
                   subjects={subjects}
+                  topics={topics}
+                  skills={skills}
                   classes={classes}
                   student={currentStudent}
                   approvedClassIds={approvedClassIds}
@@ -1903,6 +1905,9 @@ const MainApp: React.FC = () => {
                   attempts={examAttempts}
                   assignments={assignments}
                   homeworkSubmissions={homeworkSubmissions}
+                  subjects={subjects}
+                  topics={topics}
+                  skills={skills}
                   approvedClassIds={approvedClassIds}
                   student={currentStudent}
                   onStartExam={handleLaunchExam}

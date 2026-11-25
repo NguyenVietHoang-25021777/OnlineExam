@@ -11,7 +11,9 @@ import {
   Award,
   BookOpenCheck
 } from 'lucide-react';
-import { Subject, Topic, Skill, ClassRoom, Question, ExamGeneratorCriteria } from '../../types';
+import { Subject, Topic, Skill, ClassRoom, Question, ExamGeneratorCriteria, PracticeCategory } from '../../types';
+import { PracticeClassificationSelector } from '../common/PracticeClassificationSelector';
+import { buildAndValidatePracticeClassification } from '../../utils/practiceClassification';
 
 interface ExamGeneratorModalProps {
   isOpen: boolean;
@@ -37,9 +39,12 @@ export const ExamGeneratorModal: React.FC<ExamGeneratorModalProps> = ({
   isGenerating = false
 }) => {
   const [title, setTitle] = useState('');
+  const [practiceCategory, setPracticeCategory] = useState<PracticeCategory>('classroom_topic');
+  const [gradeLevel, setGradeLevel] = useState('');
   const [selectedSubjectId, setSelectedSubjectId] = useState(subjects[0]?.id || '');
   const [selectedTopicId, setSelectedTopicId] = useState('');
   const [selectedSkillId, setSelectedSkillId] = useState('');
+  const [classificationError, setClassificationError] = useState<string | null>(null);
   const [selectedClassIds, setSelectedClassIds] = useState<string[]>(classes.map(c => c.id));
   const [totalQuestions, setTotalQuestions] = useState(10);
   const [durationMinutes, setDurationMinutes] = useState(45);
@@ -67,21 +72,15 @@ export const ExamGeneratorModal: React.FC<ExamGeneratorModalProps> = ({
     }
   };
 
-  const filteredTopics = useMemo(() => {
-    return topics.filter(t => t.subjectId === selectedSubjectId);
-  }, [topics, selectedSubjectId]);
-
-  const filteredSkills = useMemo(() => {
-    return skills.filter(s => s.subjectId === selectedSubjectId);
-  }, [skills, selectedSubjectId]);
-
   // Check matching questions in the question bank
   const bankStats = useMemo(() => {
+    const effectiveTopicId = practiceCategory === 'classroom_topic' ? selectedTopicId : '';
+    const effectiveSkillId = practiceCategory === 'classroom_topic' ? selectedSkillId : '';
     const matching = bankQuestions.filter(q => {
       if (q.status !== 'approved') return false;
       if (selectedSubjectId && q.subjectId !== selectedSubjectId) return false;
-      if (selectedTopicId && q.topicId !== selectedTopicId) return false;
-      if (selectedSkillId && q.skillId !== selectedSkillId) return false;
+      if (effectiveTopicId && q.topicId !== effectiveTopicId) return false;
+      if (effectiveSkillId && q.skillId !== effectiveSkillId) return false;
       return true;
     });
 
@@ -95,7 +94,7 @@ export const ExamGeneratorModal: React.FC<ExamGeneratorModalProps> = ({
       mediumCount,
       hardCount
     };
-  }, [bankQuestions, selectedSubjectId, selectedTopicId, selectedSkillId]);
+  }, [bankQuestions, practiceCategory, selectedSubjectId, selectedTopicId, selectedSkillId]);
 
   // Calculate target question counts based on percentages
   const targetEasy = Math.round((totalQuestions * easyPercent) / 100);
@@ -112,11 +111,35 @@ export const ExamGeneratorModal: React.FC<ExamGeneratorModalProps> = ({
     if (selectedClassIds.length === 0) return;
     if (!isPercentValid) return;
 
+    const classificationValidation = buildAndValidatePracticeClassification({
+      practiceCategory,
+      subjectId: selectedSubjectId,
+      gradeLevel,
+      curriculumChapterId: selectedTopicId,
+      curriculumLessonId: selectedSkillId,
+      topics,
+      skills,
+      subjects,
+      requireChapterIfAvailable: true
+    });
+
+    if (!classificationValidation.valid) {
+      setClassificationError(classificationValidation.error || 'Vui lòng chọn chương cho đề ôn tập.');
+      return;
+    }
+    setClassificationError(null);
+
+    const payload = classificationValidation.payload;
+
     await onGenerate({
       title: title.trim(),
       subjectId: selectedSubjectId,
-      topicId: selectedTopicId || undefined,
-      skillId: selectedSkillId || undefined,
+      practiceCategory: payload.practiceCategory,
+      gradeLevel: payload.gradeLevel,
+      curriculumChapterId: payload.curriculumChapterId || undefined,
+      curriculumLessonId: payload.curriculumLessonId || undefined,
+      topicId: payload.curriculumChapterId || undefined,
+      skillId: payload.curriculumLessonId || undefined,
       classIds: selectedClassIds,
       totalQuestions,
       durationMinutes,
@@ -181,54 +204,36 @@ export const ExamGeneratorModal: React.FC<ExamGeneratorModalProps> = ({
               />
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Môn học *</label>
-                <select
-                  value={selectedSubjectId}
-                  onChange={e => handleSubjectChange(e.target.value)}
-                  className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-indigo-500"
-                >
-                  {subjects.map(sub => (
-                    <option key={sub.id} value={sub.id}>
-                      {sub.name} ({sub.code})
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Chủ đề (Tùy chọn)</label>
-                <select
-                  value={selectedTopicId}
-                  onChange={e => setSelectedTopicId(e.target.value)}
-                  className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-indigo-500"
-                >
-                  <option value="">-- Tất cả chủ đề --</option>
-                  {filteredTopics.map(top => (
-                    <option key={top.id} value={top.id}>
-                      {top.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Kỹ năng (Tùy chọn)</label>
-                <select
-                  value={selectedSkillId}
-                  onChange={e => setSelectedSkillId(e.target.value)}
-                  className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-indigo-500"
-                >
-                  <option value="">-- Tất cả kỹ năng --</option>
-                  {filteredSkills.map(skl => (
-                    <option key={skl.id} value={skl.id}>
-                      {skl.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
+            <PracticeClassificationSelector
+              practiceCategory={practiceCategory}
+              onChangePracticeCategory={next => {
+                setPracticeCategory(next);
+                setClassificationError(null);
+                if (next === 'thptqg') {
+                  setSelectedTopicId('');
+                  setSelectedSkillId('');
+                }
+              }}
+              subjectId={selectedSubjectId}
+              onChangeSubjectId={subId => {
+                handleSubjectChange(subId);
+                setClassificationError(null);
+              }}
+              gradeLevel={gradeLevel}
+              onChangeGradeLevel={setGradeLevel}
+              curriculumChapterId={selectedTopicId}
+              onChangeCurriculumChapterId={chId => {
+                setSelectedTopicId(chId);
+                setClassificationError(null);
+              }}
+              curriculumLessonId={selectedSkillId}
+              onChangeCurriculumLessonId={setSelectedSkillId}
+              subjects={subjects}
+              topics={topics}
+              skills={skills}
+              compact
+              validationError={classificationError}
+            />
 
             {/* Target Classes */}
             <div>
