@@ -8,7 +8,7 @@ rules_version = '2';
 //   - Connection health check document ('connection'); read-only get.
 //
 // Collection: /system/{docId}
-//   - Server-managed configuration and bootstrap locks; read-only to signed-in clients.
+//   - Server-managed configuration and bootstrap locks; get-only to signed-in clients, list to admin only.
 //
 // Collection: /admins/{adminId}
 //   - Document ID: Firebase Auth UID
@@ -95,8 +95,8 @@ rules_version = '2';
 //   - Learning analytics and personalized practice; students strictly scoped to studentId == auth.uid.
 //
 // Collection: /uploaded_files/{fileId}, /uploadedFiles/{fileId}
-//   - File storage metadata; students can read own uploads and teacher-uploaded materials,
-//     and can only create/modify/delete their own records.
+//   - File storage metadata; students can read own uploads and teacher-uploaded public materials
+//     (attachments/, question-images/, materials/), and can only create/modify/delete their own records.
 //
 // Collection: /class_messages/{messageId}
 //   - Immutable class chat messages scoped strictly to verified class members, class owner teacher, and admin.
@@ -157,12 +157,9 @@ service cloud.firestore {
       return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
     }
 
-    // Admin role check: designated primary admin email or verified record in /admins
+    // Admin role check: verified record in /admins/{uid}
     function isAdmin() {
-      return isSignedIn() && (
-        (request.auth.token.email != null && request.auth.token.email.matches('(?i)^nguyenviethoang474@gmail\\.com$')) ||
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
-      );
+      return isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
     }
 
     // Teacher role check: admin, active approved teacher in /users, or verified record in /teachers
@@ -486,7 +483,9 @@ service cloud.firestore {
         isValidOptionalNumber(data, 'focusLossCount', 0, 10000) &&
         isValidOptionalNumber(data, 'score', 0, 1000) &&
         isValidOptionalNumber(data, 'totalScore', 0, 1000) &&
+        isValidOptionalNumber(data, 'maxScore', 0, 1000) &&
         isValidOptionalNumber(data, 'percentage', 0, 100) &&
+        isValidOptionalNumber(data, 'completionTimeSeconds', 0, 86400) &&
         isValidOptionalString(data, 'feedback', 10000) &&
         isValidOptionalString(data, 'createdAt', 64) &&
         isValidOptionalString(data, 'updatedAt', 64);
@@ -603,9 +602,10 @@ service cloud.firestore {
       allow list, write: if false;
     }
 
-    // System configurations and bootstrap locks: read-only to signed-in clients
+    // System configurations and bootstrap locks: get-only to signed-in clients, list to admin only
     match /system/{docId} {
-      allow get, list: if isSignedIn();
+      allow get: if isSignedIn();
+      allow list: if isAdmin();
       allow write: if false;
     }
 
@@ -628,7 +628,7 @@ service cloud.firestore {
     // 3. Users collection: strict PII scoping & anti-escalation
     match /users/{userId} {
       allow get: if isOwner(userId) || isTeacher() || isAdmin();
-      allow list: if isTeacher() || isAdmin();
+      allow list: if isAdmin();
       allow create: if isValidUser(request.resource.data) && (
         isAdmin() || (
           isOwner(userId) &&
@@ -943,7 +943,8 @@ service cloud.firestore {
       allow create: if isValidId(examId) && isValidExamAnswerKey(request.resource.data) && (
         isAdmin() || (
           isTeacher() &&
-          (!('teacherId' in request.resource.data) || request.resource.data.teacherId == request.auth.uid) &&
+          'teacherId' in request.resource.data &&
+          request.resource.data.teacherId == request.auth.uid &&
           (!exists(/databases/$(database)/documents/examinations/$(examId)) || isExamOwner(examId))
         )
       );
@@ -954,7 +955,8 @@ service cloud.firestore {
             ('teacherId' in resource.data && resource.data.teacherId == request.auth.uid) ||
             isExamOwner(examId)
           ) &&
-          (!('teacherId' in request.resource.data) || request.resource.data.teacherId == request.auth.uid)
+          'teacherId' in request.resource.data &&
+          request.resource.data.teacherId == request.auth.uid
         )
       );
       allow delete: if isAdmin() || (
@@ -1032,18 +1034,17 @@ service cloud.firestore {
         (
           isSignedIn() &&
           request.resource.data.status == 'in_progress' &&
-          (
-            request.resource.data.studentId == request.auth.uid ||
-            request.resource.data.studentUid == request.auth.uid ||
-            request.resource.data.userId == request.auth.uid
-          ) &&
+          request.resource.data.studentId == request.auth.uid &&
+          (!('studentUid' in request.resource.data) || request.resource.data.studentUid == request.auth.uid) &&
+          (!('userId' in request.resource.data) || request.resource.data.userId == request.auth.uid) &&
           !('score' in request.resource.data) &&
           !('totalScore' in request.resource.data) &&
           !('percentage' in request.resource.data) &&
           !('passed' in request.resource.data) &&
           !('gradingResults' in request.resource.data) &&
           !('questionGradingResults' in request.resource.data) &&
-          !('gradedAt' in request.resource.data)
+          !('gradedAt' in request.resource.data) &&
+          !('feedback' in request.resource.data)
         )
       );
       allow update: if isValidId(attemptId) && isValidExamAttempt(request.resource.data) && (
@@ -1061,20 +1062,55 @@ service cloud.firestore {
             resource.data.userId == request.auth.uid
           ) &&
           resource.data.status == 'in_progress' &&
-          request.resource.data.status in ['in_progress', 'submitted', 'graded', 'timeout'] &&
+          (!('userId' in resource.data) || resource.data.userId == null || request.resource.data.userId == resource.data.userId) &&
+          (!('userId' in request.resource.data) || request.resource.data.userId == null || request.resource.data.userId == request.auth.uid) &&
           (
-            request.resource.data.status != 'in_progress' || (
+            (
+              // Mode 1: Autosave while in progress
+              request.resource.data.status == 'in_progress' &&
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                'answers', 'focusLossCount', 'lastSavedAt', 'updatedAt',
+                'currentQuestionIndex', 'remainingSeconds', 'userId'
+              ]) &&
               !('score' in request.resource.data) &&
               !('totalScore' in request.resource.data) &&
               !('percentage' in request.resource.data) &&
               !('passed' in request.resource.data) &&
-              !('gradingResults' in request.resource.data)
+              !('gradingResults' in request.resource.data) &&
+              !('questionGradingResults' in request.resource.data) &&
+              !('gradedAt' in request.resource.data) &&
+              !('feedback' in request.resource.data)
+            ) ||
+            (
+              // Mode 2: One-time finalization mirror (in_progress -> submitted | graded | timeout)
+              request.resource.data.status in ['submitted', 'graded', 'timeout'] &&
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                'status', 'answers', 'submitTime', 'submittedAt', 'completionTimeSeconds',
+                'score', 'totalScore', 'maxScore', 'percentage', 'passed',
+                'correctCount', 'wrongCount', 'unansweredCount',
+                'mcqCorrectCount', 'trueFalseCorrectStatementsCount', 'shortAnswerCorrectCount',
+                'sectionScores', 'gradingResults', 'questionGradingResults',
+                'gradingCompletedAt', 'gradingPending', 'hasPendingEssayGrading',
+                'isLateSubmission', 'focusLossCount', 'lastSavedAt', 'updatedAt',
+                'userId', 'classId', 'className', 'deadline'
+              ]) &&
+              areImmutableFieldsUnchanged([
+                'id', 'examId', 'studentId', 'studentUid', 'teacherId',
+                'attemptNumber', 'startTime', 'createdAt',
+                'randomizedQuestionIds', 'randomizedOptionsMap',
+                'examTitle', 'subjectName', 'examTemplateType', 'resultReleaseMode',
+                'feedback', 'gradedBy', 'maxAttempts'
+              ]) &&
+              isNonEmptyString(request.resource.data, 'submitTime', 64) &&
+              (
+                !('score' in request.resource.data) ||
+                request.resource.data.score == null ||
+                !('maxScore' in request.resource.data) ||
+                (request.resource.data.maxScore is number && request.resource.data.score <= request.resource.data.maxScore)
+              ) &&
+              isValidOptionalNumber(request.resource.data, 'completionTimeSeconds', 0, 86400)
             )
-          ) &&
-          areImmutableFieldsUnchanged(['id', 'studentId', 'examId', 'teacherId', 'startTime', 'createdAt']) &&
-          (!('attemptNumber' in resource.data) || request.resource.data.attemptNumber == resource.data.attemptNumber) &&
-          (!('studentUid' in resource.data) || request.resource.data.studentUid == resource.data.studentUid) &&
-          (!('userId' in resource.data) || request.resource.data.userId == resource.data.userId)
+          )
         )
       );
       allow delete: if isAdmin() || (
@@ -1158,7 +1194,7 @@ service cloud.firestore {
           request.resource.data.studentId == resource.data.studentId
         )
       );
-      allow delete: if isAdmin() || isTeacher();
+      allow delete: if isAdmin();
     }
 
     // 15. Student Weaknesses: strictly scoped to studentId == auth.uid for students
@@ -1174,7 +1210,7 @@ service cloud.firestore {
           request.resource.data.studentId == resource.data.studentId
         )
       );
-      allow delete: if isAdmin() || isTeacher();
+      allow delete: if isAdmin();
     }
 
     // 15. Personalized Practice Sets: strictly scoped to studentId == auth.uid for students
@@ -1205,7 +1241,17 @@ service cloud.firestore {
     match /uploaded_files/{fileId} {
       allow get, list: if isAdmin() ||
         isTeacher() ||
-        (isSignedIn() && (resource.data.uploadedBy == request.auth.uid || resource.data.uploadedByRole == 'teacher'));
+        (
+          isSignedIn() && (
+            resource.data.uploadedBy == request.auth.uid ||
+            (
+              resource.data.uploadedByRole == 'teacher' &&
+              resource.data.get('objectPath', '') is string &&
+              resource.data.get('objectPath', '').matches('^(attachments|question-images|materials)/.*') &&
+              !resource.data.get('objectPath', '').matches('.*(^|/)\\.\\.(/|$).*')
+            )
+          )
+        );
       allow create: if isSignedIn() &&
         isValidId(fileId) &&
         request.resource.data.uploadedBy == request.auth.uid &&
@@ -1230,7 +1276,17 @@ service cloud.firestore {
     match /uploadedFiles/{fileId} {
       allow get, list: if isAdmin() ||
         isTeacher() ||
-        (isSignedIn() && (resource.data.uploadedBy == request.auth.uid || resource.data.uploadedByRole == 'teacher'));
+        (
+          isSignedIn() && (
+            resource.data.uploadedBy == request.auth.uid ||
+            (
+              resource.data.uploadedByRole == 'teacher' &&
+              resource.data.get('objectPath', '') is string &&
+              resource.data.get('objectPath', '').matches('^(attachments|question-images|materials)/.*') &&
+              !resource.data.get('objectPath', '').matches('.*(^|/)\\.\\.(/|$).*')
+            )
+          )
+        );
       allow create: if isSignedIn() &&
         isValidId(fileId) &&
         request.resource.data.uploadedBy == request.auth.uid &&

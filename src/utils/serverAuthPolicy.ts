@@ -336,3 +336,113 @@ export function authorizeLearningAnalysis(params: {
   }
   return { allowed: true, statusCode: 200 };
 }
+
+export function isValidAttemptIdFormat(attemptId?: string | null): boolean {
+  return (
+    typeof attemptId === 'string' &&
+    attemptId.length >= 4 &&
+    attemptId.length <= 128 &&
+    /^[a-zA-Z0-9_-]+$/.test(attemptId)
+  );
+}
+
+/**
+ * Authorizes an exam attempt finalization request against verified caller identity,
+ * existing attempt ownership, examId binding, and post-finalization immutability.
+ */
+export function authorizeAttemptFinalization(params: {
+  caller: AuthContext | null;
+  attemptId: string;
+  requestedExamId: string;
+  requestedStudentId?: string;
+  requestedStudentUid?: string;
+  existingAttempt?: {
+    id?: string;
+    examId?: string;
+    studentId?: string;
+    studentUid?: string;
+    userId?: string;
+    status?: string;
+  } | null;
+}): PolicyDecision & { isAlreadyFinalized?: boolean } {
+  const {
+    caller,
+    attemptId,
+    requestedExamId,
+    requestedStudentId,
+    requestedStudentUid,
+    existingAttempt,
+  } = params;
+
+  if (!caller || !caller.uid) {
+    return {
+      allowed: false,
+      statusCode: 401,
+      error: 'Yêu cầu đăng nhập hợp lệ để nộp bài thi.',
+    };
+  }
+
+  if (!isValidAttemptIdFormat(attemptId)) {
+    return {
+      allowed: false,
+      statusCode: 400,
+      error: 'Mã lượt làm bài (attemptId) không hợp lệ.',
+    };
+  }
+
+  const isStaff = caller.role === 'teacher' || caller.role === 'admin';
+
+  if (!isStaff) {
+    const requestedMatchesCaller =
+      (!requestedStudentUid || requestedStudentUid === caller.uid) &&
+      (!requestedStudentId || requestedStudentId === caller.uid);
+    if (!requestedMatchesCaller) {
+      return {
+        allowed: false,
+        statusCode: 403,
+        error: 'Truy cập bị từ chối: Bạn không có quyền nộp bài làm của học sinh khác.',
+      };
+    }
+  }
+
+  if (existingAttempt) {
+    if (
+      existingAttempt.examId &&
+      requestedExamId &&
+      existingAttempt.examId !== requestedExamId
+    ) {
+      return {
+        allowed: false,
+        statusCode: 403,
+        error: 'Truy cập bị từ chối: Mã bài làm không khớp với kỳ thi đang nộp.',
+      };
+    }
+
+    if (!isStaff) {
+      const ownerIds = new Set(
+        [existingAttempt.studentId, existingAttempt.studentUid, existingAttempt.userId]
+          .filter(Boolean)
+          .map(String)
+      );
+      if (ownerIds.size > 0 && !ownerIds.has(caller.uid)) {
+        return {
+          allowed: false,
+          statusCode: 403,
+          error: 'Truy cập bị từ chối: Bài làm này thuộc về tài khoản học sinh khác.',
+        };
+      }
+    }
+
+    const st = String(existingAttempt.status || '');
+    if (st === 'submitted' || st === 'graded' || st === 'timeout') {
+      return {
+        allowed: false,
+        statusCode: 409,
+        isAlreadyFinalized: true,
+        error: 'Lượt làm bài này đã được nộp và khóa điểm, không thể chỉnh sửa hoặc nộp lại.',
+      };
+    }
+  }
+
+  return { allowed: true, statusCode: 200 };
+}

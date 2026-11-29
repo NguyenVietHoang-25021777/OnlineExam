@@ -22,7 +22,7 @@ export const SecurityPermissionsView: React.FC = () => {
     },
     {
       title: 'Bảo vệ quyền Giáo viên (Teacher-Only Shield)',
-      description: 'Chỉ tài khoản giáo viên được cấp quyền (nguyenviethoang474@gmail.com hoặc role == "teacher") mới có quyền tạo/sửa/xóa học sinh, lớp học, môn học và kỹ năng.',
+      description: 'Chỉ tài khoản quản trị viên (/admins) hoặc giáo viên đã được phê duyệt (/teachers, role == "teacher") mới có quyền tạo/sửa/xóa học sinh, lớp học, môn học và kỹ năng.',
       status: 'active'
     },
     {

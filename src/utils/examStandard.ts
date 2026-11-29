@@ -582,6 +582,7 @@ export interface ProtectedAnswerKeyEntry {
 
 export interface ProtectedExamAnswerKeyDocument {
   examId: string;
+  teacherId?: string;
   examTemplateType: ExamTemplateType;
   resultReleaseMode: ExamResultReleaseMode;
   totalPoints: number;
@@ -628,6 +629,7 @@ export function buildProtectedAnswerKeyDocument(exam: Examination): ProtectedExa
 
   return {
     examId: exam.id,
+    ...(exam.teacherId ? { teacherId: exam.teacherId } : {}),
     examTemplateType: exam.examTemplateType || exam.templateType || 'custom',
     resultReleaseMode: exam.resultReleaseMode || 'score_only',
     totalPoints: Number(exam.totalPoints || 10),

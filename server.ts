@@ -20,16 +20,23 @@ import type { ProtectedExamAnswerKeyDocument } from './src/utils/examStandard.js
 import {
   authorizeAdminBootstrap,
   authorizeAnswerKeyAccess,
+  authorizeAttemptFinalization,
   authorizeExtractionJobAccess,
   authorizeLearningAnalysis,
   authorizeStorageDelete,
   authorizeStorageDownload,
   isPathTraversalAttempt,
   isPublicSafeImageObjectPath,
+  isValidAttemptIdFormat,
   normalizeObjectPath,
   sanitizeUidForStoragePath,
 } from './src/utils/serverAuthPolicy.js';
 import type { AuthContext } from './src/utils/serverAuthPolicy.js';
+import {
+  adminGetFirestoreDocument,
+  adminUpsertFirestoreDocument,
+  isServerFirestoreAdminConfigured,
+} from './src/utils/firestoreAdminClient.js';
 import { parseLatexDeterministic } from './src/utils/latexParser.js';
 import crypto from 'crypto';
 import { extractAndRenderLatexDiagrams, svgToDataUrl } from './src/utils/tikzRenderer.js';
@@ -153,7 +160,7 @@ for (const candidatePath of candidateFirebaseConfigPaths) {
   }
 }
 const FIREBASE_API_KEY = firebaseConfig.apiKey || process.env.VITE_FIREBASE_API_KEY || process.env.FIREBASE_API_KEY || '';
-const PRIMARY_TEACHER_EMAIL = 'nguyenviethoang474@gmail.com';
+const PRIMARY_TEACHER_EMAIL = (process.env.PRIMARY_ADMIN_EMAIL || '').trim();
 const fsDb = firebaseConfig.firestoreDatabaseId || process.env.FIREBASE_DATABASE_ID || '(default)';
 const firebaseProjectId = firebaseConfig.projectId || process.env.FIREBASE_PROJECT_ID || 'noted-coast-bv4kj';
 const baseDocUrl = `https://firestore.googleapis.com/v1/projects/${firebaseProjectId}/databases/${fsDb}/documents`;
@@ -227,9 +234,7 @@ function loadAdminSystemState(): AdminSystemState {
   return {
     bootstrapLocked: false,
     adminUids: [],
-    teacherApprovals: {
-      'teacher_demo_nguyenviethoang': { status: 'approved', updatedAt: new Date().toISOString(), email: PRIMARY_TEACHER_EMAIL, name: 'Thầy Nguyễn Việt Hoàng' }
-    },
+    teacherApprovals: {},
     userStatusOverrides: {}
   };
 }
@@ -279,8 +284,8 @@ async function verifyFirebaseTokenFromHeader(authHeader?: string): Promise<Verif
     };
     tokenVerificationCache.set(token, { user: verifiedUser, expiresAt: Date.now() + 5 * 60 * 1000 });
 
-    // Authoritative Admin UID Sync: If caller is designated primary admin, record their actual Firebase UID
-    if (verifiedUser.email.toLowerCase() === PRIMARY_TEACHER_EMAIL.toLowerCase()) {
+    // Optional env-configured primary admin UID sync (only active if PRIMARY_ADMIN_EMAIL env var is explicitly set)
+    if (PRIMARY_TEACHER_EMAIL && verifiedUser.email.toLowerCase() === PRIMARY_TEACHER_EMAIL.toLowerCase()) {
       const systemState = loadAdminSystemState();
       if (!systemState.adminUids.includes(verifiedUser.uid)) {
         systemState.adminUids.push(verifiedUser.uid);
@@ -295,7 +300,7 @@ async function verifyFirebaseTokenFromHeader(authHeader?: string): Promise<Verif
         };
         systemState.userStatusOverrides[verifiedUser.uid] = 'active';
         saveAdminSystemState(systemState);
-        console.log(`[Authoritative Admin Promoted] Verified Firebase UID: ${verifiedUser.uid} (${verifiedUser.email})`);
+        console.log(`[Authoritative Admin Promoted] Verified Firebase UID: ${verifiedUser.uid}`);
       }
     }
 
@@ -307,14 +312,14 @@ async function verifyFirebaseTokenFromHeader(authHeader?: string): Promise<Verif
 }
 
 function isUserAdmin(uid: string, email?: string): boolean {
-  if (email && email.toLowerCase() === PRIMARY_TEACHER_EMAIL.toLowerCase()) return true;
+  if (PRIMARY_TEACHER_EMAIL && email && email.toLowerCase() === PRIMARY_TEACHER_EMAIL.toLowerCase()) return true;
   const systemState = loadAdminSystemState();
   return systemState.adminUids.includes(uid);
 }
 
 function isUserApprovedTeacher(uid: string, email?: string): boolean {
   if (isUserAdmin(uid, email)) return true;
-  if (email && email.toLowerCase() === PRIMARY_TEACHER_EMAIL.toLowerCase()) return true;
+  if (PRIMARY_TEACHER_EMAIL && email && email.toLowerCase() === PRIMARY_TEACHER_EMAIL.toLowerCase()) return true;
   const systemState = loadAdminSystemState();
   const approval = systemState.teacherApprovals[uid];
   return approval?.status === 'approved';
@@ -471,7 +476,33 @@ async function fetchAuthoritativeExamMetadata(
   classIds?: string[];
   classNames?: string[];
 } | null> {
-  if (!examId || !authHeader) return null;
+  if (!examId) return null;
+  if (isServerFirestoreAdminConfigured()) {
+    const adminDoc = await adminGetFirestoreDocument('examinations', examId);
+    if (adminDoc) {
+      return {
+        id: examId,
+        teacherId: typeof adminDoc.teacherId === 'string' ? adminDoc.teacherId : undefined,
+        title: typeof adminDoc.title === 'string' ? adminDoc.title : undefined,
+        subjectName: typeof adminDoc.subjectName === 'string' ? adminDoc.subjectName : undefined,
+        status: typeof adminDoc.status === 'string' ? adminDoc.status : undefined,
+        maxAttempts: typeof adminDoc.maxAttempts === 'number' ? adminDoc.maxAttempts : undefined,
+        deadline: typeof adminDoc.deadline === 'string' ? adminDoc.deadline : undefined,
+        endTime: typeof adminDoc.endTime === 'string' ? adminDoc.endTime : undefined,
+        allowLateSubmission: typeof adminDoc.allowLateSubmission === 'boolean' ? adminDoc.allowLateSubmission : undefined,
+        resultReleaseMode: typeof adminDoc.resultReleaseMode === 'string' ? adminDoc.resultReleaseMode : undefined,
+        examTemplateType: typeof adminDoc.examTemplateType === 'string' ? adminDoc.examTemplateType : undefined,
+        templateType: typeof adminDoc.templateType === 'string' ? adminDoc.templateType : undefined,
+        totalPoints: typeof adminDoc.totalPoints === 'number' ? adminDoc.totalPoints : undefined,
+        passingScore: typeof adminDoc.passingScore === 'number' ? adminDoc.passingScore : undefined,
+        durationMinutes: typeof adminDoc.durationMinutes === 'number' ? adminDoc.durationMinutes : undefined,
+        classId: typeof adminDoc.classId === 'string' ? adminDoc.classId : undefined,
+        classIds: Array.isArray(adminDoc.classIds) ? adminDoc.classIds : undefined,
+        classNames: Array.isArray(adminDoc.classNames) ? adminDoc.classNames : undefined,
+      };
+    }
+  }
+  if (!authHeader) return null;
   try {
     const resp = await fetch(`${baseDocUrl}/examinations/${encodeURIComponent(examId)}`, {
       headers: {
@@ -501,6 +532,64 @@ async function fetchAuthoritativeExamMetadata(
       classId: readFsString(f, 'classId'),
       classIds: readFsStringArray(f, 'classIds'),
       classNames: readFsStringArray(f, 'classNames'),
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function fetchAuthoritativeAttemptMetadata(
+  attemptId: string,
+  authHeader?: string
+): Promise<{
+  id: string;
+  examId?: string;
+  studentId?: string;
+  studentUid?: string;
+  userId?: string;
+  status?: string;
+  attemptNumber?: number;
+  startTime?: string;
+  createdAt?: string;
+} | null> {
+  if (!isValidAttemptIdFormat(attemptId)) return null;
+  if (isServerFirestoreAdminConfigured()) {
+    const adminDoc = await adminGetFirestoreDocument('exam_attempts', attemptId);
+    if (adminDoc) {
+      return {
+        id: attemptId,
+        examId: typeof adminDoc.examId === 'string' ? adminDoc.examId : undefined,
+        studentId: typeof adminDoc.studentId === 'string' ? adminDoc.studentId : undefined,
+        studentUid: typeof adminDoc.studentUid === 'string' ? adminDoc.studentUid : undefined,
+        userId: typeof adminDoc.userId === 'string' ? adminDoc.userId : undefined,
+        status: typeof adminDoc.status === 'string' ? adminDoc.status : undefined,
+        attemptNumber: typeof adminDoc.attemptNumber === 'number' ? adminDoc.attemptNumber : undefined,
+        startTime: typeof adminDoc.startTime === 'string' ? adminDoc.startTime : undefined,
+        createdAt: typeof adminDoc.createdAt === 'string' ? adminDoc.createdAt : undefined,
+      };
+    }
+  }
+  if (!authHeader) return null;
+  try {
+    const resp = await fetch(`${baseDocUrl}/exam_attempts/${encodeURIComponent(attemptId)}`, {
+      headers: {
+        Authorization: authHeader.startsWith('Bearer ') ? authHeader : `Bearer ${authHeader}`,
+      },
+    });
+    if (!resp.ok) return null;
+    const docData = await resp.json();
+    const f = docData?.fields;
+    if (!f) return null;
+    return {
+      id: attemptId,
+      examId: readFsString(f, 'examId'),
+      studentId: readFsString(f, 'studentId'),
+      studentUid: readFsString(f, 'studentUid'),
+      userId: readFsString(f, 'userId'),
+      status: readFsString(f, 'status'),
+      attemptNumber: readFsNumber(f, 'attemptNumber'),
+      startTime: readFsString(f, 'startTime'),
+      createdAt: readFsString(f, 'createdAt'),
     };
   } catch {
     return null;
@@ -666,8 +755,8 @@ app.get('/api/auth/me', async (req, res) => {
     if (!caller) {
       return res.status(401).json({ error: 'Yêu cầu đăng nhập.' });
     }
-    const isMaster = caller.email?.toLowerCase() === PRIMARY_TEACHER_EMAIL.toLowerCase();
-    const isAdmin = isUserAdmin(caller.uid, caller.email) || isMaster;
+    const isMaster = Boolean(PRIMARY_TEACHER_EMAIL && caller.email?.toLowerCase() === PRIMARY_TEACHER_EMAIL.toLowerCase());
+    let isAdmin = isUserAdmin(caller.uid, caller.email) || isMaster;
     let isTeacher = isUserApprovedTeacher(caller.uid, caller.email);
     const systemState = loadAdminSystemState();
     const teacherApproval = systemState.teacherApprovals[caller.uid];
@@ -678,7 +767,13 @@ app.get('/api/auth/me', async (req, res) => {
     // Authoritative Firestore check for serverless cold starts (Vercel)
     if (!isAdmin && req.headers.authorization) {
       const authHeaders = { Authorization: req.headers.authorization };
-      if (!isTeacher) {
+      const adminResp = await fetch(`${baseDocUrl}/admins/${encodeURIComponent(caller.uid)}`, { headers: authHeaders }).catch(() => null);
+      if (adminResp && adminResp.ok) {
+        isAdmin = true;
+        isTeacher = true;
+        teacherApprovalStatus = 'approved';
+      }
+      if (!isAdmin && !isTeacher) {
         const teacherResp = await fetch(`${baseDocUrl}/teachers/${encodeURIComponent(caller.uid)}`, { headers: authHeaders }).catch(() => null);
         if (teacherResp && teacherResp.ok) {
           isTeacher = true;
@@ -932,26 +1027,14 @@ app.get('/api/admin/users', async (req, res) => {
       }
     });
 
-    // Ensure Master Admin is included
-    const masterEmail = PRIMARY_TEACHER_EMAIL.toLowerCase();
-    let hasMaster = false;
-    allUsersMap.forEach((u) => {
-      if (u.email.toLowerCase() === masterEmail) {
-        u.role = 'admin';
-        u.teacherApprovalStatus = 'approved';
-        hasMaster = true;
-      }
-    });
-    if (!hasMaster) {
-      allUsersMap.set('admin_primary_master', {
-        uid: systemState.initialAdminUid || 'admin_primary_master',
-        email: PRIMARY_TEACHER_EMAIL,
-        displayName: 'Thầy Nguyễn Việt Hoàng (Quản trị viên)',
-        role: 'admin',
-        requestedRole: 'admin',
-        teacherApprovalStatus: 'approved',
-        status: 'active',
-        updatedAt: systemState.bootstrappedAt || new Date().toISOString()
+    // Optional env-configured Master Admin enrichment (only when PRIMARY_ADMIN_EMAIL env var is explicitly set)
+    if (PRIMARY_TEACHER_EMAIL) {
+      const masterEmail = PRIMARY_TEACHER_EMAIL.toLowerCase();
+      allUsersMap.forEach((u) => {
+        if (u.email.toLowerCase() === masterEmail) {
+          u.role = 'admin';
+          u.teacherApprovalStatus = 'approved';
+        }
       });
     }
 
@@ -2987,23 +3070,37 @@ async function loadProtectedAnswerKeyDurable(
   if (registry[examId]) {
     return registry[examId];
   }
-  if (!supabaseAdmin) return null;
-  try {
-    const objectPath = getDurableAnswerKeyStoragePath(examId);
-    const { data, error } = await supabaseAdmin.storage
-      .from(SUPABASE_BUCKET)
-      .download(objectPath);
-    if (error || !data) return null;
-    const text = await data.text();
-    const parsed = JSON.parse(text) as ProtectedExamAnswerKeyDocument;
-    if (parsed && parsed.entries) {
+  if (supabaseAdmin) {
+    try {
+      const objectPath = getDurableAnswerKeyStoragePath(examId);
+      const { data, error } = await supabaseAdmin.storage
+        .from(SUPABASE_BUCKET)
+        .download(objectPath);
+      if (!error && data) {
+        const text = await data.text();
+        const parsed = JSON.parse(text) as ProtectedExamAnswerKeyDocument;
+        if (parsed && parsed.entries) {
+          registry[examId] = parsed;
+          saveExamAnswerKeysRegistry(registry);
+          return parsed;
+        }
+      }
+    } catch (err: any) {
+      console.warn('[ExamAnswerKeys] Durable Supabase download warning:', err?.message || err);
+    }
+  }
+
+  // Authoritative Firestore Admin fallback when service account is configured
+  if (isServerFirestoreAdminConfigured()) {
+    const fsKeyDoc = await adminGetFirestoreDocument('exam_answer_keys', examId);
+    if (fsKeyDoc && fsKeyDoc.entries && typeof fsKeyDoc.entries === 'object') {
+      const parsed = fsKeyDoc as unknown as ProtectedExamAnswerKeyDocument;
       registry[examId] = parsed;
       saveExamAnswerKeysRegistry(registry);
       return parsed;
     }
-  } catch (err: any) {
-    console.warn('[ExamAnswerKeys] Durable Supabase download warning:', err?.message || err);
   }
+
   return null;
 }
 
@@ -3241,9 +3338,9 @@ async function handleStartExamAttempt(req: express.Request, res: express.Respons
         };
       }
 
-      // Create a brand-new, completely independent attempt record
+      // Create a brand-new, completely independent attempt record using authoritative exam config
       const now = new Date();
-      const durationMinutes = Math.max(1, Number(examSnapshot.durationMinutes) || 45);
+      const durationMinutes = Math.max(1, Number(effectiveExamSnapshot.durationMinutes) || 45);
       const deadlineDate = new Date(now.getTime() + durationMinutes * 60 * 1000);
       const attemptNumber = eligibility.nextAttemptNumber;
       const newAttemptId = generateUniqueAttemptId(
@@ -3252,16 +3349,16 @@ async function handleStartExamAttempt(req: express.Request, res: express.Respons
         attemptNumber
       );
 
-      const rawQuestions = Array.isArray(examSnapshot.questions) ? examSnapshot.questions : [];
+      const rawQuestions = Array.isArray(effectiveExamSnapshot.questions) ? effectiveExamSnapshot.questions : [];
       const orderedQuestions = buildGroupAwareQuestionOrder(
         rawQuestions,
-        examSnapshot.stimulusGroups,
-        Boolean(examSnapshot.shuffleQuestions)
+        effectiveExamSnapshot.stimulusGroups,
+        Boolean(effectiveExamSnapshot.shuffleQuestions)
       );
       const randomizedQuestionIds = orderedQuestions.map((q: any) => q.id);
 
       const randomizedOptionsMap: Record<string, string[]> = {};
-      if (examSnapshot.shuffleOptions) {
+      if (effectiveExamSnapshot.shuffleOptions) {
         rawQuestions.forEach((q: any) => {
           const qType = q.questionType || q.type;
           if (Array.isArray(q.options) && q.options.length > 0 && qType !== 'true_false') {
@@ -3275,17 +3372,17 @@ async function handleStartExamAttempt(req: express.Request, res: express.Respons
       const newAttempt = {
         id: newAttemptId,
         examId: resolvedExamId,
-        examTitle: examSnapshot.title || 'Kỳ thi trực tuyến',
-        subjectName: examSnapshot.subjectName || 'Môn học',
-        examTemplateType: examSnapshot.examTemplateType || examSnapshot.templateType || 'custom',
-        resultReleaseMode: examSnapshot.resultReleaseMode || 'score_only',
+        examTitle: effectiveExamSnapshot.title || 'Kỳ thi trực tuyến',
+        subjectName: effectiveExamSnapshot.subjectName || 'Môn học',
+        examTemplateType: effectiveExamSnapshot.examTemplateType || effectiveExamSnapshot.templateType || 'custom',
+        resultReleaseMode: effectiveExamSnapshot.resultReleaseMode || 'score_only',
         studentId: resolvedStudentId,
         studentUid: resolvedStudentUid,
         userId: resolvedStudentUid,
         studentName: studentName || caller?.displayName || 'Học sinh',
-        classId: classId || examSnapshot.classId || examSnapshot.classIds?.[0] || '',
-        className: className || examSnapshot.classNames?.[0] || '',
-        teacherId: examSnapshot.teacherId || 'teacher_assigned',
+        classId: classId || effectiveExamSnapshot.classId || effectiveExamSnapshot.classIds?.[0] || '',
+        className: className || effectiveExamSnapshot.classNames?.[0] || '',
+        teacherId: effectiveExamSnapshot.teacherId || 'teacher_assigned',
         attemptNumber,
         startTime: now.toISOString(),
         deadline: deadlineDate.toISOString(),
@@ -3374,8 +3471,28 @@ app.post('/api/exams/finalize-attempt', async (req, res) => {
       }
     }
 
-    // Fetch authoritative exam config from Firestore so students cannot spoof deadline/maxAttempts/resultReleaseMode
-    const authoritativeMeta = await fetchAuthoritativeExamMetadata(resolvedExamId, req.headers.authorization);
+    // Fetch authoritative exam config & durable attempt state from Firestore (protects across serverless cold starts)
+    const [authoritativeMeta, fsAttemptMeta] = await Promise.all([
+      fetchAuthoritativeExamMetadata(resolvedExamId, req.headers.authorization),
+      fetchAuthoritativeAttemptMetadata(String(attemptId), req.headers.authorization),
+    ]);
+
+    const preCheck = authorizeAttemptFinalization({
+      caller,
+      attemptId: String(attemptId),
+      requestedExamId: resolvedExamId,
+      requestedStudentId: studentId ? String(studentId) : undefined,
+      requestedStudentUid: studentUid ? String(studentUid) : undefined,
+      existingAttempt: fsAttemptMeta,
+    });
+    if (!preCheck.allowed) {
+      return res.status(preCheck.statusCode).json({
+        success: false,
+        error: preCheck.error,
+        reasonCode: preCheck.isAlreadyFinalized ? 'ATTEMPT_ALREADY_FINALIZED' : 'ATTEMPT_FORBIDDEN',
+      });
+    }
+
     const effectiveExamConfig = authoritativeMeta
       ? { ...(examSnapshot || {}), ...authoritativeMeta, id: resolvedExamId }
       : { ...(examSnapshot || {}), id: resolvedExamId };
@@ -3555,8 +3672,8 @@ app.post('/api/exams/finalize-attempt', async (req, res) => {
     const maxPossibleScore = gradingOutput.maxScore;
     const percentage = gradingOutput.percentage;
     const configuredPassingScore =
-      typeof examSnapshot?.passingScore === 'number' && Number.isFinite(examSnapshot.passingScore)
-        ? examSnapshot.passingScore
+      typeof effectiveExamConfig?.passingScore === 'number' && Number.isFinite(effectiveExamConfig.passingScore)
+        ? effectiveExamConfig.passingScore
         : undefined;
     const passed =
       configuredPassingScore !== undefined
@@ -3572,7 +3689,7 @@ app.post('/api/exams/finalize-attempt', async (req, res) => {
     }));
 
     const resolvedStartTime = startTime || existing?.startTime || existing?.createdAt || now;
-    const durationMinutes = Number(examSnapshot?.durationMinutes) || 90;
+    const durationMinutes = Number(effectiveExamConfig?.durationMinutes) || 90;
     const maxDurationSec = Math.max(60, durationMinutes * 60);
     const rawDiffSec = Math.round((new Date(now).getTime() - new Date(resolvedStartTime).getTime()) / 1000);
     const resolvedCompletionSec =
@@ -3636,10 +3753,22 @@ app.post('/api/exams/finalize-attempt', async (req, res) => {
       saveAttemptsRegistry(updatedAttempts);
     });
 
-    console.log(`[Authoritative Exam Finalize] Attempt #${resolvedAttemptNumber} (${attemptId}) scored: ${finalScore}/${maxPossibleScore} (${percentage}%). Status: ${finalStatus}`);
+    // Authoritative server-side Firestore persistence when Firebase Service Account is configured
+    let serverPersisted = false;
+    if (isServerFirestoreAdminConfigured()) {
+      const adminWrite = await adminUpsertFirestoreDocument('exam_attempts', attemptId, finalizedAttempt);
+      if (adminWrite.persisted) {
+        serverPersisted = true;
+      } else {
+        console.warn('[Authoritative Exam Finalize] Firestore Admin write notice:', adminWrite.error);
+      }
+    }
+
+    console.log(`[Authoritative Exam Finalize] Attempt #${resolvedAttemptNumber} (${attemptId}) scored: ${finalScore}/${maxPossibleScore} (${percentage}%). Status: ${finalStatus}. ServerPersisted: ${serverPersisted}`);
 
     return res.json({
       success: true,
+      serverPersisted,
       message: hasEssayQuestions
         ? 'Đã nộp bài thi thành công! Điểm trắc nghiệm đã được ghi nhận, phần tự luận đang chờ giáo viên chấm.'
         : `Đã nộp bài thi thành công! Điểm số: ${finalScore}/${maxPossibleScore}`,

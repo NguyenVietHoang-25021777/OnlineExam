@@ -39,8 +39,6 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
-export const PRIMARY_TEACHER_EMAIL = 'nguyenviethoang474@gmail.com';
-
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [currentUser, setCurrentUser] = useState<FirebaseUser | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
@@ -59,7 +57,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         await user.getIdToken(true).catch(() => null);
       }
       const token = await user.getIdToken().catch(() => null);
-      const isDesignatedMaster = user.email?.toLowerCase() === PRIMARY_TEACHER_EMAIL.toLowerCase();
 
       // Consult backend authoritative state
       let serverRoleInfo: { role?: UserRole; teacherApprovalStatus?: string; isAdmin?: boolean; isTeacher?: boolean } | null = null;
@@ -77,13 +74,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
       }
 
-      // 1. Check if user is in /admins collection
+      // 1. Check if user is in /admins collection (authoritative RBAC)
       const adminSnap = await getDoc(doc(db, 'admins', user.uid)).catch(() => null);
-      const isRegisteredAdmin = (adminSnap && adminSnap.exists()) || isDesignatedMaster || serverRoleInfo?.isAdmin;
+      const isRegisteredAdmin = Boolean((adminSnap && adminSnap.exists()) || serverRoleInfo?.isAdmin);
 
       // 2. Check if user is in /teachers collection
       const teacherSnap = await getDoc(doc(db, 'teachers', user.uid)).catch(() => null);
-      const isApprovedTeacher = (teacherSnap && teacherSnap.exists()) || serverRoleInfo?.isTeacher || serverRoleInfo?.teacherApprovalStatus === 'approved';
+      const isApprovedTeacher = Boolean((teacherSnap && teacherSnap.exists()) || serverRoleInfo?.isTeacher || serverRoleInfo?.teacherApprovalStatus === 'approved');
 
       const userRef = doc(db, 'users', user.uid);
       const snap = await getDoc(userRef).catch(() => null);
@@ -96,15 +93,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (isRegisteredAdmin) {
           finalRole = 'admin';
           approvalStatus = 'approved';
-          if (isDesignatedMaster && (!adminSnap || !adminSnap.exists())) {
-            await setDoc(doc(db, 'admins', user.uid), {
-              uid: user.uid,
-              email: user.email || PRIMARY_TEACHER_EMAIL,
-              displayName: user.displayName || 'Quản trị viên Hệ thống',
-              createdAt: new Date().toISOString(),
-              grantedBy: 'system_bootstrap'
-            }).catch(() => null);
-          }
         } else if (isApprovedTeacher || data.teacherApprovalStatus === 'approved' || data.role === 'teacher') {
           finalRole = 'teacher';
           approvalStatus = 'approved';
@@ -120,9 +108,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           resolvedName = data.displayName;
         }
         if (!resolvedName) {
-          resolvedName = isDesignatedMaster
-            ? 'Thầy Nguyễn Việt Hoàng (Quản trị viên)'
-            : (user.email ? user.email.split('@')[0] : 'Người dùng SmartExam');
+          resolvedName = user.email ? user.email.split('@')[0] : 'Người dùng SmartExam';
         }
 
         const syncedProfile: UserProfile = {
@@ -179,14 +165,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           roleToAssign = 'admin';
           approvalStatus = 'approved';
           accountStatus = 'active';
-
-          await setDoc(doc(db, 'admins', user.uid), {
-            uid: user.uid,
-            email: user.email || PRIMARY_TEACHER_EMAIL,
-            displayName: user.displayName || 'Thầy Nguyễn Việt Hoàng (Quản trị viên)',
-            createdAt: new Date().toISOString(),
-            grantedBy: 'system_bootstrap'
-          }).catch(() => null);
         } else if (isApprovedTeacher) {
           roleToAssign = 'teacher';
           approvalStatus = 'approved';
@@ -253,13 +231,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     } catch (err) {
       console.warn('Could not sync user profile in Firestore:', err);
-      const isDesignatedMaster = user.email?.toLowerCase() === PRIMARY_TEACHER_EMAIL.toLowerCase();
       const fallbackName = explicitName || user.displayName || (user.email ? user.email.split('@')[0] : 'Người dùng SmartExam');
       const fallback: UserProfile = {
         uid: user.uid,
         email: user.email || '',
-        displayName: isDesignatedMaster ? 'Thầy Nguyễn Việt Hoàng (Quản trị viên)' : fallbackName,
-        role: isDesignatedMaster ? 'admin' : 'student',
+        displayName: fallbackName,
+        role: 'student',
         status: 'active',
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString()

@@ -255,6 +255,9 @@ export const AdminDashboard: React.FC = () => {
   const handleOneTimeAdminBootstrap = async () => {
     try {
       const token = await getIdToken();
+      if (!profile?.uid || !profile?.email) {
+        throw new Error('Không tìm thấy thông tin tài khoản quản trị viên đang đăng nhập.');
+      }
       const res = await fetch('/api/admin/setup-initial-admin', {
         method: 'POST',
         headers: {
@@ -262,8 +265,8 @@ export const AdminDashboard: React.FC = () => {
           ...(token ? { Authorization: `Bearer ${token}` } : {})
         },
         body: JSON.stringify({
-          adminUid: profile?.uid || 'admin_initial_master',
-          adminEmail: profile?.email || 'nguyenviethoang474@gmail.com'
+          adminUid: profile.uid,
+          adminEmail: profile.email
         })
       });
       const parsed = await parseApiJson(res, 'Không thể thiết lập Admin ban đầu.');

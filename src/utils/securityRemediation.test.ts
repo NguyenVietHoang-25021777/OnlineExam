@@ -1,16 +1,32 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  createServiceAccountJwt,
+  fromFirestoreRestDocument,
+  parseServiceAccountFromEnv,
+  toFirestoreRestDocument,
+} from './firestoreAdminClient';
+import {
   authorizeAdminBootstrap,
   authorizeAnswerKeyAccess,
+  authorizeAttemptFinalization,
   authorizeExtractionJobAccess,
   authorizeLearningAnalysis,
   authorizeStorageDelete,
   authorizeStorageDownload,
   isPublicSafeImageObjectPath,
+  isValidAttemptIdFormat,
   type AuthContext,
 } from './serverAuthPolicy';
+import {
+  buildProtectedAnswerKeyDocument,
+  gradeExaminationSubmission,
+  mergeAnswerKeysIntoExamination,
+  stripAnswerKeysFromExamination,
+} from './examStandard';
+import type { Examination } from '../types';
 
 const rootDir = process.cwd();
 
@@ -211,7 +227,7 @@ const studentA: AuthContext = { uid: 'student_a', email: 'sa@example.com', role:
   assert.equal(storageRules.includes('nguyenviethoang474@gmail.com'), false);
 }
 
-// 13. Firestore rules static hardening verification
+// 13. Firestore rules static hardening verification (Phase 1 + Phase 2)
 {
   const fsRules = fs.readFileSync(path.join(rootDir, 'firestore.rules'), 'utf-8');
   assert.equal(
@@ -224,6 +240,346 @@ const studentA: AuthContext = { uid: 'student_a', email: 'sa@example.com', role:
     false,
     '/classes update tautology must be removed from firestore.rules'
   );
+  assert.ok(
+    fsRules.includes('allow list: if isAdmin();'),
+    '/users and /system list access must be restricted to isAdmin()'
+  );
+  const usersBlockStart = fsRules.indexOf('match /users/{userId}');
+  assert.ok(usersBlockStart > 0);
+  const usersBlock = fsRules.slice(usersBlockStart, usersBlockStart + 300);
+  assert.ok(
+    usersBlock.includes('allow list: if isAdmin();'),
+    '/users/{userId} must restrict list to isAdmin()'
+  );
+  const attemptsBlockStart = fsRules.indexOf('match /exam_attempts/{attemptId}');
+  assert.ok(attemptsBlockStart > 0);
+  const attemptsBlock = fsRules.slice(attemptsBlockStart, attemptsBlockStart + 4200);
+  assert.ok(
+    attemptsBlock.includes('request.resource.data.diff(resource.data).affectedKeys().hasOnly(['),
+    '/exam_attempts must enforce affectedKeys().hasOnly allowlists for autosave and finalization'
+  );
+  assert.ok(
+    attemptsBlock.includes('request.resource.data.studentId == request.auth.uid'),
+    '/exam_attempts student create must lock studentId == request.auth.uid'
+  );
+  assert.ok(
+    fsRules.includes("resource.data.get('objectPath', '').matches('^(attachments|question-images|materials)/.*')"),
+    '/uploaded_files and /uploadedFiles must restrict student reads of teacher files to safe prefixes'
+  );
+  assert.ok(
+    fsRules.includes("'teacherId' in request.resource.data &&") &&
+      fsRules.includes('request.resource.data.teacherId == request.auth.uid'),
+    '/exam_answer_keys must require teacherId == request.auth.uid on teacher writes'
+  );
+  // Balanced delimiter sanity check on firestore.rules & storage.rules
+  for (const rulesFile of ['firestore.rules', 'storage.rules']) {
+    const content = fs.readFileSync(path.join(rootDir, rulesFile), 'utf-8');
+    let braces = 0;
+    let parens = 0;
+    let brackets = 0;
+    for (const ch of content) {
+      if (ch === '{') braces++;
+      else if (ch === '}') braces--;
+      else if (ch === '(') parens++;
+      else if (ch === ')') parens--;
+      else if (ch === '[') brackets++;
+      else if (ch === ']') brackets--;
+    }
+    assert.equal(braces, 0, `${rulesFile} must have balanced braces`);
+    assert.equal(parens, 0, `${rulesFile} must have balanced parens`);
+    assert.equal(brackets, 0, `${rulesFile} must have balanced brackets`);
+  }
+}
+
+// 14. Phase 2: Attempt finalization authorization (forged attemptId, cross-student, wrong examId, repeated finalization)
+{
+  assert.equal(isValidAttemptIdFormat('att_exam1_studentA_1'), true);
+  assert.equal(isValidAttemptIdFormat('../etc/passwd'), false);
+  assert.equal(isValidAttemptIdFormat('ab'), false);
+  assert.equal(isValidAttemptIdFormat('has space'), false);
+
+  assert.equal(
+    authorizeAttemptFinalization({
+      caller: null,
+      attemptId: 'att_exam1_student_a_1',
+      requestedExamId: 'exam_1',
+    }).statusCode,
+    401
+  );
+
+  assert.equal(
+    authorizeAttemptFinalization({
+      caller: studentA,
+      attemptId: '../forged',
+      requestedExamId: 'exam_1',
+    }).statusCode,
+    400
+  );
+
+  // Student tries to submit on behalf of another student
+  assert.equal(
+    authorizeAttemptFinalization({
+      caller: studentA,
+      attemptId: 'att_exam1_student_b_1',
+      requestedExamId: 'exam_1',
+      requestedStudentId: 'student_b',
+      requestedStudentUid: 'student_b',
+    }).statusCode,
+    403
+  );
+
+  // Student tries to finalize another student's existing attempt record
+  assert.equal(
+    authorizeAttemptFinalization({
+      caller: studentA,
+      attemptId: 'att_exam1_student_b_1',
+      requestedExamId: 'exam_1',
+      requestedStudentId: 'student_a',
+      requestedStudentUid: 'student_a',
+      existingAttempt: {
+        id: 'att_exam1_student_b_1',
+        examId: 'exam_1',
+        studentId: 'student_b',
+        studentUid: 'student_b',
+        status: 'in_progress',
+      },
+    }).statusCode,
+    403
+  );
+
+  // Student tries to bind an attempt from exam_1 to exam_2
+  assert.equal(
+    authorizeAttemptFinalization({
+      caller: studentA,
+      attemptId: 'att_exam1_student_a_1',
+      requestedExamId: 'exam_2',
+      requestedStudentId: 'student_a',
+      requestedStudentUid: 'student_a',
+      existingAttempt: {
+        id: 'att_exam1_student_a_1',
+        examId: 'exam_1',
+        studentId: 'student_a',
+        studentUid: 'student_a',
+        status: 'in_progress',
+      },
+    }).statusCode,
+    403
+  );
+
+  // Repeated / post-finalization submission rejected with 409
+  for (const terminalStatus of ['submitted', 'graded', 'timeout']) {
+    const res = authorizeAttemptFinalization({
+      caller: studentA,
+      attemptId: 'att_exam1_student_a_1',
+      requestedExamId: 'exam_1',
+      requestedStudentId: 'student_a',
+      requestedStudentUid: 'student_a',
+      existingAttempt: {
+        id: 'att_exam1_student_a_1',
+        examId: 'exam_1',
+        studentId: 'student_a',
+        studentUid: 'student_a',
+        status: terminalStatus,
+      },
+    });
+    assert.equal(res.allowed, false);
+    assert.equal(res.statusCode, 409);
+    assert.equal(res.isAlreadyFinalized, true);
+  }
+
+  // Valid in_progress finalization allowed
+  const validRes = authorizeAttemptFinalization({
+    caller: studentA,
+    attemptId: 'att_exam1_student_a_1',
+    requestedExamId: 'exam_1',
+    requestedStudentId: 'student_a',
+    requestedStudentUid: 'student_a',
+    existingAttempt: {
+      id: 'att_exam1_student_a_1',
+      examId: 'exam_1',
+      studentId: 'student_a',
+      studentUid: 'student_a',
+      status: 'in_progress',
+    },
+  });
+  assert.equal(validRes.allowed, true);
+  assert.equal(validRes.statusCode, 200);
+}
+
+// 15. Phase 2: Forged client answer keys cannot award bogus scores & protected key doc carries teacherId
+{
+  const authoritativeExam = {
+    id: 'exam_sec_test',
+    teacherId: 'teacher_a',
+    title: 'Security Test Exam',
+    subjectName: 'Toán',
+    durationMinutes: 45,
+    totalPoints: 1,
+    status: 'published',
+    questions: [
+      {
+        id: 'q1',
+        questionId: 'q1',
+        questionType: 'multiple_choice',
+        type: 'multiple_choice',
+        points: 1,
+        content: '2 + 2 = ?',
+        correctAnswer: 'B',
+        options: [
+          { id: 'opt_a', label: 'A', text: '3', isCorrect: false },
+          { id: 'opt_b', label: 'B', text: '4', isCorrect: true },
+        ],
+      },
+    ],
+  } as unknown as Examination;
+
+  const protectedKey = buildProtectedAnswerKeyDocument(authoritativeExam);
+  assert.equal(protectedKey.teacherId, 'teacher_a', 'Protected key doc must include teacherId');
+
+  // Attacker forges examSnapshot claiming A is correct and submits A
+  const forgedClientExam = {
+    ...authoritativeExam,
+    questions: [
+      {
+        ...authoritativeExam.questions[0],
+        correctAnswer: 'A',
+        options: [
+          { id: 'opt_a', label: 'A', text: '3', isCorrect: true },
+          { id: 'opt_b', label: 'B', text: '4', isCorrect: false },
+        ],
+      },
+    ],
+  } as unknown as Examination;
+
+  const strippedClientExam = stripAnswerKeysFromExamination(forgedClientExam);
+  const authoritativeGradingExam = mergeAnswerKeysIntoExamination(strippedClientExam, protectedKey);
+  const forgedAnswerResult = gradeExaminationSubmission(authoritativeGradingExam, { q1: 'A' });
+  assert.equal(forgedAnswerResult.totalScore, 0, 'Forged client answer key must never award points');
+
+  const genuineAnswerResult = gradeExaminationSubmission(authoritativeGradingExam, { q1: 'B' });
+  assert.equal(genuineAnswerResult.totalScore, 1, 'Authoritative server key must grade genuine answer accurately');
+}
+
+// 16. Phase 2: Server authoritative attempt verification & read-only admin preflight script
+{
+  const serverSource = fs.readFileSync(path.join(rootDir, 'server.ts'), 'utf-8');
+  assert.ok(
+    serverSource.includes('fetchAuthoritativeAttemptMetadata'),
+    'server.ts must verify durable Firestore attempt state on finalization'
+  );
+  assert.ok(
+    serverSource.includes('authorizeAttemptFinalization('),
+    'server.ts must enforce authorizeAttemptFinalization before grading'
+  );
+  assert.ok(
+    serverSource.includes('process.env.PRIMARY_ADMIN_EMAIL'),
+    'server.ts should support PRIMARY_ADMIN_EMAIL env override'
+  );
+
+  const preflightPath = path.join(rootDir, 'scripts', 'verify-admin-preflight.ts');
+  assert.equal(fs.existsSync(preflightPath), true, 'Read-only admin preflight script must exist');
+  const preflightSource = fs.readFileSync(preflightPath, 'utf-8');
+  assert.equal(preflightSource.includes("method: 'PATCH'"), false, 'Preflight script must not mutate Firestore');
+  assert.equal(preflightSource.includes("method: 'PUT'"), false, 'Preflight script must not mutate Firestore');
+  assert.equal(preflightSource.includes("method: 'DELETE'"), false, 'Preflight script must not mutate Firestore');
+  assert.equal(preflightSource.includes('setDoc('), false, 'Preflight script must not write to Firestore');
+  assert.equal(preflightSource.includes('updateDoc('), false, 'Preflight script must not write to Firestore');
+  assert.equal(preflightSource.includes('deleteDoc('), false, 'Preflight script must not delete from Firestore');
+}
+
+// 17. Server-authoritative Firestore Admin client (SEC-005 upgrade) & Phase 2.5 artifacts
+{
+  // Empty env -> not configured
+  assert.equal(parseServiceAccountFromEnv({}), null);
+
+  // Ephemeral test RSA keypair (never persisted, generated in memory solely for JWT verification)
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+  });
+  const sampleSa = {
+    project_id: 'noted-coast-bv4kj',
+    client_email: 'test-sa@noted-coast-bv4kj.iam.gserviceaccount.com',
+    private_key: privateKey,
+  };
+
+  // Raw JSON parsing
+  const parsedRaw = parseServiceAccountFromEnv({
+    FIREBASE_SERVICE_ACCOUNT_JSON: JSON.stringify(sampleSa),
+  });
+  assert.ok(parsedRaw);
+  assert.equal(parsedRaw.projectId, 'noted-coast-bv4kj');
+  assert.equal(parsedRaw.clientEmail, sampleSa.client_email);
+  assert.equal(parsedRaw.databaseId, 'ai-studio-18d5f1de-e52a-45d8-901b-74666407ad8e');
+
+  // Base64 JSON parsing
+  const parsedB64 = parseServiceAccountFromEnv({
+    FIREBASE_SERVICE_ACCOUNT_JSON: Buffer.from(JSON.stringify(sampleSa), 'utf-8').toString('base64'),
+  });
+  assert.ok(parsedB64);
+  assert.equal(parsedB64.clientEmail, sampleSa.client_email);
+
+  // RS256 JWT signing & cryptographic signature verification
+  const jwt = createServiceAccountJwt(parsedRaw, 1700000000);
+  const parts = jwt.split('.');
+  assert.equal(parts.length, 3);
+  const verifier = crypto.createVerify('RSA-SHA256');
+  verifier.update(`${parts[0]}.${parts[1]}`);
+  verifier.end();
+  const sigBuf = Buffer.from(parts[2].replace(/-/g, '+').replace(/_/g, '/'), 'base64');
+  assert.equal(verifier.verify(publicKey, sigBuf), true, 'Service Account JWT signature must verify');
+
+  // Firestore REST value roundtrip
+  const sampleAttempt = {
+    id: 'att_1',
+    score: 8.75,
+    attemptNumber: 2,
+    passed: true,
+    answers: { q1: 'D', q2: { a: true, b: false } },
+    randomizedQuestionIds: ['q1', 'q2'],
+    feedback: null,
+  };
+  const encodedDoc = toFirestoreRestDocument(sampleAttempt);
+  const decodedDoc = fromFirestoreRestDocument(encodedDoc);
+  assert.deepEqual(decodedDoc, sampleAttempt);
+
+  // Server & client wiring for serverPersisted
+  const serverSource = fs.readFileSync(path.join(rootDir, 'server.ts'), 'utf-8');
+  assert.ok(serverSource.includes('adminUpsertFirestoreDocument('));
+  assert.ok(serverSource.includes('serverPersisted'));
+  const dbServiceSource = fs.readFileSync(path.join(rootDir, 'src', 'services', 'dbService.ts'), 'utf-8');
+  assert.ok(dbServiceSource.includes('if (!serverPersisted)'));
+
+  // SEC-010: Zero hardcoded personal admin email across rules, server, and frontend auth/UI
+  const sec010Files = [
+    path.join(rootDir, 'firestore.rules'),
+    path.join(rootDir, 'storage.rules'),
+    path.join(rootDir, 'server.ts'),
+    path.join(rootDir, 'src', 'context', 'AuthContext.tsx'),
+    path.join(rootDir, 'src', 'components', 'views', 'AdminDashboard.tsx'),
+    path.join(rootDir, 'src', 'components', 'views', 'SecurityPermissionsView.tsx'),
+  ];
+  for (const filePath of sec010Files) {
+    const content = fs.readFileSync(filePath, 'utf-8');
+    assert.equal(
+      content.toLowerCase().includes('nguyenviethoang474@gmail.com'),
+      false,
+      `Hardcoded primary admin email must be removed from ${path.basename(filePath)}`
+    );
+  }
+
+  // Firebase config & Emulator test suite & Production security verifier exist
+  const firebaseJson = JSON.parse(fs.readFileSync(path.join(rootDir, 'firebase.json'), 'utf-8'));
+  assert.equal(firebaseJson.firestore[0].database, 'ai-studio-18d5f1de-e52a-45d8-901b-74666407ad8e');
+  assert.equal(firebaseJson.firestore[0].rules, 'firestore.rules');
+  const firebaserc = JSON.parse(fs.readFileSync(path.join(rootDir, '.firebaserc'), 'utf-8'));
+  assert.equal(firebaserc.projects.default, 'noted-coast-bv4kj');
+  assert.equal(fs.existsSync(path.join(rootDir, 'scripts', 'firestore-rules-emulator.test.ts')), true);
+  assert.equal(fs.existsSync(path.join(rootDir, 'scripts', 'verify-production-security.ts')), true);
+  const prodVerifySrc = fs.readFileSync(path.join(rootDir, 'scripts', 'verify-production-security.ts'), 'utf-8');
+  assert.equal(prodVerifySrc.includes("method: 'PATCH'"), false);
+  assert.equal(prodVerifySrc.includes("method: 'DELETE'"), false);
 }
 
 console.log('ALL SECURITY REMEDIATION TESTS PASSED');

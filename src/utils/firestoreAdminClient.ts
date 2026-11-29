@@ -1,0 +1,279 @@
+/**
+ * Zero-dependency server-side Firestore Admin REST client using Google OAuth2 Service Account JWTs.
+ *
+ * Enables 100% server-authoritative Firestore reads/writes (e.g., exam attempt finalization & answer-key lookup)
+ * when `FIREBASE_SERVICE_ACCOUNT_JSON` (or `FIREBASE_CLIENT_EMAIL` + `FIREBASE_PRIVATE_KEY`) is configured
+ * as a server-only environment variable on Vercel/Node.
+ *
+ * Falls back gracefully (returns false / null) on Starter Tier when no service account is configured.
+ * NEVER logs or exposes private keys or tokens.
+ */
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+
+export interface FirebaseServiceAccountConfig {
+  projectId: string;
+  databaseId: string;
+  clientEmail: string;
+  privateKey: string;
+}
+
+interface CachedAccessToken {
+  accessToken: string;
+  expiresAtMs: number;
+  cacheKey: string;
+}
+
+let cachedToken: CachedAccessToken | null = null;
+
+function readDefaultProjectConfig(): { projectId: string; databaseId: string } {
+  try {
+    const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    if (fs.existsSync(cfgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
+      return {
+        projectId: String(parsed.projectId || '').trim(),
+        databaseId: String(parsed.firestoreDatabaseId || '(default)').trim(),
+      };
+    }
+  } catch {
+    // ignore fallback read errors
+  }
+  return { projectId: '', databaseId: '(default)' };
+}
+
+export function parseServiceAccountFromEnv(
+  env: Record<string, string | undefined> = process.env
+): FirebaseServiceAccountConfig | null {
+  const defaults = readDefaultProjectConfig();
+  const databaseId = (env.FIREBASE_FIRESTORE_DATABASE_ID || defaults.databaseId || '(default)').trim();
+
+  const rawJson = (env.FIREBASE_SERVICE_ACCOUNT_JSON || '').trim();
+  if (rawJson) {
+    try {
+      const decoded = rawJson.startsWith('{')
+        ? rawJson
+        : Buffer.from(rawJson, 'base64').toString('utf-8');
+      const parsed = JSON.parse(decoded);
+      const clientEmail = String(parsed.client_email || parsed.clientEmail || '').trim();
+      const privateKey = String(parsed.private_key || parsed.privateKey || '').replace(/\\n/g, '\n').trim();
+      const projectId = String(parsed.project_id || parsed.projectId || env.FIREBASE_PROJECT_ID || defaults.projectId || '').trim();
+      if (clientEmail && privateKey && projectId) {
+        return { projectId, databaseId, clientEmail, privateKey };
+      }
+    } catch {
+      return null;
+    }
+  }
+
+  const clientEmail = (env.FIREBASE_CLIENT_EMAIL || '').trim();
+  const privateKey = (env.FIREBASE_PRIVATE_KEY || '').replace(/\\n/g, '\n').trim();
+  const projectId = (env.FIREBASE_PROJECT_ID || defaults.projectId || '').trim();
+  if (clientEmail && privateKey && projectId) {
+    return { projectId, databaseId, clientEmail, privateKey };
+  }
+
+  return null;
+}
+
+export function isServerFirestoreAdminConfigured(
+  env: Record<string, string | undefined> = process.env
+): boolean {
+  return parseServiceAccountFromEnv(env) !== null;
+}
+
+function base64UrlEncode(input: string | Buffer): string {
+  const buf = typeof input === 'string' ? Buffer.from(input, 'utf-8') : input;
+  return buf.toString('base64').replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
+}
+
+export function createServiceAccountJwt(
+  cfg: FirebaseServiceAccountConfig,
+  nowEpochSec: number = Math.floor(Date.now() / 1000)
+): string {
+  const header = { alg: 'RS256', typ: 'JWT' };
+  const payload = {
+    iss: cfg.clientEmail,
+    sub: cfg.clientEmail,
+    aud: 'https://oauth2.googleapis.com/token',
+    scope: 'https://www.googleapis.com/auth/datastore',
+    iat: nowEpochSec,
+    exp: nowEpochSec + 3600,
+  };
+  const signingInput = `${base64UrlEncode(JSON.stringify(header))}.${base64UrlEncode(JSON.stringify(payload))}`;
+  const signer = crypto.createSign('RSA-SHA256');
+  signer.update(signingInput);
+  signer.end();
+  const signature = signer.sign(cfg.privateKey);
+  return `${signingInput}.${base64UrlEncode(signature)}`;
+}
+
+async function getServiceAccountAccessToken(cfg: FirebaseServiceAccountConfig): Promise<string> {
+  const nowMs = Date.now();
+  const cacheKey = `${cfg.projectId}:${cfg.clientEmail}`;
+  if (cachedToken && cachedToken.cacheKey === cacheKey && cachedToken.expiresAtMs > nowMs + 5 * 60 * 1000) {
+    return cachedToken.accessToken;
+  }
+
+  const assertion = createServiceAccountJwt(cfg, Math.floor(nowMs / 1000));
+  const body = new URLSearchParams({
+    grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+    assertion,
+  });
+  const resp = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: body.toString(),
+  });
+  if (!resp.ok) {
+    throw new Error(`OAuth2 token exchange failed with HTTP ${resp.status}`);
+  }
+  const data = (await resp.json()) as { access_token?: string; expires_in?: number };
+  if (!data.access_token) {
+    throw new Error('OAuth2 token response missing access_token');
+  }
+  const expiresInSec = Number(data.expires_in) || 3600;
+  cachedToken = {
+    accessToken: data.access_token,
+    expiresAtMs: nowMs + expiresInSec * 1000,
+    cacheKey,
+  };
+  return data.access_token;
+}
+
+export function toFirestoreRestValue(val: unknown): Record<string, any> {
+  if (val === null || val === undefined) {
+    return { nullValue: null };
+  }
+  if (typeof val === 'boolean') {
+    return { booleanValue: val };
+  }
+  if (typeof val === 'number') {
+    if (!Number.isFinite(val)) return { nullValue: null };
+    return Number.isInteger(val) ? { integerValue: String(val) } : { doubleValue: val };
+  }
+  if (typeof val === 'string') {
+    return { stringValue: val };
+  }
+  if (Array.isArray(val)) {
+    return {
+      arrayValue: {
+        values: val.filter((item) => item !== undefined).map((item) => toFirestoreRestValue(item)),
+      },
+    };
+  }
+  if (typeof val === 'object') {
+    const fields: Record<string, any> = {};
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+      if (v !== undefined) {
+        fields[k] = toFirestoreRestValue(v);
+      }
+    }
+    return { mapValue: { fields } };
+  }
+  return { stringValue: String(val) };
+}
+
+export function toFirestoreRestDocument(data: Record<string, unknown>): { fields: Record<string, any> } {
+  const fields: Record<string, any> = {};
+  for (const [k, v] of Object.entries(data)) {
+    if (v !== undefined) {
+      fields[k] = toFirestoreRestValue(v);
+    }
+  }
+  return { fields };
+}
+
+export function fromFirestoreRestValue(val: any): any {
+  if (!val || typeof val !== 'object') return null;
+  if ('stringValue' in val) return val.stringValue;
+  if ('booleanValue' in val) return Boolean(val.booleanValue);
+  if ('integerValue' in val) return Number(val.integerValue);
+  if ('doubleValue' in val) return Number(val.doubleValue);
+  if ('nullValue' in val) return null;
+  if ('timestampValue' in val) return val.timestampValue;
+  if ('arrayValue' in val) {
+    return Array.isArray(val.arrayValue?.values)
+      ? val.arrayValue.values.map(fromFirestoreRestValue)
+      : [];
+  }
+  if ('mapValue' in val) {
+    const out: Record<string, any> = {};
+    const fields = val.mapValue?.fields || {};
+    for (const [k, v] of Object.entries(fields)) {
+      out[k] = fromFirestoreRestValue(v);
+    }
+    return out;
+  }
+  return null;
+}
+
+export function fromFirestoreRestDocument(docJson: any): Record<string, any> | null {
+  if (!docJson || typeof docJson !== 'object' || !docJson.fields) return null;
+  const out: Record<string, any> = {};
+  for (const [k, v] of Object.entries(docJson.fields)) {
+    out[k] = fromFirestoreRestValue(v);
+  }
+  return out;
+}
+
+export async function adminGetFirestoreDocument(
+  collectionName: string,
+  docId: string
+): Promise<Record<string, any> | null> {
+  const cfg = parseServiceAccountFromEnv();
+  if (!cfg || !collectionName || !docId) return null;
+  try {
+    const accessToken = await getServiceAccountAccessToken(cfg);
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      cfg.projectId
+    )}/databases/${encodeURIComponent(cfg.databaseId)}/documents/${encodeURIComponent(
+      collectionName
+    )}/${encodeURIComponent(docId)}`;
+    const resp = await fetch(url, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (!resp.ok) return null;
+    const json = await resp.json();
+    return fromFirestoreRestDocument(json);
+  } catch {
+    return null;
+  }
+}
+
+export async function adminUpsertFirestoreDocument(
+  collectionName: string,
+  docId: string,
+  data: Record<string, unknown>
+): Promise<{ persisted: boolean; statusCode?: number; error?: string }> {
+  const cfg = parseServiceAccountFromEnv();
+  if (!cfg) {
+    return { persisted: false, error: 'Service account not configured' };
+  }
+  try {
+    const accessToken = await getServiceAccountAccessToken(cfg);
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      cfg.projectId
+    )}/databases/${encodeURIComponent(cfg.databaseId)}/documents/${encodeURIComponent(
+      collectionName
+    )}/${encodeURIComponent(docId)}`;
+    const resp = await fetch(url, {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(toFirestoreRestDocument(data)),
+    });
+    if (!resp.ok) {
+      return { persisted: false, statusCode: resp.status, error: `Firestore Admin PATCH failed (HTTP ${resp.status})` };
+    }
+    return { persisted: true, statusCode: resp.status };
+  } catch (err) {
+    return {
+      persisted: false,
+      error: err instanceof Error ? err.message : 'Unexpected Firestore Admin error',
+    };
+  }
+}

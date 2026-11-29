@@ -3167,7 +3167,7 @@ export async function startExamAttempt(
       },
       body: JSON.stringify({
         examId: exam.id,
-        studentId,
+        studentId: currentUid,
         studentUid: currentUid,
         studentName,
         classId,
@@ -3265,7 +3265,7 @@ export async function startExamAttempt(
       subjectName: exam.subjectName,
       examTemplateType: exam.examTemplateType || 'custom',
       resultReleaseMode: exam.resultReleaseMode || 'score_only',
-      studentId,
+      studentId: currentUid,
       studentUid: currentUid,
       userId: currentUid,
       studentName,
@@ -3289,7 +3289,7 @@ export async function startExamAttempt(
   // Persist the newly created (or backend-reused) attempt document in Firestore without touching any previous attempts
   const firestoreAttempt: ExamAttempt = {
     ...createdAttempt,
-    studentId: createdAttempt.studentId || studentId,
+    studentId: createdAttempt.studentId || currentUid,
     studentUid: createdAttempt.studentUid || currentUid,
     userId: currentUid || createdAttempt.userId || createdAttempt.studentUid || studentId,
     teacherId: createdAttempt.teacherId || teacherId,
@@ -3388,6 +3388,7 @@ export async function submitExamAttempt(
 
   // Authoritative Backend Finalization Call
   let serverAttempt: ExamAttempt | null = null;
+  let serverPersisted = false;
   try {
     const res = await fetch('/api/exams/finalize-attempt', {
       method: 'POST',
@@ -3416,6 +3417,7 @@ export async function submitExamAttempt(
     if (res.ok) {
       const data = await res.json();
       serverAttempt = data.attempt;
+      serverPersisted = Boolean(data.serverPersisted);
     } else if (res.status >= 400 && res.status < 500) {
       const errBody = await res.json().catch(() => ({}));
       const err = new Error(
@@ -3533,20 +3535,47 @@ export async function submitExamAttempt(
       serverAttempt.className || existingAttempt?.className || exam.classNames?.[0] || '';
   }
 
-  // Sync to Firestore so Exam Leaderboard & Attempt History update immediately in real time
+  // Sync to Firestore only when backend did not already write authoritatively via Service Account
   // Never overwrite any prior attempt document — strictly writes to `attemptId`
-  try {
-    const firestorePayload = stripUndefinedFields({
-      ...serverAttempt,
-      userId: auth.currentUser?.uid || serverAttempt.studentUid || serverAttempt.studentId
-    });
-    if (existingAttempt) {
-      await updateDoc(doc(db, EXAM_ATTEMPTS_COLLECTION, attemptId), firestorePayload);
-    } else {
-      await setDoc(doc(db, EXAM_ATTEMPTS_COLLECTION, attemptId), firestorePayload);
+  if (!serverPersisted) {
+    try {
+      if (existingAttempt) {
+        // Only send mutable finalization fields so immutable identity/config fields are never touched
+        const finalizeUpdatePayload = stripUndefinedFields({
+          status: serverAttempt.status,
+          answers: serverAttempt.answers,
+          submitTime: serverAttempt.submitTime,
+          submittedAt: serverAttempt.submittedAt,
+          completionTimeSeconds: serverAttempt.completionTimeSeconds,
+          score: serverAttempt.score,
+          totalScore: serverAttempt.totalScore,
+          maxScore: serverAttempt.maxScore,
+          percentage: serverAttempt.percentage,
+          passed: serverAttempt.passed,
+          correctCount: serverAttempt.correctCount,
+          wrongCount: serverAttempt.wrongCount,
+          unansweredCount: serverAttempt.unansweredCount,
+          mcqCorrectCount: serverAttempt.mcqCorrectCount,
+          trueFalseCorrectStatementsCount: serverAttempt.trueFalseCorrectStatementsCount,
+          shortAnswerCorrectCount: serverAttempt.shortAnswerCorrectCount,
+          sectionScores: serverAttempt.sectionScores,
+          gradingResults: serverAttempt.gradingResults,
+          gradingCompletedAt: serverAttempt.gradingCompletedAt,
+          gradingPending: serverAttempt.gradingPending,
+          updatedAt: serverAttempt.updatedAt || now,
+          lastSavedAt: now,
+        });
+        await updateDoc(doc(db, EXAM_ATTEMPTS_COLLECTION, attemptId), finalizeUpdatePayload);
+      } else {
+        const firestorePayload = stripUndefinedFields({
+          ...serverAttempt,
+          userId: auth.currentUser?.uid || serverAttempt.studentUid || serverAttempt.studentId
+        });
+        await setDoc(doc(db, EXAM_ATTEMPTS_COLLECTION, attemptId), firestorePayload);
+      }
+    } catch (error) {
+      console.warn('Could not mirror attempt updates to Firestore (server has final copy):', error);
     }
-  } catch (error) {
-    console.warn('Could not mirror attempt updates to Firestore (server has final copy):', error);
   }
 
   // Trigger deterministic student analytics and weakness update
