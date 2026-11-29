@@ -400,6 +400,7 @@ export interface ExamAttempt {
   hasPendingEssayGrading?: boolean;
   feedback?: string;
   gradedAt?: string;
+  serverPersisted?: boolean;
   lastSavedAt?: string;
   focusLossCount?: number;
   createdAt: string;

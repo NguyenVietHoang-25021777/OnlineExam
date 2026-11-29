@@ -59,7 +59,14 @@ export function parseServiceAccountFromEnv(
       const clientEmail = String(parsed.client_email || parsed.clientEmail || '').trim();
       const privateKey = String(parsed.private_key || parsed.privateKey || '').replace(/\\n/g, '\n').trim();
       const projectId = String(parsed.project_id || parsed.projectId || env.FIREBASE_PROJECT_ID || defaults.projectId || '').trim();
-      if (clientEmail && privateKey && projectId) {
+      if (
+        clientEmail &&
+        clientEmail.includes('@') &&
+        privateKey &&
+        privateKey.includes('BEGIN') &&
+        privateKey.includes('PRIVATE KEY') &&
+        projectId
+      ) {
         return { projectId, databaseId, clientEmail, privateKey };
       }
     } catch {
@@ -70,7 +77,14 @@ export function parseServiceAccountFromEnv(
   const clientEmail = (env.FIREBASE_CLIENT_EMAIL || '').trim();
   const privateKey = (env.FIREBASE_PRIVATE_KEY || '').replace(/\\n/g, '\n').trim();
   const projectId = (env.FIREBASE_PROJECT_ID || defaults.projectId || '').trim();
-  if (clientEmail && privateKey && projectId) {
+  if (
+    clientEmail &&
+    clientEmail.includes('@') &&
+    privateKey &&
+    privateKey.includes('BEGIN') &&
+    privateKey.includes('PRIVATE KEY') &&
+    projectId
+  ) {
     return { projectId, databaseId, clientEmail, privateKey };
   }
 
@@ -116,7 +130,12 @@ async function getServiceAccountAccessToken(cfg: FirebaseServiceAccountConfig): 
     return cachedToken.accessToken;
   }
 
-  const assertion = createServiceAccountJwt(cfg, Math.floor(nowMs / 1000));
+  let assertion: string;
+  try {
+    assertion = createServiceAccountJwt(cfg, Math.floor(nowMs / 1000));
+  } catch {
+    throw new Error('Invalid Firebase Service Account private key format');
+  }
   const body = new URLSearchParams({
     grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
     assertion,
@@ -127,7 +146,7 @@ async function getServiceAccountAccessToken(cfg: FirebaseServiceAccountConfig): 
     body: body.toString(),
   });
   if (!resp.ok) {
-    throw new Error(`OAuth2 token exchange failed with HTTP ${resp.status}`);
+    throw new Error(`OAuth2 token exchange failed (HTTP ${resp.status})`);
   }
   const data = (await resp.json()) as { access_token?: string; expires_in?: number };
   if (!data.access_token) {
@@ -245,11 +264,17 @@ export async function adminGetFirestoreDocument(
 export async function adminUpsertFirestoreDocument(
   collectionName: string,
   docId: string,
-  data: Record<string, unknown>
-): Promise<{ persisted: boolean; statusCode?: number; error?: string }> {
-  const cfg = parseServiceAccountFromEnv();
+  data: Record<string, unknown>,
+  env: Record<string, string | undefined> = process.env
+): Promise<{ persisted: boolean; statusCode?: number; error?: string; reasonCode?: string }> {
+  const cfg = parseServiceAccountFromEnv(env);
   if (!cfg) {
-    return { persisted: false, error: 'Service account not configured' };
+    return {
+      persisted: false,
+      statusCode: 503,
+      reasonCode: 'SERVER_GRADING_PERSISTENCE_UNAVAILABLE',
+      error: 'Trusted Firebase server credentials are not configured or invalid',
+    };
   }
   try {
     const accessToken = await getServiceAccountAccessToken(cfg);
@@ -267,13 +292,81 @@ export async function adminUpsertFirestoreDocument(
       body: JSON.stringify(toFirestoreRestDocument(data)),
     });
     if (!resp.ok) {
-      return { persisted: false, statusCode: resp.status, error: `Firestore Admin PATCH failed (HTTP ${resp.status})` };
+      return {
+        persisted: false,
+        statusCode: 503,
+        reasonCode: 'SERVER_GRADING_PERSISTENCE_FAILED',
+        error: `Firestore Admin PATCH failed (HTTP ${resp.status})`,
+      };
     }
     return { persisted: true, statusCode: resp.status };
-  } catch (err) {
+  } catch {
+    // Strictly sanitized error message — never leaks private keys, service account JSON, JWTs, or tokens
     return {
       persisted: false,
-      error: err instanceof Error ? err.message : 'Unexpected Firestore Admin error',
+      statusCode: 503,
+      reasonCode: 'SERVER_GRADING_PERSISTENCE_FAILED',
+      error: 'Unable to authenticate or persist authoritative record via Firebase server credentials',
     };
   }
+}
+
+export interface AuthoritativePersistDecision {
+  ok: boolean;
+  statusCode: number;
+  serverPersisted: boolean;
+  reasonCode?: string;
+  error?: string;
+}
+
+/**
+ * Fail-closed persistence helper for authoritative exam attempt finalization.
+ * Never activates client-side score fallback and never exposes credential details.
+ */
+export async function persistFinalizedAttemptFailClosed(params: {
+  attemptId: string;
+  finalizedAttempt: Record<string, unknown>;
+  env?: Record<string, string | undefined>;
+  upsertFn?: typeof adminUpsertFirestoreDocument;
+}): Promise<AuthoritativePersistDecision> {
+  const {
+    attemptId,
+    finalizedAttempt,
+    env = process.env,
+    upsertFn = adminUpsertFirestoreDocument,
+  } = params;
+
+  if (!isServerFirestoreAdminConfigured(env)) {
+    return {
+      ok: false,
+      statusCode: 503,
+      serverPersisted: false,
+      reasonCode: 'SERVER_GRADING_PERSISTENCE_UNAVAILABLE',
+      error:
+        'Máy chủ chấm điểm chưa được cấu hình thông tin xác thực lưu điểm an toàn. Bài làm của bạn vẫn được giữ nguyên — vui lòng liên hệ quản trị viên.',
+    };
+  }
+
+  const writeResult = await upsertFn(
+    'exam_attempts',
+    attemptId,
+    { ...finalizedAttempt, serverPersisted: true },
+    env
+  );
+  if (!writeResult.persisted) {
+    return {
+      ok: false,
+      statusCode: 503,
+      serverPersisted: false,
+      reasonCode: writeResult.reasonCode || 'SERVER_GRADING_PERSISTENCE_FAILED',
+      error:
+        'Không thể lưu kết quả chấm điểm lên cơ sở dữ liệu máy chủ. Bài làm của bạn vẫn được giữ nguyên — vui lòng thử nộp lại sau giây lát.',
+    };
+  }
+
+  return {
+    ok: true,
+    statusCode: 200,
+    serverPersisted: true,
+  };
 }

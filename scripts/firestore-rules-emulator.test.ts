@@ -275,7 +275,7 @@ async function main() {
   await expectDeny('Teacher DELETE /student_topic_stats/stat_a', reqDoc('DELETE', 'student_topic_stats/stat_a', teacherAToken));
   await expectAllow('Admin DELETE /student_topic_stats/stat_a', reqDoc('DELETE', 'student_topic_stats/stat_a', adminToken));
 
-  // 7. Exam Attempts Lifecycle & Anti-Tampering (Phase 2)
+  // 7. Exam Attempts Lifecycle & SEC-005 Strict No-Student-Grading Enforcement (Phase 6)
   await expectDeny(
     'Student CREATE attempt with pre-injected score',
     reqDoc('PATCH', 'exam_attempts/att_forged_1', studentAToken, {
@@ -291,8 +291,23 @@ async function main() {
     })
   );
 
+  await expectDeny(
+    'Student CREATE attempt with pre-injected serverPersisted / graded status',
+    reqDoc('PATCH', 'exam_attempts/att_forged_2', studentAToken, {
+      id: 'att_forged_2',
+      examId: 'exam_1',
+      studentId: 'student_a',
+      studentUid: 'student_a',
+      userId: 'student_a',
+      teacherId: 'teacher_a',
+      status: 'graded',
+      serverPersisted: true,
+      createdAt: now,
+    })
+  );
+
   await expectAllow(
-    'Student CREATE valid in_progress attempt',
+    'Student CREATE valid in_progress attempt (#1)',
     reqDoc('PATCH', 'exam_attempts/att_valid_1', studentAToken, {
       id: 'att_valid_1',
       examId: 'exam_1',
@@ -334,25 +349,29 @@ async function main() {
   );
 
   await expectDeny(
-    'Student finalize with score > maxScore',
+    'Student inject serverPersisted during in_progress autosave',
     reqDoc(
       'PATCH',
       'exam_attempts/att_valid_1',
       studentAToken,
-      {
-        status: 'graded',
-        submitTime: now,
-        score: 99,
-        maxScore: 10,
-        completionTimeSeconds: 120,
-        updatedAt: now,
-      },
-      ['status', 'submitTime', 'score', 'maxScore', 'completionTimeSeconds', 'updatedAt']
+      { answers: { q1: 'B' }, serverPersisted: true, updatedAt: now },
+      ['answers', 'serverPersisted', 'updatedAt']
     )
   );
 
-  await expectAllow(
-    'Student valid one-time finalization mirror',
+  await expectDeny(
+    'Student directly transition attempt to submitted (SEC-005)',
+    reqDoc(
+      'PATCH',
+      'exam_attempts/att_valid_1',
+      studentAToken,
+      { status: 'submitted', submitTime: now, updatedAt: now },
+      ['status', 'submitTime', 'updatedAt']
+    )
+  );
+
+  await expectDeny(
+    'Student directly transition attempt to graded with forged score (SEC-005)',
     reqDoc(
       'PATCH',
       'exam_attempts/att_valid_1',
@@ -385,13 +404,150 @@ async function main() {
   );
 
   await expectDeny(
-    'Student modify attempt AFTER finalization (immutability)',
+    'Student directly transition attempt to timeout (SEC-005)',
+    reqDoc(
+      'PATCH',
+      'exam_attempts/att_valid_1',
+      studentAToken,
+      { status: 'timeout', submitTime: now, updatedAt: now },
+      ['status', 'submitTime', 'updatedAt']
+    )
+  );
+
+  // Trusted server (Service Account / Admin credentials) authoritatively finalizes the attempt
+  await expectAllow(
+    'Trusted server finalizes attempt with authoritative score & serverPersisted=true',
+    reqDoc(
+      'PATCH',
+      'exam_attempts/att_valid_1',
+      'owner',
+      {
+        status: 'graded',
+        submitTime: now,
+        submittedAt: now,
+        score: 8,
+        totalScore: 8,
+        maxScore: 10,
+        percentage: 80,
+        passed: true,
+        completionTimeSeconds: 300,
+        serverPersisted: true,
+        updatedAt: now,
+      },
+      [
+        'status',
+        'submitTime',
+        'submittedAt',
+        'score',
+        'totalScore',
+        'maxScore',
+        'percentage',
+        'passed',
+        'completionTimeSeconds',
+        'serverPersisted',
+        'updatedAt',
+      ]
+    )
+  );
+
+  // Student can immediately read their own finalized score
+  await expectAllow(
+    'Student GET own finalized attempt immediately after server persistence',
+    reqDoc('GET', 'exam_attempts/att_valid_1', studentAToken)
+  );
+
+  // Student cannot alter score or answers after server finalization
+  await expectDeny(
+    'Student modify score AFTER server finalization (immutability)',
     reqDoc(
       'PATCH',
       'exam_attempts/att_valid_1',
       studentAToken,
       { score: 10, totalScore: 10, updatedAt: now },
       ['score', 'totalScore', 'updatedAt']
+    )
+  );
+  await expectDeny(
+    'Student modify answers AFTER server finalization (immutability)',
+    reqDoc(
+      'PATCH',
+      'exam_attempts/att_valid_1',
+      studentAToken,
+      { answers: { q1: 'A' }, updatedAt: now },
+      ['answers', 'updatedAt']
+    )
+  );
+
+  // Teacher manual grading of essay / manually graded questions still works for owner teacher ONLY
+  await expectDeny(
+    'Other Teacher B manually grade Teacher A student attempt',
+    reqDoc(
+      'PATCH',
+      'exam_attempts/att_valid_1',
+      teacherBToken,
+      { score: 10, totalScore: 10, feedback: 'Spoofed', gradedAt: now, updatedAt: now },
+      ['score', 'totalScore', 'feedback', 'gradedAt', 'updatedAt']
+    )
+  );
+  await expectAllow(
+    'Owner Teacher A manually grade student attempt (essay / review)',
+    reqDoc(
+      'PATCH',
+      'exam_attempts/att_valid_1',
+      teacherAToken,
+      {
+        score: 9.5,
+        totalScore: 9.5,
+        percentage: 95,
+        passed: true,
+        status: 'graded',
+        gradingPending: false,
+        hasPendingEssayGrading: false,
+        feedback: 'Trình bày tự luận tốt',
+        gradedAt: now,
+        updatedAt: now,
+      },
+      [
+        'score',
+        'totalScore',
+        'percentage',
+        'passed',
+        'status',
+        'gradingPending',
+        'hasPendingEssayGrading',
+        'feedback',
+        'gradedAt',
+        'updatedAt',
+      ]
+    )
+  );
+
+  // Retake workflow: Student starts a brand-new attempt #2 and autosaves without touching attempt #1
+  await expectAllow(
+    'Student CREATE retake attempt #2 (in_progress, zero score fields)',
+    reqDoc('PATCH', 'exam_attempts/att_valid_2', studentAToken, {
+      id: 'att_valid_2',
+      examId: 'exam_1',
+      studentId: 'student_a',
+      studentUid: 'student_a',
+      userId: 'student_a',
+      teacherId: 'teacher_a',
+      attemptNumber: 2,
+      startTime: now,
+      status: 'in_progress',
+      answers: {},
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await expectAllow(
+    'Student autosave answers on retake attempt #2',
+    reqDoc(
+      'PATCH',
+      'exam_attempts/att_valid_2',
+      studentAToken,
+      { answers: { q1: 'C' }, lastSavedAt: now, updatedAt: now },
+      ['answers', 'lastSavedAt', 'updatedAt']
     )
   );
 

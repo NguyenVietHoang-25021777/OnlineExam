@@ -34,8 +34,8 @@ import {
 import type { AuthContext } from './src/utils/serverAuthPolicy.js';
 import {
   adminGetFirestoreDocument,
-  adminUpsertFirestoreDocument,
   isServerFirestoreAdminConfigured,
+  persistFinalizedAttemptFailClosed,
 } from './src/utils/firestoreAdminClient.js';
 import { parseLatexDeterministic } from './src/utils/latexParser.js';
 import crypto from 'crypto';
@@ -3742,10 +3742,28 @@ app.post('/api/exams/finalize-attempt', async (req, res) => {
       questionGradingResults,
       updatedAt: now,
       createdAt: existing?.createdAt || resolvedStartTime,
-      userId: resolvedStudentUid
+      userId: resolvedStudentUid,
+      serverPersisted: true,
     };
 
-    // Save to server registry (re-read latest registry inside lock so concurrent writes from other attempts are never lost)
+    // Fail-closed authoritative server-side Firestore persistence (ZERO client-side score fallback)
+    const persistDecision = await persistFinalizedAttemptFailClosed({
+      attemptId,
+      finalizedAttempt,
+    });
+    if (!persistDecision.ok || !persistDecision.serverPersisted) {
+      console.error(
+        `[Exam Finalize Fail-Closed] Authoritative Firestore persistence refused for attempt ${attemptId}: ${persistDecision.reasonCode}`
+      );
+      return res.status(persistDecision.statusCode).json({
+        success: false,
+        serverPersisted: false,
+        reasonCode: persistDecision.reasonCode,
+        error: persistDecision.error,
+      });
+    }
+
+    // Update server-side cache registry only after authoritative Firestore write succeeded
     await withAttemptOperationLock(lockKey, async () => {
       const latestRegistry = loadAttemptsRegistry();
       const updatedAttempts = latestRegistry.filter(a => a.id !== attemptId);
@@ -3753,30 +3771,24 @@ app.post('/api/exams/finalize-attempt', async (req, res) => {
       saveAttemptsRegistry(updatedAttempts);
     });
 
-    // Authoritative server-side Firestore persistence when Firebase Service Account is configured
-    let serverPersisted = false;
-    if (isServerFirestoreAdminConfigured()) {
-      const adminWrite = await adminUpsertFirestoreDocument('exam_attempts', attemptId, finalizedAttempt);
-      if (adminWrite.persisted) {
-        serverPersisted = true;
-      } else {
-        console.warn('[Authoritative Exam Finalize] Firestore Admin write notice:', adminWrite.error);
-      }
-    }
-
-    console.log(`[Authoritative Exam Finalize] Attempt #${resolvedAttemptNumber} (${attemptId}) scored: ${finalScore}/${maxPossibleScore} (${percentage}%). Status: ${finalStatus}. ServerPersisted: ${serverPersisted}`);
+    console.log(`[Authoritative Exam Finalize] Attempt #${resolvedAttemptNumber} (${attemptId}) scored: ${finalScore}/${maxPossibleScore} (${percentage}%). Status: ${finalStatus}. ServerPersisted: true`);
 
     return res.json({
       success: true,
-      serverPersisted,
+      serverPersisted: true,
       message: hasEssayQuestions
         ? 'Đã nộp bài thi thành công! Điểm trắc nghiệm đã được ghi nhận, phần tự luận đang chờ giáo viên chấm.'
         : `Đã nộp bài thi thành công! Điểm số: ${finalScore}/${maxPossibleScore}`,
       attempt: finalizedAttempt
     });
   } catch (error: any) {
-    console.error('[Exam Finalize Error]', error);
-    return res.status(500).json({ error: 'Lỗi máy chủ khi hoàn thành bài thi.', details: error.message });
+    console.error('[Exam Finalize Error]', error?.message || 'Unexpected error');
+    return res.status(500).json({
+      success: false,
+      serverPersisted: false,
+      reasonCode: 'SERVER_GRADING_INTERNAL_ERROR',
+      error: 'Lỗi máy chủ khi hoàn thành bài thi. Bài làm của bạn vẫn được giữ nguyên — vui lòng thử nộp lại sau giây lát.',
+    });
   }
 });
 

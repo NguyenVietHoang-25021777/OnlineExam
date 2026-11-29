@@ -84,8 +84,8 @@ rules_version = '2';
 //   - Teacher-owned homework; students can only read published/closed assignments.
 //
 // Collection: /exam_attempts/{attemptId}
-//   - Student exam attempts; students can only read their own, create in_progress attempts without scores,
-//     and update only while in_progress without tampering with immutable metadata.
+//   - Student exam attempts; students may only read their own, create in_progress attempts, and
+//     autosave answers/telemetry while in_progress, and cannot finalize or write any score/grading fields.
 //
 // Collection: /homework_submissions/{submissionId}
 //   - Student homework submissions; students can only access/modify their own ungraded submissions
@@ -469,7 +469,7 @@ service cloud.firestore {
     }
 
     function isValidExamAttempt(data) {
-      return data.keys().size() <= 55 &&
+      return data.keys().size() <= 60 &&
         isNonEmptyString(data, 'id', 128) &&
         isNonEmptyString(data, 'examId', 128) &&
         isNonEmptyString(data, 'studentId', 128) &&
@@ -487,6 +487,7 @@ service cloud.firestore {
         isValidOptionalNumber(data, 'percentage', 0, 100) &&
         isValidOptionalNumber(data, 'completionTimeSeconds', 0, 86400) &&
         isValidOptionalString(data, 'feedback', 10000) &&
+        (!('serverPersisted' in data) || data.serverPersisted is bool) &&
         isValidOptionalString(data, 'createdAt', 64) &&
         isValidOptionalString(data, 'updatedAt', 64);
     }
@@ -1017,7 +1018,7 @@ service cloud.firestore {
       );
     }
 
-    // 13. Exam Attempts: strict student/owner-teacher isolation & anti-tampering
+    // 13. Exam Attempts: strict student/owner-teacher isolation & anti-tampering (ZERO student score/grading/finalization writes)
     match /exam_attempts/{attemptId} {
       allow get, list: if isAdmin() ||
         (isTeacher() && resource.data.teacherId == request.auth.uid) ||
@@ -1037,14 +1038,16 @@ service cloud.firestore {
           request.resource.data.studentId == request.auth.uid &&
           (!('studentUid' in request.resource.data) || request.resource.data.studentUid == request.auth.uid) &&
           (!('userId' in request.resource.data) || request.resource.data.userId == request.auth.uid) &&
-          !('score' in request.resource.data) &&
-          !('totalScore' in request.resource.data) &&
-          !('percentage' in request.resource.data) &&
-          !('passed' in request.resource.data) &&
-          !('gradingResults' in request.resource.data) &&
-          !('questionGradingResults' in request.resource.data) &&
-          !('gradedAt' in request.resource.data) &&
-          !('feedback' in request.resource.data)
+          !request.resource.data.keys().hasAny([
+            'score', 'totalScore', 'maxScore', 'percentage', 'passed',
+            'correctCount', 'wrongCount', 'unansweredCount',
+            'mcqCorrectCount', 'trueFalseCorrectStatementsCount', 'shortAnswerCorrectCount',
+            'sectionScores', 'gradingResults', 'questionGradingResults',
+            'gradingCompletedAt', 'gradingPending', 'hasPendingEssayGrading',
+            'gradedAt', 'gradedBy', 'feedback',
+            'submitTime', 'submittedAt', 'completionTimeSeconds',
+            'isLate', 'isLateSubmission', 'serverPersisted', 'finalizedAt'
+          ])
         )
       );
       allow update: if isValidId(attemptId) && isValidExamAttempt(request.resource.data) && (
@@ -1055,6 +1058,7 @@ service cloud.firestore {
           areImmutableFieldsUnchanged(['id', 'examId', 'studentId', 'teacherId', 'startTime', 'createdAt'])
         ) ||
         (
+          // Student autosave only while in_progress; finalization and grading are strictly server/teacher/admin only
           isSignedIn() &&
           (
             resource.data.studentUid == request.auth.uid ||
@@ -1062,55 +1066,23 @@ service cloud.firestore {
             resource.data.userId == request.auth.uid
           ) &&
           resource.data.status == 'in_progress' &&
+          request.resource.data.status == 'in_progress' &&
           (!('userId' in resource.data) || resource.data.userId == null || request.resource.data.userId == resource.data.userId) &&
           (!('userId' in request.resource.data) || request.resource.data.userId == null || request.resource.data.userId == request.auth.uid) &&
-          (
-            (
-              // Mode 1: Autosave while in progress
-              request.resource.data.status == 'in_progress' &&
-              request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-                'answers', 'focusLossCount', 'lastSavedAt', 'updatedAt',
-                'currentQuestionIndex', 'remainingSeconds', 'userId'
-              ]) &&
-              !('score' in request.resource.data) &&
-              !('totalScore' in request.resource.data) &&
-              !('percentage' in request.resource.data) &&
-              !('passed' in request.resource.data) &&
-              !('gradingResults' in request.resource.data) &&
-              !('questionGradingResults' in request.resource.data) &&
-              !('gradedAt' in request.resource.data) &&
-              !('feedback' in request.resource.data)
-            ) ||
-            (
-              // Mode 2: One-time finalization mirror (in_progress -> submitted | graded | timeout)
-              request.resource.data.status in ['submitted', 'graded', 'timeout'] &&
-              request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-                'status', 'answers', 'submitTime', 'submittedAt', 'completionTimeSeconds',
-                'score', 'totalScore', 'maxScore', 'percentage', 'passed',
-                'correctCount', 'wrongCount', 'unansweredCount',
-                'mcqCorrectCount', 'trueFalseCorrectStatementsCount', 'shortAnswerCorrectCount',
-                'sectionScores', 'gradingResults', 'questionGradingResults',
-                'gradingCompletedAt', 'gradingPending', 'hasPendingEssayGrading',
-                'isLateSubmission', 'focusLossCount', 'lastSavedAt', 'updatedAt',
-                'userId', 'classId', 'className', 'deadline'
-              ]) &&
-              areImmutableFieldsUnchanged([
-                'id', 'examId', 'studentId', 'studentUid', 'teacherId',
-                'attemptNumber', 'startTime', 'createdAt',
-                'randomizedQuestionIds', 'randomizedOptionsMap',
-                'examTitle', 'subjectName', 'examTemplateType', 'resultReleaseMode',
-                'feedback', 'gradedBy', 'maxAttempts'
-              ]) &&
-              isNonEmptyString(request.resource.data, 'submitTime', 64) &&
-              (
-                !('score' in request.resource.data) ||
-                request.resource.data.score == null ||
-                !('maxScore' in request.resource.data) ||
-                (request.resource.data.maxScore is number && request.resource.data.score <= request.resource.data.maxScore)
-              ) &&
-              isValidOptionalNumber(request.resource.data, 'completionTimeSeconds', 0, 86400)
-            )
-          )
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'answers', 'focusLossCount', 'lastSavedAt', 'updatedAt',
+            'currentQuestionIndex', 'remainingSeconds', 'userId'
+          ]) &&
+          !request.resource.data.keys().hasAny([
+            'score', 'totalScore', 'maxScore', 'percentage', 'passed',
+            'correctCount', 'wrongCount', 'unansweredCount',
+            'mcqCorrectCount', 'trueFalseCorrectStatementsCount', 'shortAnswerCorrectCount',
+            'sectionScores', 'gradingResults', 'questionGradingResults',
+            'gradingCompletedAt', 'gradingPending', 'hasPendingEssayGrading',
+            'gradedAt', 'gradedBy', 'feedback',
+            'submitTime', 'submittedAt', 'completionTimeSeconds',
+            'isLate', 'isLateSubmission', 'serverPersisted', 'finalizedAt'
+          ])
         )
       );
       allow delete: if isAdmin() || (

@@ -6,6 +6,7 @@ import {
   createServiceAccountJwt,
   fromFirestoreRestDocument,
   parseServiceAccountFromEnv,
+  persistFinalizedAttemptFailClosed,
   toFirestoreRestDocument,
 } from './firestoreAdminClient';
 import {
@@ -544,12 +545,136 @@ const studentA: AuthContext = { uid: 'student_a', email: 'sa@example.com', role:
   const decodedDoc = fromFirestoreRestDocument(encodedDoc);
   assert.deepEqual(decodedDoc, sampleAttempt);
 
-  // Server & client wiring for serverPersisted
+  // Server & client fail-closed wiring (Phase 6: ZERO client-side score fallback)
   const serverSource = fs.readFileSync(path.join(rootDir, 'server.ts'), 'utf-8');
-  assert.ok(serverSource.includes('adminUpsertFirestoreDocument('));
-  assert.ok(serverSource.includes('serverPersisted'));
+  assert.ok(serverSource.includes('persistFinalizedAttemptFailClosed('));
+  const finalizeIdx = serverSource.indexOf("app.post('/api/exams/finalize-attempt'");
+  assert.ok(finalizeIdx > 0);
+  const finalizeEndIdx = serverSource.indexOf('export type ExtractionMode', finalizeIdx);
+  const finalizeSlice = serverSource.slice(finalizeIdx, finalizeEndIdx > 0 ? finalizeEndIdx : finalizeIdx + 20000);
+  assert.ok(
+    finalizeSlice.indexOf('persistFinalizedAttemptFailClosed(') > 0 &&
+      finalizeSlice.indexOf('persistFinalizedAttemptFailClosed(') <
+        finalizeSlice.indexOf('saveAttemptsRegistry(updatedAttempts)'),
+    'server.ts must persist authoritatively to Firestore BEFORE saving to local attempts registry'
+  );
+
   const dbServiceSource = fs.readFileSync(path.join(rootDir, 'src', 'services', 'dbService.ts'), 'utf-8');
-  assert.ok(dbServiceSource.includes('if (!serverPersisted)'));
+  const submitFnIdx = dbServiceSource.indexOf('export async function submitExamAttempt(');
+  assert.ok(submitFnIdx > 0);
+  const nextExportIdx = dbServiceSource.indexOf('export async function ', submitFnIdx + 40);
+  const submitFnBody = dbServiceSource.slice(submitFnIdx, nextExportIdx > 0 ? nextExportIdx : submitFnIdx + 6000);
+  assert.equal(
+    submitFnBody.includes('gradeExaminationSubmission('),
+    false,
+    'submitExamAttempt must NOT contain client-side grading fallback'
+  );
+  assert.equal(
+    submitFnBody.includes('updateDoc(doc(db, EXAM_ATTEMPTS_COLLECTION'),
+    false,
+    'submitExamAttempt must NOT mirror scores to Firestore from client'
+  );
+  assert.equal(
+    submitFnBody.includes('setDoc(doc(db, EXAM_ATTEMPTS_COLLECTION'),
+    false,
+    'submitExamAttempt must NOT write finalized attempt scores to Firestore from client'
+  );
+  assert.ok(
+    submitFnBody.includes('serverPersisted === true'),
+    'submitExamAttempt must strictly require serverPersisted === true from backend'
+  );
+
+  // Firestore rules must completely remove student finalization mirror (Mode 2)
+  const fsRulesSource = fs.readFileSync(path.join(rootDir, 'firestore.rules'), 'utf-8');
+  const attemptsRuleStart = fsRulesSource.indexOf('match /exam_attempts/{attemptId}');
+  const attemptsRuleEnd = fsRulesSource.indexOf('match /homework_submissions/{submissionId}', attemptsRuleStart);
+  const attemptsRuleSlice = fsRulesSource.slice(attemptsRuleStart, attemptsRuleEnd);
+  assert.equal(
+    attemptsRuleSlice.includes("request.resource.data.status in ['submitted', 'graded', 'timeout']"),
+    false,
+    'firestore.rules must NOT allow student clients to transition exam_attempts to submitted/graded/timeout'
+  );
+  assert.ok(
+    attemptsRuleSlice.includes("'serverPersisted'"),
+    'firestore.rules must forbid student clients from writing serverPersisted'
+  );
+
+  // SEC-005 Fail-closed persistence behavior tests (missing creds, malformed JSON, invalid PEM, failed write, valid write)
+  async function runFailClosedPersistenceTests() {
+    const attemptPayload = { id: 'att_fc_1', examId: 'exam_1', status: 'graded', score: 9.5 };
+
+    // 1. Missing credentials -> fail closed (503), no fallback, non-sensitive message
+    const missingRes = await persistFinalizedAttemptFailClosed({
+      attemptId: 'att_fc_1',
+      finalizedAttempt: attemptPayload,
+      env: {},
+    });
+    assert.equal(missingRes.ok, false);
+    assert.equal(missingRes.statusCode, 503);
+    assert.equal(missingRes.serverPersisted, false);
+    assert.equal(missingRes.reasonCode, 'SERVER_GRADING_PERSISTENCE_UNAVAILABLE');
+    assert.equal(missingRes.error?.includes('PRIVATE KEY'), false);
+
+    // 2. Malformed JSON credentials -> fail closed (503), never echo raw input
+    const badJsonRes = await persistFinalizedAttemptFailClosed({
+      attemptId: 'att_fc_1',
+      finalizedAttempt: attemptPayload,
+      env: { FIREBASE_SERVICE_ACCOUNT_JSON: 'SECRET_MALFORMED_TOKEN_XYZ' },
+    });
+    assert.equal(badJsonRes.ok, false);
+    assert.equal(badJsonRes.statusCode, 503);
+    assert.equal(badJsonRes.serverPersisted, false);
+    assert.equal(badJsonRes.error?.includes('SECRET_MALFORMED_TOKEN_XYZ'), false);
+
+    // 3. Invalid PEM private key -> fail closed (503), never leak private key string
+    const badPemRes = await persistFinalizedAttemptFailClosed({
+      attemptId: 'att_fc_1',
+      finalizedAttempt: attemptPayload,
+      env: {
+        FIREBASE_PROJECT_ID: 'noted-coast-bv4kj',
+        FIREBASE_CLIENT_EMAIL: 'sa@noted-coast-bv4kj.iam.gserviceaccount.com',
+        FIREBASE_PRIVATE_KEY: '-----BEGIN PRIVATE KEY-----\nCORRUPT_SECRET_MATERIAL\n-----END PRIVATE KEY-----',
+      },
+    });
+    assert.equal(badPemRes.ok, false);
+    assert.equal(badPemRes.statusCode, 503);
+    assert.equal(badPemRes.serverPersisted, false);
+    assert.equal(badPemRes.error?.includes('CORRUPT_SECRET_MATERIAL'), false);
+    assert.equal(badPemRes.error?.includes('BEGIN PRIVATE KEY'), false);
+
+    // 4. Valid credentials + failed Firestore Admin PATCH -> fail closed (503)
+    const failedWriteRes = await persistFinalizedAttemptFailClosed({
+      attemptId: 'att_fc_1',
+      finalizedAttempt: attemptPayload,
+      env: { FIREBASE_SERVICE_ACCOUNT_JSON: JSON.stringify(sampleSa) },
+      upsertFn: async () => ({
+        persisted: false,
+        statusCode: 503,
+        reasonCode: 'SERVER_GRADING_PERSISTENCE_FAILED',
+        error: 'Firestore Admin PATCH failed (HTTP 500)',
+      }),
+    });
+    assert.equal(failedWriteRes.ok, false);
+    assert.equal(failedWriteRes.statusCode, 503);
+    assert.equal(failedWriteRes.serverPersisted, false);
+
+    // 5. Valid credentials + successful Firestore Admin PATCH -> allowed (200, serverPersisted=true)
+    let persistedPayload: Record<string, unknown> | null = null;
+    const okRes = await persistFinalizedAttemptFailClosed({
+      attemptId: 'att_fc_1',
+      finalizedAttempt: attemptPayload,
+      env: { FIREBASE_SERVICE_ACCOUNT_JSON: JSON.stringify(sampleSa) },
+      upsertFn: async (_col, _docId, data) => {
+        persistedPayload = data;
+        return { persisted: true, statusCode: 200 };
+      },
+    });
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.statusCode, 200);
+    assert.equal(okRes.serverPersisted, true);
+    assert.equal(persistedPayload?.['serverPersisted'], true);
+  }
+  await runFailClosedPersistenceTests();
 
   // SEC-010: Zero hardcoded personal admin email across rules, server, and frontend auth/UI
   const sec010Files = [

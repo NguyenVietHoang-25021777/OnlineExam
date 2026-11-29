@@ -3386,197 +3386,80 @@ export async function submitExamAttempt(
     console.warn('Could not get auth token for exam submission:', e);
   }
 
-  // Authoritative Backend Finalization Call
+  // Authoritative Backend Finalization Call (FAIL CLOSED — ZERO client-side score grading or Firestore score writes)
   let serverAttempt: ExamAttempt | null = null;
   let serverPersisted = false;
-  try {
-    const res = await fetch('/api/exams/finalize-attempt', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(token ? { 'Authorization': `Bearer ${token}` } : {})
-      },
-      body: JSON.stringify({
-        attemptId,
-        examId: exam.id,
-        studentId: existingAttempt?.studentId || auth.currentUser?.uid || 'student_user',
-        studentUid: auth.currentUser?.uid || existingAttempt?.studentUid || existingAttempt?.studentId,
-        studentName: existingAttempt?.studentName || auth.currentUser?.displayName || 'Học sinh',
-        classId: existingAttempt?.classId || exam.classId || exam.classIds?.[0] || '',
-        className: existingAttempt?.className || exam.classNames?.[0] || '',
-        attemptNumber: existingAttempt?.attemptNumber,
-        startTime: effectiveStartTime,
-        completionTimeSeconds,
-        answers,
-        examSnapshot: exam,
-        reason,
-        clientTimestamp: now
-      })
-    });
 
-    if (res.ok) {
-      const data = await res.json();
-      serverAttempt = data.attempt;
-      serverPersisted = Boolean(data.serverPersisted);
-    } else if (res.status >= 400 && res.status < 500) {
-      const errBody = await res.json().catch(() => ({}));
-      const err = new Error(
-        errBody?.error || 'Không thể nộp bài thi do vi phạm điều kiện kỳ thi.'
-      ) as Error & { reasonCode?: string };
-      err.reasonCode = errBody?.reasonCode;
-      throw err;
-    } else {
-      const errBody = await res.json().catch(() => ({}));
-      if (errBody?.reasonCode === 'ANSWER_KEY_UNAVAILABLE') {
-        const err = new Error(
-          errBody?.error || 'Bảng đáp án của đề thi chưa sẵn sàng trên máy chủ chấm bài. Vui lòng thử nộp lại.'
-        ) as Error & { reasonCode?: string };
-        err.reasonCode = 'ANSWER_KEY_UNAVAILABLE';
-        throw err;
-      }
-      console.warn('[Backend Finalize Notice]', errBody.error || res.status);
-    }
-  } catch (apiErr: any) {
-    if (apiErr?.reasonCode || apiErr?.message?.includes('hết lượt') || apiErr?.message?.includes('quá hạn') || apiErr?.message?.includes('từ chối')) {
-      throw apiErr;
-    }
-    console.warn('[Backend Finalize Attempt Exception]', apiErr.message);
-  }
-
-  // Fallback grading using the same authoritative grading function ONLY if backend was unreachable
-  // AND the exam object actually carries authoritative answer keys (never silently grade a stripped student exam as 0!)
-  if (!serverAttempt) {
-    if (!hasAuthoritativeAnswerKeys(exam)) {
-      const err = new Error(
-        'Không thể kết nối máy chủ chấm bài để đối chiếu bảng đáp án. Bài làm của bạn vẫn được giữ nguyên — vui lòng kiểm tra mạng và bấm Nộp bài lại.'
-      ) as Error & { reasonCode?: string };
-      err.reasonCode = 'ANSWER_KEY_UNAVAILABLE';
-      throw err;
-    }
-    const flatAnswers: Record<string, any> = {};
-    if (answers && typeof answers === 'object') {
-      for (const [k, v] of Object.entries(answers)) {
-        if (v && typeof v === 'object' && 'answer' in (v as any)) {
-          flatAnswers[k] = (v as any).answer;
-        } else {
-          flatAnswers[k] = v;
-        }
-      }
-    }
-
-    const revealCorrectAnswers = shouldRevealAnswersToStudent(exam);
-    const gradingOut = gradeExaminationSubmission(exam, flatAnswers, {
-      revealCorrectAnswers,
-    });
-
-    serverAttempt = {
-      id: attemptId,
+  const res = await fetch('/api/exams/finalize-attempt', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+    },
+    body: JSON.stringify({
+      attemptId,
       examId: exam.id,
-      examTitle: exam.title,
-      subjectName: exam.subjectName,
-      examTemplateType: exam.examTemplateType || 'custom',
-      resultReleaseMode: exam.resultReleaseMode || 'score_only',
       studentId: existingAttempt?.studentId || auth.currentUser?.uid || 'student_user',
       studentUid: auth.currentUser?.uid || existingAttempt?.studentUid || existingAttempt?.studentId,
       studentName: existingAttempt?.studentName || auth.currentUser?.displayName || 'Học sinh',
       classId: existingAttempt?.classId || exam.classId || exam.classIds?.[0] || '',
       className: existingAttempt?.className || exam.classNames?.[0] || '',
-      teacherId: exam.teacherId,
-      attemptNumber: existingAttempt?.attemptNumber || 1,
+      attemptNumber: existingAttempt?.attemptNumber,
       startTime: effectiveStartTime,
-      deadline: existingAttempt?.deadline || now,
       completionTimeSeconds,
-      randomizedQuestionIds: existingAttempt?.randomizedQuestionIds || [],
-      randomizedOptionsMap: existingAttempt?.randomizedOptionsMap,
-      status: reason === 'timeout' ? 'timeout' : gradingOut.gradingPending ? 'submitted' : 'graded',
-      answers: flatAnswers,
-      submitTime: now,
-      submittedAt: now,
-      score: gradingOut.totalScore,
-      totalScore: gradingOut.totalScore,
-      maxScore: gradingOut.maxScore,
-      percentage: gradingOut.percentage,
-      passed:
-        typeof exam.passingScore === 'number' && Number.isFinite(exam.passingScore)
-          ? gradingOut.totalScore >= exam.passingScore
-          : gradingOut.percentage >= 50,
-      correctCount: gradingOut.correctCount,
-      wrongCount: gradingOut.wrongCount,
-      unansweredCount: gradingOut.unansweredCount,
-      mcqCorrectCount: gradingOut.mcqCorrectCount,
-      trueFalseCorrectStatementsCount: gradingOut.trueFalseCorrectStatementsCount,
-      shortAnswerCorrectCount: gradingOut.shortAnswerCorrectCount,
-      sectionScores: gradingOut.sectionScores,
-      gradingResults: gradingOut.gradingResults,
-      gradingCompletedAt: now,
-      gradingPending: gradingOut.gradingPending,
-      createdAt: existingAttempt?.createdAt || now,
-      updatedAt: now
-    };
-  } else {
-    // Ensure startTime, attemptNumber, randomized order, and completionTimeSeconds are always preserved
-    serverAttempt.attemptNumber =
-      serverAttempt.attemptNumber || existingAttempt?.attemptNumber || 1;
-    serverAttempt.startTime = serverAttempt.startTime || effectiveStartTime;
-    serverAttempt.deadline = serverAttempt.deadline || existingAttempt?.deadline || now;
-    serverAttempt.randomizedQuestionIds =
-      serverAttempt.randomizedQuestionIds?.length
-        ? serverAttempt.randomizedQuestionIds
-        : existingAttempt?.randomizedQuestionIds || [];
-    serverAttempt.randomizedOptionsMap =
-      serverAttempt.randomizedOptionsMap || existingAttempt?.randomizedOptionsMap;
-    serverAttempt.completionTimeSeconds =
-      serverAttempt.completionTimeSeconds || completionTimeSeconds;
-    serverAttempt.studentUid =
-      serverAttempt.studentUid || auth.currentUser?.uid || serverAttempt.studentId;
-    serverAttempt.classId =
-      serverAttempt.classId || existingAttempt?.classId || exam.classId || exam.classIds?.[0] || '';
-    serverAttempt.className =
-      serverAttempt.className || existingAttempt?.className || exam.classNames?.[0] || '';
+      answers,
+      examSnapshot: exam,
+      reason,
+      clientTimestamp: now
+    })
+  });
+
+  const responseBody = await res.json().catch(() => ({}));
+
+  if (!res.ok) {
+    const err = new Error(
+      responseBody?.error ||
+        (res.status === 503
+          ? 'Máy chủ chấm điểm hiện chưa thể lưu kết quả an toàn. Bài làm của bạn vẫn được giữ nguyên — vui lòng thử nộp lại sau giây lát hoặc liên hệ quản trị viên.'
+          : 'Không thể nộp bài thi do vi phạm điều kiện hoặc lỗi xác thực máy chủ.')
+    ) as Error & { reasonCode?: string };
+    err.reasonCode =
+      responseBody?.reasonCode ||
+      (res.status === 503 ? 'SERVER_GRADING_PERSISTENCE_UNAVAILABLE' : 'FINALIZE_REJECTED');
+    throw err;
   }
 
-  // Sync to Firestore only when backend did not already write authoritatively via Service Account
-  // Never overwrite any prior attempt document — strictly writes to `attemptId`
-  if (!serverPersisted) {
-    try {
-      if (existingAttempt) {
-        // Only send mutable finalization fields so immutable identity/config fields are never touched
-        const finalizeUpdatePayload = stripUndefinedFields({
-          status: serverAttempt.status,
-          answers: serverAttempt.answers,
-          submitTime: serverAttempt.submitTime,
-          submittedAt: serverAttempt.submittedAt,
-          completionTimeSeconds: serverAttempt.completionTimeSeconds,
-          score: serverAttempt.score,
-          totalScore: serverAttempt.totalScore,
-          maxScore: serverAttempt.maxScore,
-          percentage: serverAttempt.percentage,
-          passed: serverAttempt.passed,
-          correctCount: serverAttempt.correctCount,
-          wrongCount: serverAttempt.wrongCount,
-          unansweredCount: serverAttempt.unansweredCount,
-          mcqCorrectCount: serverAttempt.mcqCorrectCount,
-          trueFalseCorrectStatementsCount: serverAttempt.trueFalseCorrectStatementsCount,
-          shortAnswerCorrectCount: serverAttempt.shortAnswerCorrectCount,
-          sectionScores: serverAttempt.sectionScores,
-          gradingResults: serverAttempt.gradingResults,
-          gradingCompletedAt: serverAttempt.gradingCompletedAt,
-          gradingPending: serverAttempt.gradingPending,
-          updatedAt: serverAttempt.updatedAt || now,
-          lastSavedAt: now,
-        });
-        await updateDoc(doc(db, EXAM_ATTEMPTS_COLLECTION, attemptId), finalizeUpdatePayload);
-      } else {
-        const firestorePayload = stripUndefinedFields({
-          ...serverAttempt,
-          userId: auth.currentUser?.uid || serverAttempt.studentUid || serverAttempt.studentId
-        });
-        await setDoc(doc(db, EXAM_ATTEMPTS_COLLECTION, attemptId), firestorePayload);
-      }
-    } catch (error) {
-      console.warn('Could not mirror attempt updates to Firestore (server has final copy):', error);
-    }
+  serverAttempt = responseBody?.attempt || null;
+  serverPersisted = responseBody?.serverPersisted === true;
+
+  if (!serverAttempt || !serverPersisted) {
+    const err = new Error(
+      responseBody?.error ||
+        'Máy chủ chấm điểm không xác nhận đã lưu kết quả an toàn lên cơ sở dữ liệu. Bài làm của bạn vẫn được giữ nguyên — vui lòng liên hệ quản trị viên.'
+    ) as Error & { reasonCode?: string };
+    err.reasonCode = responseBody?.reasonCode || 'SERVER_GRADING_PERSISTENCE_UNAVAILABLE';
+    throw err;
   }
+
+  // Normalize display metadata on the returned object without writing any score/grading fields from the client
+  serverAttempt.attemptNumber =
+    serverAttempt.attemptNumber || existingAttempt?.attemptNumber || 1;
+  serverAttempt.startTime = serverAttempt.startTime || effectiveStartTime;
+  serverAttempt.deadline = serverAttempt.deadline || existingAttempt?.deadline || now;
+  serverAttempt.randomizedQuestionIds =
+    serverAttempt.randomizedQuestionIds?.length
+      ? serverAttempt.randomizedQuestionIds
+      : existingAttempt?.randomizedQuestionIds || [];
+  serverAttempt.randomizedOptionsMap =
+    serverAttempt.randomizedOptionsMap || existingAttempt?.randomizedOptionsMap;
+  serverAttempt.completionTimeSeconds =
+    serverAttempt.completionTimeSeconds || completionTimeSeconds;
+  serverAttempt.studentUid =
+    serverAttempt.studentUid || auth.currentUser?.uid || serverAttempt.studentId;
+  serverAttempt.classId =
+    serverAttempt.classId || existingAttempt?.classId || exam.classId || exam.classIds?.[0] || '';
+  serverAttempt.className =
+    serverAttempt.className || existingAttempt?.className || exam.classNames?.[0] || '';
 
   // Trigger deterministic student analytics and weakness update
   if (serverAttempt.studentId) {
@@ -4392,8 +4275,12 @@ export async function gradeExamAttempt(
     const percentage = maxScore > 0 ? Math.round((score / maxScore) * 100) : 0;
     await updateDoc(attRef, {
       score,
+      totalScore: score,
       percentage,
       passed: percentage >= 50,
+      status: 'graded',
+      gradingPending: false,
+      hasPendingEssayGrading: false,
       feedback,
       gradedAt: now,
       updatedAt: now
