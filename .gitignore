@@ -4,5 +4,24 @@ dist/
 coverage/
 .DS_Store
 *.log
+
+# Environment secrets (keep .env.example with placeholders only)
 .env*
 !.env.example
+
+# Private server runtime state, registries, and uploaded files
+public/uploads/
+.smartexam-runtime/
+
+# Service account credentials, private keys, and certificates
+*service-account*.json
+*serviceAccount*.json
+firebase-adminsdk-*.json
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Local backups
+*.bak
+*.backup

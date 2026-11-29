@@ -29,6 +29,7 @@ import {
   Subject,
   TrueFalseStatementKey,
 } from '../../types';
+import { auth } from '../../firebase/config';
 import {
   LatexAssetMap,
   parseLatexDeterministic,
@@ -404,10 +405,14 @@ export const LatexImportModal: React.FC<LatexImportModalProps> = ({
           }/${pageCanvases.length})...`
         );
         const dataUrl = canvas.toDataURL('image/jpeg', 0.88);
+        const token = await auth.currentUser?.getIdToken().catch(() => null);
 
         const res = await fetch('/api/ai/extract-visual-questions', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
           body: JSON.stringify({
             pageImageBase64: dataUrl,
             mimeType: 'image/jpeg',
@@ -666,9 +671,13 @@ export const LatexImportModal: React.FC<LatexImportModalProps> = ({
       }
 
       // Step 2: If deterministic parser found 0 questions or user requested AI interpretation, call backend /api/ai/parse-latex
+      const token = await auth.currentUser?.getIdToken().catch(() => null);
       const response = await fetch('/api/ai/parse-latex', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
         body: JSON.stringify({
           latexSource,
           subjectId,

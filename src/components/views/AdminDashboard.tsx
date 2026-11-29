@@ -78,8 +78,8 @@ export const AdminDashboard: React.FC = () => {
         ...(token ? { Authorization: `Bearer ${token}` } : {})
       };
 
-      // 1. Fetch bootstrap status
-      const bootRes = await fetch('/api/admin/check-bootstrap-status').catch(() => null);
+      // 1. Fetch bootstrap status (admin-authenticated)
+      const bootRes = await fetch('/api/admin/check-bootstrap-status', { headers }).catch(() => null);
       if (bootRes) {
         const parsedBoot = await parseApiJson(bootRes);
         if (parsedBoot.ok && parsedBoot.data) {

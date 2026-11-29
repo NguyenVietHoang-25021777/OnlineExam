@@ -5,10 +5,12 @@ service firebase.storage {
       return request.auth != null;
     }
 
-    function isTeacher() {
+    function isTeacherOrAdmin() {
       return isSignedIn() && (
-        request.auth.token.email == 'nguyenviethoang474@gmail.com' ||
-        request.auth.token.role == 'teacher'
+        request.auth.token.role == 'teacher' ||
+        request.auth.token.role == 'admin' ||
+        firestore.exists(/databases/(default)/documents/admins/$(request.auth.uid)) ||
+        firestore.exists(/databases/(default)/documents/teachers/$(request.auth.uid))
       );
     }
 
@@ -27,73 +29,84 @@ service firebase.storage {
           || request.resource.contentType.matches('image/jpeg')
           || request.resource.contentType.matches('image/png')
           || request.resource.contentType.matches('image/webp')
-          || request.resource.contentType.matches('text/.*');
+          || request.resource.contentType.matches('text/plain');
     }
 
-    // Teacher homework attachments
+    // Teacher homework attachments (owner write/delete; authenticated read)
     match /homework/attachments/{teacherId}/{allPaths=**} {
       allow read: if isSignedIn();
-      allow write: if isTeacher()
+      allow write: if isTeacherOrAdmin()
                    && request.auth.uid == teacherId
                    && isValidFileSize()
                    && isValidDocType();
+      allow delete: if isTeacherOrAdmin() && request.auth.uid == teacherId;
     }
 
-    // Student homework submissions
+    // Student homework submissions (strictly owner student or teacher/admin)
     match /homework/submissions/{studentId}/{allPaths=**} {
-      allow read: if isSignedIn() && (isTeacher() || request.auth.uid == studentId);
+      allow read: if isSignedIn() && (isTeacherOrAdmin() || request.auth.uid == studentId);
       allow write: if isSignedIn()
                    && request.auth.uid == studentId
                    && isValidFileSize()
                    && isValidDocType();
+      allow delete: if isSignedIn() && (isTeacherOrAdmin() || request.auth.uid == studentId);
     }
 
-    // Legacy submissions path support
+    // Legacy submissions path support (strictly owner student or teacher/admin)
     match /homework_submissions/{studentId}/{allPaths=**} {
-      allow read: if isSignedIn() && (isTeacher() || request.auth.uid == studentId);
+      allow read: if isSignedIn() && (isTeacherOrAdmin() || request.auth.uid == studentId);
       allow write: if isSignedIn()
                    && request.auth.uid == studentId
                    && isValidFileSize()
                    && isValidDocType();
+      allow delete: if isSignedIn() && (isTeacherOrAdmin() || request.auth.uid == studentId);
     }
 
-    // Teacher exam documents (PDF, DOCX, XLSX, images for AI question extraction)
+    // Teacher exam documents (strictly owner teacher only)
     match /documents/{teacherId}/{allPaths=**} {
-      allow read: if isTeacher() && request.auth.uid == teacherId;
-      allow write: if isTeacher()
+      allow read: if isTeacherOrAdmin() && request.auth.uid == teacherId;
+      allow write: if isTeacherOrAdmin()
                    && request.auth.uid == teacherId
                    && isValidFileSize()
                    && isValidDocType();
+      allow delete: if isTeacherOrAdmin() && request.auth.uid == teacherId;
     }
 
     // Question illustrations and exam images
     match /question_images/{teacherId}/{allPaths=**} {
       allow read: if isSignedIn();
-      allow write: if isTeacher()
+      allow write: if isTeacherOrAdmin()
                    && request.auth.uid == teacherId
+                   && request.resource.size > 0
                    && request.resource.size <= 10 * 1024 * 1024
-                   && request.resource.contentType.matches('image/.*');
-      allow delete: if isTeacher() && request.auth.uid == teacherId;
+                   && request.resource.contentType.matches('image/(png|jpeg|webp|gif)');
+      allow delete: if isTeacherOrAdmin() && request.auth.uid == teacherId;
     }
 
     // General learning materials and resources
     match /learning_materials/{teacherId}/{allPaths=**} {
       allow read: if isSignedIn();
-      allow write: if isTeacher()
+      allow write: if isTeacherOrAdmin()
                    && request.auth.uid == teacherId
                    && isValidFileSize()
                    && isValidDocType();
-      allow delete: if isTeacher() && request.auth.uid == teacherId;
+      allow delete: if isTeacherOrAdmin() && request.auth.uid == teacherId;
     }
 
-    // Student avatars & user assets
+    // User avatars (owner write/delete; signed-in read)
     match /avatars/{userId}/{allPaths=**} {
       allow read: if isSignedIn();
       allow write: if isSignedIn() && request.auth.uid == userId
+                   && request.resource.size > 0
                    && request.resource.size <= 5 * 1024 * 1024
-                   && request.resource.contentType.matches('image/.*');
+                   && request.resource.contentType.matches('image/(png|jpeg|webp)');
+      allow delete: if isSignedIn() && request.auth.uid == userId;
     }
 
+    // Protected server/private paths are ALWAYS denied to clients
+    match /private/{allPaths=**} {
+      allow read, write: if false;
+    }
 
     // Default deny
     match /{allPaths=**} {
@@ -101,4 +114,3 @@ service firebase.storage {
     }
   }
 }
-

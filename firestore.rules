@@ -1,4 +1,110 @@
 rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model (SmartExam / OnlineExam)
+// ===============================================================
+//
+// Collection: /test/{docId}
+//   - Connection health check document ('connection'); read-only get.
+//
+// Collection: /system/{docId}
+//   - Server-managed configuration and bootstrap locks; read-only to signed-in clients.
+//
+// Collection: /admins/{adminId}
+//   - Document ID: Firebase Auth UID
+//   - Fields: uid (string, required), email (string), displayName (string),
+//             grantedBy (string), createdAt (string).
+//
+// Collection: /teachers/{teacherId}
+//   - Document ID: Firebase Auth UID
+//   - Fields: uid (string, required), email (string), displayName (string),
+//             approvedAt (string), createdAt (string).
+//
+// Collection: /users/{userId}
+//   - Document ID: Firebase Auth UID
+//   - Fields: uid (string, immutable), email (string), displayName (string),
+//             role ('admin'|'teacher'|'student', restricted),
+//             requestedRole ('admin'|'teacher'|'student'),
+//             teacherApprovalStatus ('none'|'pending'|'approved'|'revoked'|'rejected', restricted),
+//             status ('active'|'inactive'|'pending'|'suspended', restricted),
+//             phoneNumber (string), photoURL (string), createdAt (string, immutable), updatedAt (string).
+//
+// Collection: /teacher_applications/{appId}
+//   - Document ID: valid ID (usually Firebase Auth UID)
+//   - Fields: id (string), userId (string, required), userEmail (string), userName (string),
+//             status ('pending'|'approved'|'rejected'), schoolName (string),
+//             subjectSpecialty (string), phone (string), bio (string), createdAt (string).
+//
+// Collection: /students/{studentId}
+//   - Document ID: valid ID (Firebase Auth UID for self-registered students or stu_*)
+//   - Fields: id (string, immutable), userId (string, immutable), teacherId (string, required),
+//             fullName (string, required), studentCode (string), email (string), phone (string),
+//             dateOfBirth (string), gender ('male'|'female'|'other'|''),
+//             classIds (list<=100, locked for student updates), classId (string, locked for student updates),
+//             status ('active'|'inactive', locked for student updates), notes (string),
+//             averageScore (number 0..100, locked for student updates),
+//             examHistory (list<=200, locked for student updates),
+//             isSample (bool), createdAt (string, immutable), updatedAt (string).
+//
+// Collection: /classes/{classId}
+//   - Document ID: valid ID (cls_*)
+//   - Fields: id (string, immutable), teacherId (string, immutable for non-admin), createdBy (string),
+//             teacherName (string), name (string, required), code (string, required),
+//             grade (string), academicYear (string), homeroomTeacher (string), room (string),
+//             subjectIds (list<=100), studentIds (list<=500), status ('active'|'archived'),
+//             description (string), createdAt (string, immutable), updatedAt (string).
+//
+// Collection: /class_join_requests/{requestId}
+//   - Document ID: valid ID (req_{classId}_{studentUid})
+//   - Fields: id (string), classId (string), className (string), classCode (string),
+//             studentId (string), studentUid (string), studentName (string), studentEmail (string),
+//             teacherId (string), status ('pending'|'approved'|'rejected'),
+//             requestedAt (string), approvedAt (string), approvedBy (string),
+//             reviewedAt (string), reviewedBy (string).
+//
+// Collection: /class_enrollments/{enrollmentId}
+//   - Document ID: valid ID (enr_{classId}_{studentUid})
+//   - Fields: id (string), classId (string), studentId (string), studentUid (string),
+//             teacherId (string), status ('approved'|'active'|'removed'|'revoked'),
+//             requestedAt (string), enrolledAt (string), approvedAt (string), approvedBy (string).
+//
+// Collection: /subjects/{subjectId}, /topics/{topicId}, /skills/{skillId}
+//   - Curriculum catalog readable by signed-in users; writable only by owning teacher or admin.
+//
+// Collection: /documents/{documentId}, /questions/{questionId}
+//   - Teacher-owned source documents and canonical question bank; strictly owner-teacher or admin only.
+//
+// Collection: /answer_keys/{keyId}, /exam_answer_keys/{examId}
+//   - Strictly protected answer keys; accessible only to the owning teacher or admin.
+//
+// Collection: /examinations/{examId}
+//   - Teacher-owned exams; students can only read published/scheduled/active/completed exams.
+//
+// Collection: /assignments/{assignmentId}
+//   - Teacher-owned homework; students can only read published/closed assignments.
+//
+// Collection: /exam_attempts/{attemptId}
+//   - Student exam attempts; students can only read their own, create in_progress attempts without scores,
+//     and update only while in_progress without tampering with immutable metadata.
+//
+// Collection: /homework_submissions/{submissionId}
+//   - Student homework submissions; students can only access/modify their own ungraded submissions
+//     and cannot set status='graded' or tamper with grade/gradedAt.
+//
+// Collection: /student_topic_stats/{statId}, /student_weaknesses/{weaknessId}, /practice_sets/{practiceId}
+//   - Learning analytics and personalized practice; students strictly scoped to studentId == auth.uid.
+//
+// Collection: /uploaded_files/{fileId}, /uploadedFiles/{fileId}
+//   - File storage metadata; students can read own uploads and teacher-uploaded materials,
+//     and can only create/modify/delete their own records.
+//
+// Collection: /class_messages/{messageId}
+//   - Immutable class chat messages scoped strictly to verified class members, class owner teacher, and admin.
+//
+// Collection: /monitoring_logs/{eventId}
+//   - Exam telemetry; students can only append own events, owning teacher/admin can read/manage.
+// ===============================================================
+
 service cloud.firestore {
   match /databases/{database}/documents {
     // Default deny catch-all
@@ -6,15 +112,52 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    // ===============================================================
+    // Core Auth & Utility Helper Functions
+    // ===============================================================
+
     function isSignedIn() {
       return request.auth != null;
     }
 
-    function isValidId(id) {
-      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
     }
 
-    // Admin role check: either recorded in /admins collection or designated primary admin
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isNonEmptyString(data, field, maxLen) {
+      return field in data &&
+        data[field] is string &&
+        data[field].size() > 0 &&
+        data[field].size() <= maxLen;
+    }
+
+    function isValidOptionalString(data, field, maxLen) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidOptionalList(data, field, maxSize) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is list && data[field].size() <= maxSize);
+    }
+
+    function isValidOptionalNumber(data, field, minVal, maxVal) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is number && data[field] >= minVal && data[field] <= maxVal);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // Admin role check: designated primary admin email or verified record in /admins
     function isAdmin() {
       return isSignedIn() && (
         (request.auth.token.email != null && request.auth.token.email.matches('(?i)^nguyenviethoang474@gmail\\.com$')) ||
@@ -22,7 +165,7 @@ service cloud.firestore {
       );
     }
 
-    // Teacher role check: admin, primary teacher email, active teacher role in /users collection, or record in /teachers
+    // Teacher role check: admin, active approved teacher in /users, or verified record in /teachers
     function isTeacher() {
       return isAdmin() || (
         isSignedIn() && (
@@ -39,295 +182,27 @@ service cloud.firestore {
       );
     }
 
-    // Test connection probe
-    match /test/{docId} {
-      allow get: if true;
+    // Verify ownership of an examination document
+    function isExamOwner(examId) {
+      return isTeacher() &&
+        exists(/databases/$(database)/documents/examinations/$(examId)) &&
+        get(/databases/$(database)/documents/examinations/$(examId)).data.teacherId == request.auth.uid;
     }
 
-    // System configurations and bootstrap locks: read-only to clients, writable only by server
-    match /system/{docId} {
-      allow get, list: if isSignedIn();
-      allow write: if false;
+    // Verify ownership of a class document
+    function isClassTeacher(classId) {
+      return isTeacher() &&
+        classId is string &&
+        classId.size() > 0 &&
+        exists(/databases/$(database)/documents/classes/$(classId)) &&
+        get(/databases/$(database)/documents/classes/$(classId)).data.teacherId == request.auth.uid;
     }
 
-    // Admins collection: managed by server-side setup or admin
-    match /admins/{adminId} {
-      allow get, list: if isSignedIn();
-      allow write: if isAdmin();
-    }
-
-    // Teachers collection: verified approved teachers record
-    match /teachers/{teacherId} {
-      allow get, list: if isSignedIn();
-      allow write: if isAdmin();
-    }
-
-    // Users collection: user profiles
-    // Security: New registrations cannot escalate themselves to teacher or admin!
-    match /users/{userId} {
-      allow get, list: if isSignedIn();
-      allow create: if isSignedIn() && request.auth.uid == userId && (
-        // Primary email can create admin or teacher, everyone else defaults to student
-        (request.auth.token.email != null && request.auth.token.email.matches('(?i)^nguyenviethoang474@gmail\\.com$')) ||
-        request.resource.data.role == 'student'
-      );
-      allow update: if isAdmin() || (
-        isSignedIn() && request.auth.uid == userId && (
-          // Allow verified teacher in /teachers to sync their own profile to teacher
-          (
-            exists(/databases/$(database)/documents/teachers/$(request.auth.uid)) &&
-            request.resource.data.role == 'teacher' &&
-            request.resource.data.teacherApprovalStatus == 'approved'
-          ) ||
-          (
-            // Cannot change own role or approval status from student to teacher/admin
-            request.resource.data.role == resource.data.role &&
-            request.resource.data.teacherApprovalStatus == resource.data.teacherApprovalStatus
-          )
-        )
-      );
-      allow delete: if isAdmin();
-    }
-
-    // Teacher Applications collection: Students apply, Admin reviews & approves
-    match /teacher_applications/{appId} {
-      allow get: if isSignedIn() && (isAdmin() || resource.data.userId == request.auth.uid);
-      allow list: if isSignedIn() && isAdmin();
-      allow create: if isSignedIn() && isValidId(appId) && request.resource.data.userId == request.auth.uid;
-      allow update, delete: if isAdmin();
-    }
-
-    // Students collection: teacher-managed student roster or student self-profile
-    match /students/{studentId} {
-      allow get, list: if isSignedIn();
-      allow create: if (isTeacher() && isValidId(studentId)) ||
-        (isSignedIn() && isValidId(studentId) && (request.resource.data.userId == request.auth.uid || studentId == request.auth.uid));
-      allow update: if isAdmin() ||
-        (isTeacher() && isValidId(studentId)) ||
-        (isSignedIn() && isValidId(studentId) && (resource.data.userId == request.auth.uid || studentId == request.auth.uid));
-      allow delete: if isAdmin() || (isTeacher() && isValidId(studentId) && (
-        resource.data.teacherId == request.auth.uid ||
-        resource.data.teacherId == 'system' ||
-        resource.data.teacherId == 'teacher_demo_nguyenviethoang'
-      ));
-    }
-
-    // Classes collection: classes managed by teachers, joinable by students ONLY upon teacher approval
-    match /classes/{classId} {
-      allow get, list: if isSignedIn();
-      allow create: if isTeacher() && isValidId(classId) && (request.resource.data.teacherId == request.auth.uid || isAdmin());
-      allow update: if isAdmin() ||
-        (isTeacher() && isValidId(classId) && (resource.data.teacherId == request.auth.uid || isTeacher()));
-      allow delete: if isAdmin() || (isTeacher() && isValidId(classId) && (
-        resource.data.teacherId == request.auth.uid ||
-        resource.data.teacherId == 'teacher_demo_nguyenviethoang'
-      ));
-    }
-
-    // Class Join Requests collection: Students submit request using class code, Teacher reviews & approves
-    match /class_join_requests/{requestId} {
-      allow get, list: if isSignedIn();
-      allow create: if isSignedIn() && isValidId(requestId) &&
-        (request.resource.data.studentUid == request.auth.uid || request.resource.data.studentId == request.auth.uid) &&
-        request.resource.data.status == 'pending';
-      allow update: if isSignedIn() && (
-        isAdmin() ||
-        resource.data.teacherId == request.auth.uid ||
-        (isTeacher() && isValidId(requestId))
-      );
-      allow delete: if isAdmin() ||
-        (isTeacher() && (resource.data.teacherId == request.auth.uid || resource.data.teacherId == 'system' || resource.data.teacherId == 'teacher_demo_nguyenviethoang')) ||
-        (isSignedIn() && (resource.data.studentUid == request.auth.uid || resource.data.studentId == request.auth.uid));
-    }
-
-    // Class Enrollments collection: Approved class memberships
-    match /class_enrollments/{enrollmentId} {
-      allow get, list: if isSignedIn();
-      allow create, update, delete: if isSignedIn() && (isTeacher() || isAdmin());
-    }
-
-    // Subjects collection: curriculum subjects
-    match /subjects/{subjectId} {
-      allow get, list: if isSignedIn();
-      allow create: if isTeacher() && isValidId(subjectId) && (request.resource.data.teacherId == request.auth.uid || isAdmin());
-      allow update, delete: if isAdmin() || (isTeacher() && isValidId(subjectId) && (
-        resource.data.teacherId == request.auth.uid ||
-        resource.data.teacherId == 'teacher_demo_nguyenviethoang'
-      ));
-    }
-
-    // Topics collection: subject chapters and topics
-    match /topics/{topicId} {
-      allow get, list: if isSignedIn();
-      allow create: if isTeacher() && isValidId(topicId) && (request.resource.data.teacherId == request.auth.uid || isAdmin());
-      allow update, delete: if isAdmin() || (isTeacher() && isValidId(topicId) && (
-        resource.data.teacherId == request.auth.uid ||
-        resource.data.teacherId == 'teacher_demo_nguyenviethoang'
-      ));
-    }
-
-    // Skills collection: specific competencies
-    match /skills/{skillId} {
-      allow get, list: if isSignedIn();
-      allow create: if isTeacher() && isValidId(skillId) && (request.resource.data.teacherId == request.auth.uid || isAdmin());
-      allow update, delete: if isAdmin() || (isTeacher() && isValidId(skillId) && (
-        resource.data.teacherId == request.auth.uid ||
-        resource.data.teacherId == 'teacher_demo_nguyenviethoang'
-      ));
-    }
-
-    // Uploaded Documents collection: Readable by signed-in users, editable only by teachers
-    match /documents/{documentId} {
-      allow get, list: if isSignedIn();
-      allow create: if isTeacher() && isValidId(documentId) && (request.resource.data.teacherId == request.auth.uid || isAdmin());
-      allow update, delete: if isAdmin() || (isTeacher() && isValidId(documentId) && (
-        resource.data.teacherId == request.auth.uid ||
-        resource.data.teacherId == 'teacher_demo_nguyenviethoang'
-      ));
-    }
-
-    // Canonical Question Bank: Approved questions readable, answers kept separately
-    match /questions/{questionId} {
-      allow get, list: if isSignedIn();
-      allow create: if isTeacher() && isValidId(questionId) && (request.resource.data.teacherId == request.auth.uid || isAdmin());
-      allow update, delete: if isAdmin() || (isTeacher() && isValidId(questionId) && (
-        resource.data.teacherId == request.auth.uid ||
-        resource.data.teacherId == 'teacher_demo_nguyenviethoang'
-      ));
-    }
-
-    // Answer Keys: Strictly protected teacher-only access
-    match /answer_keys/{keyId} {
-      allow get, list: if isTeacher();
-      allow create, update, delete: if isTeacher() && isValidId(keyId);
-    }
-
-    // Examination Answer Keys: Strictly protected teacher/admin-only access (students cannot read before submission)
-    match /exam_answer_keys/{examId} {
-      allow get, list: if isTeacher() || isAdmin();
-      allow create, update, delete: if (isTeacher() || isAdmin()) && isValidId(examId);
-    }
-
-    // Examinations: Created and managed by teacher, published exams readable
-    match /examinations/{examId} {
-      allow get, list: if isSignedIn();
-      allow create: if isTeacher() && isValidId(examId) && (request.resource.data.teacherId == request.auth.uid || isAdmin());
-      allow update, delete: if isAdmin() || (isTeacher() && isValidId(examId) && (
-        resource.data.teacherId == request.auth.uid ||
-        resource.data.teacherId == 'teacher_demo_nguyenviethoang'
-      ));
-    }
-
-    // Exam Attempts: Student can create and autosave/submit in-progress attempt; Teacher can review all
-    // SECURITY RULE: Once submitted, only teacher can modify; student cannot delete
-    match /exam_attempts/{attemptId} {
-      allow get, list: if isSignedIn();
-      allow create: if isSignedIn() && isValidId(attemptId) && (
-        request.resource.data.studentId == request.auth.uid ||
-        request.resource.data.userId == request.auth.uid ||
-        isTeacher()
-      );
-      allow update: if isValidId(attemptId) && (
-        isTeacher() || (
-          // Student can update their attempt while in progress (autosave & submit)
-          isSignedIn() &&
-          (resource.data.studentId == request.auth.uid || resource.data.userId == request.auth.uid) &&
-          (resource.data.status == 'in_progress')
-        )
-      );
-      allow delete: if isAdmin() || isTeacher();
-    }
-
-    // Monitoring Logs: Student telemetry during exam
-    match /monitoring_logs/{eventId} {
-      allow get, list: if isTeacher();
-      allow create: if isSignedIn() && isValidId(eventId);
-      allow update, delete: if isTeacher() && isValidId(eventId);
-    }
-
-    // Homework Assignments: Teacher creates, manages; Only owner teacher or admin can delete
-    match /assignments/{assignmentId} {
-      allow get, list: if isSignedIn();
-      allow create: if isTeacher() && isValidId(assignmentId) && (request.resource.data.teacherId == request.auth.uid || isAdmin());
-      allow update: if isAdmin() || (isTeacher() && isValidId(assignmentId) && (
-        resource.data.teacherId == request.auth.uid ||
-        resource.data.teacherId == 'teacher_demo_nguyenviethoang'
-      ));
-      allow delete: if isAdmin() || (isTeacher() && isValidId(assignmentId) && (
-        resource.data.teacherId == request.auth.uid ||
-        resource.data.teacherId == 'teacher_demo_nguyenviethoang'
-      ));
-    }
-
-    // Homework Submissions: Student submits, Teacher grades; Student cannot modify grade
-    match /homework_submissions/{submissionId} {
-      allow get, list: if isSignedIn();
-      allow create: if isSignedIn() && isValidId(submissionId) && (
-        isTeacher() || (
-          (request.resource.data.studentId == request.auth.uid || request.resource.data.userId == request.auth.uid) &&
-          request.resource.data.status != 'graded'
-        )
-      );
-      allow update: if isAdmin() || isTeacher() || (
-        isSignedIn() &&
-        (resource.data.studentId == request.auth.uid || resource.data.userId == request.auth.uid) &&
-        request.resource.data.status != 'graded' &&
-        (!('grade' in request.resource.data) || request.resource.data.grade == resource.data.grade)
-      );
-      allow delete: if isAdmin() || isTeacher() || (
-        isSignedIn() &&
-        (resource.data.studentId == request.auth.uid || resource.data.userId == request.auth.uid) &&
-        resource.data.status != 'graded'
-      );
-    }
-
-    // Phase 4: Student Topic Stats
-    match /student_topic_stats/{statId} {
-      allow get, list: if isSignedIn();
-      allow create, update: if isSignedIn() && isValidId(statId);
-      allow delete: if isTeacher();
-    }
-
-    // Phase 4: Student Weaknesses
-    match /student_weaknesses/{weaknessId} {
-      allow get, list: if isSignedIn();
-      allow create, update: if isSignedIn() && isValidId(weaknessId);
-      allow delete: if isTeacher();
-    }
-
-    // Phase 4: Personalized Practice Sets
-    match /practice_sets/{practiceId} {
-      allow get, list: if isSignedIn();
-      allow create, update: if isSignedIn() && isValidId(practiceId);
-      allow delete: if isTeacher();
-    }
-
-    // Uploaded Files metadata
-    match /uploaded_files/{fileId} {
-      allow get, list: if isSignedIn();
-      allow create: if isSignedIn() && isValidId(fileId);
-      allow update, delete: if isValidId(fileId) && (
-        isTeacher() ||
-        isAdmin() ||
-        (isSignedIn() && resource.data.uploadedBy == request.auth.uid)
-      );
-    }
-
-    match /uploadedFiles/{fileId} {
-      allow get, list: if isSignedIn();
-      allow create: if isSignedIn() && isValidId(fileId);
-      allow update, delete: if isValidId(fileId) && (
-        isTeacher() ||
-        isAdmin() ||
-        (isSignedIn() && resource.data.uploadedBy == request.auth.uid)
-      );
-    }
-
-    // Helper: check if the signed-in user is a member of the specified classId
+    // Verify if the signed-in user is an authorized member of the specified classId
     function isClassMember(classId) {
       return isSignedIn() && classId is string && classId.size() > 0 && (
         isAdmin() ||
-        isTeacher() ||
+        isClassTeacher(classId) ||
         (
           exists(/databases/$(database)/documents/classes/$(classId)) &&
           'studentIds' in get(/databases/$(database)/documents/classes/$(classId)).data &&
@@ -349,28 +224,1065 @@ service cloud.firestore {
       );
     }
 
-    // Class Chat Messages: Scoped strictly to class members and teachers; only teachers/admins can delete messages
-    match /class_messages/{messageId} {
-      allow get, list: if isSignedIn() && (
-        isAdmin() ||
-        isTeacher() ||
-        isClassMember(resource.data.classId)
+    // ===============================================================
+    // Domain Validators (Applied on BOTH create and update)
+    // ===============================================================
+
+    function isValidAdminRecord(data) {
+      return data.keys().size() <= 10 &&
+        isNonEmptyString(data, 'uid', 128) &&
+        isValidOptionalString(data, 'email', 256) &&
+        isValidOptionalString(data, 'displayName', 200) &&
+        isValidOptionalString(data, 'grantedBy', 128) &&
+        isValidOptionalString(data, 'createdAt', 64);
+    }
+
+    function isValidTeacherRecord(data) {
+      return data.keys().size() <= 12 &&
+        isNonEmptyString(data, 'uid', 128) &&
+        isValidOptionalString(data, 'email', 256) &&
+        isValidOptionalString(data, 'displayName', 200) &&
+        isValidOptionalString(data, 'approvedAt', 64) &&
+        isValidOptionalString(data, 'createdAt', 64);
+    }
+
+    function isValidUser(data) {
+      return data.keys().size() <= 20 &&
+        isValidOptionalString(data, 'uid', 128) &&
+        isValidOptionalString(data, 'email', 256) &&
+        isValidOptionalString(data, 'displayName', 200) &&
+        ('role' in data && data.role in ['admin', 'teacher', 'student']) &&
+        (!('requestedRole' in data) || data.requestedRole == null || data.requestedRole in ['admin', 'teacher', 'student']) &&
+        (!('teacherApprovalStatus' in data) || data.teacherApprovalStatus == null || data.teacherApprovalStatus in ['none', 'pending', 'approved', 'revoked', 'rejected']) &&
+        (!('status' in data) || data.status == null || data.status in ['active', 'inactive', 'pending', 'suspended']) &&
+        isValidOptionalString(data, 'phoneNumber', 40) &&
+        isValidOptionalString(data, 'photoURL', 2048) &&
+        isValidOptionalString(data, 'createdAt', 64) &&
+        isValidOptionalString(data, 'updatedAt', 64);
+    }
+
+    function isValidTeacherApplication(data) {
+      return data.keys().size() <= 20 &&
+        isNonEmptyString(data, 'userId', 128) &&
+        isValidOptionalString(data, 'id', 128) &&
+        isValidOptionalString(data, 'userEmail', 256) &&
+        isValidOptionalString(data, 'userName', 200) &&
+        ('status' in data && data.status in ['pending', 'approved', 'rejected']) &&
+        isValidOptionalString(data, 'schoolName', 300) &&
+        isValidOptionalString(data, 'subjectSpecialty', 200) &&
+        isValidOptionalString(data, 'phone', 40) &&
+        isValidOptionalString(data, 'bio', 2000) &&
+        isValidOptionalString(data, 'createdAt', 64) &&
+        isValidOptionalString(data, 'updatedAt', 64);
+    }
+
+    function isValidStudent(data) {
+      return data.keys().size() <= 25 &&
+        isNonEmptyString(data, 'id', 128) &&
+        isValidOptionalString(data, 'userId', 128) &&
+        isNonEmptyString(data, 'teacherId', 128) &&
+        isNonEmptyString(data, 'fullName', 200) &&
+        isValidOptionalString(data, 'studentCode', 64) &&
+        isValidOptionalString(data, 'email', 256) &&
+        isValidOptionalString(data, 'phone', 40) &&
+        isValidOptionalString(data, 'dateOfBirth', 40) &&
+        (!('gender' in data) || data.gender == null || data.gender in ['male', 'female', 'other', '']) &&
+        isValidOptionalList(data, 'classIds', 100) &&
+        isValidOptionalString(data, 'classId', 128) &&
+        (!('status' in data) || data.status in ['active', 'inactive']) &&
+        isValidOptionalString(data, 'notes', 2000) &&
+        isValidOptionalNumber(data, 'averageScore', 0, 100) &&
+        isValidOptionalList(data, 'examHistory', 200) &&
+        (!('isSample' in data) || data.isSample is bool) &&
+        isValidOptionalString(data, 'createdAt', 64) &&
+        isValidOptionalString(data, 'updatedAt', 64);
+    }
+
+    function isValidClass(data) {
+      return data.keys().size() <= 25 &&
+        isNonEmptyString(data, 'id', 128) &&
+        isNonEmptyString(data, 'teacherId', 128) &&
+        isValidOptionalString(data, 'createdBy', 128) &&
+        isValidOptionalString(data, 'teacherName', 200) &&
+        isNonEmptyString(data, 'name', 200) &&
+        isNonEmptyString(data, 'code', 64) &&
+        isValidOptionalString(data, 'grade', 64) &&
+        isValidOptionalString(data, 'academicYear', 64) &&
+        isValidOptionalString(data, 'homeroomTeacher', 200) &&
+        isValidOptionalString(data, 'room', 100) &&
+        isValidOptionalList(data, 'subjectIds', 100) &&
+        isValidOptionalList(data, 'studentIds', 500) &&
+        (!('status' in data) || data.status in ['active', 'archived']) &&
+        isValidOptionalString(data, 'description', 2000) &&
+        isValidOptionalString(data, 'createdAt', 64) &&
+        isValidOptionalString(data, 'updatedAt', 64);
+    }
+
+    function isValidClassJoinRequest(data) {
+      return data.keys().size() <= 20 &&
+        isNonEmptyString(data, 'id', 128) &&
+        isNonEmptyString(data, 'classId', 128) &&
+        isValidOptionalString(data, 'className', 200) &&
+        isValidOptionalString(data, 'classCode', 64) &&
+        isNonEmptyString(data, 'studentId', 128) &&
+        isValidOptionalString(data, 'studentUid', 128) &&
+        isValidOptionalString(data, 'studentName', 200) &&
+        isValidOptionalString(data, 'studentEmail', 256) &&
+        isNonEmptyString(data, 'teacherId', 128) &&
+        ('status' in data && data.status in ['pending', 'approved', 'rejected']) &&
+        isValidOptionalString(data, 'requestedAt', 64) &&
+        isValidOptionalString(data, 'approvedAt', 64) &&
+        isValidOptionalString(data, 'approvedBy', 128) &&
+        isValidOptionalString(data, 'reviewedAt', 64) &&
+        isValidOptionalString(data, 'reviewedBy', 128);
+    }
+
+    function isValidClassEnrollment(data) {
+      return data.keys().size() <= 18 &&
+        isNonEmptyString(data, 'id', 128) &&
+        isNonEmptyString(data, 'classId', 128) &&
+        isNonEmptyString(data, 'studentId', 128) &&
+        isValidOptionalString(data, 'studentUid', 128) &&
+        isNonEmptyString(data, 'teacherId', 128) &&
+        ('status' in data && data.status in ['approved', 'active', 'removed', 'revoked']) &&
+        isValidOptionalString(data, 'requestedAt', 64) &&
+        isValidOptionalString(data, 'enrolledAt', 64) &&
+        isValidOptionalString(data, 'approvedAt', 64) &&
+        isValidOptionalString(data, 'approvedBy', 128);
+    }
+
+    function isValidSubject(data) {
+      return data.keys().size() <= 15 &&
+        isNonEmptyString(data, 'id', 128) &&
+        isNonEmptyString(data, 'teacherId', 128) &&
+        isNonEmptyString(data, 'name', 200) &&
+        isValidOptionalString(data, 'code', 64) &&
+        isValidOptionalString(data, 'color', 32) &&
+        isValidOptionalString(data, 'description', 2000) &&
+        isValidOptionalString(data, 'createdAt', 64) &&
+        isValidOptionalString(data, 'updatedAt', 64);
+    }
+
+    function isValidTopic(data) {
+      return data.keys().size() <= 15 &&
+        isNonEmptyString(data, 'id', 128) &&
+        isNonEmptyString(data, 'teacherId', 128) &&
+        isNonEmptyString(data, 'subjectId', 128) &&
+        isNonEmptyString(data, 'name', 300) &&
+        isValidOptionalNumber(data, 'order', 0, 10000) &&
+        isValidOptionalString(data, 'description', 2000) &&
+        isValidOptionalString(data, 'createdAt', 64) &&
+        isValidOptionalString(data, 'updatedAt', 64);
+    }
+
+    function isValidSkill(data) {
+      return data.keys().size() <= 16 &&
+        isNonEmptyString(data, 'id', 128) &&
+        isNonEmptyString(data, 'teacherId', 128) &&
+        isNonEmptyString(data, 'subjectId', 128) &&
+        isValidOptionalString(data, 'topicId', 128) &&
+        isNonEmptyString(data, 'name', 300) &&
+        isValidOptionalString(data, 'code', 64) &&
+        (!('difficulty' in data) || data.difficulty in ['easy', 'medium', 'hard']) &&
+        isValidOptionalString(data, 'description', 2000) &&
+        isValidOptionalString(data, 'createdAt', 64) &&
+        isValidOptionalString(data, 'updatedAt', 64);
+    }
+
+    function isValidDocument(data) {
+      return data.keys().size() <= 25 &&
+        isNonEmptyString(data, 'id', 128) &&
+        isNonEmptyString(data, 'teacherId', 128) &&
+        isNonEmptyString(data, 'fileName', 500) &&
+        isValidOptionalString(data, 'fileType', 32) &&
+        isValidOptionalNumber(data, 'fileSize', 0, 52428800) &&
+        isValidOptionalString(data, 'fileUrl', 2048) &&
+        isValidOptionalString(data, 'storagePath', 1024) &&
+        (!('status' in data) || data.status in ['uploaded', 'processing', 'extracted', 'partial', 'error', 'failed']) &&
+        isValidOptionalString(data, 'errorMessage', 2000) &&
+        isValidOptionalString(data, 'errorMsg', 2000) &&
+        isValidOptionalString(data, 'createdAt', 64) &&
+        isValidOptionalString(data, 'updatedAt', 64);
+    }
+
+    function isValidQuestion(data) {
+      return data.keys().size() <= 45 &&
+        isNonEmptyString(data, 'id', 128) &&
+        isNonEmptyString(data, 'teacherId', 128) &&
+        isValidOptionalString(data, 'subjectId', 128) &&
+        isValidOptionalString(data, 'questionText', 20000) &&
+        isValidOptionalString(data, 'content', 20000) &&
+        isValidOptionalString(data, 'explanation', 20000) &&
+        isValidOptionalList(data, 'options', 20) &&
+        isValidOptionalList(data, 'tags', 50) &&
+        isValidOptionalNumber(data, 'points', 0, 1000) &&
+        (!('status' in data) || data.status in ['draft', 'approved', 'archived']) &&
+        isValidOptionalString(data, 'createdAt', 64) &&
+        isValidOptionalString(data, 'updatedAt', 64);
+    }
+
+    function isValidAnswerKey(data) {
+      return data.keys().size() <= 15 &&
+        isNonEmptyString(data, 'id', 128) &&
+        isNonEmptyString(data, 'questionId', 128) &&
+        isNonEmptyString(data, 'teacherId', 128) &&
+        isValidOptionalString(data, 'correctAnswer', 20000) &&
+        isValidOptionalString(data, 'detailedExplanation', 20000) &&
+        isValidOptionalString(data, 'createdAt', 64) &&
+        isValidOptionalString(data, 'updatedAt', 64);
+    }
+
+    function isValidExamAnswerKey(data) {
+      return data.keys().size() <= 15 &&
+        isNonEmptyString(data, 'examId', 128) &&
+        isValidOptionalString(data, 'teacherId', 128) &&
+        (!('entries' in data) || data.entries is map) &&
+        isValidOptionalNumber(data, 'totalPoints', 0, 1000) &&
+        isValidOptionalString(data, 'updatedAt', 64);
+    }
+
+    function isValidExamination(data) {
+      return data.keys().size() <= 55 &&
+        isNonEmptyString(data, 'id', 128) &&
+        isNonEmptyString(data, 'teacherId', 128) &&
+        isNonEmptyString(data, 'title', 500) &&
+        isValidOptionalString(data, 'description', 10000) &&
+        isValidOptionalList(data, 'classIds', 200) &&
+        isValidOptionalList(data, 'questions', 300) &&
+        isValidOptionalList(data, 'stimulusGroups', 100) &&
+        isValidOptionalNumber(data, 'durationMinutes', 0, 1440) &&
+        isValidOptionalNumber(data, 'totalPoints', 0, 1000) &&
+        ('status' in data && data.status in ['draft', 'scheduled', 'active', 'published', 'completed', 'closed', 'archived']) &&
+        isValidOptionalString(data, 'createdAt', 64) &&
+        isValidOptionalString(data, 'updatedAt', 64);
+    }
+
+    function isValidAssignment(data) {
+      return data.keys().size() <= 40 &&
+        isNonEmptyString(data, 'id', 128) &&
+        isNonEmptyString(data, 'teacherId', 128) &&
+        isNonEmptyString(data, 'title', 500) &&
+        isValidOptionalString(data, 'description', 20000) &&
+        isValidOptionalList(data, 'classIds', 200) &&
+        isValidOptionalList(data, 'attachments', 50) &&
+        isValidOptionalNumber(data, 'totalPoints', 0, 1000) &&
+        ('status' in data && data.status in ['published', 'draft', 'closed', 'archived']) &&
+        isValidOptionalString(data, 'createdAt', 64) &&
+        isValidOptionalString(data, 'updatedAt', 64);
+    }
+
+    function isValidExamAttempt(data) {
+      return data.keys().size() <= 55 &&
+        isNonEmptyString(data, 'id', 128) &&
+        isNonEmptyString(data, 'examId', 128) &&
+        isNonEmptyString(data, 'studentId', 128) &&
+        isValidOptionalString(data, 'studentUid', 128) &&
+        isValidOptionalString(data, 'userId', 128) &&
+        isValidOptionalString(data, 'studentName', 200) &&
+        isNonEmptyString(data, 'teacherId', 128) &&
+        ('status' in data && data.status in ['in_progress', 'submitted', 'graded', 'timeout', 'abandoned']) &&
+        (!('answers' in data) || data.answers is map) &&
+        isValidOptionalList(data, 'randomizedQuestionIds', 300) &&
+        isValidOptionalNumber(data, 'focusLossCount', 0, 10000) &&
+        isValidOptionalNumber(data, 'score', 0, 1000) &&
+        isValidOptionalNumber(data, 'totalScore', 0, 1000) &&
+        isValidOptionalNumber(data, 'percentage', 0, 100) &&
+        isValidOptionalString(data, 'feedback', 10000) &&
+        isValidOptionalString(data, 'createdAt', 64) &&
+        isValidOptionalString(data, 'updatedAt', 64);
+    }
+
+    function isValidHomeworkSubmission(data) {
+      return data.keys().size() <= 30 &&
+        isNonEmptyString(data, 'id', 128) &&
+        isNonEmptyString(data, 'assignmentId', 128) &&
+        isNonEmptyString(data, 'studentId', 128) &&
+        isValidOptionalString(data, 'studentUid', 128) &&
+        isValidOptionalString(data, 'userId', 128) &&
+        isValidOptionalString(data, 'studentName', 200) &&
+        isNonEmptyString(data, 'teacherId', 128) &&
+        isValidOptionalString(data, 'content', 50000) &&
+        isValidOptionalList(data, 'attachments', 50) &&
+        ('status' in data && data.status in ['submitted', 'graded', 'late', 'in_progress', 'draft', 'failed']) &&
+        isValidOptionalNumber(data, 'grade', 0, 1000) &&
+        isValidOptionalString(data, 'feedback', 10000) &&
+        isValidOptionalString(data, 'createdAt', 64) &&
+        isValidOptionalString(data, 'updatedAt', 64);
+    }
+
+    function isValidStudentTopicStat(data) {
+      return data.keys().size() <= 30 &&
+        isNonEmptyString(data, 'id', 128) &&
+        isNonEmptyString(data, 'studentId', 128) &&
+        isNonEmptyString(data, 'subjectId', 128) &&
+        isNonEmptyString(data, 'topicId', 128) &&
+        isValidOptionalString(data, 'topicName', 300) &&
+        isValidOptionalNumber(data, 'accuracyRate', 0, 100) &&
+        isValidOptionalNumber(data, 'averageScore', 0, 100) &&
+        isValidOptionalList(data, 'recentScores', 100) &&
+        isValidOptionalString(data, 'updatedAt', 64);
+    }
+
+    function isValidStudentWeakness(data) {
+      return data.keys().size() <= 25 &&
+        isNonEmptyString(data, 'id', 128) &&
+        isNonEmptyString(data, 'studentId', 128) &&
+        isNonEmptyString(data, 'subjectId', 128) &&
+        isNonEmptyString(data, 'topicId', 128) &&
+        isValidOptionalString(data, 'errorPatternDescription', 2000) &&
+        isValidOptionalString(data, 'aiExplanation', 5000) &&
+        isValidOptionalString(data, 'recommendedAction', 2000) &&
+        isValidOptionalString(data, 'updatedAt', 64);
+    }
+
+    function isValidPracticeSet(data) {
+      return data.keys().size() <= 30 &&
+        isNonEmptyString(data, 'id', 128) &&
+        isNonEmptyString(data, 'studentId', 128) &&
+        isValidOptionalString(data, 'teacherId', 128) &&
+        isNonEmptyString(data, 'title', 500) &&
+        isValidOptionalList(data, 'questionIds', 200) &&
+        isValidOptionalList(data, 'questions', 200) &&
+        (!('status' in data) || data.status in ['draft', 'assigned', 'in_progress', 'completed']) &&
+        isValidOptionalString(data, 'createdAt', 64) &&
+        isValidOptionalString(data, 'updatedAt', 64);
+    }
+
+    function isValidUploadedFile(data) {
+      return data.keys().size() <= 30 &&
+        isNonEmptyString(data, 'fileId', 128) &&
+        isNonEmptyString(data, 'originalName', 500) &&
+        isNonEmptyString(data, 'uploadedBy', 128) &&
+        ('uploadedByRole' in data && data.uploadedByRole in ['teacher', 'student']) &&
+        isValidOptionalString(data, 'objectPath', 1024) &&
+        isValidOptionalString(data, 'storagePath', 1024) &&
+        isValidOptionalString(data, 'downloadUrl', 2048) &&
+        isValidOptionalNumber(data, 'fileSize', 0, 52428800) &&
+        isValidOptionalString(data, 'createdAt', 64);
+    }
+
+    function isValidClassMessage(data) {
+      return data.keys().size() <= 16 &&
+        isNonEmptyString(data, 'id', 128) &&
+        isNonEmptyString(data, 'classId', 128) &&
+        isValidOptionalString(data, 'className', 200) &&
+        isNonEmptyString(data, 'senderId', 128) &&
+        isValidOptionalString(data, 'senderName', 200) &&
+        (!('senderRole' in data) || data.senderRole in ['admin', 'teacher', 'student']) &&
+        isValidOptionalString(data, 'senderAvatar', 2048) &&
+        isNonEmptyString(data, 'content', 2000) &&
+        isValidOptionalString(data, 'createdAt', 64) &&
+        isValidOptionalNumber(data, 'createdAtMs', 0, 9999999999999);
+    }
+
+    function isValidMonitoringLog(data) {
+      return data.keys().size() <= 16 &&
+        isNonEmptyString(data, 'id', 128) &&
+        isNonEmptyString(data, 'attemptId', 128) &&
+        isNonEmptyString(data, 'examId', 128) &&
+        isNonEmptyString(data, 'studentId', 128) &&
+        isValidOptionalString(data, 'studentUid', 128) &&
+        isValidOptionalString(data, 'studentName', 200) &&
+        isNonEmptyString(data, 'teacherId', 128) &&
+        ('eventType' in data && data.eventType in [
+          'tab_hidden', 'tab_visible', 'window_blur', 'window_focus',
+          'offline', 'online', 'page_reload', 'fullscreen_exit'
+        ]) &&
+        isValidOptionalString(data, 'details', 2000) &&
+        isValidOptionalNumber(data, 'durationMs', 0, 86400000) &&
+        isValidOptionalString(data, 'createdAt', 64);
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // 1. Test connection probe (get-only on connection doc)
+    match /test/{docId} {
+      allow get: if docId == 'connection';
+      allow list, write: if false;
+    }
+
+    // System configurations and bootstrap locks: read-only to signed-in clients
+    match /system/{docId} {
+      allow get, list: if isSignedIn();
+      allow write: if false;
+    }
+
+    // Admins collection: self-lookup or admin only; write restricted to admin
+    match /admins/{adminId} {
+      allow get: if isAdmin() || isOwner(adminId);
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(adminId) && isValidAdminRecord(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    // Teachers collection: self-lookup or admin only; write restricted to admin
+    match /teachers/{teacherId} {
+      allow get: if isAdmin() || isOwner(teacherId);
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(teacherId) && isValidTeacherRecord(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    // 3. Users collection: strict PII scoping & anti-escalation
+    match /users/{userId} {
+      allow get: if isOwner(userId) || isTeacher() || isAdmin();
+      allow list: if isTeacher() || isAdmin();
+      allow create: if isValidUser(request.resource.data) && (
+        isAdmin() || (
+          isOwner(userId) &&
+          request.resource.data.uid == request.auth.uid &&
+          (
+            (
+              exists(/databases/$(database)/documents/teachers/$(request.auth.uid)) &&
+              request.resource.data.role == 'teacher' &&
+              request.resource.data.teacherApprovalStatus == 'approved' &&
+              request.resource.data.get('status', 'active') == 'active'
+            ) ||
+            (
+              request.resource.data.role == 'student' &&
+              request.resource.data.get('teacherApprovalStatus', 'none') in ['none', 'pending'] &&
+              request.resource.data.get('status', 'active') in ['active', 'pending']
+            )
+          )
+        )
       );
+      allow update: if isValidUser(request.resource.data) && (
+        isAdmin() || (
+          isOwner(userId) &&
+          areImmutableFieldsUnchanged(['uid', 'createdAt']) &&
+          (
+            (
+              exists(/databases/$(database)/documents/teachers/$(request.auth.uid)) &&
+              request.resource.data.role == 'teacher' &&
+              request.resource.data.teacherApprovalStatus == 'approved' &&
+              request.resource.data.get('status', 'active') == resource.data.get('status', 'active')
+            ) ||
+            (
+              request.resource.data.role == resource.data.role &&
+              request.resource.data.get('teacherApprovalStatus', 'none') == resource.data.get('teacherApprovalStatus', 'none') &&
+              request.resource.data.get('status', 'active') == resource.data.get('status', 'active')
+            )
+          )
+        )
+      );
+      allow delete: if isAdmin();
+    }
+
+    // Teacher Applications collection: Students apply (pending only), Admin reviews & approves
+    match /teacher_applications/{appId} {
+      allow get: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow list: if isAdmin();
+      allow create: if isSignedIn() &&
+        isValidId(appId) &&
+        request.resource.data.userId == request.auth.uid &&
+        request.resource.data.status == 'pending' &&
+        isValidTeacherApplication(request.resource.data);
+      allow update: if isAdmin() && isValidTeacherApplication(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    // 4. Students collection: strict scoping & anti-self-enrollment
+    match /students/{studentId} {
+      allow get: if isAdmin() ||
+        isTeacher() ||
+        isOwner(studentId) ||
+        (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow list: if isAdmin() ||
+        isTeacher() ||
+        (isSignedIn() && (resource.data.userId == request.auth.uid || resource.data.id == request.auth.uid));
+      allow create: if isValidId(studentId) && isValidStudent(request.resource.data) && (
+        isAdmin() ||
+        (
+          isTeacher() &&
+          (request.resource.data.teacherId == request.auth.uid || request.resource.data.teacherId == 'system')
+        ) ||
+        (
+          isSignedIn() &&
+          studentId == request.auth.uid &&
+          request.resource.data.userId == request.auth.uid &&
+          request.resource.data.id == request.auth.uid &&
+          request.resource.data.teacherId == 'system' &&
+          (!('classIds' in request.resource.data) || (request.resource.data.classIds is list && request.resource.data.classIds.size() == 0)) &&
+          (!('classId' in request.resource.data) || request.resource.data.classId == '') &&
+          !('averageScore' in request.resource.data) &&
+          !('examHistory' in request.resource.data)
+        )
+      );
+      allow update: if isValidId(studentId) && isValidStudent(request.resource.data) && (
+        isAdmin() ||
+        (
+          isTeacher() &&
+          (resource.data.teacherId == request.auth.uid || resource.data.teacherId == 'system') &&
+          areImmutableFieldsUnchanged(['id', 'createdAt'])
+        ) ||
+        (
+          isSignedIn() &&
+          (studentId == request.auth.uid || resource.data.userId == request.auth.uid) &&
+          areImmutableFieldsUnchanged([
+            'id', 'userId', 'classIds', 'classId', 'teacherId',
+            'averageScore', 'examHistory', 'status', 'isSample', 'createdAt'
+          ])
+        )
+      );
+      allow delete: if isAdmin() || (
+        isTeacher() &&
+        isValidId(studentId) &&
+        resource.data.teacherId == request.auth.uid
+      );
+    }
+
+    // 5. Classes collection: owner-teacher/admin mutations only; readable for class code lookup
+    match /classes/{classId} {
+      allow get, list: if isSignedIn();
+      allow create: if isTeacher() &&
+        isValidId(classId) &&
+        (request.resource.data.teacherId == request.auth.uid || isAdmin()) &&
+        isValidClass(request.resource.data);
+      allow update: if isValidId(classId) && isValidClass(request.resource.data) && (
+        isAdmin() || (
+          isTeacher() &&
+          resource.data.teacherId == request.auth.uid &&
+          request.resource.data.teacherId == resource.data.teacherId &&
+          areImmutableFieldsUnchanged(['id', 'createdAt'])
+        )
+      );
+      allow delete: if isAdmin() || (
+        isTeacher() &&
+        isValidId(classId) &&
+        resource.data.teacherId == request.auth.uid
+      );
+    }
+
+    // 6. Class Join Requests collection: student creates pending, owner teacher approves/rejects
+    match /class_join_requests/{requestId} {
+      allow get, list: if isAdmin() ||
+        (isTeacher() && resource.data.teacherId == request.auth.uid) ||
+        (isSignedIn() && (resource.data.studentUid == request.auth.uid || resource.data.studentId == request.auth.uid));
+      allow create: if isSignedIn() &&
+        isValidId(requestId) &&
+        (request.resource.data.studentUid == request.auth.uid || request.resource.data.studentId == request.auth.uid) &&
+        request.resource.data.status == 'pending' &&
+        !('approvedAt' in request.resource.data) &&
+        !('approvedBy' in request.resource.data) &&
+        !('reviewedAt' in request.resource.data) &&
+        !('reviewedBy' in request.resource.data) &&
+        isValidClassJoinRequest(request.resource.data);
+      allow update: if isValidId(requestId) && isValidClassJoinRequest(request.resource.data) && (
+        isAdmin() || (
+          isTeacher() &&
+          resource.data.teacherId == request.auth.uid &&
+          areImmutableFieldsUnchanged(['id', 'classId', 'studentId', 'studentUid', 'teacherId', 'requestedAt'])
+        )
+      );
+      allow delete: if isAdmin() ||
+        (isTeacher() && resource.data.teacherId == request.auth.uid) ||
+        (
+          isSignedIn() &&
+          (resource.data.studentUid == request.auth.uid || resource.data.studentId == request.auth.uid) &&
+          resource.data.status == 'pending'
+        );
+    }
+
+    // 7. Class Enrollments collection: owner teacher / admin managed; student reads own
+    match /class_enrollments/{enrollmentId} {
+      allow get, list: if isAdmin() ||
+        (isTeacher() && resource.data.teacherId == request.auth.uid) ||
+        (isSignedIn() && (resource.data.studentUid == request.auth.uid || resource.data.studentId == request.auth.uid));
+      allow create: if isValidId(enrollmentId) && isValidClassEnrollment(request.resource.data) && (
+        isAdmin() || (isTeacher() && request.resource.data.teacherId == request.auth.uid)
+      );
+      allow update: if isValidId(enrollmentId) && isValidClassEnrollment(request.resource.data) && (
+        isAdmin() || (
+          isTeacher() &&
+          resource.data.teacherId == request.auth.uid &&
+          request.resource.data.teacherId == resource.data.teacherId
+        )
+      );
+      allow delete: if isAdmin() || (isTeacher() && resource.data.teacherId == request.auth.uid);
+    }
+
+    // 8. Curriculum catalog: Subjects, Topics, Skills
+    match /subjects/{subjectId} {
+      allow get, list: if isSignedIn();
+      allow create: if isTeacher() &&
+        isValidId(subjectId) &&
+        (request.resource.data.teacherId == request.auth.uid || isAdmin()) &&
+        isValidSubject(request.resource.data);
+      allow update: if isValidId(subjectId) && isValidSubject(request.resource.data) && (
+        isAdmin() || (
+          isTeacher() &&
+          resource.data.teacherId == request.auth.uid &&
+          request.resource.data.teacherId == resource.data.teacherId &&
+          areImmutableFieldsUnchanged(['id', 'createdAt'])
+        )
+      );
+      allow delete: if isAdmin() || (
+        isTeacher() &&
+        isValidId(subjectId) &&
+        resource.data.teacherId == request.auth.uid
+      );
+    }
+
+    match /topics/{topicId} {
+      allow get, list: if isSignedIn();
+      allow create: if isTeacher() &&
+        isValidId(topicId) &&
+        (request.resource.data.teacherId == request.auth.uid || isAdmin()) &&
+        isValidTopic(request.resource.data);
+      allow update: if isValidId(topicId) && isValidTopic(request.resource.data) && (
+        isAdmin() || (
+          isTeacher() &&
+          resource.data.teacherId == request.auth.uid &&
+          request.resource.data.teacherId == resource.data.teacherId &&
+          areImmutableFieldsUnchanged(['id', 'createdAt'])
+        )
+      );
+      allow delete: if isAdmin() || (
+        isTeacher() &&
+        isValidId(topicId) &&
+        resource.data.teacherId == request.auth.uid
+      );
+    }
+
+    match /skills/{skillId} {
+      allow get, list: if isSignedIn();
+      allow create: if isTeacher() &&
+        isValidId(skillId) &&
+        (request.resource.data.teacherId == request.auth.uid || isAdmin()) &&
+        isValidSkill(request.resource.data);
+      allow update: if isValidId(skillId) && isValidSkill(request.resource.data) && (
+        isAdmin() || (
+          isTeacher() &&
+          resource.data.teacherId == request.auth.uid &&
+          request.resource.data.teacherId == resource.data.teacherId &&
+          areImmutableFieldsUnchanged(['id', 'createdAt'])
+        )
+      );
+      allow delete: if isAdmin() || (
+        isTeacher() &&
+        isValidId(skillId) &&
+        resource.data.teacherId == request.auth.uid
+      );
+    }
+
+    // 9. Uploaded Source Documents: strictly owner teacher or admin only
+    match /documents/{documentId} {
+      allow get, list: if isAdmin() || (isTeacher() && resource.data.teacherId == request.auth.uid);
+      allow create: if isTeacher() &&
+        isValidId(documentId) &&
+        (request.resource.data.teacherId == request.auth.uid || isAdmin()) &&
+        isValidDocument(request.resource.data);
+      allow update: if isValidId(documentId) && isValidDocument(request.resource.data) && (
+        isAdmin() || (
+          isTeacher() &&
+          resource.data.teacherId == request.auth.uid &&
+          request.resource.data.teacherId == resource.data.teacherId &&
+          areImmutableFieldsUnchanged(['id', 'createdAt'])
+        )
+      );
+      allow delete: if isAdmin() || (
+        isTeacher() &&
+        isValidId(documentId) &&
+        resource.data.teacherId == request.auth.uid
+      );
+    }
+
+    // 9. Canonical Question Bank: strictly owner teacher or admin only
+    match /questions/{questionId} {
+      allow get, list: if isAdmin() || (isTeacher() && resource.data.teacherId == request.auth.uid);
+      allow create: if isTeacher() &&
+        isValidId(questionId) &&
+        (request.resource.data.teacherId == request.auth.uid || isAdmin()) &&
+        isValidQuestion(request.resource.data);
+      allow update: if isValidId(questionId) && isValidQuestion(request.resource.data) && (
+        isAdmin() || (
+          isTeacher() &&
+          resource.data.teacherId == request.auth.uid &&
+          request.resource.data.teacherId == resource.data.teacherId &&
+          areImmutableFieldsUnchanged(['id', 'createdAt'])
+        )
+      );
+      allow delete: if isAdmin() || (
+        isTeacher() &&
+        isValidId(questionId) &&
+        resource.data.teacherId == request.auth.uid
+      );
+    }
+
+    // 10. Question Answer Keys: strictly owner teacher or admin only
+    match /answer_keys/{keyId} {
+      allow get, list: if isAdmin() || (isTeacher() && resource.data.teacherId == request.auth.uid);
+      allow create: if isValidId(keyId) && isValidAnswerKey(request.resource.data) && (
+        isAdmin() || (isTeacher() && request.resource.data.teacherId == request.auth.uid)
+      );
+      allow update: if isValidId(keyId) && isValidAnswerKey(request.resource.data) && (
+        isAdmin() || (
+          isTeacher() &&
+          resource.data.teacherId == request.auth.uid &&
+          request.resource.data.teacherId == resource.data.teacherId
+        )
+      );
+      allow delete: if isAdmin() || (
+        isTeacher() &&
+        isValidId(keyId) &&
+        resource.data.teacherId == request.auth.uid
+      );
+    }
+
+    // 10. Examination Answer Keys: strictly owner teacher or admin only
+    match /exam_answer_keys/{examId} {
+      allow get: if isAdmin() || (
+        isTeacher() && (
+          ('teacherId' in resource.data && resource.data.teacherId == request.auth.uid) ||
+          isExamOwner(examId)
+        )
+      );
+      allow list: if isAdmin() || (isTeacher() && resource.data.teacherId == request.auth.uid);
+      allow create: if isValidId(examId) && isValidExamAnswerKey(request.resource.data) && (
+        isAdmin() || (
+          isTeacher() &&
+          (!('teacherId' in request.resource.data) || request.resource.data.teacherId == request.auth.uid) &&
+          (!exists(/databases/$(database)/documents/examinations/$(examId)) || isExamOwner(examId))
+        )
+      );
+      allow update: if isValidId(examId) && isValidExamAnswerKey(request.resource.data) && (
+        isAdmin() || (
+          isTeacher() &&
+          (
+            ('teacherId' in resource.data && resource.data.teacherId == request.auth.uid) ||
+            isExamOwner(examId)
+          ) &&
+          (!('teacherId' in request.resource.data) || request.resource.data.teacherId == request.auth.uid)
+        )
+      );
+      allow delete: if isAdmin() || (
+        isTeacher() &&
+        isValidId(examId) &&
+        (
+          ('teacherId' in resource.data && resource.data.teacherId == request.auth.uid) ||
+          isExamOwner(examId)
+        )
+      );
+    }
+
+    // 11. Examinations: students can only read published/scheduled/active/completed exams
+    match /examinations/{examId} {
+      allow get, list: if isAdmin() ||
+        (isTeacher() && resource.data.teacherId == request.auth.uid) ||
+        (isSignedIn() && resource.data.status in ['published', 'scheduled', 'active', 'completed']);
+      allow create: if isTeacher() &&
+        isValidId(examId) &&
+        (request.resource.data.teacherId == request.auth.uid || isAdmin()) &&
+        isValidExamination(request.resource.data);
+      allow update: if isValidId(examId) && isValidExamination(request.resource.data) && (
+        isAdmin() || (
+          isTeacher() &&
+          resource.data.teacherId == request.auth.uid &&
+          request.resource.data.teacherId == resource.data.teacherId &&
+          areImmutableFieldsUnchanged(['id', 'createdAt'])
+        )
+      );
+      allow delete: if isAdmin() || (
+        isTeacher() &&
+        isValidId(examId) &&
+        resource.data.teacherId == request.auth.uid
+      );
+    }
+
+    // 12. Homework Assignments: students can only read published/closed assignments
+    match /assignments/{assignmentId} {
+      allow get, list: if isAdmin() ||
+        (isTeacher() && resource.data.teacherId == request.auth.uid) ||
+        (isSignedIn() && resource.data.status in ['published', 'closed']);
+      allow create: if isTeacher() &&
+        isValidId(assignmentId) &&
+        (request.resource.data.teacherId == request.auth.uid || isAdmin()) &&
+        isValidAssignment(request.resource.data);
+      allow update: if isValidId(assignmentId) && isValidAssignment(request.resource.data) && (
+        isAdmin() || (
+          isTeacher() &&
+          resource.data.teacherId == request.auth.uid &&
+          request.resource.data.teacherId == resource.data.teacherId &&
+          areImmutableFieldsUnchanged(['id', 'createdAt'])
+        )
+      );
+      allow delete: if isAdmin() || (
+        isTeacher() &&
+        isValidId(assignmentId) &&
+        resource.data.teacherId == request.auth.uid
+      );
+    }
+
+    // 13. Exam Attempts: strict student/owner-teacher isolation & anti-tampering
+    match /exam_attempts/{attemptId} {
+      allow get, list: if isAdmin() ||
+        (isTeacher() && resource.data.teacherId == request.auth.uid) ||
+        (
+          isSignedIn() && (
+            resource.data.studentUid == request.auth.uid ||
+            resource.data.studentId == request.auth.uid ||
+            resource.data.userId == request.auth.uid
+          )
+        );
+      allow create: if isValidId(attemptId) && isValidExamAttempt(request.resource.data) && (
+        isAdmin() ||
+        (isTeacher() && request.resource.data.teacherId == request.auth.uid) ||
+        (
+          isSignedIn() &&
+          request.resource.data.status == 'in_progress' &&
+          (
+            request.resource.data.studentId == request.auth.uid ||
+            request.resource.data.studentUid == request.auth.uid ||
+            request.resource.data.userId == request.auth.uid
+          ) &&
+          !('score' in request.resource.data) &&
+          !('totalScore' in request.resource.data) &&
+          !('percentage' in request.resource.data) &&
+          !('passed' in request.resource.data) &&
+          !('gradingResults' in request.resource.data) &&
+          !('questionGradingResults' in request.resource.data) &&
+          !('gradedAt' in request.resource.data)
+        )
+      );
+      allow update: if isValidId(attemptId) && isValidExamAttempt(request.resource.data) && (
+        isAdmin() ||
+        (
+          isTeacher() &&
+          resource.data.teacherId == request.auth.uid &&
+          areImmutableFieldsUnchanged(['id', 'examId', 'studentId', 'teacherId', 'startTime', 'createdAt'])
+        ) ||
+        (
+          isSignedIn() &&
+          (
+            resource.data.studentUid == request.auth.uid ||
+            resource.data.studentId == request.auth.uid ||
+            resource.data.userId == request.auth.uid
+          ) &&
+          resource.data.status == 'in_progress' &&
+          request.resource.data.status in ['in_progress', 'submitted', 'graded', 'timeout'] &&
+          (
+            request.resource.data.status != 'in_progress' || (
+              !('score' in request.resource.data) &&
+              !('totalScore' in request.resource.data) &&
+              !('percentage' in request.resource.data) &&
+              !('passed' in request.resource.data) &&
+              !('gradingResults' in request.resource.data)
+            )
+          ) &&
+          areImmutableFieldsUnchanged(['id', 'studentId', 'examId', 'teacherId', 'startTime', 'createdAt']) &&
+          (!('attemptNumber' in resource.data) || request.resource.data.attemptNumber == resource.data.attemptNumber) &&
+          (!('studentUid' in resource.data) || request.resource.data.studentUid == resource.data.studentUid) &&
+          (!('userId' in resource.data) || request.resource.data.userId == resource.data.userId)
+        )
+      );
+      allow delete: if isAdmin() || (
+        isTeacher() &&
+        isValidId(attemptId) &&
+        resource.data.teacherId == request.auth.uid
+      );
+    }
+
+    // 14. Homework Submissions: strict student/owner-teacher scoping; students cannot grade
+    match /homework_submissions/{submissionId} {
+      allow get, list: if isAdmin() ||
+        (isTeacher() && resource.data.teacherId == request.auth.uid) ||
+        (
+          isSignedIn() && (
+            resource.data.studentUid == request.auth.uid ||
+            resource.data.studentId == request.auth.uid ||
+            resource.data.userId == request.auth.uid
+          )
+        );
+      allow create: if isValidId(submissionId) && isValidHomeworkSubmission(request.resource.data) && (
+        isAdmin() ||
+        (isTeacher() && request.resource.data.teacherId == request.auth.uid) ||
+        (
+          isSignedIn() &&
+          (
+            request.resource.data.studentUid == request.auth.uid ||
+            request.resource.data.studentId == request.auth.uid ||
+            request.resource.data.userId == request.auth.uid
+          ) &&
+          request.resource.data.status != 'graded' &&
+          !('grade' in request.resource.data) &&
+          !('gradedAt' in request.resource.data) &&
+          !('feedback' in request.resource.data)
+        )
+      );
+      allow update: if isValidId(submissionId) && isValidHomeworkSubmission(request.resource.data) && (
+        isAdmin() ||
+        (
+          isTeacher() &&
+          resource.data.teacherId == request.auth.uid &&
+          areImmutableFieldsUnchanged(['id', 'assignmentId', 'studentId', 'teacherId', 'createdAt'])
+        ) ||
+        (
+          isSignedIn() &&
+          (
+            resource.data.studentUid == request.auth.uid ||
+            resource.data.studentId == request.auth.uid ||
+            resource.data.userId == request.auth.uid
+          ) &&
+          resource.data.status != 'graded' &&
+          request.resource.data.status != 'graded' &&
+          (!('grade' in request.resource.data) || ('grade' in resource.data && request.resource.data.grade == resource.data.grade)) &&
+          (!('gradedAt' in request.resource.data) || ('gradedAt' in resource.data && request.resource.data.gradedAt == resource.data.gradedAt)) &&
+          areImmutableFieldsUnchanged(['id', 'studentId', 'assignmentId', 'teacherId', 'createdAt'])
+        )
+      );
+      allow delete: if isAdmin() ||
+        (isTeacher() && resource.data.teacherId == request.auth.uid) ||
+        (
+          isSignedIn() &&
+          (
+            resource.data.studentUid == request.auth.uid ||
+            resource.data.studentId == request.auth.uid ||
+            resource.data.userId == request.auth.uid
+          ) &&
+          resource.data.status != 'graded'
+        );
+    }
+
+    // 15. Student Topic Stats: strictly scoped to studentId == auth.uid for students
+    match /student_topic_stats/{statId} {
+      allow get, list: if isAdmin() || isTeacher() || (isSignedIn() && resource.data.studentId == request.auth.uid);
+      allow create: if isValidId(statId) && isValidStudentTopicStat(request.resource.data) && (
+        isAdmin() || isTeacher() || (isSignedIn() && request.resource.data.studentId == request.auth.uid)
+      );
+      allow update: if isValidId(statId) && isValidStudentTopicStat(request.resource.data) && (
+        isAdmin() || isTeacher() || (
+          isSignedIn() &&
+          resource.data.studentId == request.auth.uid &&
+          request.resource.data.studentId == resource.data.studentId
+        )
+      );
+      allow delete: if isAdmin() || isTeacher();
+    }
+
+    // 15. Student Weaknesses: strictly scoped to studentId == auth.uid for students
+    match /student_weaknesses/{weaknessId} {
+      allow get, list: if isAdmin() || isTeacher() || (isSignedIn() && resource.data.studentId == request.auth.uid);
+      allow create: if isValidId(weaknessId) && isValidStudentWeakness(request.resource.data) && (
+        isAdmin() || isTeacher() || (isSignedIn() && request.resource.data.studentId == request.auth.uid)
+      );
+      allow update: if isValidId(weaknessId) && isValidStudentWeakness(request.resource.data) && (
+        isAdmin() || isTeacher() || (
+          isSignedIn() &&
+          resource.data.studentId == request.auth.uid &&
+          request.resource.data.studentId == resource.data.studentId
+        )
+      );
+      allow delete: if isAdmin() || isTeacher();
+    }
+
+    // 15. Personalized Practice Sets: strictly scoped to studentId == auth.uid for students
+    match /practice_sets/{practiceId} {
+      allow get, list: if isAdmin() || isTeacher() || (isSignedIn() && resource.data.studentId == request.auth.uid);
+      allow create: if isValidId(practiceId) && isValidPracticeSet(request.resource.data) && (
+        isAdmin() ||
+        (isTeacher() && (!('teacherId' in request.resource.data) || request.resource.data.teacherId == request.auth.uid)) ||
+        (isSignedIn() && request.resource.data.studentId == request.auth.uid)
+      );
+      allow update: if isValidId(practiceId) && isValidPracticeSet(request.resource.data) && (
+        isAdmin() ||
+        (isTeacher() && (!('teacherId' in resource.data) || resource.data.teacherId == request.auth.uid)) ||
+        (
+          isSignedIn() &&
+          resource.data.studentId == request.auth.uid &&
+          request.resource.data.studentId == resource.data.studentId &&
+          areImmutableFieldsUnchanged(['id', 'studentId', 'teacherId', 'createdAt'])
+        )
+      );
+      allow delete: if isAdmin() || (
+        isTeacher() &&
+        (!('teacherId' in resource.data) || resource.data.teacherId == request.auth.uid)
+      );
+    }
+
+    // 16. Uploaded Files metadata (both snake_case and camelCase collections)
+    match /uploaded_files/{fileId} {
+      allow get, list: if isAdmin() ||
+        isTeacher() ||
+        (isSignedIn() && (resource.data.uploadedBy == request.auth.uid || resource.data.uploadedByRole == 'teacher'));
+      allow create: if isSignedIn() &&
+        isValidId(fileId) &&
+        request.resource.data.uploadedBy == request.auth.uid &&
+        (isAdmin() || isTeacher() || request.resource.data.uploadedByRole == 'student') &&
+        isValidUploadedFile(request.resource.data);
+      allow update: if isValidId(fileId) && isValidUploadedFile(request.resource.data) && (
+        isAdmin() ||
+        (isTeacher() && (resource.data.uploadedBy == request.auth.uid || resource.data.teacherId == request.auth.uid)) ||
+        (
+          isSignedIn() &&
+          resource.data.uploadedBy == request.auth.uid &&
+          areImmutableFieldsUnchanged(['fileId', 'uploadedBy', 'uploadedByRole', 'createdAt'])
+        )
+      );
+      allow delete: if isValidId(fileId) && (
+        isAdmin() ||
+        (isTeacher() && (resource.data.uploadedBy == request.auth.uid || resource.data.teacherId == request.auth.uid)) ||
+        (isSignedIn() && resource.data.uploadedBy == request.auth.uid)
+      );
+    }
+
+    match /uploadedFiles/{fileId} {
+      allow get, list: if isAdmin() ||
+        isTeacher() ||
+        (isSignedIn() && (resource.data.uploadedBy == request.auth.uid || resource.data.uploadedByRole == 'teacher'));
+      allow create: if isSignedIn() &&
+        isValidId(fileId) &&
+        request.resource.data.uploadedBy == request.auth.uid &&
+        (isAdmin() || isTeacher() || request.resource.data.uploadedByRole == 'student') &&
+        isValidUploadedFile(request.resource.data);
+      allow update: if isValidId(fileId) && isValidUploadedFile(request.resource.data) && (
+        isAdmin() ||
+        (isTeacher() && (resource.data.uploadedBy == request.auth.uid || resource.data.teacherId == request.auth.uid)) ||
+        (
+          isSignedIn() &&
+          resource.data.uploadedBy == request.auth.uid &&
+          areImmutableFieldsUnchanged(['fileId', 'uploadedBy', 'uploadedByRole', 'createdAt'])
+        )
+      );
+      allow delete: if isValidId(fileId) && (
+        isAdmin() ||
+        (isTeacher() && (resource.data.uploadedBy == request.auth.uid || resource.data.teacherId == request.auth.uid)) ||
+        (isSignedIn() && resource.data.uploadedBy == request.auth.uid)
+      );
+    }
+
+    // 17. Class Chat Messages: strictly scoped to verified class members and class owner teacher/admin
+    match /class_messages/{messageId} {
+      allow get, list: if isSignedIn() && isClassMember(resource.data.classId);
       allow create: if isSignedIn() &&
         isValidId(messageId) &&
         request.resource.data.senderId == request.auth.uid &&
-        request.resource.data.classId is string &&
-        request.resource.data.content is string &&
-        request.resource.data.content.size() > 0 &&
-        request.resource.data.content.size() <= 2000 &&
+        (
+          isAdmin() ||
+          (isTeacher() && request.resource.data.get('senderRole', 'teacher') in ['teacher', 'student']) ||
+          request.resource.data.get('senderRole', 'student') == 'student'
+        ) &&
+        isValidClassMessage(request.resource.data) &&
         isClassMember(request.resource.data.classId);
       allow update: if false;
+      allow delete: if isAdmin() || isClassTeacher(resource.data.classId);
+    }
+
+    // 18. Monitoring Logs: student appends own telemetry; owner teacher/admin reads and manages
+    match /monitoring_logs/{eventId} {
+      allow get, list: if isAdmin() || (isTeacher() && resource.data.teacherId == request.auth.uid);
+      allow create: if isSignedIn() &&
+        isValidId(eventId) &&
+        (request.resource.data.studentId == request.auth.uid || request.resource.data.studentUid == request.auth.uid) &&
+        isValidMonitoringLog(request.resource.data);
+      allow update: if isValidId(eventId) && isValidMonitoringLog(request.resource.data) && (
+        isAdmin() || (isTeacher() && resource.data.teacherId == request.auth.uid)
+      );
       allow delete: if isAdmin() || (
-        isTeacher() && (
-          !exists(/databases/$(database)/documents/classes/$(resource.data.classId)) ||
-          get(/databases/$(database)/documents/classes/$(resource.data.classId)).data.teacherId == request.auth.uid ||
-          get(/databases/$(database)/documents/classes/$(resource.data.classId)).data.teacherId == 'teacher_demo_nguyenviethoang'
-        )
+        isTeacher() &&
+        isValidId(eventId) &&
+        resource.data.teacherId == request.auth.uid
       );
     }
   }

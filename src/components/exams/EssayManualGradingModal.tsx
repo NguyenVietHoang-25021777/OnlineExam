@@ -12,6 +12,7 @@ import {
   UserCheck
 } from 'lucide-react';
 import { Question, ExamAttempt } from '../../types';
+import { auth } from '../../firebase/config';
 
 interface EssayManualGradingModalProps {
   isOpen: boolean;
@@ -61,9 +62,13 @@ export const EssayManualGradingModal: React.FC<EssayManualGradingModalProps> = (
 
     setLoadingAi(prev => ({ ...prev, [q.id]: true }));
     try {
+      const token = await auth.currentUser?.getIdToken().catch(() => null);
       const res = await fetch('/api/grading/essay-ai-suggestion', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
+        },
         body: JSON.stringify({
           questionText: q.questionText,
           studentAnswer: studentAns,

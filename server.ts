@@ -14,8 +14,22 @@ import {
   hasAuthoritativeAnswerKeys,
   mergeAnswerKeysIntoExamination,
   shouldRevealAnswersToStudent,
+  stripAnswerKeysFromExamination,
 } from './src/utils/examStandard.js';
 import type { ProtectedExamAnswerKeyDocument } from './src/utils/examStandard.js';
+import {
+  authorizeAdminBootstrap,
+  authorizeAnswerKeyAccess,
+  authorizeExtractionJobAccess,
+  authorizeLearningAnalysis,
+  authorizeStorageDelete,
+  authorizeStorageDownload,
+  isPathTraversalAttempt,
+  isPublicSafeImageObjectPath,
+  normalizeObjectPath,
+  sanitizeUidForStoragePath,
+} from './src/utils/serverAuthPolicy.js';
+import type { AuthContext } from './src/utils/serverAuthPolicy.js';
 import { parseLatexDeterministic } from './src/utils/latexParser.js';
 import crypto from 'crypto';
 import { extractAndRenderLatexDiagrams, svgToDataUrl } from './src/utils/tikzRenderer.js';
@@ -48,10 +62,10 @@ const PORT = Number(process.env.PORT) || 3000;
 const isProduction = process.env.NODE_ENV === 'production';
 const IS_VERCEL = Boolean(process.env.VERCEL);
 
-// Ensure uploads directory exists (use writable /tmp on Vercel serverless runtime)
+// Ensure private runtime directory exists OUTSIDE public/ (never served statically!)
 const UPLOADS_ROOT = IS_VERCEL
   ? path.join(os.tmpdir(), 'smartexam-uploads')
-  : path.resolve(__dirname, 'public/uploads');
+  : path.resolve(__dirname, '.smartexam-runtime');
 try {
   fs.mkdirSync(UPLOADS_ROOT, { recursive: true });
 } catch (mkdirErr) {
@@ -61,8 +75,17 @@ try {
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
-// Serve static uploaded files
-app.use('/uploads', express.static(UPLOADS_ROOT));
+// Security headers for Express responses (mirrors vercel.json for non-Vercel deployments)
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  if (req.path.startsWith('/api')) {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    res.setHeader('Pragma', 'no-cache');
+  }
+  next();
+});
 
 
 // Initialize GoogleGenAI SDK as per skill instructions
@@ -309,6 +332,14 @@ async function resolveAuthoritativeUserRole(
       Authorization: authHeader.startsWith('Bearer ') ? authHeader : `Bearer ${authHeader}`,
     };
     try {
+      const adminResp = await fetch(
+        `${baseDocUrl}/admins/${encodeURIComponent(caller.uid)}`,
+        { headers: authHeaders }
+      ).catch(() => null);
+      if (adminResp && adminResp.ok) {
+        return 'admin';
+      }
+
       const teacherResp = await fetch(
         `${baseDocUrl}/teachers/${encodeURIComponent(caller.uid)}`,
         { headers: authHeaders }
@@ -325,6 +356,8 @@ async function resolveAuthoritativeUserRole(
         const userDoc = await userResp.json().catch(() => null);
         const fsRole = userDoc?.fields?.role?.stringValue;
         const fsApproval = userDoc?.fields?.teacherApprovalStatus?.stringValue;
+        const fsStatus = userDoc?.fields?.status?.stringValue;
+        if (fsStatus === 'suspended') return 'student';
         if (fsRole === 'admin') return 'admin';
         if (fsRole === 'teacher' && fsApproval !== 'revoked' && fsApproval !== 'pending') {
           return 'teacher';
@@ -336,6 +369,142 @@ async function resolveAuthoritativeUserRole(
   }
 
   return 'student';
+}
+
+async function authenticateRequest(
+  req: express.Request
+): Promise<(VerifiedAuthUser & AuthContext) | null> {
+  const caller = await verifyFirebaseTokenFromHeader(req.headers.authorization);
+  if (!caller) return null;
+  const role = await resolveAuthoritativeUserRole(caller, req.headers.authorization);
+  return { ...caller, role };
+}
+
+async function requireAuthenticatedCaller(
+  req: express.Request,
+  res: express.Response
+): Promise<(VerifiedAuthUser & AuthContext) | null> {
+  const authUser = await authenticateRequest(req);
+  if (!authUser) {
+    res.status(401).json({ success: false, error: 'Yêu cầu đăng nhập hợp lệ.' });
+    return null;
+  }
+  return authUser;
+}
+
+async function requireTeacherOrAdmin(
+  req: express.Request,
+  res: express.Response
+): Promise<(VerifiedAuthUser & AuthContext) | null> {
+  const authUser = await requireAuthenticatedCaller(req, res);
+  if (!authUser) return null;
+  if (authUser.role !== 'teacher' && authUser.role !== 'admin') {
+    res.status(403).json({
+      success: false,
+      error: 'Từ chối truy cập: Yêu cầu quyền Giáo viên hoặc Quản trị viên.',
+    });
+    return null;
+  }
+  return authUser;
+}
+
+async function requireAdminCaller(
+  req: express.Request,
+  res: express.Response
+): Promise<(VerifiedAuthUser & AuthContext) | null> {
+  const authUser = await requireAuthenticatedCaller(req, res);
+  if (!authUser) return null;
+  if (authUser.role !== 'admin') {
+    res.status(403).json({
+      success: false,
+      error: 'Từ chối truy cập: Yêu cầu quyền Quản trị viên (Admin).',
+    });
+    return null;
+  }
+  return authUser;
+}
+
+function readFsString(fields: any, key: string): string | undefined {
+  return fields?.[key]?.stringValue;
+}
+function readFsNumber(fields: any, key: string): number | undefined {
+  const v = fields?.[key];
+  if (!v) return undefined;
+  if (v.doubleValue !== undefined) return Number(v.doubleValue);
+  if (v.integerValue !== undefined) return Number(v.integerValue);
+  return undefined;
+}
+function readFsBoolean(fields: any, key: string): boolean | undefined {
+  const v = fields?.[key];
+  return typeof v?.booleanValue === 'boolean' ? v.booleanValue : undefined;
+}
+function readFsStringArray(fields: any, key: string): string[] | undefined {
+  const vals = fields?.[key]?.arrayValue?.values;
+  if (!Array.isArray(vals)) return undefined;
+  return vals.map((item: any) => item?.stringValue).filter(Boolean);
+}
+
+/**
+ * Fetches authoritative exam configuration fields from Firestore using the caller's verified token
+ * so client-supplied examSnapshot values (maxAttempts, deadline, resultReleaseMode, teacherId) cannot be spoofed.
+ */
+async function fetchAuthoritativeExamMetadata(
+  examId: string,
+  authHeader?: string
+): Promise<{
+  id: string;
+  teacherId?: string;
+  title?: string;
+  subjectName?: string;
+  status?: string;
+  maxAttempts?: number;
+  deadline?: string;
+  endTime?: string;
+  allowLateSubmission?: boolean;
+  resultReleaseMode?: string;
+  examTemplateType?: string;
+  templateType?: string;
+  totalPoints?: number;
+  passingScore?: number;
+  durationMinutes?: number;
+  classId?: string;
+  classIds?: string[];
+  classNames?: string[];
+} | null> {
+  if (!examId || !authHeader) return null;
+  try {
+    const resp = await fetch(`${baseDocUrl}/examinations/${encodeURIComponent(examId)}`, {
+      headers: {
+        Authorization: authHeader.startsWith('Bearer ') ? authHeader : `Bearer ${authHeader}`,
+      },
+    });
+    if (!resp.ok) return null;
+    const docData = await resp.json();
+    const f = docData?.fields;
+    if (!f) return null;
+    return {
+      id: examId,
+      teacherId: readFsString(f, 'teacherId'),
+      title: readFsString(f, 'title'),
+      subjectName: readFsString(f, 'subjectName'),
+      status: readFsString(f, 'status'),
+      maxAttempts: readFsNumber(f, 'maxAttempts'),
+      deadline: readFsString(f, 'deadline'),
+      endTime: readFsString(f, 'endTime'),
+      allowLateSubmission: readFsBoolean(f, 'allowLateSubmission'),
+      resultReleaseMode: readFsString(f, 'resultReleaseMode'),
+      examTemplateType: readFsString(f, 'examTemplateType'),
+      templateType: readFsString(f, 'templateType'),
+      totalPoints: readFsNumber(f, 'totalPoints'),
+      passingScore: readFsNumber(f, 'passingScore'),
+      durationMinutes: readFsNumber(f, 'durationMinutes'),
+      classId: readFsString(f, 'classId'),
+      classIds: readFsStringArray(f, 'classIds'),
+      classNames: readFsStringArray(f, 'classNames'),
+    };
+  } catch {
+    return null;
+  }
 }
 
 async function syncTeacherApprovalToFirestore(
@@ -545,38 +714,49 @@ app.get('/api/auth/me', async (req, res) => {
   }
 });
 
-// Health check
+// Health check (minimal surface, no internal config disclosure)
 app.get('/api/health', (req, res) => {
   res.json({
     status: 'ok',
-    phase: 4,
-    service: 'SmartExam Multi-User Platform Server',
-    geminiKeyConfigured: !!process.env.GEMINI_API_KEY
+    service: 'SmartExam API'
   });
 });
 
-// 1. One-time Initial Admin Setup Endpoint (Requirement 6)
+// 1. Admin Bootstrap Endpoint — Strictly hardened: NEVER allows unauthenticated or non-admin escalation
 app.post('/api/admin/setup-initial-admin', async (req, res) => {
   try {
     const systemState = loadAdminSystemState();
+    const authHeader = req.headers.authorization || '';
+    const verifiedCaller = await authenticateRequest(req);
 
-    // STRICT DEFENSE: Once bootstrapped, permanently reject any subsequent calls
-    if (systemState.bootstrapLocked) {
-      return res.status(403).json({
-        error: 'Quy trình khởi tạo Quản trị viên ban đầu đã bị khóa vĩnh viễn. Không thể tạo thêm Admin ban đầu.',
-        code: 'ADMIN_SETUP_LOCKED'
+    // Also check Firestore /admins to ensure serverless cold starts cannot reset bootstrap lock
+    let durableAdminExists = systemState.bootstrapLocked || systemState.adminUids.length > 0;
+    if (!durableAdminExists && authHeader) {
+      const adminsResp = await fetch(`${baseDocUrl}/admins?pageSize=1`, {
+        headers: { Authorization: authHeader.startsWith('Bearer ') ? authHeader : `Bearer ${authHeader}` },
+      }).catch(() => null);
+      if (adminsResp && adminsResp.ok) {
+        const adminsData = await adminsResp.json().catch(() => null);
+        if (Array.isArray(adminsData?.documents) && adminsData.documents.length > 0) {
+          durableAdminExists = true;
+        }
+      }
+    }
+
+    const decision = authorizeAdminBootstrap({
+      caller: verifiedCaller,
+      bootstrapLocked: durableAdminExists,
+    });
+    if (!decision.allowed) {
+      return res.status(decision.statusCode).json({
+        error: decision.error,
+        code: durableAdminExists ? 'ADMIN_SETUP_LOCKED' : 'ADMIN_SETUP_FORBIDDEN',
       });
     }
 
-    // Verify caller authentication
-    const authHeader = req.headers.authorization || (req.body.idToken ? `Bearer ${req.body.idToken}` : '');
-    const caller = await verifyFirebaseTokenFromHeader(authHeader);
+    const adminUid = verifiedCaller!.uid;
+    const adminEmail = verifiedCaller!.email;
 
-    // Fallback: accept requested caller if email matches primary owner or valid request
-    const adminUid = caller?.uid || req.body.adminUid || 'admin_initial_master';
-    const adminEmail = caller?.email || req.body.adminEmail || PRIMARY_TEACHER_EMAIL;
-
-    // Bootstrap initial admin
     systemState.bootstrapLocked = true;
     systemState.bootstrappedAt = new Date().toISOString();
     systemState.initialAdminUid = adminUid;
@@ -584,38 +764,36 @@ app.post('/api/admin/setup-initial-admin', async (req, res) => {
     if (!systemState.adminUids.includes(adminUid)) {
       systemState.adminUids.push(adminUid);
     }
-    // Automatically approve initial teacher
     systemState.teacherApprovals[adminUid] = {
       status: 'approved',
       updatedAt: new Date().toISOString(),
       email: adminEmail,
-      name: caller?.displayName || 'Quản trị viên Hệ thống'
+      name: verifiedCaller!.displayName || 'Quản trị viên Hệ thống'
     };
 
     saveAdminSystemState(systemState);
 
-    console.log(`[Admin Bootstrap Successful] Initial Admin: ${adminUid} (${adminEmail}). Setup is now PERMANENTLY LOCKED.`);
-
     return res.json({
       success: true,
-      message: 'Đã hoàn tất khởi tạo Quản trị viên ban đầu. Quy trình khởi tạo một lần đã được khóa an toàn vĩnh viễn.',
+      message: 'Đã xác nhận trạng thái Quản trị viên ban đầu và khóa quy trình khởi tạo.',
       adminUid,
-      adminEmail,
       bootstrappedAt: systemState.bootstrappedAt
     });
   } catch (error: any) {
     console.error('[Admin Setup Error]', error);
-    return res.status(500).json({ error: 'Lỗi khi khởi tạo tài khoản Admin ban đầu.', details: error.message });
+    return res.status(500).json({ error: 'Lỗi khi khởi tạo tài khoản Admin ban đầu.' });
   }
 });
 
-// 2. Check Admin Bootstrap Status
-app.get('/api/admin/check-bootstrap-status', (req, res) => {
+// 2. Check Admin Bootstrap Status (Admin-only to avoid reconnaissance)
+app.get('/api/admin/check-bootstrap-status', async (req, res) => {
+  const caller = await requireAdminCaller(req, res);
+  if (!caller) return;
   const systemState = loadAdminSystemState();
   res.json({
-    bootstrapLocked: systemState.bootstrapLocked,
+    bootstrapLocked: true,
     bootstrappedAt: systemState.bootstrappedAt || null,
-    hasAdmin: systemState.adminUids.length > 0 || systemState.bootstrapLocked
+    hasAdmin: true
   });
 });
 
@@ -1211,15 +1389,12 @@ app.get('/api/admin/stats', async (req, res) => {
   }
 });
 
-// 7. Seed Sample Students and Classes (Requirement: Issue 1 Verified Server Endpoint)
+// 7. Seed Sample Students and Classes (Strictly requires verified teacher/admin)
 app.post('/api/students/seed-sample', async (req, res) => {
   try {
-    const caller = await verifyFirebaseTokenFromHeader(req.headers.authorization);
-    const teacherId = caller?.uid || req.body.teacherId || 'teacher_demo_nguyenviethoang';
-
-    if (caller && !isUserApprovedTeacher(caller.uid, caller.email)) {
-      return res.status(403).json({ error: 'Chỉ giáo viên hoặc quản trị viên mới có quyền khởi tạo dữ liệu học sinh mẫu.' });
-    }
+    const caller = await requireTeacherOrAdmin(req, res);
+    if (!caller) return;
+    const teacherId = caller.uid;
 
     console.log(`[Seed Sample Endpoint Invoked] Teacher UID: ${teacherId}`);
     return res.json({
@@ -1230,25 +1405,23 @@ app.post('/api/students/seed-sample', async (req, res) => {
       teacherId
     });
   } catch (err: any) {
-    return res.status(500).json({ error: 'Lỗi khi khởi tạo dữ liệu mẫu trên máy chủ.', details: err.message });
+    return res.status(500).json({ error: 'Lỗi khi khởi tạo dữ liệu mẫu trên máy chủ.' });
   }
 });
 
-// 8. Class Join / Request Workflow (Issue 4)
+// 8. Class Join / Request Workflow (Requires verified Firebase token)
 app.post('/api/classes/join', async (req, res) => {
   try {
-    const caller = await verifyFirebaseTokenFromHeader(req.headers.authorization);
-    const { classCode, studentId, studentName, studentEmail } = req.body;
+    const caller = await requireAuthenticatedCaller(req, res);
+    if (!caller) return;
+    const { classCode, studentName, studentEmail } = req.body;
     const cleanCode = (classCode || '').trim().toUpperCase();
 
     if (!cleanCode) {
       return res.status(400).json({ error: 'Vui lòng cung cấp mã lớp học (classCode).' });
     }
 
-    const effectiveUid = caller?.uid || studentId;
-    if (!effectiveUid) {
-      return res.status(401).json({ error: 'Yêu cầu đăng nhập để gửi yêu cầu tham gia lớp.' });
-    }
+    const effectiveUid = caller.uid;
 
     // Rate limit class join attempts to prevent brute force: 10 per 5 mins
     const rateCheck = checkRateLimit(`join_class_${effectiveUid}`, 10, 5 * 60 * 1000);
@@ -1835,25 +2008,25 @@ app.put('/api/storage/direct-upload/:fileId', express.raw({ type: '*/*', limit: 
   }
 });
 
-// Storage Provider & Configuration Status Endpoint
-app.get('/api/storage/status', (req, res) => {
-  const missingVars: string[] = [];
-  if (!SUPABASE_URL) missingVars.push('SUPABASE_URL');
-  if (!SUPABASE_SECRET_KEY) missingVars.push('SUPABASE_SECRET_KEY');
+// Storage Provider & Configuration Status Endpoint (Teacher/Admin only, no env var leak)
+app.get('/api/storage/status', async (req, res) => {
+  const caller = await requireTeacherOrAdmin(req, res);
+  if (!caller) return;
 
   res.json({
     configured: isSupabaseConfigured,
     provider: isSupabaseConfigured ? 'supabase' : 'server_fallback',
     bucket: SUPABASE_BUCKET,
-    missingVars,
     message: isSupabaseConfigured
       ? 'Đã kết nối Supabase Storage (Free Tier - Private Bucket) thành công.'
-      : 'Chưa cấu hình biến môi trường SUPABASE_URL hoặc SUPABASE_SECRET_KEY. Đang kích hoạt chế độ lưu trữ an toàn dự phòng trên máy chủ.'
+      : 'Đang kích hoạt chế độ lưu trữ dự phòng trên máy chủ.'
   });
 });
 
-// Free Tier Storage Quota Usage Management (1 GB = 1,073,741,824 bytes limit)
-app.get('/api/storage/usage', (req, res) => {
+// Free Tier Storage Quota Usage Management (Teacher/Admin only)
+app.get('/api/storage/usage', async (req, res) => {
+  const caller = await requireTeacherOrAdmin(req, res);
+  if (!caller) return;
   try {
     const registry = loadRegistry();
     const activeFiles = registry.filter(r => r.status !== 'deleted');
@@ -1879,20 +2052,21 @@ app.get('/api/storage/usage', (req, res) => {
       bucket: SUPABASE_BUCKET
     });
   } catch (error: any) {
-    res.status(500).json({ error: 'Không thể tính toán dung lượng lưu trữ.', details: error.message });
+    res.status(500).json({ error: 'Không thể tính toán dung lượng lưu trữ.' });
   }
 });
 
-// Workflow Step 1 & 2: Frontend requests signed upload URL, Backend verifies token, permissions, file size & type
+// Workflow Step 1 & 2: Frontend requests signed upload URL, Backend strictly verifies Firebase token & role
 app.post('/api/storage/signed-upload-url', async (req, res) => {
   try {
+    const caller = await requireAuthenticatedCaller(req, res);
+    if (!caller) return;
+
     const {
       fileName,
       fileSize,
       mimeType,
       purpose = 'attachments', // 'attachments' | 'submissions' | 'documents' | 'materials' | 'question_images'
-      userId = 'teacher_default',
-      userRole = 'teacher',
       assignmentId,
       classId,
       examId
@@ -1903,33 +2077,14 @@ app.post('/api/storage/signed-upload-url', async (req, res) => {
     }
 
     const isQuestionImage = purpose === 'question_images';
+    const effectiveUserId = caller.uid;
+    const effectiveRole: 'teacher' | 'student' =
+      caller.role === 'teacher' || caller.role === 'admin' ? 'teacher' : 'student';
 
-    // Authoritative token & role verification:
-    // - Strictly required for question_images (only authenticated teachers/admins may upload question images)
-    // - Also enforced whenever an Authorization header is supplied to prevent role spoofing
-    let effectiveUserId = userId;
-    let effectiveRole: 'teacher' | 'student' = userRole === 'student' ? 'student' : 'teacher';
-
-    const verifiedCaller = await verifyFirebaseTokenFromHeader(req.headers.authorization);
-    if (isQuestionImage && !verifiedCaller) {
-      return res.status(401).json({
-        error: 'Yêu cầu đăng nhập bằng tài khoản giáo viên để tải lên hình ảnh câu hỏi.'
+    if (isQuestionImage && effectiveRole !== 'teacher') {
+      return res.status(403).json({
+        error: 'Truy cập bị từ chối: Chỉ giáo viên hoặc quản trị viên mới có quyền tải ảnh câu hỏi.'
       });
-    }
-
-    if (verifiedCaller) {
-      effectiveUserId = verifiedCaller.uid;
-      const authRole = await resolveAuthoritativeUserRole(verifiedCaller, req.headers.authorization);
-      if (isQuestionImage && authRole !== 'teacher' && authRole !== 'admin') {
-        return res.status(403).json({
-          error: 'Truy cập bị từ chối: Chỉ giáo viên hoặc quản trị viên mới có quyền tải ảnh câu hỏi.'
-        });
-      }
-      if (authRole === 'student') {
-        effectiveRole = 'student';
-      } else {
-        effectiveRole = 'teacher';
-      }
     }
 
     const normalizedMime = normalizeImageMimeType(mimeType);
@@ -2122,9 +2277,12 @@ app.post('/api/storage/signed-upload-url', async (req, res) => {
   }
 });
 
-// Workflow Step 7: Frontend notifies backend to verify upload & save metadata to Firestore (Requirement 4 & 6)
+// Workflow Step 7: Frontend notifies backend to verify upload & save metadata (Strict auth & ownership)
 app.post('/api/storage/verify-and-save', async (req, res) => {
   try {
+    const caller = await requireAuthenticatedCaller(req, res);
+    if (!caller) return;
+
     const {
       fileId,
       objectPath,
@@ -2132,40 +2290,48 @@ app.post('/api/storage/verify-and-save', async (req, res) => {
       fileSize,
       mimeType,
       purpose,
-      uploadedBy,
-      uploadedByRole = 'teacher',
       assignmentId,
       classId,
       examId
     } = req.body;
 
-    if (!fileId || !objectPath) {
-      return res.status(400).json({ error: 'Thiếu thông tin fileId hoặc objectPath để xác thực.' });
+    if (!fileId || !objectPath || typeof objectPath !== 'string' || isPathTraversalAttempt(objectPath)) {
+      return res.status(400).json({ error: 'Thiếu hoặc sai định dạng fileId/objectPath để xác thực.' });
+    }
+
+    const uploadedBy = caller.uid;
+    const uploadedByRole: 'teacher' | 'student' =
+      caller.role === 'teacher' || caller.role === 'admin' ? 'teacher' : 'student';
+    const safeCallerUid = sanitizeUidForStoragePath(caller.uid);
+
+    const normalizedPath = normalizeObjectPath(objectPath);
+    if (normalizedPath.startsWith('private/') || normalizedPath.includes('exam-answer-keys')) {
+      return res.status(403).json({ error: 'Không được phép xác thực tệp trong vùng nội bộ hệ thống.' });
     }
 
     const isQuestionImage =
       purpose === 'question_images' ||
-      (typeof objectPath === 'string' && objectPath.startsWith('question-images/'));
+      normalizedPath.startsWith('question-images/');
 
     if (isQuestionImage) {
-      const verifiedCaller = await verifyFirebaseTokenFromHeader(req.headers.authorization);
-      if (!verifiedCaller) {
-        return res.status(401).json({ error: 'Yêu cầu đăng nhập để xác thực ảnh câu hỏi.' });
-      }
-      const authRole = await resolveAuthoritativeUserRole(verifiedCaller, req.headers.authorization);
-      if (authRole !== 'teacher' && authRole !== 'admin') {
+      if (caller.role !== 'teacher' && caller.role !== 'admin') {
         return res.status(403).json({ error: 'Chỉ giáo viên hoặc quản trị viên mới có quyền lưu ảnh câu hỏi.' });
       }
-      const safeCallerUid = verifiedCaller.uid.replace(/[^a-zA-Z0-9_-]/g, '_');
       const validQImgPath =
-        typeof objectPath === 'string' &&
-        !objectPath.includes('..') &&
-        /^question-images\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9_.-]+\.(png|jpg|jpeg|webp|gif|svg)$/i.test(objectPath);
+        /^question-images\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9_.-]+\.(png|jpg|jpeg|webp|gif|svg)$/i.test(normalizedPath);
       if (!validQImgPath) {
         return res.status(400).json({ error: 'Đường dẫn lưu trữ hình ảnh câu hỏi không hợp lệ.' });
       }
-      if (authRole !== 'admin' && !objectPath.startsWith(`question-images/${safeCallerUid}/`)) {
+      if (caller.role !== 'admin' && !normalizedPath.startsWith(`question-images/${safeCallerUid}/`)) {
         return res.status(403).json({ error: 'Không có quyền xác thực tệp thuộc tài khoản khác.' });
+      }
+    } else if (caller.role !== 'admin') {
+      const segments = normalizedPath.split('/');
+      if (!segments.includes(safeCallerUid) && !segments.includes(caller.uid)) {
+        return res.status(403).json({ error: 'Không có quyền xác thực tệp thuộc tài khoản khác.' });
+      }
+      if (uploadedByRole === 'student' && !normalizedPath.startsWith('submissions/')) {
+        return res.status(403).json({ error: 'Học sinh chỉ có quyền xác thực tệp bài nộp của mình.' });
       }
     }
 
@@ -2288,38 +2454,31 @@ app.post('/api/storage/verify-and-save', async (req, res) => {
   }
 });
 
-// Workflow Step 5: Time-limited signed download URLs with role-based access control (Requirement 5)
+// Workflow Step 5: Time-limited signed download URLs with strict server-side auth & authorization
 app.post('/api/storage/signed-download-url', async (req, res) => {
   try {
-    const {
-      fileId,
-      objectPath,
-      requesterId = 'anonymous',
-      requesterRole = 'student',
-      assignmentId,
-      classId
-    } = req.body;
+    const caller = await requireAuthenticatedCaller(req, res);
+    if (!caller) return;
 
-    const pathToCheck = objectPath || '';
+    const { fileId, objectPath } = req.body || {};
+    const pathToCheck = normalizeObjectPath(objectPath || '');
 
-    // Security Check: Students cannot access answer keys or teacher's private files
-    if (requesterRole === 'student') {
-      if (pathToCheck.includes('answer_keys') || pathToCheck.includes('teacher_private')) {
-        return res.status(403).json({
-          error: 'Truy cập bị từ chối: Học sinh không có quyền truy cập đáp án hoặc tài liệu nội bộ giáo viên.'
-        });
-      }
+    const decision = authorizeStorageDownload({
+      caller,
+      objectPath: pathToCheck,
+    });
+    if (!decision.allowed) {
+      return res.status(decision.statusCode).json({ error: decision.error });
     }
 
     if (supabaseAdmin && pathToCheck) {
-      // Generate 1-hour time-limited signed URL
       const { data, error } = await supabaseAdmin.storage
         .from(SUPABASE_BUCKET)
         .createSignedUrl(pathToCheck, 3600);
 
       if (error) {
         console.warn('[Supabase createSignedUrl Error]', error);
-        return res.status(404).json({ error: 'Không thể tạo liên kết tải tệp từ Supabase.', details: error.message });
+        return res.status(404).json({ error: 'Không thể tạo liên kết tải tệp từ Supabase.' });
       }
 
       return res.json({
@@ -2330,24 +2489,25 @@ app.post('/api/storage/signed-download-url', async (req, res) => {
       });
     }
 
-    // Fallback: check registry
     const registry = loadRegistry();
     const match = registry.find(r => r.fileId === fileId || r.objectPath === pathToCheck);
-    const fallbackUrl = match?.downloadUrl || (pathToCheck.startsWith('/') ? pathToCheck : `/uploads/${pathToCheck}`);
+    if (!match) {
+      return res.status(404).json({ error: 'Không tìm thấy tệp tin yêu cầu.' });
+    }
 
     return res.json({
       success: true,
-      downloadUrl: fallbackUrl,
+      downloadUrl: `/api/storage/download/${encodeURIComponent(match.fileId)}`,
       expiresInSeconds: 3600,
       provider: 'server_fallback'
     });
   } catch (error: any) {
     console.error('[Signed Download URL Error]', error);
-    return res.status(500).json({ error: 'Lỗi khi tạo liên kết tải tệp an toàn.', details: error.message });
+    return res.status(500).json({ error: 'Lỗi khi tạo liên kết tải tệp an toàn.' });
   }
 });
 
-// GET /api/storage/download/:fileId route for direct authenticated redirect
+// GET /api/storage/download/:fileId — Public-safe question/material images for <img>; private files strictly require auth
 app.get('/api/storage/download/:fileId', async (req, res) => {
   try {
     const { fileId } = req.params;
@@ -2355,15 +2515,24 @@ app.get('/api/storage/download/:fileId', async (req, res) => {
     const record = registry.find(r => r.fileId === fileId);
 
     const rawQueryPath = typeof req.query.path === 'string' ? req.query.path.trim() : '';
-    const isAllowedImagePath =
-      rawQueryPath.length > 0 &&
-      !rawQueryPath.includes('..') &&
-      /^(question-images|materials)\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9_.-]+\.(png|jpg|jpeg|webp|gif|svg)$/i.test(
-        rawQueryPath
-      );
+    const isAllowedImagePath = isPublicSafeImageObjectPath(rawQueryPath);
 
-    const supabaseObjectPath =
-      record?.objectPath || (isAllowedImagePath ? rawQueryPath : '');
+    const supabaseObjectPath = normalizeObjectPath(
+      record?.objectPath || (isAllowedImagePath ? rawQueryPath : '')
+    );
+
+    if (!supabaseObjectPath || isPathTraversalAttempt(supabaseObjectPath)) {
+      return res.status(404).send('Không tìm thấy tệp tin yêu cầu.');
+    }
+
+    // Only question illustrations and learning-material images may be served without an Authorization header (for <img> tags)
+    if (!isPublicSafeImageObjectPath(supabaseObjectPath)) {
+      const caller = await authenticateRequest(req);
+      const decision = authorizeStorageDownload({ caller, objectPath: supabaseObjectPath });
+      if (!decision.allowed) {
+        return res.status(decision.statusCode).json({ error: decision.error });
+      }
+    }
 
     if (supabaseAdmin && supabaseObjectPath) {
       const { data, error } = await supabaseAdmin.storage
@@ -2374,22 +2543,28 @@ app.get('/api/storage/download/:fileId', async (req, res) => {
       }
     }
 
-    if (record?.downloadUrl && !record.downloadUrl.startsWith('/api/storage/download/')) {
-      return res.redirect(record.downloadUrl);
+    if (record?.localFilePath && fs.existsSync(record.localFilePath)) {
+      const resolvedRoot = path.resolve(UPLOADS_ROOT);
+      const resolvedFile = path.resolve(record.localFilePath);
+      if (resolvedFile.startsWith(resolvedRoot + path.sep)) {
+        return res.sendFile(resolvedFile);
+      }
     }
 
     return res.status(404).send('Không tìm thấy tệp tin yêu cầu.');
   } catch (err: any) {
-    return res.status(500).send('Lỗi khi tải tệp tin: ' + err.message);
+    return res.status(500).send('Lỗi khi tải tệp tin.');
   }
 });
 
-// Delete file endpoint (Teacher or file owner authorized)
+// Delete file endpoint (Strictly authenticated & server-authorized)
 app.post('/api/storage/delete-file', async (req, res) => {
   try {
-    const { objectPath, fileId, fileUrl, requesterRole = 'teacher', requesterId } = req.body;
+    const caller = await requireAuthenticatedCaller(req, res);
+    if (!caller) return;
 
-    // Extract fileId from fileUrl if present (e.g. /api/storage/download/file_...)
+    const { objectPath, fileId, fileUrl } = req.body || {};
+
     let resolvedFileId = fileId;
     if (!resolvedFileId && typeof fileUrl === 'string') {
       const m = fileUrl.match(/\/api\/storage\/download\/([a-zA-Z0-9_-]+)/);
@@ -2404,22 +2579,25 @@ app.post('/api/storage/delete-file', async (req, res) => {
         (fileUrl && r.downloadUrl === fileUrl)
     );
 
-    if (requesterRole !== 'teacher' && requesterRole !== 'admin') {
-      // Allow students to delete only files they uploaded themselves
-      const isOwner =
-        requesterId &&
-        targetRecords.length > 0 &&
-        targetRecords.every(r => r.uploadedBy === requesterId || r.uploadedByRole === 'student');
-      if (!isOwner) {
-        return res.status(403).json({ error: 'Chỉ giáo viên hoặc người tải tệp mới có quyền xóa tệp này.' });
-      }
+    const pathToAuthorize =
+      normalizeObjectPath(objectPath || targetRecords[0]?.objectPath || '');
+    const recordOwner = targetRecords[0]?.uploadedBy || null;
+
+    const decision = authorizeStorageDelete({
+      caller,
+      objectPath: pathToAuthorize,
+      recordUploadedBy: recordOwner,
+    });
+    if (!decision.allowed) {
+      return res.status(decision.statusCode).json({ error: decision.error });
     }
 
-    // Delete from Supabase Storage if applicable
     const pathsToRemove = new Set<string>();
-    if (objectPath) pathsToRemove.add(objectPath);
+    if (pathToAuthorize) pathsToRemove.add(pathToAuthorize);
     targetRecords.forEach(r => {
-      if (r.objectPath) pathsToRemove.add(r.objectPath);
+      if (r.objectPath && !r.objectPath.startsWith('private/')) {
+        pathsToRemove.add(r.objectPath);
+      }
     });
 
     if (supabaseAdmin && pathsToRemove.size > 0) {
@@ -2428,7 +2606,6 @@ app.post('/api/storage/delete-file', async (req, res) => {
       });
     }
 
-    // Delete local file fallback if applicable
     for (const rec of targetRecords) {
       if (rec.localFilePath && fs.existsSync(rec.localFilePath)) {
         try {
@@ -2439,7 +2616,6 @@ app.post('/api/storage/delete-file', async (req, res) => {
       }
     }
 
-    // Update registry status to deleted
     const updated = registry.map(r => {
       if (
         (resolvedFileId && r.fileId === resolvedFileId) ||
@@ -2454,29 +2630,39 @@ app.post('/api/storage/delete-file', async (req, res) => {
 
     return res.json({
       success: true,
-      deletedCount: targetRecords.length || (objectPath ? 1 : 0),
+      deletedCount: targetRecords.length || (pathToAuthorize ? 1 : 0),
       message: 'Đã xóa tệp thành công.'
     });
   } catch (error: any) {
     console.error('[Delete File Error]', error);
-    return res.status(500).json({ error: 'Lỗi khi xóa tệp.', details: error.message });
+    return res.status(500).json({ error: 'Lỗi khi xóa tệp.' });
   }
 });
 
-// Legacy Upload Endpoint (kept for backward compatibility)
+// Legacy Upload Endpoint (Strictly requires auth & role enforcement)
 app.post('/api/storage/upload', async (req, res) => {
   try {
+    const caller = await requireAuthenticatedCaller(req, res);
+    if (!caller) return;
+
     const {
       fileData,
       fileName,
       fileType,
-      uploaderId = 'teacher_default',
       folder = 'attachments',
       assignmentId
     } = req.body;
 
     if (!fileData || !fileName) {
       return res.status(400).json({ error: 'Dữ liệu tệp không hợp lệ.' });
+    }
+
+    const uploaderId = caller.uid;
+    const effectiveRole: 'teacher' | 'student' =
+      caller.role === 'teacher' || caller.role === 'admin' ? 'teacher' : 'student';
+
+    if (effectiveRole === 'student' && folder !== 'submissions') {
+      return res.status(403).json({ error: 'Học sinh chỉ được phép tải lên bài nộp.' });
     }
 
     const ext = (fileName.split('.').pop() || '').toLowerCase();
@@ -2507,7 +2693,7 @@ app.post('/api/storage/upload', async (req, res) => {
 
     fs.writeFileSync(destinationPath, buffer);
 
-    const fileUrl = `/uploads/${safeFolder}/${safeUploader}/${savedFileName}`;
+    const fileUrl = `/api/storage/download/${fileId}`;
     const storagePath = `homework/${safeFolder}/${safeUploader}/${savedFileName}`;
     const mimeType = fileType || (ext === 'pdf' ? 'application/pdf' : 'application/octet-stream');
 
@@ -2553,16 +2739,13 @@ app.post('/api/storage/upload', async (req, res) => {
 
 app.post('/api/homework/submit', async (req, res) => {
   try {
-    const authHeader = req.headers.authorization;
-    const caller = await verifyFirebaseTokenFromHeader(authHeader);
+    const caller = await requireAuthenticatedCaller(req, res);
+    if (!caller) return;
 
     const {
       assignmentId,
       assignmentTitle,
-      studentId,
-      studentUid,
-      userId,
-      studentEmail,
+      studentId: bodyStudentId,
       studentName,
       classId,
       teacherId,
@@ -2571,6 +2754,12 @@ app.post('/api/homework/submit', async (req, res) => {
       isLate = false,
       submittedAt
     } = req.body;
+
+    const isStaff = caller.role === 'teacher' || caller.role === 'admin';
+    const studentId = isStaff && bodyStudentId ? String(bodyStudentId) : caller.uid;
+    const studentUid = caller.uid;
+    const userId = caller.uid;
+    const studentEmail = caller.email || '';
 
     if (!assignmentId || !studentId) {
       return res.status(400).json({ error: 'Thiếu thông tin bắt buộc: assignmentId hoặc studentId.' });
@@ -2658,8 +2847,11 @@ app.post('/api/homework/submit', async (req, res) => {
   }
 });
 
-app.post('/api/homework/grade', (req, res) => {
+app.post('/api/homework/grade', async (req, res) => {
   try {
+    const caller = await requireTeacherOrAdmin(req, res);
+    if (!caller) return;
+
     const { submissionId, grade, feedback, gradedAt } = req.body;
     if (!submissionId) {
       return res.status(400).json({ error: 'Thiếu submissionId.' });
@@ -2668,6 +2860,14 @@ app.post('/api/homework/grade', (req, res) => {
     const registry = loadSubmissionsRegistry();
     const idx = registry.findIndex(s => s.id === submissionId);
     if (idx >= 0) {
+      if (
+        caller.role !== 'admin' &&
+        registry[idx].teacherId &&
+        registry[idx].teacherId !== 'teacher_assigned' &&
+        registry[idx].teacherId !== caller.uid
+      ) {
+        return res.status(403).json({ error: 'Bạn chỉ có quyền chấm bài tập thuộc lớp của mình.' });
+      }
       registry[idx] = {
         ...registry[idx],
         grade: Number(grade),
@@ -2680,16 +2880,34 @@ app.post('/api/homework/grade', (req, res) => {
     }
     return res.json({ success: true });
   } catch (error: any) {
-    return res.status(500).json({ error: 'Lỗi khi lưu điểm bài tập.', details: error.message });
+    return res.status(500).json({ error: 'Lỗi khi lưu điểm bài tập.' });
   }
 });
 
-app.get('/api/homework/submissions', (req, res) => {
+app.get('/api/homework/submissions', async (req, res) => {
   try {
+    const caller = await requireAuthenticatedCaller(req, res);
+    if (!caller) return;
+
     const { assignmentId, studentId } = req.query;
     let list = loadSubmissionsRegistry();
+
+    // Enforce strict tenant/student scoping
+    if (caller.role === 'student') {
+      list = list.filter(
+        (s: any) =>
+          s.studentId === caller.uid ||
+          s.userId === caller.uid ||
+          s.studentUid === caller.uid
+      );
+    } else if (caller.role === 'teacher') {
+      list = list.filter(
+        (s: any) => !s.teacherId || s.teacherId === caller.uid || s.teacherId === 'teacher_assigned'
+      );
+    }
+
     if (assignmentId) list = list.filter(s => s.assignmentId === assignmentId);
-    if (studentId) {
+    if (studentId && caller.role !== 'student') {
       const target = String(studentId).trim();
       list = list.filter(
         (s: any) =>
@@ -2704,7 +2922,7 @@ app.get('/api/homework/submissions', (req, res) => {
       submissions: list.sort((a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime())
     });
   } catch (error: any) {
-    return res.status(500).json({ error: 'Lỗi khi tải danh sách bài nộp.', details: error.message });
+    return res.status(500).json({ error: 'Lỗi khi tải danh sách bài nộp.' });
   }
 });
 
@@ -2791,7 +3009,9 @@ async function loadProtectedAnswerKeyDurable(
 
 app.post('/api/exams/register-answer-key', async (req, res) => {
   try {
-    const caller = await verifyFirebaseTokenFromHeader(req.headers.authorization);
+    const caller = await requireTeacherOrAdmin(req, res);
+    if (!caller) return;
+
     const { examId, keyDoc } = req.body as {
       examId?: string;
       keyDoc?: ProtectedExamAnswerKeyDocument;
@@ -2802,9 +3022,23 @@ app.post('/api/exams/register-answer-key', async (req, res) => {
       return res.status(400).json({ error: 'Thiếu examId hoặc dữ liệu đáp án (keyDoc).' });
     }
 
-    const normalizedKeyDoc: ProtectedExamAnswerKeyDocument = {
+    // Enforce exam ownership against authoritative Firestore exam document
+    const authExamMeta = await fetchAuthoritativeExamMetadata(resolvedExamId, req.headers.authorization);
+    const existingKey = await loadProtectedAnswerKeyDurable(resolvedExamId);
+    const examOwnerTeacherId = authExamMeta?.teacherId || (existingKey as any)?.teacherId || null;
+
+    const decision = authorizeAnswerKeyAccess({
+      caller,
+      examTeacherId: examOwnerTeacherId,
+    });
+    if (!decision.allowed) {
+      return res.status(decision.statusCode).json({ error: decision.error });
+    }
+
+    const normalizedKeyDoc: ProtectedExamAnswerKeyDocument & { teacherId?: string } = {
       ...keyDoc,
       examId: resolvedExamId,
+      teacherId: examOwnerTeacherId || caller.uid,
       updatedAt: new Date().toISOString(),
     };
     const registry = loadExamAnswerKeysRegistry();
@@ -2813,7 +3047,7 @@ app.post('/api/exams/register-answer-key', async (req, res) => {
     await persistAnswerKeyToDurableStorage(resolvedExamId, normalizedKeyDoc);
 
     console.log(
-      `[Protected Answer Key Saved] Exam ${resolvedExamId} (${Object.keys(keyDoc.entries || {}).length} keys) by ${caller?.email || 'teacher'}`
+      `[Protected Answer Key Saved] Exam ${resolvedExamId} (${Object.keys(keyDoc.entries || {}).length} keys) by ${caller.uid}`
     );
 
     return res.json({
@@ -2822,34 +3056,34 @@ app.post('/api/exams/register-answer-key', async (req, res) => {
     });
   } catch (error: any) {
     console.error('[Register Answer Key Error]', error);
-    return res.status(500).json({ error: 'Lỗi khi lưu bảng đáp án bảo mật.', details: error.message });
+    return res.status(500).json({ error: 'Lỗi khi lưu bảng đáp án bảo mật.' });
   }
 });
 
 app.get('/api/exams/:examId/answer-key', async (req, res) => {
   try {
-    const caller = await verifyFirebaseTokenFromHeader(req.headers.authorization);
-    const callerRole = (req.query.role as string) || '';
-    const isAuthorized =
-      callerRole === 'teacher' ||
-      callerRole === 'admin' ||
-      (caller && isUserApprovedTeacher(caller.uid, caller.email));
-
-    if (!isAuthorized) {
-      return res.status(403).json({
-        error: 'Truy cập bị từ chối: Học sinh không có quyền xem bảng đáp án trước khi nộp bài.',
-      });
-    }
+    const caller = await requireTeacherOrAdmin(req, res);
+    if (!caller) return;
 
     const { examId } = req.params;
+    const authExamMeta = await fetchAuthoritativeExamMetadata(examId, req.headers.authorization);
     const keyDoc = await loadProtectedAnswerKeyDurable(examId);
+    const examOwnerTeacherId = authExamMeta?.teacherId || (keyDoc as any)?.teacherId || null;
+
+    const decision = authorizeAnswerKeyAccess({
+      caller,
+      examTeacherId: examOwnerTeacherId,
+    });
+    if (!decision.allowed) {
+      return res.status(decision.statusCode).json({ error: decision.error });
+    }
 
     return res.json({
       success: true,
       keyDoc,
     });
   } catch (error: any) {
-    return res.status(500).json({ error: 'Lỗi khi tải bảng đáp án.', details: error.message });
+    return res.status(500).json({ error: 'Lỗi khi tải bảng đáp án.' });
   }
 });
 
@@ -2887,10 +3121,12 @@ function attemptBelongsToStudent(attempt: any, studentId: string, studentUid?: s
   );
 }
 
-// Authoritative Start / Retake Exam Attempt endpoint
+// Authoritative Start / Retake Exam Attempt endpoint (Strictly authenticated)
 async function handleStartExamAttempt(req: express.Request, res: express.Response) {
   try {
-    const caller = await verifyFirebaseTokenFromHeader(req.headers.authorization);
+    const caller = await requireAuthenticatedCaller(req, res);
+    if (!caller) return;
+
     const {
       examId: bodyExamId,
       studentId,
@@ -2912,21 +3148,13 @@ async function handleStartExamAttempt(req: express.Request, res: express.Respons
       });
     }
 
-    const isCallerStaff = Boolean(caller && isUserApprovedTeacher(caller.uid, caller.email));
-    const requestedStudentId = String(studentId || caller?.uid || '').trim();
-    const requestedStudentUid = String(studentUid || caller?.uid || '').trim();
+    const isCallerStaff = caller.role === 'teacher' || caller.role === 'admin';
+    const requestedStudentId = String(studentId || caller.uid).trim();
+    const requestedStudentUid = String(studentUid || caller.uid).trim();
 
-    if (!requestedStudentId && !requestedStudentUid) {
-      return res.status(400).json({
-        success: false,
-        error: 'Thiếu thông tin học sinh (studentId).',
-      });
-    }
-
-    // Security ownership guard: authenticated students cannot start attempts on behalf of another student
-    if (caller && !isCallerStaff) {
+    if (!isCallerStaff) {
       const matchesCaller =
-        requestedStudentUid === caller.uid ||
+        requestedStudentUid === caller.uid &&
         requestedStudentId === caller.uid;
       if (!matchesCaller) {
         return res.status(403).json({
@@ -2936,10 +3164,14 @@ async function handleStartExamAttempt(req: express.Request, res: express.Respons
       }
     }
 
-    const resolvedStudentId = requestedStudentId || caller?.uid || '';
-    const resolvedStudentUid = caller && !isCallerStaff
-      ? caller.uid
-      : requestedStudentUid || resolvedStudentId;
+    // Fetch authoritative exam settings from Firestore so students cannot spoof maxAttempts/deadline/status
+    const authoritativeMeta = await fetchAuthoritativeExamMetadata(resolvedExamId, req.headers.authorization);
+    const effectiveExamSnapshot = authoritativeMeta
+      ? { ...examSnapshot, ...authoritativeMeta, id: resolvedExamId }
+      : { ...examSnapshot, id: resolvedExamId };
+
+    const resolvedStudentId = isCallerStaff ? requestedStudentId : caller.uid;
+    const resolvedStudentUid = isCallerStaff ? (requestedStudentUid || resolvedStudentId) : caller.uid;
     const lockKey = `${resolvedExamId}::${resolvedStudentUid || resolvedStudentId}`;
 
     const result = await withAttemptOperationLock(lockKey, async () => {
@@ -2973,7 +3205,7 @@ async function handleStartExamAttempt(req: express.Request, res: express.Respons
         mode === 'retake' ? 'retake' : 'resume_or_start';
 
       const eligibility = evaluateAttemptStartEligibility(
-        { ...examSnapshot, id: resolvedExamId },
+        effectiveExamSnapshot,
         mergedStudentAttempts,
         { nowMs: Date.now(), mode: normalizedMode }
       );
@@ -3102,8 +3334,8 @@ app.post('/api/exams/:examId/attempts/start', handleStartExamAttempt);
 
 app.post('/api/exams/finalize-attempt', async (req, res) => {
   try {
-    const authHeader = req.headers.authorization;
-    const caller = await verifyFirebaseTokenFromHeader(authHeader);
+    const caller = await requireAuthenticatedCaller(req, res);
+    if (!caller) return;
 
     const {
       attemptId,
@@ -3126,14 +3358,14 @@ app.post('/api/exams/finalize-attempt', async (req, res) => {
     }
 
     const resolvedExamId = String(examId || examSnapshot?.id || '').trim();
-    const resolvedStudentId = String(studentId || caller?.uid || 'student_test').trim();
-    const resolvedStudentUid = String(caller?.uid || studentUid || resolvedStudentId).trim();
-    const isCallerStaff = Boolean(caller && isUserApprovedTeacher(caller.uid, caller.email));
+    const isCallerStaff = caller.role === 'teacher' || caller.role === 'admin';
+    const resolvedStudentId = isCallerStaff ? String(studentId || caller.uid).trim() : caller.uid;
+    const resolvedStudentUid = isCallerStaff ? String(studentUid || resolvedStudentId).trim() : caller.uid;
 
-    if (caller && !isCallerStaff) {
+    if (!isCallerStaff) {
       const requestedMatchesCaller =
         (!studentUid || studentUid === caller.uid) &&
-        (!studentId || studentId === caller.uid || studentUid === caller.uid);
+        (!studentId || studentId === caller.uid);
       if (!requestedMatchesCaller) {
         return res.status(403).json({
           success: false,
@@ -3141,6 +3373,12 @@ app.post('/api/exams/finalize-attempt', async (req, res) => {
         });
       }
     }
+
+    // Fetch authoritative exam config from Firestore so students cannot spoof deadline/maxAttempts/resultReleaseMode
+    const authoritativeMeta = await fetchAuthoritativeExamMetadata(resolvedExamId, req.headers.authorization);
+    const effectiveExamConfig = authoritativeMeta
+      ? { ...(examSnapshot || {}), ...authoritativeMeta, id: resolvedExamId }
+      : { ...(examSnapshot || {}), id: resolvedExamId };
 
     const lockKey = `${resolvedExamId || 'exam'}::${resolvedStudentUid || resolvedStudentId}`;
 
@@ -3179,7 +3417,7 @@ app.post('/api/exams/finalize-attempt', async (req, res) => {
       const nowMs = Date.now();
 
       // Server-authoritative Attempt Limit enforcement (excluding duplicate submission of same attemptId handled above)
-      const limitConfig = normalizeMaxAttempts(examSnapshot);
+      const limitConfig = normalizeMaxAttempts(effectiveExamConfig);
       const priorFinalizedAttempts = attemptsRegistry.filter(
         (a: any) =>
           a.examId === resolvedExamId &&
@@ -3226,11 +3464,11 @@ app.post('/api/exams/finalize-attempt', async (req, res) => {
 
     // Server-authoritative Deadline & Late Submission enforcement (60s grace for auto-submit clock skew)
     let isLateSubmission = false;
-    const configuredDeadline = examSnapshot?.deadline || examSnapshot?.endTime;
+    const configuredDeadline = effectiveExamConfig?.deadline || effectiveExamConfig?.endTime;
     if (configuredDeadline) {
       const deadlineMs = new Date(configuredDeadline).getTime();
       if (Number.isFinite(deadlineMs) && nowMs > deadlineMs + 60_000) {
-        if (!examSnapshot?.allowLateSubmission) {
+        if (!effectiveExamConfig?.allowLateSubmission) {
           return res.status(403).json({
             success: false,
             error: 'Đã quá hạn nộp bài và giáo viên không cho phép nộp muộn.',
@@ -3240,7 +3478,7 @@ app.post('/api/exams/finalize-attempt', async (req, res) => {
       }
     }
 
-    // Normalize incoming questions into canonical Examination format
+    // Normalize incoming questions into canonical Examination format and STRIP any client-injected answer keys!
     const rawQuestions = Array.isArray(examSnapshot?.questions) ? examSnapshot.questions : [];
     const normalizedQuestions = rawQuestions.map((q: any, idx: number) => {
       const rawType = String(q.type || q.questionType || 'multiple_choice').toLowerCase();
@@ -3258,25 +3496,24 @@ app.post('/api/exams/finalize-attempt', async (req, res) => {
         type: mappedType,
         content: q.content || q.questionText || '',
         points: typeof q.points === 'number' && q.points > 0 ? q.points : 0.25,
-            options: Array.isArray(q.options)
+        options: Array.isArray(q.options)
           ? q.options.map((o: any, oIdx: number) => ({
               id: o.id || `opt_${idx}_${oIdx}`,
               label: o.label || (mappedType === 'true_false' ? ['a', 'b', 'c', 'd'][oIdx] : ['A', 'B', 'C', 'D'][oIdx]),
               content: o.content ?? o.text ?? '',
-              ...(typeof o.isCorrect === 'boolean' ? { isCorrect: o.isCorrect } : {}),
             }))
           : undefined,
       };
     });
 
-    const baseExam: any = {
-      ...(examSnapshot || {}),
+    const baseExam: any = stripAnswerKeysFromExamination({
+      ...(effectiveExamConfig || {}),
       id: resolvedExamId,
-      examTemplateType: examSnapshot?.examTemplateType || 'custom',
-      resultReleaseMode: examSnapshot?.resultReleaseMode || 'score_only',
-      totalPoints: Number(examSnapshot?.totalPoints) || 10,
+      examTemplateType: effectiveExamConfig?.examTemplateType || effectiveExamConfig?.templateType || 'custom',
+      resultReleaseMode: effectiveExamConfig?.resultReleaseMode || 'score_only',
+      totalPoints: Number(effectiveExamConfig?.totalPoints) || 10,
       questions: normalizedQuestions,
-    };
+    } as any);
 
     // Merge protected answer keys from durable storage (private Supabase Storage + /tmp cache)
     const protectedKeyDoc = resolvedExamId
@@ -4490,25 +4727,18 @@ async function initializeExtractionJobFromRequest(params: {
   return newJob;
 }
 
-// 1. POST /api/ai/extraction-jobs — Start or resume an asynchronous chunked extraction job
+// 1. POST /api/ai/extraction-jobs — Strictly requires verified teacher/admin (no demo fallback)
 app.post('/api/ai/extraction-jobs', async (req, res) => {
   try {
+    const caller = await requireTeacherOrAdmin(req, res);
+    if (!caller) return;
+
+    const callerUid = caller.uid;
     const ip = req.ip || req.socket.remoteAddress || 'unknown';
-    const rateCheck = checkRateLimit(`ai_extract_${ip}`, 25, 10 * 60 * 1000);
+    const rateCheck = checkRateLimit(`ai_extract_${callerUid}_${ip}`, 25, 10 * 60 * 1000);
     if (!rateCheck.allowed) {
       return res.status(429).json({
         error: 'Quá nhiều yêu cầu trích xuất AI trong thời gian ngắn. Vui lòng chờ vài phút.'
-      });
-    }
-
-    const caller = await verifyFirebaseTokenFromHeader(req.headers.authorization);
-    const callerUid = caller?.uid || req.body.userId || 'teacher_demo_nguyenviethoang';
-    const callerEmail = caller?.email || (callerUid === 'teacher_demo_nguyenviethoang' ? PRIMARY_TEACHER_EMAIL : undefined);
-
-    const isTeacher = isUserApprovedTeacher(callerUid, callerEmail);
-    if (!isTeacher && callerUid !== 'teacher_demo_nguyenviethoang') {
-      return res.status(403).json({
-        error: 'Chỉ giáo viên đã được phê duyệt mới có quyền sử dụng tính năng trích xuất đề thi bằng AI.'
       });
     }
 
@@ -4580,19 +4810,21 @@ app.post('/api/ai/extraction-jobs', async (req, res) => {
   }
 });
 
-// 2. GET /api/ai/extraction-jobs — List extraction jobs (optionally by documentId or teacherId)
-app.get('/api/ai/extraction-jobs', (req, res) => {
+// 2. GET /api/ai/extraction-jobs — Strictly teacher/admin, scoped to own jobs
+app.get('/api/ai/extraction-jobs', async (req, res) => {
   try {
+    const caller = await requireTeacherOrAdmin(req, res);
+    if (!caller) return;
+
     const documentId = req.query.documentId as string | undefined;
-    const teacherId = req.query.teacherId as string | undefined;
     const registry = loadExtractionJobsRegistry();
 
     let jobs = Object.values(registry);
+    if (caller.role !== 'admin') {
+      jobs = jobs.filter(j => j.teacherId === caller.uid);
+    }
     if (documentId) {
       jobs = jobs.filter(j => j.documentId === documentId);
-    }
-    if (teacherId) {
-      jobs = jobs.filter(j => j.teacherId === teacherId);
     }
 
     jobs.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
@@ -4602,36 +4834,50 @@ app.get('/api/ai/extraction-jobs', (req, res) => {
       jobs: jobs.slice(0, 30).map(sanitizeJobForClient)
     });
   } catch (error: any) {
-    return res.status(500).json({ error: error.message || 'Lỗi khi truy vấn tiến trình trích xuất.' });
+    return res.status(500).json({ error: 'Lỗi khi truy vấn tiến trình trích xuất.' });
   }
 });
 
-// 3. GET /api/ai/extraction-jobs/:jobId — Poll a specific extraction job's status and real-time progress
-app.get('/api/ai/extraction-jobs/:jobId', (req, res) => {
+// 3. GET /api/ai/extraction-jobs/:jobId — Strictly owner teacher or admin
+app.get('/api/ai/extraction-jobs/:jobId', async (req, res) => {
   try {
+    const caller = await requireTeacherOrAdmin(req, res);
+    if (!caller) return;
+
     const { jobId } = req.params;
     const registry = loadExtractionJobsRegistry();
     const job = registry[jobId];
     if (!job) {
       return res.status(404).json({ error: 'Không tìm thấy tiến trình trích xuất câu hỏi.' });
     }
+    const decision = authorizeExtractionJobAccess({ caller, jobTeacherId: job.teacherId });
+    if (!decision.allowed) {
+      return res.status(decision.statusCode).json({ error: decision.error });
+    }
     return res.json({
       success: true,
       job: sanitizeJobForClient(job)
     });
   } catch (error: any) {
-    return res.status(500).json({ error: error.message || 'Lỗi khi kiểm tra tiến trình trích xuất.' });
+    return res.status(500).json({ error: 'Lỗi khi kiểm tra tiến trình trích xuất.' });
   }
 });
 
-// 4. POST /api/ai/extraction-jobs/:jobId/retry — Retry only failed or pending chunks without restarting completed chunks
+// 4. POST /api/ai/extraction-jobs/:jobId/retry — Strictly owner teacher or admin
 app.post('/api/ai/extraction-jobs/:jobId/retry', async (req, res) => {
   try {
+    const caller = await requireTeacherOrAdmin(req, res);
+    if (!caller) return;
+
     const { jobId } = req.params;
     const registry = loadExtractionJobsRegistry();
     const job = registry[jobId];
     if (!job) {
       return res.status(404).json({ error: 'Không tìm thấy tiến trình trích xuất để thử lại.' });
+    }
+    const decision = authorizeExtractionJobAccess({ caller, jobTeacherId: job.teacherId });
+    if (!decision.allowed) {
+      return res.status(decision.statusCode).json({ error: decision.error });
     }
 
     // Reset failed chunks to pending while preserving completed chunks
@@ -4678,14 +4924,21 @@ app.post('/api/ai/extraction-jobs/:jobId/retry', async (req, res) => {
   }
 });
 
-// 5. POST /api/ai/extraction-jobs/:jobId/cancel — Safely cancel an active extraction job
-app.post('/api/ai/extraction-jobs/:jobId/cancel', (req, res) => {
+// 5. POST /api/ai/extraction-jobs/:jobId/cancel — Strictly owner teacher or admin
+app.post('/api/ai/extraction-jobs/:jobId/cancel', async (req, res) => {
   try {
+    const caller = await requireTeacherOrAdmin(req, res);
+    if (!caller) return;
+
     const { jobId } = req.params;
     const registry = loadExtractionJobsRegistry();
     const job = registry[jobId];
     if (!job) {
       return res.status(404).json({ error: 'Không tìm thấy tiến trình trích xuất.' });
+    }
+    const decision = authorizeExtractionJobAccess({ caller, jobTeacherId: job.teacherId });
+    if (!decision.allowed) {
+      return res.status(decision.statusCode).json({ error: decision.error });
     }
 
     job.status = 'cancelled';
@@ -4697,29 +4950,22 @@ app.post('/api/ai/extraction-jobs/:jobId/cancel', (req, res) => {
       job: sanitizeJobForClient(job)
     });
   } catch (error: any) {
-    return res.status(500).json({ error: error.message || 'Không thể hủy tiến trình trích xuất.' });
+    return res.status(500).json({ error: 'Không thể hủy tiến trình trích xuất.' });
   }
 });
 
-// 6. POST /api/ai/extract-questions — Unified synchronous/compatible endpoint backed by the upgraded chunked engine (NO 10s timeout)
+// 6. POST /api/ai/extract-questions — Strictly requires verified teacher/admin
 const handleExtractQuestions = async (req: express.Request, res: express.Response) => {
   try {
+    const caller = await requireTeacherOrAdmin(req, res);
+    if (!caller) return;
+
+    const callerUid = caller.uid;
     const ip = req.ip || req.socket.remoteAddress || 'unknown';
-    const rateCheck = checkRateLimit(`ai_extract_${ip}`, 25, 10 * 60 * 1000);
+    const rateCheck = checkRateLimit(`ai_extract_${callerUid}_${ip}`, 25, 10 * 60 * 1000);
     if (!rateCheck.allowed) {
       return res.status(429).json({
         error: 'Quá nhiều yêu cầu trích xuất AI trong thời gian ngắn. Vui lòng chờ vài phút.'
-      });
-    }
-
-    const caller = await verifyFirebaseTokenFromHeader(req.headers.authorization);
-    const callerUid = caller?.uid || req.body.userId || 'teacher_demo_nguyenviethoang';
-    const callerEmail = caller?.email || (callerUid === 'teacher_demo_nguyenviethoang' ? PRIMARY_TEACHER_EMAIL : undefined);
-
-    const isTeacher = isUserApprovedTeacher(callerUid, callerEmail);
-    if (!isTeacher && callerUid !== 'teacher_demo_nguyenviethoang') {
-      return res.status(403).json({
-        error: 'Chỉ giáo viên đã được phê duyệt mới có quyền sử dụng tính năng trích xuất đề thi bằng AI.'
       });
     }
 
@@ -5098,9 +5344,16 @@ function gradeSingleQuestion(
   };
 }
 
-// Server endpoint for LaTeX-to-Exercise conversion (Deterministic + AI-assisted fallback)
+// Server endpoint for LaTeX-to-Exercise conversion (Teacher/Admin only + rate limited)
 app.post('/api/ai/parse-latex', async (req, res) => {
   try {
+    const caller = await requireTeacherOrAdmin(req, res);
+    if (!caller) return;
+
+    const rateCheck = checkRateLimit(`ai_latex_${caller.uid}`, 30, 10 * 60 * 1000);
+    if (!rateCheck.allowed) {
+      return res.status(429).json({ error: 'Quá nhiều yêu cầu chuyển đổi LaTeX. Vui lòng chờ vài phút.' });
+    }
     const {
       latexSource,
       subjectId = 'math',
@@ -5297,9 +5550,16 @@ ${latexSource.slice(0, 28000)}`;
   }
 });
 
-// Multimodal visual extraction endpoint for PDF pages and images containing mathematical diagrams
+// Multimodal visual extraction endpoint (Teacher/Admin only + rate limited)
 app.post('/api/ai/extract-visual-questions', async (req, res) => {
   try {
+    const caller = await requireTeacherOrAdmin(req, res);
+    if (!caller) return;
+
+    const rateCheck = checkRateLimit(`ai_visual_${caller.uid}`, 30, 10 * 60 * 1000);
+    if (!rateCheck.allowed) {
+      return res.status(429).json({ error: 'Quá nhiều yêu cầu nhận diện hình ảnh AI. Vui lòng chờ vài phút.' });
+    }
     const {
       pageImageBase64,
       mimeType = 'image/png',
@@ -5419,9 +5679,11 @@ YÊU CẦU QUAN TRỌNG VỀ CÔNG THỨC VÀ HÌNH VẼ:
   }
 });
 
-// Server endpoint for automatic grading (supports both standardized 10-point exams and custom exams)
-app.post('/api/grading/auto-grade', (req, res) => {
+// Server endpoint for automatic grading (Teacher/Admin only — students use /api/exams/finalize-attempt)
+app.post('/api/grading/auto-grade', async (req, res) => {
   try {
+    const caller = await requireTeacherOrAdmin(req, res);
+    if (!caller) return;
     const {
       examId,
       examTemplateType,
@@ -5558,10 +5820,16 @@ app.post('/api/grading/auto-grade', (req, res) => {
   }
 });
 
-// Endpoint: AI suggests essay score and feedback based on teacher rubric
-// Note: Suggestions only! Final score must be confirmed by teacher.
+// Endpoint: AI suggests essay score and feedback based on teacher rubric (Teacher/Admin only + rate limited)
 app.post('/api/grading/essay-ai-suggestion', async (req, res) => {
   try {
+    const caller = await requireTeacherOrAdmin(req, res);
+    if (!caller) return;
+
+    const rateCheck = checkRateLimit(`ai_essay_${caller.uid}`, 30, 10 * 60 * 1000);
+    if (!rateCheck.allowed) {
+      return res.status(429).json({ error: 'Quá nhiều yêu cầu gợi ý chấm tự luận. Vui lòng chờ vài phút.' });
+    }
     const {
       questionText,
       studentAnswer,
@@ -5634,9 +5902,17 @@ ${studentAnswer}`;
   }
 });
 
-// Endpoint: Gemini Learning Analysis based STRICTLY on actual graded student data
+// Endpoint: Gemini Learning Analysis (Authenticated + student self-scope + rate limited)
 app.post('/api/ai/learning-analysis', async (req, res) => {
   try {
+    const caller = await requireAuthenticatedCaller(req, res);
+    if (!caller) return;
+
+    const rateCheck = checkRateLimit(`ai_analysis_${caller.uid}`, 15, 10 * 60 * 1000);
+    if (!rateCheck.allowed) {
+      return res.status(429).json({ error: 'Quá nhiều yêu cầu phân tích học tập AI. Vui lòng chờ vài phút.' });
+    }
+
     const {
       studentName,
       studentId,
@@ -5654,6 +5930,14 @@ app.post('/api/ai/learning-analysis', async (req, res) => {
 
     if (!studentId) {
       return res.status(400).json({ error: 'Thiếu mã học sinh cần phân tích.' });
+    }
+
+    const analysisDecision = authorizeLearningAnalysis({
+      caller,
+      targetStudentId: String(studentId),
+    });
+    if (!analysisDecision.allowed) {
+      return res.status(analysisDecision.statusCode).json({ error: analysisDecision.error });
     }
 
     const validAttempts = Array.isArray(recentAttempts) ? recentAttempts : [];
@@ -5779,7 +6063,7 @@ app.use((err: any, req: express.Request, res: express.Response, next: express.Ne
     console.error('[API Unhandled Error]', err);
     return res.status(err?.status || 500).json({
       success: false,
-      error: err?.message || 'Lỗi máy chủ nội bộ.'
+      error: isProduction ? 'Lỗi máy chủ nội bộ.' : (err?.message || 'Lỗi máy chủ nội bộ.')
     });
   }
   return next(err);

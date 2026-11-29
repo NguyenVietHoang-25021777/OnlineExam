@@ -117,12 +117,33 @@ export function isClientAuthorized(): boolean {
 
 // --- STUDENT SERVICES ---
 
-export async function fetchStudents(_teacherId?: string): Promise<Student[]> {
+async function getApiAuthHeaders(includeJson = true): Promise<Record<string, string>> {
+  const token = await auth.currentUser?.getIdToken().catch(() => null);
+  return {
+    ...(includeJson ? { 'Content-Type': 'application/json' } : {}),
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  };
+}
+
+export async function fetchStudents(_teacherId?: string, isStudent = false): Promise<Student[]> {
   if (!isClientAuthorized()) return [];
   const colPath = STUDENTS_COLLECTION;
   try {
-    // Load all student profiles so both self-registered students (teacherId: 'system')
-    // and teacher-created students are available for class rosters and membership sync
+    if (isStudent && auth.currentUser?.uid) {
+      const ownSnap = await getDoc(doc(db, colPath, auth.currentUser.uid));
+      if (ownSnap.exists()) {
+        return [{ id: ownSnap.id, ...ownSnap.data() } as Student];
+      }
+      const qOwn = query(collection(db, colPath), where('userId', '==', auth.currentUser.uid));
+      const snapOwn = await getDocs(qOwn);
+      const list: Student[] = [];
+      snapOwn.forEach(docSnap => {
+        list.push({ id: docSnap.id, ...docSnap.data() } as Student);
+      });
+      return list;
+    }
+
+    // Teachers/Admins load student profiles for class rosters and membership sync
     const q = query(collection(db, colPath));
     const snapshot = await getDocs(q);
     const students: Student[] = [];
@@ -1753,14 +1774,14 @@ export async function deleteUploadedDocument(id: string): Promise<void> {
       const extractedFileId = downloadMatch ? downloadMatch[1] : undefined;
 
       if (docData.storagePath || docData.fileUrl || extractedFileId) {
+        const headers = await getApiAuthHeaders(true);
         await fetch('/api/storage/delete-file', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({
             objectPath: docData.storagePath,
             fileUrl: docData.fileUrl,
-            fileId: extractedFileId,
-            requesterRole: 'teacher'
+            fileId: extractedFileId
           })
         }).catch(err => console.warn('[Delete Document Storage File Warning]', err));
       }
@@ -1816,7 +1837,8 @@ export async function startExtractionJob(params: {
 }
 
 export async function pollExtractionJob(jobId: string): Promise<ExtractionJob> {
-  const res = await fetch(`/api/ai/extraction-jobs/${encodeURIComponent(jobId)}`);
+  const headers = await getApiAuthHeaders(false);
+  const res = await fetch(`/api/ai/extraction-jobs/${encodeURIComponent(jobId)}`, { headers });
   const data = await res.json().catch(() => ({}));
   if (!res.ok || !data.job) {
     throw new Error(data.error || 'Không thể kiểm tra tiến trình trích xuất.');
@@ -1866,7 +1888,8 @@ export async function fetchExtractionJobs(params?: {
   if (params?.documentId) search.set('documentId', params.documentId);
   if (params?.teacherId) search.set('teacherId', params.teacherId);
   const qs = search.toString();
-  const res = await fetch(`/api/ai/extraction-jobs${qs ? `?${qs}` : ''}`);
+  const headers = await getApiAuthHeaders(false);
+  const res = await fetch(`/api/ai/extraction-jobs${qs ? `?${qs}` : ''}`, { headers });
   if (!res.ok) return [];
   const data = await res.json().catch(() => ({}));
   return Array.isArray(data.jobs) ? (data.jobs as ExtractionJob[]) : [];
@@ -1922,7 +1945,8 @@ export function validateUploadFile(file: File): void {
 // Get Supabase Storage configuration status
 export async function getStorageProviderStatus(): Promise<StorageConfigStatus> {
   try {
-    const res = await fetch('/api/storage/status');
+    const headers = await getApiAuthHeaders(false);
+    const res = await fetch('/api/storage/status', { headers });
     if (res.ok) {
       return await res.json();
     }
@@ -1940,7 +1964,8 @@ export async function getStorageProviderStatus(): Promise<StorageConfigStatus> {
 // Get free tier storage usage (1 GB limit)
 export async function getStorageUsage(): Promise<StorageUsageInfo> {
   try {
-    const res = await fetch('/api/storage/usage');
+    const headers = await getApiAuthHeaders(false);
+    const res = await fetch('/api/storage/usage', { headers });
     if (res.ok) {
       const data = await res.json();
       return {
@@ -2221,11 +2246,12 @@ export async function getAuthenticatedFileUrl(
     return storagePathOrUrl;
   }
 
-  // Request fresh time-limited signed download URL from backend
+  // Request fresh time-limited signed download URL from backend with verified Firebase token
   try {
+    const headers = await getApiAuthHeaders(true);
     const res = await fetch('/api/storage/signed-download-url', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({
         objectPath: storagePathOrUrl,
         requesterId: requesterId || auth.currentUser?.uid || 'anonymous',
@@ -2244,7 +2270,7 @@ export async function getAuthenticatedFileUrl(
     console.warn('Could not obtain signed download URL:', err);
   }
 
-  return storagePathOrUrl.startsWith('/') ? storagePathOrUrl : `/uploads/${storagePathOrUrl}`;
+  return storagePathOrUrl.startsWith('/') ? storagePathOrUrl : '';
 }
 
 export async function downloadFileWithAuth(att: {
@@ -2312,15 +2338,16 @@ export async function uploadQuestionImage(
   };
 }
 
-// Delete file with teacher authorization
+// Delete file with verified authorization
 export async function deleteStorageFile(
   objectPath: string,
   fileId?: string,
   requesterRole: 'teacher' | 'student' = 'teacher'
 ): Promise<void> {
+  const headers = await getApiAuthHeaders(true);
   await fetch('/api/storage/delete-file', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify({ objectPath, fileId, requesterRole })
   });
 }
@@ -2698,10 +2725,10 @@ export async function fetchExaminations(teacherId: string, isStudent = false): P
             }
             return mergeAnswerKeysIntoExamination(exam, keyDoc);
           }
-          // Fallback: check server registry
-          const token = await auth.currentUser?.getIdToken().catch(() => null);
-          const res = await fetch(`/api/exams/${encodeURIComponent(exam.id)}/answer-key?role=teacher`, {
-            headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+          // Fallback: check server registry with verified Firebase token (no role query param)
+          const headers = await getApiAuthHeaders(false);
+          const res = await fetch(`/api/exams/${encodeURIComponent(exam.id)}/answer-key`, {
+            headers,
           });
           if (res.ok) {
             const data = await res.json();
@@ -3971,12 +3998,13 @@ export async function deleteAssignment(
 
     // 2. Delete assignment attachments from Supabase Storage
     if (options.deleteStorageFiles && asgData?.attachments && asgData.attachments.length > 0) {
+      const authHeaders = await getApiAuthHeaders(true);
       for (const att of asgData.attachments) {
         if (att.storagePath) {
           try {
             await fetch('/api/storage/delete-file', {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              headers: authHeaders,
               body: JSON.stringify({ objectPath: att.storagePath, fileId: att.fileId })
             });
             deletedFilesCount++;
@@ -3996,6 +4024,7 @@ export async function deleteAssignment(
         if (!subsSnapshot.empty) {
           // Delete student submission attachments from storage
           if (options.deleteStorageFiles) {
+            const authHeaders = await getApiAuthHeaders(true);
             for (const subDoc of subsSnapshot.docs) {
               const subData = subDoc.data() as HomeworkSubmission;
               if (subData.attachments && subData.attachments.length > 0) {
@@ -4004,7 +4033,7 @@ export async function deleteAssignment(
                     try {
                       await fetch('/api/storage/delete-file', {
                         method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
+                        headers: authHeaders,
                         body: JSON.stringify({ objectPath: att.storagePath, fileId: att.fileId })
                       });
                       deletedFilesCount++;
@@ -4083,9 +4112,22 @@ export async function fetchHomeworkSubmissions(
   };
 
   try {
-    const q = assignmentId
-      ? query(collection(db, colPath), where('assignmentId', '==', assignmentId))
-      : collection(db, colPath);
+    let q;
+    if (assignmentId && studentId) {
+      q = query(
+        collection(db, colPath),
+        where('assignmentId', '==', assignmentId),
+        where('studentId', '==', studentId)
+      );
+    } else if (assignmentId) {
+      q = query(collection(db, colPath), where('assignmentId', '==', assignmentId));
+    } else if (studentId) {
+      q = query(collection(db, colPath), where('studentId', '==', studentId));
+    } else if (teacherId) {
+      q = query(collection(db, colPath), where('teacherId', '==', teacherId));
+    } else {
+      q = collection(db, colPath);
+    }
 
     const snapshot = await getDocs(q);
     snapshot.forEach(docSnap => {
@@ -4095,14 +4137,15 @@ export async function fetchHomeworkSubmissions(
     handleFirestoreError(error, OperationType.LIST, colPath);
   }
 
-  // Also merge authoritative server registry records so no persisted submission is ever missed
+  // Also merge authoritative server registry records with verified Firebase token
   try {
     const params = new URLSearchParams();
     if (assignmentId) params.set('assignmentId', assignmentId);
     if (studentId) params.set('studentId', studentId);
     if (teacherId) params.set('teacherId', teacherId);
     const qs = params.toString();
-    const res = await fetch(`/api/homework/submissions${qs ? `?${qs}` : ''}`);
+    const headers = await getApiAuthHeaders(false);
+    const res = await fetch(`/api/homework/submissions${qs ? `?${qs}` : ''}`, { headers });
     if (res.ok) {
       const data = await res.json();
       if (Array.isArray(data.submissions)) {
@@ -4295,9 +4338,10 @@ export async function gradeHomework(
   }
 
   try {
+    const headers = await getApiAuthHeaders(true);
     await fetch('/api/homework/grade', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({ submissionId, grade, feedback, gradedAt: now })
     });
   } catch (_e) {

@@ -272,17 +272,23 @@ const MainApp: React.FC = () => {
         pracRes,
         reqRes
       ] = await Promise.all([
-        fetchStudents(teacherId).catch(trackError),
+        fetchStudents(teacherId, isStudent).catch(trackError),
         fetchClasses(teacherId, isStudent).catch(trackError),
         fetchSubjects(teacherId, isStudent).catch(trackError),
         fetchTopics(teacherId, undefined, isStudent).catch(() => []),
         fetchSkills(teacherId, undefined, isStudent).catch(() => []),
         isStudent ? Promise.resolve([]) : fetchDocuments(teacherId).catch(() => []),
-        fetchQuestions(teacherId).catch(() => []),
+        isStudent ? Promise.resolve([]) : fetchQuestions(teacherId).catch(() => []),
         fetchExaminations(teacherId, isStudent).catch(trackError),
         fetchAssignments(teacherId, isStudent).catch(trackError),
-        fetchHomeworkSubmissions(undefined, undefined, teacherId).catch(() => []),
-        fetchExamAttempts().catch(() => []),
+        (isStudent
+          ? fetchHomeworkSubmissions(undefined, currentUser.uid)
+          : fetchHomeworkSubmissions(undefined, undefined, teacherId)
+        ).catch(() => []),
+        (isStudent
+          ? fetchExamAttempts(undefined, currentUser.uid)
+          : fetchExamAttempts(undefined, undefined, teacherId)
+        ).catch(() => []),
         fetchStudentTopicStats().catch(() => []),
         fetchStudentWeaknesses().catch(() => []),
         fetchPracticeSets().catch(() => []),
@@ -502,10 +508,14 @@ const MainApp: React.FC = () => {
     setActiveGeminiAnalysis(null);
     try {
       const stuSummary = stuAnalytics.studentPerformanceList[0];
+      const authToken = await currentUser?.getIdToken().catch(() => null);
 
       const res = await fetch('/api/ai/learning-analysis', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {})
+        },
         body: JSON.stringify({
           studentName: student.fullName,
           studentId: student.id,

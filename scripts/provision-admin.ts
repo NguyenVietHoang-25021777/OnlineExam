@@ -24,7 +24,7 @@ for (const arg of args) {
   }
 }
 
-const adminRecordsPath = path.resolve(rootDir, 'public/uploads/admin_system_records.json');
+const adminRecordsPath = path.resolve(rootDir, '.smartexam-runtime/admin_system_records.json');
 
 async function provisionAdmin() {
   console.log('=====================================================');

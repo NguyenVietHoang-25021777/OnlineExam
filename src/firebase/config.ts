@@ -58,24 +58,14 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
     console.warn(`[Firestore] Suppressed unauthenticated ${operationType} operation on path: ${path}`);
     return;
   }
-  const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
-    authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
-      providerInfo: auth.currentUser?.providerData?.map(provider => ({
-        providerId: provider.providerId,
-        email: provider.email,
-      })) || []
-    },
+  const message = error instanceof Error ? error.message : String(error);
+  const errSummary = {
+    error: message,
     operationType,
-    path
+    path,
   };
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
-  throw new Error(JSON.stringify(errInfo));
+  console.error('[Firestore Error]', errSummary);
+  throw new Error(JSON.stringify(errSummary));
 }
 
 export async function testConnection() {
