@@ -401,6 +401,7 @@ export interface ExamAttempt {
   feedback?: string;
   gradedAt?: string;
   serverPersisted?: boolean;
+  persistenceBackend?: 'supabase' | 'firestore' | 'supabase+firestore';
   lastSavedAt?: string;
   focusLossCount?: number;
   createdAt: string;

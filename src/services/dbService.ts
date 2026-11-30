@@ -29,6 +29,7 @@ import {
   isCompletedAttemptStatus,
   normalizeAttemptsOrder,
 } from '../utils/examAttempts';
+import { mergeAuthoritativeAttempts } from '../utils/authoritativeAttemptStore';
 import {
   Student,
   ClassRoom,
@@ -3026,6 +3027,70 @@ export async function generateExamFromBank(
 
 // --- EXAM ATTEMPTS & AUTOSAVE ENGINE ---
 
+// Lightweight in-memory notification bus so leaderboards/monitors refresh immediately after server finalization or teacher grading
+const examAttemptRefreshListeners = new Map<string, Set<() => void>>();
+
+function notifyExamAttemptListeners(examId?: string): void {
+  if (examId && examAttemptRefreshListeners.has(examId)) {
+    examAttemptRefreshListeners.get(examId)!.forEach((cb) => {
+      try {
+        cb();
+      } catch {
+        // ignore listener errors
+      }
+    });
+  }
+  examAttemptRefreshListeners.get('*')?.forEach((cb) => {
+    try {
+      cb();
+    } catch {
+      // ignore listener errors
+    }
+  });
+}
+
+async function fetchServerAuthoritativeAttempts(params?: {
+  examId?: string;
+  studentId?: string;
+}): Promise<ExamAttempt[]> {
+  try {
+    const token = await auth.currentUser?.getIdToken().catch(() => null);
+    if (!token) return [];
+    const qs = new URLSearchParams();
+    if (params?.examId) qs.set('examId', params.examId);
+    if (params?.studentId) qs.set('studentId', params.studentId);
+    const url =
+      params?.examId && !params?.studentId
+        ? `/api/exams/${encodeURIComponent(params.examId)}/attempts`
+        : `/api/exam-attempts${qs.toString() ? `?${qs.toString()}` : ''}`;
+    const res = await fetch(url, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) return [];
+    const data = await res.json().catch(() => null);
+    return Array.isArray(data?.attempts) ? (data.attempts as ExamAttempt[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+async function fetchServerAuthoritativeAttemptById(
+  attemptId: string
+): Promise<ExamAttempt | null> {
+  try {
+    const token = await auth.currentUser?.getIdToken().catch(() => null);
+    if (!token) return null;
+    const res = await fetch(`/api/exam-attempts/${encodeURIComponent(attemptId)}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) return null;
+    const data = await res.json().catch(() => null);
+    return data?.attempt ? (data.attempt as ExamAttempt) : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchExamAttempts(
   examId?: string,
   studentId?: string,
@@ -3033,43 +3098,75 @@ export async function fetchExamAttempts(
 ): Promise<ExamAttempt[]> {
   if (!isClientAuthorized()) return [];
   const colPath = EXAM_ATTEMPTS_COLLECTION;
-  try {
-    let q;
-    if (examId && studentId) {
-      q = query(collection(db, colPath), where('examId', '==', examId), where('studentId', '==', studentId));
-    } else if (examId) {
-      q = query(collection(db, colPath), where('examId', '==', examId));
-    } else if (studentId) {
-      q = query(collection(db, colPath), where('studentId', '==', studentId));
-    } else if (teacherId) {
-      q = query(collection(db, colPath), where('teacherId', '==', teacherId));
-    } else {
-      q = collection(db, colPath);
-    }
+  const firestorePromise = (async (): Promise<ExamAttempt[]> => {
+    try {
+      let q;
+      if (examId && studentId) {
+        q = query(collection(db, colPath), where('examId', '==', examId), where('studentId', '==', studentId));
+      } else if (examId) {
+        q = query(collection(db, colPath), where('examId', '==', examId));
+      } else if (studentId) {
+        q = query(collection(db, colPath), where('studentId', '==', studentId));
+      } else if (teacherId) {
+        q = query(collection(db, colPath), where('teacherId', '==', teacherId));
+      } else {
+        q = collection(db, colPath);
+      }
 
-    const snapshot = await getDocs(q);
-    const attempts: ExamAttempt[] = [];
-    snapshot.forEach(docSnap => {
-      attempts.push({ id: docSnap.id, ...docSnap.data() } as ExamAttempt);
-    });
-    return normalizeAttemptsOrder(attempts).reverse();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, colPath);
-    return [];
+      const snapshot = await getDocs(q);
+      const attempts: ExamAttempt[] = [];
+      snapshot.forEach(docSnap => {
+        attempts.push({ id: docSnap.id, ...docSnap.data() } as ExamAttempt);
+      });
+      return attempts;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, colPath);
+      return [];
+    }
+  })();
+
+  const serverPromise = fetchServerAuthoritativeAttempts({ examId, studentId });
+  const [fsAttempts, srvAttempts] = await Promise.all([firestorePromise, serverPromise]);
+
+  let filteredServer = srvAttempts;
+  if (examId) {
+    filteredServer = filteredServer.filter((a) => a.examId === examId);
   }
+  if (studentId) {
+    filteredServer = filteredServer.filter(
+      (a) => a.studentId === studentId || a.studentUid === studentId || a.userId === studentId
+    );
+  }
+  if (teacherId && !studentId) {
+    filteredServer = filteredServer.filter((a) => !a.teacherId || a.teacherId === teacherId);
+  }
+
+  const merged = mergeAuthoritativeAttempts(fsAttempts, filteredServer);
+  return normalizeAttemptsOrder(merged).reverse();
 }
 
 export async function fetchExamAttemptById(attemptId: string): Promise<ExamAttempt | null> {
   if (!attemptId || !isClientAuthorized()) return null;
   const docPath = `${EXAM_ATTEMPTS_COLLECTION}/${attemptId}`;
-  try {
-    const snap = await getDoc(doc(db, EXAM_ATTEMPTS_COLLECTION, attemptId));
-    if (!snap.exists()) return null;
-    return { id: snap.id, ...snap.data() } as ExamAttempt;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, docPath);
-    return null;
-  }
+  const [fsAttempt, srvAttempt] = await Promise.all([
+    (async (): Promise<ExamAttempt | null> => {
+      try {
+        const snap = await getDoc(doc(db, EXAM_ATTEMPTS_COLLECTION, attemptId));
+        if (!snap.exists()) return null;
+        return { id: snap.id, ...snap.data() } as ExamAttempt;
+      } catch (error) {
+        handleFirestoreError(error, OperationType.GET, docPath);
+        return null;
+      }
+    })(),
+    fetchServerAuthoritativeAttemptById(attemptId),
+  ]);
+
+  const merged = mergeAuthoritativeAttempts(
+    fsAttempt ? [fsAttempt] : [],
+    srvAttempt ? [srvAttempt] : []
+  );
+  return merged[0] || null;
 }
 
 export interface StartExamAttemptOptions {
@@ -3461,6 +3558,9 @@ export async function submitExamAttempt(
   serverAttempt.className =
     serverAttempt.className || existingAttempt?.className || exam.classNames?.[0] || '';
 
+  // Notify active leaderboard/monitor subscribers immediately so UI updates with authoritative score
+  notifyExamAttemptListeners(exam.id);
+
   // Trigger deterministic student analytics and weakness update
   if (serverAttempt.studentId) {
     updateStudentTopicStatsAndWeaknesses(serverAttempt.studentId, serverAttempt.studentName).catch(err =>
@@ -3472,7 +3572,8 @@ export async function submitExamAttempt(
 }
 
 /**
- * Real-time subscription to an exam's attempts for the Exam Leaderboard & Live Monitoring
+ * Real-time subscription to an exam's attempts for the Exam Leaderboard & Live Monitoring.
+ * Combines live Firestore `in_progress` / legacy snapshots with authoritative server-persisted attempts.
  */
 export function subscribeToExamAttempts(
   examId: string,
@@ -3483,27 +3584,63 @@ export function subscribeToExamAttempts(
     onUpdate([]);
     return () => {};
   }
+
+  let latestFirestore: ExamAttempt[] = [];
+  let latestServer: ExamAttempt[] = [];
+  let disposed = false;
+
+  const emitMerged = () => {
+    if (disposed) return;
+    const merged = mergeAuthoritativeAttempts(latestFirestore, latestServer);
+    merged.sort(
+      (a, b) =>
+        new Date(b.submitTime || b.updatedAt || b.createdAt).getTime() -
+        new Date(a.submitTime || a.updatedAt || a.createdAt).getTime()
+    );
+    onUpdate(merged);
+  };
+
+  const refreshServer = () => {
+    fetchServerAuthoritativeAttempts({ examId })
+      .then((srvList) => {
+        if (disposed) return;
+        latestServer = srvList;
+        emitMerged();
+      })
+      .catch(() => null);
+  };
+
   const q = query(collection(db, EXAM_ATTEMPTS_COLLECTION), where('examId', '==', examId));
-  const unsubscribe = onSnapshot(
+  const unsubscribeFs = onSnapshot(
     q,
     snapshot => {
       const list: ExamAttempt[] = [];
       snapshot.forEach(docSnap => {
         list.push({ id: docSnap.id, ...docSnap.data() } as ExamAttempt);
       });
-      list.sort(
-        (a, b) =>
-          new Date(b.submitTime || b.updatedAt || b.createdAt).getTime() -
-          new Date(a.submitTime || a.updatedAt || a.createdAt).getTime()
-      );
-      onUpdate(list);
+      latestFirestore = list;
+      emitMerged();
     },
     err => {
       console.warn('[subscribeToExamAttempts Error]', err);
       if (onError) onError(err as Error);
     }
   );
-  return unsubscribe;
+
+  // Initial authoritative server load + immediate refresh hook + gentle polling for live teacher monitoring
+  refreshServer();
+  if (!examAttemptRefreshListeners.has(examId)) {
+    examAttemptRefreshListeners.set(examId, new Set());
+  }
+  examAttemptRefreshListeners.get(examId)!.add(refreshServer);
+  const pollTimer = setInterval(refreshServer, 15000);
+
+  return () => {
+    disposed = true;
+    unsubscribeFs();
+    clearInterval(pollTimer);
+    examAttemptRefreshListeners.get(examId)?.delete(refreshServer);
+  };
 }
 
 /**
@@ -4268,26 +4405,64 @@ export async function gradeExamAttempt(
 ): Promise<void> {
   const docPath = `${EXAM_ATTEMPTS_COLLECTION}/${attemptId}`;
   const now = new Date().toISOString();
+  let examIdForNotify: string | undefined;
+
+  // 1. Authoritative backend manual grading (persists to Supabase Private Storage + optional Firestore Admin)
+  let serverGraded = false;
+  try {
+    const headers = await getApiAuthHeaders(true);
+    const res = await fetch(`/api/exam-attempts/${encodeURIComponent(attemptId)}/grade`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ score, feedback }),
+    });
+    if (res.ok) {
+      const data = await res.json().catch(() => null);
+      serverGraded = Boolean(data?.serverPersisted);
+      examIdForNotify = data?.attempt?.examId;
+    } else if (res.status === 401 || res.status === 403) {
+      const errBody = await res.json().catch(() => ({}));
+      throw new Error(errBody?.error || 'Bạn không có quyền chấm điểm bài thi này.');
+    }
+  } catch (apiErr: any) {
+    if (apiErr?.message?.includes('không có quyền') || apiErr?.message?.includes('từ chối')) {
+      throw apiErr;
+    }
+    console.warn('[Teacher Grade Exam Attempt API Notice]', apiErr?.message || apiErr);
+  }
+
+  // 2. Sync Firestore attempt doc when teacher/admin has direct Firestore write permission (keeps legacy/in_progress docs aligned)
   try {
     const attRef = doc(db, EXAM_ATTEMPTS_COLLECTION, attemptId);
     const snap = await getDoc(attRef);
-    const maxScore = snap.exists() ? (snap.data().maxScore || 10) : 10;
-    const percentage = maxScore > 0 ? Math.round((score / maxScore) * 100) : 0;
-    await updateDoc(attRef, {
-      score,
-      totalScore: score,
-      percentage,
-      passed: percentage >= 50,
-      status: 'graded',
-      gradingPending: false,
-      hasPendingEssayGrading: false,
-      feedback,
-      gradedAt: now,
-      updatedAt: now
-    });
+    if (snap.exists()) {
+      const data = snap.data();
+      examIdForNotify = examIdForNotify || data.examId;
+      const maxScore = data.maxScore || 10;
+      const percentage = maxScore > 0 ? Math.round((score / maxScore) * 100) : 0;
+      await updateDoc(attRef, {
+        score,
+        totalScore: score,
+        percentage,
+        passed: percentage >= 50,
+        status: 'graded',
+        gradingPending: false,
+        hasPendingEssayGrading: false,
+        feedback,
+        gradedAt: now,
+        updatedAt: now
+      });
+    } else if (!serverGraded) {
+      throw new Error('Không tìm thấy bài làm để cập nhật điểm.');
+    }
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, docPath);
+    if (!serverGraded) {
+      handleFirestoreError(error, OperationType.UPDATE, docPath);
+      throw error;
+    }
   }
+
+  notifyExamAttemptListeners(examIdForNotify);
 }
 
 // Seed sample examinations and homework assignments for Phase 3 testing
@@ -4591,19 +4766,11 @@ export async function updateStudentTopicStatsAndWeaknesses(
   const colPath = EXAM_ATTEMPTS_COLLECTION;
   const now = new Date().toISOString();
 
-  // 1. Fetch all submitted or timeout attempts for this student
-  const qAttempts = query(
-    collection(db, colPath),
-    where('studentId', '==', studentId)
+  // 1. Fetch all completed exam attempts for this student (authoritative Supabase + legacy Firestore merged)
+  const allStudentAttempts = await fetchExamAttempts(undefined, studentId);
+  const completedAttempts: ExamAttempt[] = allStudentAttempts.filter(
+    (data) => data.status === 'submitted' || data.status === 'graded' || data.status === 'timeout'
   );
-  const attemptsSnap = await getDocs(qAttempts);
-  const completedAttempts: ExamAttempt[] = [];
-  attemptsSnap.forEach(d => {
-    const data = d.data() as ExamAttempt;
-    if (data.status === 'submitted' || data.status === 'timeout') {
-      completedAttempts.push(data);
-    }
-  });
 
   // Also fetch all completed practice sets for this student
   let completedPractices: PersonalizedPracticeSet[] = [];

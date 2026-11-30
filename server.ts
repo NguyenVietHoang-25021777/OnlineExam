@@ -34,9 +34,17 @@ import {
 import type { AuthContext } from './src/utils/serverAuthPolicy.js';
 import {
   adminGetFirestoreDocument,
+  adminUpsertFirestoreDocument,
   isServerFirestoreAdminConfigured,
-  persistFinalizedAttemptFailClosed,
 } from './src/utils/firestoreAdminClient.js';
+import {
+  authorizeTeacherManualGrade,
+  filterAttemptsForCaller,
+  getSupabaseAttemptObjectPath,
+  mergeAuthoritativeAttempts,
+  persistFinalizedAttemptUnified,
+  type AuthoritativeAttemptRecord,
+} from './src/utils/authoritativeAttemptStore.js';
 import { parseLatexDeterministic } from './src/utils/latexParser.js';
 import crypto from 'crypto';
 import { extractAndRenderLatexDiagrams, svgToDataUrl } from './src/utils/tikzRenderer.js';
@@ -3218,6 +3226,158 @@ function attemptBelongsToStudent(attempt: any, studentId: string, studentUid?: s
   );
 }
 
+// --- AUTHORITATIVE EXAM ATTEMPTS DURABLE STORE (SUPABASE PRIVATE STORAGE) ---
+const SUPABASE_ATTEMPTS_PREFIX = 'private/exam-attempts';
+const examAttemptsReadCache = new Map<string, { attempts: AuthoritativeAttemptRecord[]; expiresAt: number }>();
+const ATTEMPT_CACHE_TTL_MS = 5000;
+
+function invalidateExamAttemptsCache(examId?: string) {
+  if (examId) {
+    examAttemptsReadCache.delete(examId);
+  }
+  examAttemptsReadCache.delete('__ALL__');
+}
+
+async function saveAuthoritativeAttemptToSupabase(
+  objectPath: string,
+  payload: AuthoritativeAttemptRecord
+): Promise<{ persisted: boolean; error?: string }> {
+  if (!supabaseAdmin) {
+    return { persisted: false, error: 'Supabase admin client is not configured' };
+  }
+  try {
+    const buffer = Buffer.from(JSON.stringify(payload), 'utf-8');
+    const { error } = await supabaseAdmin.storage
+      .from(SUPABASE_BUCKET)
+      .upload(objectPath, buffer, {
+        contentType: 'application/json',
+        upsert: true,
+      });
+    if (error) {
+      return { persisted: false, error: 'Supabase Storage upload failed' };
+    }
+    invalidateExamAttemptsCache(payload.examId);
+    return { persisted: true };
+  } catch {
+    return { persisted: false, error: 'Supabase Storage exception' };
+  }
+}
+
+async function loadAuthoritativeAttemptFromSupabase(
+  examId: string,
+  attemptId: string
+): Promise<AuthoritativeAttemptRecord | null> {
+  if (!supabaseAdmin || !examId || !attemptId) return null;
+  const objectPath = getSupabaseAttemptObjectPath(examId, attemptId);
+  if (!objectPath) return null;
+  try {
+    const { data, error } = await supabaseAdmin.storage
+      .from(SUPABASE_BUCKET)
+      .download(objectPath);
+    if (error || !data) return null;
+    const text = await data.text();
+    const parsed = JSON.parse(text) as AuthoritativeAttemptRecord;
+    return parsed && parsed.id ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+async function listAuthoritativeAttemptsForExamFromSupabase(
+  examId: string
+): Promise<AuthoritativeAttemptRecord[]> {
+  if (!supabaseAdmin || !examId || !/^[a-zA-Z0-9_-]{2,128}$/.test(examId)) return [];
+  const cached = examAttemptsReadCache.get(examId);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.attempts;
+  }
+  try {
+    const folderPath = `${SUPABASE_ATTEMPTS_PREFIX}/${examId}`;
+    const { data: items, error } = await supabaseAdmin.storage
+      .from(SUPABASE_BUCKET)
+      .list(folderPath, { limit: 1000 });
+    if (error || !Array.isArray(items) || items.length === 0) {
+      examAttemptsReadCache.set(examId, { attempts: [], expiresAt: Date.now() + ATTEMPT_CACHE_TTL_MS });
+      return [];
+    }
+    const jsonFiles = items.filter((item: any) => item?.name && item.name.endsWith('.json'));
+    const loaded: AuthoritativeAttemptRecord[] = [];
+    const batchSize = 10;
+    for (let i = 0; i < jsonFiles.length; i += batchSize) {
+      const batch = jsonFiles.slice(i, i + batchSize);
+      const settled = await Promise.all(
+        batch.map(async (f: any) => {
+          try {
+            const { data, error: dlErr } = await supabaseAdmin.storage
+              .from(SUPABASE_BUCKET)
+              .download(`${folderPath}/${f.name}`);
+            if (dlErr || !data) return null;
+            const parsed = JSON.parse(await data.text()) as AuthoritativeAttemptRecord;
+            return parsed && parsed.id ? parsed : null;
+          } catch {
+            return null;
+          }
+        })
+      );
+      for (const rec of settled) {
+        if (rec) loaded.push(rec);
+      }
+    }
+    examAttemptsReadCache.set(examId, { attempts: loaded, expiresAt: Date.now() + ATTEMPT_CACHE_TTL_MS });
+    return loaded;
+  } catch {
+    return [];
+  }
+}
+
+async function listAllAuthoritativeAttemptsFromSupabase(): Promise<AuthoritativeAttemptRecord[]> {
+  if (!supabaseAdmin) return [];
+  const cached = examAttemptsReadCache.get('__ALL__');
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.attempts;
+  }
+  try {
+    const { data: folders, error } = await supabaseAdmin.storage
+      .from(SUPABASE_BUCKET)
+      .list(SUPABASE_ATTEMPTS_PREFIX, { limit: 500 });
+    if (error || !Array.isArray(folders) || folders.length === 0) {
+      return [];
+    }
+    const examIds = folders
+      .map((f: any) => String(f?.name || '').trim())
+      .filter((name: string) => name && !name.endsWith('.json') && /^[a-zA-Z0-9_-]{2,128}$/.test(name));
+
+    const allAttempts: AuthoritativeAttemptRecord[] = [];
+    for (const exId of examIds) {
+      const perExam = await listAuthoritativeAttemptsForExamFromSupabase(exId);
+      allAttempts.push(...perExam);
+    }
+    examAttemptsReadCache.set('__ALL__', { attempts: allAttempts, expiresAt: Date.now() + ATTEMPT_CACHE_TTL_MS });
+    return allAttempts;
+  } catch {
+    return [];
+  }
+}
+
+async function findAuthoritativeAttemptById(
+  attemptId: string,
+  examIdHint?: string
+): Promise<AuthoritativeAttemptRecord | null> {
+  if (!isValidAttemptIdFormat(attemptId)) return null;
+  if (examIdHint) {
+    const direct = await loadAuthoritativeAttemptFromSupabase(examIdHint, attemptId);
+    if (direct) return direct;
+  }
+  const localHit = loadAttemptsRegistry().find((a: any) => a?.id === attemptId);
+  if (localHit?.examId) {
+    const fromSupa = await loadAuthoritativeAttemptFromSupabase(localHit.examId, attemptId);
+    if (fromSupa) return fromSupa;
+    return localHit;
+  }
+  const allSupa = await listAllAuthoritativeAttemptsFromSupabase();
+  return allSupa.find((a) => a.id === attemptId) || null;
+}
+
 // Authoritative Start / Retake Exam Attempt endpoint (Strictly authenticated)
 async function handleStartExamAttempt(req: express.Request, res: express.Response) {
   try {
@@ -3273,13 +3433,22 @@ async function handleStartExamAttempt(req: express.Request, res: express.Respons
 
     const result = await withAttemptOperationLock(lockKey, async () => {
       const registry = loadAttemptsRegistry();
+      const durableExamAttempts = await listAuthoritativeAttemptsForExamFromSupabase(resolvedExamId);
 
-      // Gather authoritative server attempts for this student + exam
-      const serverStudentAttempts = registry.filter(
-        (a: any) =>
-          a &&
-          a.examId === resolvedExamId &&
-          attemptBelongsToStudent(a, resolvedStudentId, resolvedStudentUid)
+      // Gather authoritative server attempts for this student + exam (local registry + durable Supabase store)
+      const serverStudentAttempts = mergeAuthoritativeAttempts(
+        registry.filter(
+          (a: any) =>
+            a &&
+            a.examId === resolvedExamId &&
+            attemptBelongsToStudent(a, resolvedStudentId, resolvedStudentUid)
+        ),
+        durableExamAttempts.filter(
+          (a: any) =>
+            a &&
+            a.examId === resolvedExamId &&
+            attemptBelongsToStudent(a, resolvedStudentId, resolvedStudentUid)
+        )
       );
 
       // Merge any Firestore-known attempts belonging strictly to this same exam & student
@@ -3293,10 +3462,9 @@ async function handleStartExamAttempt(req: express.Request, res: express.Respons
           )
         : [];
 
-      const mergedStudentAttempts = normalizeAttemptsOrder([
-        ...validKnownAttempts,
-        ...serverStudentAttempts,
-      ]);
+      const mergedStudentAttempts = normalizeAttemptsOrder(
+        mergeAuthoritativeAttempts(validKnownAttempts, serverStudentAttempts)
+      );
 
       const normalizedMode: 'resume_or_start' | 'retake' =
         mode === 'retake' ? 'retake' : 'resume_or_start';
@@ -3471,11 +3639,14 @@ app.post('/api/exams/finalize-attempt', async (req, res) => {
       }
     }
 
-    // Fetch authoritative exam config & durable attempt state from Firestore (protects across serverless cold starts)
-    const [authoritativeMeta, fsAttemptMeta] = await Promise.all([
+    // Fetch authoritative exam config & durable attempt state from Firestore + Supabase (protects across serverless cold starts)
+    const [authoritativeMeta, fsAttemptMeta, supaAttemptMeta] = await Promise.all([
       fetchAuthoritativeExamMetadata(resolvedExamId, req.headers.authorization),
       fetchAuthoritativeAttemptMetadata(String(attemptId), req.headers.authorization),
+      resolvedExamId ? loadAuthoritativeAttemptFromSupabase(resolvedExamId, String(attemptId)) : Promise.resolve(null),
     ]);
+
+    const durableExistingAttempt = supaAttemptMeta || fsAttemptMeta;
 
     const preCheck = authorizeAttemptFinalization({
       caller,
@@ -3483,7 +3654,7 @@ app.post('/api/exams/finalize-attempt', async (req, res) => {
       requestedExamId: resolvedExamId,
       requestedStudentId: studentId ? String(studentId) : undefined,
       requestedStudentUid: studentUid ? String(studentUid) : undefined,
-      existingAttempt: fsAttemptMeta,
+      existingAttempt: durableExistingAttempt,
     });
     if (!preCheck.allowed) {
       return res.status(preCheck.statusCode).json({
@@ -3746,14 +3917,19 @@ app.post('/api/exams/finalize-attempt', async (req, res) => {
       serverPersisted: true,
     };
 
-    // Fail-closed authoritative server-side Firestore persistence (ZERO client-side score fallback)
-    const persistDecision = await persistFinalizedAttemptFailClosed({
+    // Fail-closed authoritative server-side persistence (Supabase Private Storage + optional Firebase Service Account; ZERO client-side score fallback)
+    const persistDecision = await persistFinalizedAttemptUnified({
+      examId: resolvedExamId,
       attemptId,
       finalizedAttempt,
+      supabaseConfigured: Boolean(supabaseAdmin),
+      persistToSupabase: saveAuthoritativeAttemptToSupabase,
+      firestoreConfigured: isServerFirestoreAdminConfigured(),
+      firestoreUpsertFn: adminUpsertFirestoreDocument,
     });
     if (!persistDecision.ok || !persistDecision.serverPersisted) {
       console.error(
-        `[Exam Finalize Fail-Closed] Authoritative Firestore persistence refused for attempt ${attemptId}: ${persistDecision.reasonCode}`
+        `[Exam Finalize Fail-Closed] Authoritative persistence refused for attempt ${attemptId}: ${persistDecision.reasonCode}`
       );
       return res.status(persistDecision.statusCode).json({
         success: false,
@@ -3763,23 +3939,30 @@ app.post('/api/exams/finalize-attempt', async (req, res) => {
       });
     }
 
-    // Update server-side cache registry only after authoritative Firestore write succeeded
+    const persistedFinalAttempt = {
+      ...finalizedAttempt,
+      serverPersisted: true,
+      persistenceBackend: persistDecision.persistenceBackend,
+    };
+
+    // Update server-side cache registry only after authoritative durable write succeeded
     await withAttemptOperationLock(lockKey, async () => {
       const latestRegistry = loadAttemptsRegistry();
       const updatedAttempts = latestRegistry.filter(a => a.id !== attemptId);
-      updatedAttempts.push(finalizedAttempt);
+      updatedAttempts.push(persistedFinalAttempt);
       saveAttemptsRegistry(updatedAttempts);
     });
 
-    console.log(`[Authoritative Exam Finalize] Attempt #${resolvedAttemptNumber} (${attemptId}) scored: ${finalScore}/${maxPossibleScore} (${percentage}%). Status: ${finalStatus}. ServerPersisted: true`);
+    console.log(`[Authoritative Exam Finalize] Attempt #${resolvedAttemptNumber} (${attemptId}) scored: ${finalScore}/${maxPossibleScore} (${percentage}%). Status: ${finalStatus}. Backend: ${persistDecision.persistenceBackend}`);
 
     return res.json({
       success: true,
       serverPersisted: true,
+      persistenceBackend: persistDecision.persistenceBackend,
       message: hasEssayQuestions
         ? 'Đã nộp bài thi thành công! Điểm trắc nghiệm đã được ghi nhận, phần tự luận đang chờ giáo viên chấm.'
         : `Đã nộp bài thi thành công! Điểm số: ${finalScore}/${maxPossibleScore}`,
-      attempt: finalizedAttempt
+      attempt: persistedFinalAttempt
     });
   } catch (error: any) {
     console.error('[Exam Finalize Error]', error?.message || 'Unexpected error');
@@ -3789,6 +3972,231 @@ app.post('/api/exams/finalize-attempt', async (req, res) => {
       reasonCode: 'SERVER_GRADING_INTERNAL_ERROR',
       error: 'Lỗi máy chủ khi hoàn thành bài thi. Bài làm của bạn vẫn được giữ nguyên — vui lòng thử nộp lại sau giây lát.',
     });
+  }
+});
+
+// Authoritative Read APIs for Server-Persisted Exam Attempts (Strictly RBAC-filtered)
+app.get('/api/exams/:examId/attempts', async (req, res) => {
+  try {
+    const caller = await requireAuthenticatedCaller(req, res);
+    if (!caller) return;
+
+    const { examId } = req.params;
+    if (!examId || !/^[a-zA-Z0-9_-]{2,128}$/.test(examId)) {
+      return res.status(400).json({ error: 'Mã kỳ thi không hợp lệ.' });
+    }
+
+    const [supaAttempts, authExamMeta] = await Promise.all([
+      listAuthoritativeAttemptsForExamFromSupabase(examId),
+      caller.role === 'teacher'
+        ? fetchAuthoritativeExamMetadata(examId, req.headers.authorization)
+        : Promise.resolve(null),
+    ]);
+
+    const localAttempts = loadAttemptsRegistry().filter(
+      (a: any) => a && a.examId === examId && a.serverPersisted === true
+    );
+    const merged = mergeAuthoritativeAttempts(localAttempts, supaAttempts);
+
+    const ownedExamIds = new Set<string>();
+    if (caller.role === 'teacher' && authExamMeta?.teacherId === caller.uid) {
+      ownedExamIds.add(examId);
+    }
+
+    const visible = filterAttemptsForCaller(merged, caller, ownedExamIds);
+    return res.json({
+      success: true,
+      attempts: visible,
+    });
+  } catch {
+    return res.status(500).json({ error: 'Không thể tải danh sách bài thi từ máy chủ.' });
+  }
+});
+
+app.get('/api/exam-attempts', async (req, res) => {
+  try {
+    const caller = await requireAuthenticatedCaller(req, res);
+    if (!caller) return;
+
+    const examIdFilter = typeof req.query.examId === 'string' ? req.query.examId.trim() : '';
+    const studentIdFilter = typeof req.query.studentId === 'string' ? req.query.studentId.trim() : '';
+
+    const supaAttempts = examIdFilter
+      ? await listAuthoritativeAttemptsForExamFromSupabase(examIdFilter)
+      : await listAllAuthoritativeAttemptsFromSupabase();
+
+    const localAttempts = loadAttemptsRegistry().filter(
+      (a: any) => a && a.serverPersisted === true && (!examIdFilter || a.examId === examIdFilter)
+    );
+    const merged = mergeAuthoritativeAttempts(localAttempts, supaAttempts);
+
+    const ownedExamIds = new Set<string>();
+    if (caller.role === 'teacher' && examIdFilter) {
+      const authExamMeta = await fetchAuthoritativeExamMetadata(examIdFilter, req.headers.authorization);
+      if (authExamMeta?.teacherId === caller.uid) {
+        ownedExamIds.add(examIdFilter);
+      }
+    }
+
+    let visible = filterAttemptsForCaller(merged, caller, ownedExamIds);
+    if (studentIdFilter && (caller.role === 'teacher' || caller.role === 'admin')) {
+      visible = visible.filter(
+        (a) =>
+          a.studentId === studentIdFilter ||
+          a.studentUid === studentIdFilter ||
+          a.userId === studentIdFilter
+      );
+    }
+
+    return res.json({
+      success: true,
+      attempts: visible,
+    });
+  } catch {
+    return res.status(500).json({ error: 'Không thể tải lịch sử bài thi từ máy chủ.' });
+  }
+});
+
+app.get('/api/exam-attempts/:attemptId', async (req, res) => {
+  try {
+    const caller = await requireAuthenticatedCaller(req, res);
+    if (!caller) return;
+
+    const { attemptId } = req.params;
+    if (!isValidAttemptIdFormat(attemptId)) {
+      return res.status(400).json({ error: 'Mã lượt làm bài không hợp lệ.' });
+    }
+    const examIdHint = typeof req.query.examId === 'string' ? req.query.examId.trim() : undefined;
+    const found = await findAuthoritativeAttemptById(attemptId, examIdHint);
+    if (!found) {
+      return res.status(404).json({ error: 'Không tìm thấy lượt làm bài trên máy chủ.' });
+    }
+
+    const ownedExamIds = new Set<string>();
+    if (caller.role === 'teacher' && found.examId) {
+      const authExamMeta = await fetchAuthoritativeExamMetadata(found.examId, req.headers.authorization);
+      if (authExamMeta?.teacherId === caller.uid) {
+        ownedExamIds.add(found.examId);
+      }
+    }
+
+    const allowed = filterAttemptsForCaller([found], caller, ownedExamIds);
+    if (allowed.length === 0) {
+      return res.status(403).json({ error: 'Truy cập bị từ chối: Bạn không có quyền xem bài làm này.' });
+    }
+
+    return res.json({
+      success: true,
+      attempt: allowed[0],
+    });
+  } catch {
+    return res.status(500).json({ error: 'Không thể tải chi tiết lượt làm bài.' });
+  }
+});
+
+// Teacher/Admin Manual Grading endpoint for essay & manually graded questions
+app.post('/api/exam-attempts/:attemptId/grade', async (req, res) => {
+  try {
+    const caller = await requireTeacherOrAdmin(req, res);
+    if (!caller) return;
+
+    const { attemptId } = req.params;
+    if (!isValidAttemptIdFormat(attemptId)) {
+      return res.status(400).json({ error: 'Mã lượt làm bài không hợp lệ.' });
+    }
+
+    const { score, feedback = '', examId: bodyExamId } = req.body || {};
+    const numericScore = Number(score);
+    if (!Number.isFinite(numericScore) || numericScore < 0 || numericScore > 1000) {
+      return res.status(400).json({ error: 'Điểm số không hợp lệ.' });
+    }
+
+    const examIdHint = typeof bodyExamId === 'string' ? bodyExamId.trim() : undefined;
+    const [existingSupa, fsMeta] = await Promise.all([
+      findAuthoritativeAttemptById(attemptId, examIdHint),
+      fetchAuthoritativeAttemptMetadata(attemptId, req.headers.authorization),
+    ]);
+
+    const baseAttempt = existingSupa || (fsMeta ? { ...fsMeta } : null);
+    const resolvedExamId = String(baseAttempt?.examId || examIdHint || '').trim();
+    const authExamMeta = resolvedExamId
+      ? await fetchAuthoritativeExamMetadata(resolvedExamId, req.headers.authorization)
+      : null;
+
+    const decision = authorizeTeacherManualGrade({
+      caller,
+      attemptTeacherId: (baseAttempt as any)?.teacherId || null,
+      examTeacherId: authExamMeta?.teacherId || null,
+    });
+    if (!decision.allowed) {
+      return res.status(decision.statusCode).json({ error: decision.error });
+    }
+
+    if (!baseAttempt || !resolvedExamId) {
+      return res.status(404).json({ error: 'Không tìm thấy bài làm để chấm điểm.' });
+    }
+
+    const now = new Date().toISOString();
+    const maxScore = Number((baseAttempt as any).maxScore) || Number(authExamMeta?.totalPoints) || 10;
+    const percentage = maxScore > 0 ? Math.round((numericScore / maxScore) * 100) : 0;
+
+    const gradedAttempt: AuthoritativeAttemptRecord = {
+      ...baseAttempt,
+      id: attemptId,
+      examId: resolvedExamId,
+      teacherId: (baseAttempt as any).teacherId || authExamMeta?.teacherId || caller.uid,
+      score: numericScore,
+      totalScore: numericScore,
+      maxScore,
+      percentage,
+      passed: percentage >= 50,
+      status: 'graded',
+      gradingPending: false,
+      hasPendingEssayGrading: false,
+      feedback: String(feedback || ''),
+      gradedAt: now,
+      gradedBy: caller.uid,
+      updatedAt: now,
+      serverPersisted: true,
+    };
+
+    const persistDecision = await persistFinalizedAttemptUnified({
+      examId: resolvedExamId,
+      attemptId,
+      finalizedAttempt: gradedAttempt,
+      supabaseConfigured: Boolean(supabaseAdmin),
+      persistToSupabase: saveAuthoritativeAttemptToSupabase,
+      firestoreConfigured: isServerFirestoreAdminConfigured(),
+      firestoreUpsertFn: adminUpsertFirestoreDocument,
+    });
+
+    if (!persistDecision.ok || !persistDecision.serverPersisted) {
+      return res.status(persistDecision.statusCode).json({
+        success: false,
+        serverPersisted: false,
+        reasonCode: persistDecision.reasonCode,
+        error: persistDecision.error,
+      });
+    }
+
+    const savedAttempt = {
+      ...gradedAttempt,
+      persistenceBackend: persistDecision.persistenceBackend,
+    };
+
+    const latestRegistry = loadAttemptsRegistry();
+    const nextRegistry = latestRegistry.filter((a: any) => a?.id !== attemptId);
+    nextRegistry.push(savedAttempt);
+    saveAttemptsRegistry(nextRegistry);
+
+    return res.json({
+      success: true,
+      serverPersisted: true,
+      persistenceBackend: persistDecision.persistenceBackend,
+      attempt: savedAttempt,
+    });
+  } catch {
+    return res.status(500).json({ error: 'Lỗi máy chủ khi lưu điểm chấm thủ công.' });
   }
 });
 

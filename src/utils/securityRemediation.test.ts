@@ -10,6 +10,14 @@ import {
   toFirestoreRestDocument,
 } from './firestoreAdminClient';
 import {
+  authorizeTeacherManualGrade,
+  filterAttemptsForCaller,
+  getSupabaseAttemptObjectPath,
+  mergeAuthoritativeAttempts,
+  persistFinalizedAttemptUnified,
+  type AuthoritativeAttemptRecord,
+} from './authoritativeAttemptStore';
+import {
   authorizeAdminBootstrap,
   authorizeAnswerKeyAccess,
   authorizeAttemptFinalization,
@@ -545,19 +553,23 @@ const studentA: AuthContext = { uid: 'student_a', email: 'sa@example.com', role:
   const decodedDoc = fromFirestoreRestDocument(encodedDoc);
   assert.deepEqual(decodedDoc, sampleAttempt);
 
-  // Server & client fail-closed wiring (Phase 6: ZERO client-side score fallback)
+  // Server & client fail-closed wiring (Phase 6: ZERO client-side score fallback, Supabase primary + optional Firebase Admin)
   const serverSource = fs.readFileSync(path.join(rootDir, 'server.ts'), 'utf-8');
-  assert.ok(serverSource.includes('persistFinalizedAttemptFailClosed('));
+  assert.ok(serverSource.includes('persistFinalizedAttemptUnified('));
   const finalizeIdx = serverSource.indexOf("app.post('/api/exams/finalize-attempt'");
   assert.ok(finalizeIdx > 0);
-  const finalizeEndIdx = serverSource.indexOf('export type ExtractionMode', finalizeIdx);
+  const finalizeEndIdx = serverSource.indexOf("app.get('/api/exams/:examId/attempts'", finalizeIdx);
   const finalizeSlice = serverSource.slice(finalizeIdx, finalizeEndIdx > 0 ? finalizeEndIdx : finalizeIdx + 20000);
   assert.ok(
-    finalizeSlice.indexOf('persistFinalizedAttemptFailClosed(') > 0 &&
-      finalizeSlice.indexOf('persistFinalizedAttemptFailClosed(') <
+    finalizeSlice.indexOf('persistFinalizedAttemptUnified(') > 0 &&
+      finalizeSlice.indexOf('persistFinalizedAttemptUnified(') <
         finalizeSlice.indexOf('saveAttemptsRegistry(updatedAttempts)'),
-    'server.ts must persist authoritatively to Firestore BEFORE saving to local attempts registry'
+    'server.ts must persist authoritatively to durable store BEFORE saving to local attempts registry'
   );
+  assert.ok(serverSource.includes("app.get('/api/exams/:examId/attempts'"));
+  assert.ok(serverSource.includes("app.get('/api/exam-attempts'"));
+  assert.ok(serverSource.includes("app.get('/api/exam-attempts/:attemptId'"));
+  assert.ok(serverSource.includes("app.post('/api/exam-attempts/:attemptId/grade'"));
 
   const dbServiceSource = fs.readFileSync(path.join(rootDir, 'src', 'services', 'dbService.ts'), 'utf-8');
   const submitFnIdx = dbServiceSource.indexOf('export async function submitExamAttempt(');
@@ -675,6 +687,144 @@ const studentA: AuthContext = { uid: 'student_a', email: 'sa@example.com', role:
     assert.equal(persistedPayload?.['serverPersisted'], true);
   }
   await runFailClosedPersistenceTests();
+
+  // 18. Supabase Authoritative Exam Attempt Store (no Firebase Service Account required)
+  {
+    const validPath = getSupabaseAttemptObjectPath('exam_1', 'att_exam1_student_a_1');
+    assert.equal(validPath, 'private/exam-attempts/exam_1/att_exam1_student_a_1.json');
+    assert.equal(getSupabaseAttemptObjectPath('../evil', 'att_1'), null);
+    assert.equal(getSupabaseAttemptObjectPath('exam_1', '../evil'), null);
+
+    // Storage download & delete MUST deny private/exam-attempts/* for students AND teachers
+    assert.equal(
+      authorizeStorageDownload({ caller: studentA, objectPath: validPath! }).statusCode,
+      403
+    );
+    assert.equal(
+      authorizeStorageDownload({ caller: teacherA, objectPath: validPath! }).statusCode,
+      403
+    );
+    assert.equal(
+      authorizeStorageDelete({ caller: teacherA, objectPath: validPath! }).statusCode,
+      403
+    );
+
+    // Deterministic merge: authoritative Supabase finalized attempt supersedes stale Firestore in_progress draft
+    const fsDrafts: AuthoritativeAttemptRecord[] = [
+      {
+        id: 'att_1',
+        examId: 'exam_1',
+        studentId: 'student_a',
+        status: 'in_progress',
+        randomizedQuestionIds: ['q2', 'q1'],
+        updatedAt: '2026-11-29T10:00:00Z',
+      },
+      {
+        id: 'att_legacy',
+        examId: 'exam_0',
+        studentId: 'student_a',
+        status: 'graded',
+        score: 7.5,
+        updatedAt: '2026-10-01T10:00:00Z',
+      },
+    ];
+    const supaFinalized: AuthoritativeAttemptRecord[] = [
+      {
+        id: 'att_1',
+        examId: 'exam_1',
+        studentId: 'student_a',
+        status: 'graded',
+        score: 9.0,
+        totalScore: 9.0,
+        serverPersisted: true,
+        persistenceBackend: 'supabase' as const,
+        updatedAt: '2026-11-29T10:05:00Z',
+      },
+    ];
+    const merged = mergeAuthoritativeAttempts(fsDrafts, supaFinalized);
+    assert.equal(merged.length, 2, 'Historical Firestore attempts must be preserved');
+    const att1 = merged.find((a) => a.id === 'att_1')!;
+    assert.equal(att1.status, 'graded');
+    assert.equal(att1.score, 9.0);
+    assert.equal(att1.serverPersisted, true);
+    assert.deepEqual(att1.randomizedQuestionIds, ['q2', 'q1']);
+
+    // RBAC read filtering
+    const sampleAll = [
+      { id: 'a1', examId: 'exam_1', studentId: 'student_a', studentUid: 'student_a', teacherId: 'teacher_a', score: 9 },
+      { id: 'a2', examId: 'exam_1', studentId: 'student_b', studentUid: 'student_b', teacherId: 'teacher_a', score: 6 },
+      { id: 'a3', examId: 'exam_2', studentId: 'student_a', studentUid: 'student_a', teacherId: 'teacher_b', score: 8 },
+    ];
+    assert.equal(filterAttemptsForCaller(sampleAll, null).length, 0);
+    assert.deepEqual(
+      filterAttemptsForCaller(sampleAll, studentA).map((a) => a.id),
+      ['a1', 'a3']
+    );
+    assert.deepEqual(
+      filterAttemptsForCaller(sampleAll, teacherA).map((a) => a.id),
+      ['a1', 'a2']
+    );
+    assert.equal(filterAttemptsForCaller(sampleAll, adminUser).length, 3);
+
+    // Teacher manual grading authorization
+    assert.equal(authorizeTeacherManualGrade({ caller: null, attemptTeacherId: 'teacher_a' }).statusCode, 401);
+    assert.equal(authorizeTeacherManualGrade({ caller: studentA, attemptTeacherId: 'teacher_a' }).statusCode, 403);
+    assert.equal(authorizeTeacherManualGrade({ caller: teacherB, attemptTeacherId: 'teacher_a' }).statusCode, 403);
+    assert.equal(authorizeTeacherManualGrade({ caller: teacherA, attemptTeacherId: 'teacher_a' }).allowed, true);
+    assert.equal(authorizeTeacherManualGrade({ caller: adminUser, attemptTeacherId: 'teacher_a' }).allowed, true);
+
+    // Unified fail-closed persistence: Supabase-only works without Firebase Service Account!
+    async function runUnifiedPersistTests() {
+      const attempt = { id: 'att_u1', examId: 'exam_1', status: 'graded', score: 8.5 };
+
+      // 1. Supabase-only configured (no FIREBASE_SERVICE_ACCOUNT_JSON) -> PASS with persistenceBackend='supabase'
+      let savedPath = '';
+      const supaOnly = await persistFinalizedAttemptUnified({
+        examId: 'exam_1',
+        attemptId: 'att_u1',
+        finalizedAttempt: attempt,
+        supabaseConfigured: true,
+        firestoreConfigured: false,
+        persistToSupabase: async (objPath) => {
+          savedPath = objPath;
+          return { persisted: true };
+        },
+      });
+      assert.equal(supaOnly.ok, true);
+      assert.equal(supaOnly.statusCode, 200);
+      assert.equal(supaOnly.serverPersisted, true);
+      assert.equal(supaOnly.persistenceBackend, 'supabase');
+      assert.equal(savedPath, 'private/exam-attempts/exam_1/att_u1.json');
+
+      // 2. Neither Supabase nor Firebase configured -> FAIL CLOSED (503)
+      const noneConfigured = await persistFinalizedAttemptUnified({
+        examId: 'exam_1',
+        attemptId: 'att_u1',
+        finalizedAttempt: attempt,
+        supabaseConfigured: false,
+        firestoreConfigured: false,
+      });
+      assert.equal(noneConfigured.ok, false);
+      assert.equal(noneConfigured.statusCode, 503);
+      assert.equal(noneConfigured.serverPersisted, false);
+      assert.equal(noneConfigured.reasonCode, 'SERVER_GRADING_PERSISTENCE_UNAVAILABLE');
+
+      // 3. Supabase configured but upload fails (no Firebase) -> FAIL CLOSED (503)
+      const supaFailed = await persistFinalizedAttemptUnified({
+        examId: 'exam_1',
+        attemptId: 'att_u1',
+        finalizedAttempt: attempt,
+        supabaseConfigured: true,
+        firestoreConfigured: false,
+        persistToSupabase: async () => ({ persisted: false, error: 'upload failed' }),
+      });
+      assert.equal(supaFailed.ok, false);
+      assert.equal(supaFailed.statusCode, 503);
+      assert.equal(supaFailed.serverPersisted, false);
+      assert.equal(supaFailed.reasonCode, 'SERVER_GRADING_PERSISTENCE_FAILED');
+    }
+    await runUnifiedPersistTests();
+  }
 
   // SEC-010: Zero hardcoded personal admin email across rules, server, and frontend auth/UI
   const sec010Files = [
