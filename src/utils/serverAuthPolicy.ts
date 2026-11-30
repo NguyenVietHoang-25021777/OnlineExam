@@ -44,7 +44,7 @@ export function isPathTraversalAttempt(rawPath?: string | null): boolean {
 export function isPublicSafeImageObjectPath(rawPath?: string | null): boolean {
   const cleaned = normalizeObjectPath(rawPath);
   if (!cleaned || isPathTraversalAttempt(cleaned)) return false;
-  return /^(question-images|materials)\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9_.-]+\.(png|jpg|jpeg|webp|gif|svg)$/i.test(
+  return /^(question-images|question_images|materials)\/([a-zA-Z0-9_-]+\/)+[a-zA-Z0-9_.-]+\.(png|jpg|jpeg|webp|gif|svg)$/i.test(
     cleaned
   );
 }

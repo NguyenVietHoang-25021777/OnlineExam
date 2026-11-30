@@ -855,6 +855,33 @@ const studentA: AuthContext = { uid: 'student_a', email: 'sa@example.com', role:
   const prodVerifySrc = fs.readFileSync(path.join(rootDir, 'scripts', 'verify-production-security.ts'), 'utf-8');
   assert.equal(prodVerifySrc.includes("method: 'PATCH'"), false);
   assert.equal(prodVerifySrc.includes("method: 'DELETE'"), false);
+
+  // 19. Vercel Node ESM compatibility guard: every relative import in server.ts and its transitive modules must end in .js
+  const serverEsmFiles = [
+    path.join(rootDir, 'api', 'index.ts'),
+    path.join(rootDir, 'server.ts'),
+    path.join(rootDir, 'src', 'utils', 'authoritativeAttemptStore.ts'),
+    path.join(rootDir, 'src', 'utils', 'serverAuthPolicy.ts'),
+    path.join(rootDir, 'src', 'utils', 'firestoreAdminClient.ts'),
+    path.join(rootDir, 'src', 'utils', 'examStandard.ts'),
+    path.join(rootDir, 'src', 'utils', 'latexParser.ts'),
+    path.join(rootDir, 'src', 'utils', 'tikzRenderer.ts'),
+    path.join(rootDir, 'src', 'utils', 'clipboardImage.ts'),
+    path.join(rootDir, 'src', 'utils', 'sharedStimulus.ts'),
+    path.join(rootDir, 'src', 'utils', 'examAttempts.ts'),
+  ];
+  const relImportRe = /from\s+['"](\.[^'"]+)['"]/g;
+  for (const filePath of serverEsmFiles) {
+    const src = fs.readFileSync(filePath, 'utf-8');
+    let m: RegExpExecArray | null;
+    while ((m = relImportRe.exec(src)) !== null) {
+      const spec = m[1];
+      assert.ok(
+        spec.endsWith('.js') || spec.endsWith('.json'),
+        `Server ESM relative import missing .js extension in ${path.basename(filePath)}: ${spec}`
+      );
+    }
+  }
 }
 
 console.log('ALL SECURITY REMEDIATION TESTS PASSED');

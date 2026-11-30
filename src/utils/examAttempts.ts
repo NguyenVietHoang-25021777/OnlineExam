@@ -1,9 +1,9 @@
-import {
+import type {
   ExamAttempt,
   ExamAttemptScoringPolicy,
   Examination,
   Student,
-} from '../types';
+} from '../types/index.js';
 
 export type AttemptBlockedReasonCode =
   | 'MAX_ATTEMPTS_REACHED'

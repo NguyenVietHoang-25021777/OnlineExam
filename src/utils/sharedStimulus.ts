@@ -6,13 +6,13 @@
  * and frontend review / exam editor / student exam rendering components.
  */
 
-import {
+import type {
   ExtractedQuestionDraft,
   Question,
   QuestionDiagram,
   SharedStimulusGroup,
   SharedStimulusTable,
-} from '../types';
+} from '../types/index.js';
 
 export interface DocumentPageSlice {
   pageNumber: number;

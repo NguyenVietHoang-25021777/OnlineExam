@@ -9,8 +9,8 @@
  * Strictly fail-closed: if no trusted server storage backend is configured or if durable persistence
  * fails, finalization returns HTTP 503 with zero client-side score fallback and zero secret leakage.
  */
-import type { AuthContext, PolicyDecision } from './serverAuthPolicy';
-import { isValidAttemptIdFormat } from './serverAuthPolicy';
+import type { AuthContext, PolicyDecision } from './serverAuthPolicy.js';
+import { isValidAttemptIdFormat } from './serverAuthPolicy.js';
 
 export type AuthoritativePersistenceBackend = 'supabase' | 'firestore' | 'supabase+firestore';
 
