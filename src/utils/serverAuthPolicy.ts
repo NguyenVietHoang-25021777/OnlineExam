@@ -33,7 +33,7 @@ export function isPathTraversalAttempt(rawPath?: string | null): boolean {
     value.includes('..') ||
     value.includes('\\') ||
     value.includes('\0') ||
-    /%2e%2e/i.test(value)
+    /(%2e%2e|%2e\.|\.%2e|%5c|%00)/i.test(value)
   );
 }
 
@@ -143,12 +143,15 @@ export function authorizeStorageDownload(params: {
     };
   }
 
-  // Protected server-only answer keys MUST NEVER be downloaded via generic signed download endpoint
+  const lowerPath = objectPath.toLowerCase();
+
+  // Protected server-only answer keys and authoritative attempts MUST NEVER be downloaded via generic signed download endpoint
   if (
-    objectPath.startsWith('private/') ||
-    objectPath.includes('exam-answer-keys') ||
-    objectPath.includes('answer_keys') ||
-    objectPath.includes('teacher_private')
+    lowerPath.startsWith('private/') ||
+    lowerPath.includes('exam-answer-keys') ||
+    lowerPath.includes('answer_keys') ||
+    lowerPath.includes('exam-attempts') ||
+    lowerPath.includes('teacher_private')
   ) {
     return {
       allowed: false,
@@ -165,7 +168,7 @@ export function authorizeStorageDownload(params: {
 
   if (caller.role === 'student') {
     // Students cannot read teacher exam-source documents used for AI extraction
-    if (objectPath.startsWith('exam-documents/') || objectPath.startsWith('documents/')) {
+    if (lowerPath.startsWith('exam-documents/') || lowerPath.startsWith('documents/')) {
       return {
         allowed: false,
         statusCode: 403,
@@ -174,7 +177,7 @@ export function authorizeStorageDownload(params: {
     }
 
     // Students may only download their own homework submissions
-    if (objectPath.startsWith('submissions/') || objectPath.startsWith('homework/submissions/')) {
+    if (lowerPath.startsWith('submissions/') || lowerPath.startsWith('homework/submissions/')) {
       const segments = objectPath.split('/');
       const ownsSubmissionPath = segments.includes(safeUid) || segments.includes(caller.uid);
       if (!ownsSubmissionPath) {
@@ -190,7 +193,7 @@ export function authorizeStorageDownload(params: {
   }
 
   // Teacher role: can download attachments, materials, question images, submissions, and own exam-documents
-  if (objectPath.startsWith('exam-documents/')) {
+  if (lowerPath.startsWith('exam-documents/')) {
     const segments = objectPath.split('/');
     const ownerSegment = segments[1] || '';
     if (ownerSegment && ownerSegment !== safeUid && ownerSegment !== caller.uid) {
@@ -229,10 +232,13 @@ export function authorizeStorageDelete(params: {
       error: 'Đường dẫn tệp không hợp lệ.',
     };
   }
+  const lowerPath = objectPath.toLowerCase();
   if (
-    objectPath.startsWith('private/') ||
-    objectPath.includes('exam-answer-keys') ||
-    objectPath.includes('answer_keys')
+    lowerPath.startsWith('private/') ||
+    lowerPath.includes('exam-answer-keys') ||
+    lowerPath.includes('answer_keys') ||
+    lowerPath.includes('exam-attempts') ||
+    lowerPath.includes('teacher_private')
   ) {
     return {
       allowed: false,
@@ -267,8 +273,8 @@ export function authorizeStorageDelete(params: {
   if (
     ownsByRecord ||
     ownsByPath ||
-    objectPath.startsWith('submissions/') ||
-    objectPath.startsWith('attachments/')
+    lowerPath.startsWith('submissions/') ||
+    lowerPath.startsWith('attachments/')
   ) {
     return { allowed: true, statusCode: 200 };
   }

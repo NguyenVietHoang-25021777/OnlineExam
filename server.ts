@@ -169,9 +169,18 @@ for (const candidatePath of candidateFirebaseConfigPaths) {
 }
 const FIREBASE_API_KEY = firebaseConfig.apiKey || process.env.VITE_FIREBASE_API_KEY || process.env.FIREBASE_API_KEY || '';
 const PRIMARY_TEACHER_EMAIL = (process.env.PRIMARY_ADMIN_EMAIL || '').trim();
-const fsDb = firebaseConfig.firestoreDatabaseId || process.env.FIREBASE_DATABASE_ID || '(default)';
+const fsDb =
+  firebaseConfig.firestoreDatabaseId ||
+  process.env.FIREBASE_FIRESTORE_DATABASE_ID ||
+  process.env.FIREBASE_DATABASE_ID ||
+  '(default)';
 const firebaseProjectId = firebaseConfig.projectId || process.env.FIREBASE_PROJECT_ID || 'noted-coast-bv4kj';
 const baseDocUrl = `https://firestore.googleapis.com/v1/projects/${firebaseProjectId}/databases/${fsDb}/documents`;
+
+function normalizeBearerHeader(authHeader?: string): string {
+  if (!authHeader) return '';
+  return authHeader.startsWith('Bearer ') ? authHeader : `Bearer ${authHeader}`;
+}
 
 // --- RATE LIMITING & SLIDING WINDOW ABUSIVE PROTECTION ---
 interface RateLimitRecord {
@@ -329,6 +338,7 @@ function isUserApprovedTeacher(uid: string, email?: string): boolean {
   if (isUserAdmin(uid, email)) return true;
   if (PRIMARY_TEACHER_EMAIL && email && email.toLowerCase() === PRIMARY_TEACHER_EMAIL.toLowerCase()) return true;
   const systemState = loadAdminSystemState();
+  if (systemState.userStatusOverrides[uid] === 'suspended') return false;
   const approval = systemState.teacherApprovals[uid];
   return approval?.status === 'approved';
 }
@@ -338,11 +348,11 @@ async function resolveAuthoritativeUserRole(
   authHeader?: string
 ): Promise<'admin' | 'teacher' | 'student'> {
   if (isUserAdmin(caller.uid, caller.email)) return 'admin';
-  if (isUserApprovedTeacher(caller.uid, caller.email)) return 'teacher';
+  const localTeacher = isUserApprovedTeacher(caller.uid, caller.email);
 
   if (authHeader) {
     const authHeaders = {
-      Authorization: authHeader.startsWith('Bearer ') ? authHeader : `Bearer ${authHeader}`,
+      Authorization: normalizeBearerHeader(authHeader),
     };
     try {
       const adminResp = await fetch(
@@ -351,14 +361,6 @@ async function resolveAuthoritativeUserRole(
       ).catch(() => null);
       if (adminResp && adminResp.ok) {
         return 'admin';
-      }
-
-      const teacherResp = await fetch(
-        `${baseDocUrl}/teachers/${encodeURIComponent(caller.uid)}`,
-        { headers: authHeaders }
-      ).catch(() => null);
-      if (teacherResp && teacherResp.ok) {
-        return 'teacher';
       }
 
       const userResp = await fetch(
@@ -376,12 +378,22 @@ async function resolveAuthoritativeUserRole(
           return 'teacher';
         }
       }
+
+      if (localTeacher) return 'teacher';
+
+      const teacherResp = await fetch(
+        `${baseDocUrl}/teachers/${encodeURIComponent(caller.uid)}`,
+        { headers: authHeaders }
+      ).catch(() => null);
+      if (teacherResp && teacherResp.ok) {
+        return 'teacher';
+      }
     } catch {
-      // Fallback safely to student if Firestore lookup fails
+      // Fallback safely if Firestore lookup fails
     }
   }
 
-  return 'student';
+  return localTeacher ? 'teacher' : 'student';
 }
 
 async function authenticateRequest(
@@ -612,11 +624,10 @@ async function syncTeacherApprovalToFirestore(
   action: 'approve' | 'reject' | 'revoke',
   approverUid: string
 ): Promise<void> {
-  const fsDb = firebaseConfig.firestoreDatabaseId || '(default)';
-  const baseDocUrl = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${fsDb}/documents`;
+  const encodedUid = encodeURIComponent(uid);
   const headers = {
     'Content-Type': 'application/json',
-    Authorization: authToken.startsWith('Bearer ') ? authToken : `Bearer ${authToken}`
+    Authorization: normalizeBearerHeader(authToken)
   };
 
   const now = new Date().toISOString();
@@ -624,7 +635,7 @@ async function syncTeacherApprovalToFirestore(
   if (action === 'approve') {
     // 1. Write /teachers/{uid}
     try {
-      await fetch(`${baseDocUrl}/teachers/${uid}`, {
+      await fetch(`${baseDocUrl}/teachers/${encodedUid}`, {
         method: 'PATCH',
         headers,
         body: JSON.stringify({
@@ -644,7 +655,7 @@ async function syncTeacherApprovalToFirestore(
 
     // 2. Patch /users/{uid}
     try {
-      const userPatchUrl = `${baseDocUrl}/users/${uid}?updateMask.fieldPaths=role&updateMask.fieldPaths=teacherApprovalStatus&updateMask.fieldPaths=status&updateMask.fieldPaths=updatedAt`;
+      const userPatchUrl = `${baseDocUrl}/users/${encodedUid}?updateMask.fieldPaths=role&updateMask.fieldPaths=teacherApprovalStatus&updateMask.fieldPaths=status&updateMask.fieldPaths=updatedAt`;
       await fetch(userPatchUrl, {
         method: 'PATCH',
         headers,
@@ -695,7 +706,7 @@ async function syncTeacherApprovalToFirestore(
     // Action is 'reject' or 'revoke'
     // 1. Delete /teachers/{uid}
     try {
-      await fetch(`${baseDocUrl}/teachers/${uid}`, {
+      await fetch(`${baseDocUrl}/teachers/${encodedUid}`, {
         method: 'DELETE',
         headers
       });
@@ -707,7 +718,7 @@ async function syncTeacherApprovalToFirestore(
     // 2. Patch /users/{uid}
     try {
       const statusValue = action === 'reject' ? 'rejected' : 'revoked';
-      const userPatchUrl = `${baseDocUrl}/users/${uid}?updateMask.fieldPaths=role&updateMask.fieldPaths=teacherApprovalStatus&updateMask.fieldPaths=updatedAt`;
+      const userPatchUrl = `${baseDocUrl}/users/${encodedUid}?updateMask.fieldPaths=role&updateMask.fieldPaths=teacherApprovalStatus&updateMask.fieldPaths=updatedAt`;
       await fetch(userPatchUrl, {
         method: 'PATCH',
         headers,
@@ -724,7 +735,7 @@ async function syncTeacherApprovalToFirestore(
       console.warn('[Sync Firestore /users Exception]', e);
     }
 
-    // 3. Patch matching /teacher_applications
+    // 3. Patch matching /teacher_applications (firestore.rules permits status in ['pending', 'approved', 'rejected'])
     try {
       const appsUrl = `${baseDocUrl}/teacher_applications?pageSize=100`;
       const appsResp = await fetch(appsUrl, { headers }).catch(() => null);
@@ -739,7 +750,7 @@ async function syncTeacherApprovalToFirestore(
                 headers,
                 body: JSON.stringify({
                   fields: {
-                    status: { stringValue: action === 'reject' ? 'rejected' : 'revoked' },
+                    status: { stringValue: 'rejected' },
                     updatedAt: { stringValue: now }
                   }
                 })
@@ -768,37 +779,66 @@ app.get('/api/auth/me', async (req, res) => {
     let isTeacher = isUserApprovedTeacher(caller.uid, caller.email);
     const systemState = loadAdminSystemState();
     const teacherApproval = systemState.teacherApprovals[caller.uid];
-    const statusOverride = systemState.userStatusOverrides[caller.uid] || 'active';
+    let statusOverride = systemState.userStatusOverrides[caller.uid] || 'active';
 
     let teacherApprovalStatus: string = isAdmin ? 'approved' : (teacherApproval?.status || (isTeacher ? 'approved' : 'none'));
 
     // Authoritative Firestore check for serverless cold starts (Vercel)
-    if (!isAdmin && req.headers.authorization) {
-      const authHeaders = { Authorization: req.headers.authorization };
-      const adminResp = await fetch(`${baseDocUrl}/admins/${encodeURIComponent(caller.uid)}`, { headers: authHeaders }).catch(() => null);
-      if (adminResp && adminResp.ok) {
-        isAdmin = true;
-        isTeacher = true;
-        teacherApprovalStatus = 'approved';
+    if (req.headers.authorization) {
+      const authHeaders = { Authorization: normalizeBearerHeader(req.headers.authorization) };
+      if (!isAdmin) {
+        const adminResp = await fetch(`${baseDocUrl}/admins/${encodeURIComponent(caller.uid)}`, { headers: authHeaders }).catch(() => null);
+        if (adminResp && adminResp.ok) {
+          isAdmin = true;
+          isTeacher = true;
+          teacherApprovalStatus = 'approved';
+        }
       }
-      if (!isAdmin && !isTeacher) {
+      const userResp = await fetch(`${baseDocUrl}/users/${encodeURIComponent(caller.uid)}`, { headers: authHeaders }).catch(() => null);
+      if (userResp && userResp.ok) {
+        const userDoc = await userResp.json().catch(() => null);
+        const fsRole = userDoc?.fields?.role?.stringValue;
+        const fsApproval = userDoc?.fields?.teacherApprovalStatus?.stringValue;
+        const fsStatus = userDoc?.fields?.status?.stringValue;
+        if (fsStatus) {
+          statusOverride = fsStatus;
+        }
+        if (fsRole === 'admin') {
+          isAdmin = true;
+          isTeacher = true;
+          teacherApprovalStatus = 'approved';
+        } else if (!isAdmin) {
+          if (fsApproval) {
+            teacherApprovalStatus = fsApproval;
+          }
+          if (fsRole === 'teacher' && fsApproval !== 'revoked' && fsApproval !== 'pending' && fsStatus !== 'suspended') {
+            isTeacher = true;
+            if (teacherApprovalStatus === 'none') teacherApprovalStatus = 'approved';
+          }
+        }
+      }
+      if (!isAdmin && !isTeacher && statusOverride !== 'suspended') {
         const teacherResp = await fetch(`${baseDocUrl}/teachers/${encodeURIComponent(caller.uid)}`, { headers: authHeaders }).catch(() => null);
         if (teacherResp && teacherResp.ok) {
           isTeacher = true;
           teacherApprovalStatus = 'approved';
         }
       }
-      if (!isTeacher && teacherApprovalStatus === 'none') {
+      if (!isAdmin && !isTeacher && teacherApprovalStatus === 'none') {
         const appResp = await fetch(`${baseDocUrl}/teacher_applications/${encodeURIComponent(caller.uid)}`, { headers: authHeaders }).catch(() => null);
         if (appResp && appResp.ok) {
           const appDoc = await appResp.json().catch(() => null);
           const fsStatus = appDoc?.fields?.status?.stringValue;
           if (fsStatus) {
             teacherApprovalStatus = fsStatus;
-            if (fsStatus === 'approved') isTeacher = true;
+            if (fsStatus === 'approved' && statusOverride !== 'suspended') isTeacher = true;
           }
         }
       }
+    }
+
+    if (statusOverride === 'suspended' && !isAdmin) {
+      isTeacher = false;
     }
 
     const role: string = isAdmin ? 'admin' : (isTeacher ? 'teacher' : 'student');
@@ -903,10 +943,8 @@ app.get('/api/admin/check-bootstrap-status', async (req, res) => {
 // 3. Admin Users Management (Supports pagination, search, and role filtering)
 app.get('/api/admin/users', async (req, res) => {
   try {
-    const caller = await verifyFirebaseTokenFromHeader(req.headers.authorization);
-    if (!caller || !isUserAdmin(caller.uid, caller.email)) {
-      return res.status(403).json({ error: 'Từ chối truy cập: Yêu cầu quyền Quản trị viên (Admin).' });
-    }
+    const caller = await requireAdminCaller(req, res);
+    if (!caller) return;
 
     const systemState = loadAdminSystemState();
     const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
@@ -918,11 +956,11 @@ app.get('/api/admin/users', async (req, res) => {
 
     // Query Firestore /users collection with the admin's Bearer token
     if (req.headers.authorization) {
+      const authHeader = normalizeBearerHeader(req.headers.authorization);
       try {
-        const fsDb = firebaseConfig.firestoreDatabaseId || '(default)';
-        const fsUrl = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${fsDb}/documents/users?pageSize=300`;
+        const fsUrl = `${baseDocUrl}/users?pageSize=300`;
         const fsResp = await fetch(fsUrl, {
-          headers: { Authorization: req.headers.authorization }
+          headers: { Authorization: authHeader }
         });
         if (fsResp.ok) {
           const fsData = await fsResp.json();
@@ -955,12 +993,18 @@ app.get('/api/admin/users', async (req, res) => {
       try {
         const appsUrl = `${baseDocUrl}/teacher_applications?pageSize=200`;
         const appsResp = await fetch(appsUrl, {
-          headers: { Authorization: req.headers.authorization }
+          headers: { Authorization: authHeader }
         });
         if (appsResp.ok) {
           const appsData = await appsResp.json();
           if (appsData.documents && Array.isArray(appsData.documents)) {
-            for (const appDoc of appsData.documents) {
+            // Sort chronologically so the most recent application status wins on re-applications
+            const sortedApps = [...appsData.documents].sort((a: any, b: any) => {
+              const aTs = Date.parse(a?.fields?.updatedAt?.stringValue || a?.fields?.createdAt?.stringValue || a?.updateTime || '') || 0;
+              const bTs = Date.parse(b?.fields?.updatedAt?.stringValue || b?.fields?.createdAt?.stringValue || b?.updateTime || '') || 0;
+              return aTs - bTs;
+            });
+            for (const appDoc of sortedApps) {
               const fields = appDoc.fields || {};
               const appUid = fields.userId?.stringValue;
               if (!appUid) continue;
@@ -1009,15 +1053,19 @@ app.get('/api/admin/users', async (req, res) => {
       }
     }
 
-    // Merge systemState teacher approvals
+    // Merge systemState teacher approvals (only when newer than Firestore record or missing in Firestore)
     Object.entries(systemState.teacherApprovals).forEach(([uid, info]) => {
       const isAdm = isUserAdmin(uid, info.email);
       const existing = allUsersMap.get(uid);
       if (existing) {
-        existing.teacherApprovalStatus = info.status;
-        if (isAdm) existing.role = 'admin';
-        else if (info.status === 'approved') existing.role = 'teacher';
-        if (systemState.userStatusOverrides[uid]) {
+        const localMs = Date.parse(info.updatedAt || '') || 0;
+        const fsMs = Date.parse(existing.updatedAt || '') || 0;
+        if (localMs >= fsMs) {
+          existing.teacherApprovalStatus = info.status;
+          if (isAdm) existing.role = 'admin';
+          else if (info.status === 'approved') existing.role = 'teacher';
+        }
+        if (systemState.userStatusOverrides[uid] && localMs >= fsMs) {
           existing.status = systemState.userStatusOverrides[uid];
         }
         allUsersMap.set(uid, existing);
@@ -1208,13 +1256,11 @@ app.post('/api/teachers/apply', async (req, res) => {
 // 5. Approve Teacher Request (Requirement 3 & 4)
 app.post('/api/admin/teachers/:uid/approve', async (req, res) => {
   try {
-    const caller = await verifyFirebaseTokenFromHeader(req.headers.authorization);
-    if (!caller || !isUserAdmin(caller.uid, caller.email)) {
-      return res.status(403).json({ error: 'Từ chối truy cập: Yêu cầu quyền Quản trị viên.' });
-    }
+    const caller = await requireAdminCaller(req, res);
+    if (!caller) return;
 
     const { uid } = req.params;
-    const { email, displayName } = req.body;
+    const { email, displayName } = req.body || {};
 
     // Requirement 3.5: Prevent the user from approving their own application
     if (caller.uid === uid) {
@@ -1263,13 +1309,11 @@ app.post('/api/admin/teachers/:uid/approve', async (req, res) => {
 // 6. Reject Teacher Request (Requirement 6)
 app.post('/api/admin/teachers/:uid/reject', async (req, res) => {
   try {
-    const caller = await verifyFirebaseTokenFromHeader(req.headers.authorization);
-    if (!caller || !isUserAdmin(caller.uid, caller.email)) {
-      return res.status(403).json({ error: 'Từ chối truy cập: Yêu cầu quyền Quản trị viên.' });
-    }
+    const caller = await requireAdminCaller(req, res);
+    if (!caller) return;
 
     const { uid } = req.params;
-    const { reason } = req.body;
+    const { reason } = req.body || {};
     const systemState = loadAdminSystemState();
 
     systemState.teacherApprovals[uid] = {
@@ -1308,10 +1352,8 @@ app.post('/api/admin/teachers/:uid/reject', async (req, res) => {
 // 7. Revoke Teacher Request (Requirement 3 & 4)
 app.post('/api/admin/teachers/:uid/revoke', async (req, res) => {
   try {
-    const caller = await verifyFirebaseTokenFromHeader(req.headers.authorization);
-    if (!caller || !isUserAdmin(caller.uid, caller.email)) {
-      return res.status(403).json({ error: 'Từ chối truy cập: Yêu cầu quyền Quản trị viên.' });
-    }
+    const caller = await requireAdminCaller(req, res);
+    if (!caller) return;
 
     const { uid } = req.params;
     const systemState = loadAdminSystemState();
@@ -1355,19 +1397,15 @@ app.post('/api/admin/teachers/:uid/revoke', async (req, res) => {
 // 8. Reconcile Existing Approved Teachers (Requirement 8)
 app.post('/api/admin/reconcile-teachers', async (req, res) => {
   try {
-    const caller = await verifyFirebaseTokenFromHeader(req.headers.authorization);
-    if (!caller || !isUserAdmin(caller.uid, caller.email)) {
-      return res.status(403).json({ error: 'Từ chối truy cập: Yêu cầu quyền Quản trị viên.' });
-    }
+    const caller = await requireAdminCaller(req, res);
+    if (!caller) return;
 
     const systemState = loadAdminSystemState();
     const reconciledUsers: { uid: string; email: string; reason: string }[] = [];
 
-    const fsDb = firebaseConfig.firestoreDatabaseId || '(default)';
-    const baseDocUrl = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${fsDb}/documents`;
     const headers = {
       'Content-Type': 'application/json',
-      Authorization: req.headers.authorization!
+      Authorization: normalizeBearerHeader(req.headers.authorization)
     };
 
     // 1. Reconcile from systemState.teacherApprovals
@@ -1427,20 +1465,48 @@ app.post('/api/admin/reconcile-teachers', async (req, res) => {
 // 6. Toggle User Account Status (active / suspended)
 app.post('/api/admin/users/:uid/status', async (req, res) => {
   try {
-    const caller = await verifyFirebaseTokenFromHeader(req.headers.authorization);
-    if (!caller || !isUserAdmin(caller.uid, caller.email)) {
-      return res.status(403).json({ error: 'Từ chối truy cập: Yêu cầu quyền Quản trị viên.' });
-    }
+    const caller = await requireAdminCaller(req, res);
+    if (!caller) return;
 
     const { uid } = req.params;
-    const { status } = req.body;
+    const { status } = req.body || {};
     if (!['active', 'suspended'].includes(status)) {
       return res.status(400).json({ error: 'Trạng thái không hợp lệ. Chọn active hoặc suspended.' });
     }
+    if (caller.uid === uid && status === 'suspended') {
+      return res.status(400).json({ error: 'Quản trị viên không thể tự khóa tài khoản của chính mình.' });
+    }
 
+    const now = new Date().toISOString();
     const systemState = loadAdminSystemState();
     systemState.userStatusOverrides[uid] = status;
     saveAdminSystemState(systemState);
+
+    // Durable Firestore sync so suspension persists across serverless instances & enforces rules
+    if (req.headers.authorization) {
+      try {
+        const encodedUid = encodeURIComponent(uid);
+        const patchUrl = `${baseDocUrl}/users/${encodedUid}?updateMask.fieldPaths=status&updateMask.fieldPaths=updatedAt`;
+        const patchResp = await fetch(patchUrl, {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: normalizeBearerHeader(req.headers.authorization),
+          },
+          body: JSON.stringify({
+            fields: {
+              status: { stringValue: status },
+              updatedAt: { stringValue: now },
+            },
+          }),
+        });
+        if (!patchResp.ok) {
+          console.warn(`[User Status Firestore Sync Warning] UID: ${uid} HTTP ${patchResp.status}`);
+        }
+      } catch (fsErr) {
+        console.warn('[User Status Firestore Sync Exception]', fsErr);
+      }
+    }
 
     console.log(`[User Status Changed] UID: ${uid} -> ${status}`);
     return res.json({ success: true, uid, status });
@@ -1452,10 +1518,8 @@ app.post('/api/admin/users/:uid/status', async (req, res) => {
 // 7. System Analytics & Metrics (Requirement 3)
 app.get('/api/admin/stats', async (req, res) => {
   try {
-    const caller = await verifyFirebaseTokenFromHeader(req.headers.authorization);
-    if (!caller || !isUserAdmin(caller.uid, caller.email)) {
-      return res.status(403).json({ error: 'Từ chối truy cập: Yêu cầu quyền Quản trị viên.' });
-    }
+    const caller = await requireAdminCaller(req, res);
+    if (!caller) return;
 
     const systemState = loadAdminSystemState();
     const approvedTeachers = Object.values(systemState.teacherApprovals).filter(a => a.status === 'approved').length;
@@ -1523,7 +1587,7 @@ app.post('/api/classes/join', async (req, res) => {
     // Query Firestore to find class by code
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
-      ...(req.headers.authorization ? { Authorization: req.headers.authorization } : {})
+      ...(req.headers.authorization ? { Authorization: normalizeBearerHeader(req.headers.authorization) } : {})
     };
 
     const classesResp = await fetch(`${baseDocUrl}/classes?pageSize=100`, { headers }).catch(() => null);
@@ -1583,11 +1647,18 @@ app.post('/api/classes/join', async (req, res) => {
       }
     };
 
-    const createResp = await fetch(`${baseDocUrl}/class_join_requests?documentId=${reqId}`, {
+    const createResp = await fetch(`${baseDocUrl}/class_join_requests?documentId=${encodeURIComponent(reqId)}`, {
       method: 'POST',
       headers,
       body: JSON.stringify(reqPayload)
     }).catch(() => null);
+
+    if (!createResp || !createResp.ok) {
+      return res.status(502).json({
+        success: false,
+        error: 'Không thể lưu yêu cầu tham gia lớp vào cơ sở dữ liệu. Vui lòng thử lại sau.'
+      });
+    }
 
     return res.json({
       success: true,
@@ -1605,14 +1676,12 @@ app.post('/api/classes/join', async (req, res) => {
 // Teacher views join requests for their classes
 app.get('/api/classes/requests', async (req, res) => {
   try {
-    const caller = await verifyFirebaseTokenFromHeader(req.headers.authorization);
-    if (!caller) {
-      return res.status(401).json({ error: 'Yêu cầu đăng nhập.' });
-    }
+    const caller = await requireTeacherOrAdmin(req, res);
+    if (!caller) return;
 
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
-      ...(req.headers.authorization ? { Authorization: req.headers.authorization } : {})
+      ...(req.headers.authorization ? { Authorization: normalizeBearerHeader(req.headers.authorization) } : {})
     };
 
     const resp = await fetch(`${baseDocUrl}/class_join_requests?pageSize=100`, { headers }).catch(() => null);
@@ -1620,7 +1689,7 @@ app.get('/api/classes/requests', async (req, res) => {
     if (resp && resp.ok) {
       const data = await resp.json();
       const docs = data.documents || [];
-      const isAdminUser = isUserAdmin(caller.uid, caller.email);
+      const isAdminUser = caller.role === 'admin';
 
       for (const d of docs) {
         const fields = d.fields || {};
@@ -1654,19 +1723,18 @@ app.get('/api/classes/requests', async (req, res) => {
 // Teacher approves join request
 app.post('/api/classes/requests/:id/approve', async (req, res) => {
   try {
-    const caller = await verifyFirebaseTokenFromHeader(req.headers.authorization);
-    if (!caller) {
-      return res.status(401).json({ error: 'Yêu cầu đăng nhập.' });
-    }
+    const caller = await requireTeacherOrAdmin(req, res);
+    if (!caller) return;
 
     const { id } = req.params;
+    const encodedId = encodeURIComponent(id);
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
-      ...(req.headers.authorization ? { Authorization: req.headers.authorization } : {})
+      ...(req.headers.authorization ? { Authorization: normalizeBearerHeader(req.headers.authorization) } : {})
     };
 
     // 1. Fetch join request
-    const reqResp = await fetch(`${baseDocUrl}/class_join_requests/${id}`, { headers }).catch(() => null);
+    const reqResp = await fetch(`${baseDocUrl}/class_join_requests/${encodedId}`, { headers }).catch(() => null);
     if (!reqResp || !reqResp.ok) {
       return res.status(404).json({ error: 'Không tìm thấy yêu cầu tham gia lớp.' });
     }
@@ -1675,18 +1743,23 @@ app.post('/api/classes/requests/:id/approve', async (req, res) => {
     const reqFields = reqDoc.fields || {};
     const teacherId = reqFields.teacherId?.stringValue || '';
     const classId = reqFields.classId?.stringValue || '';
-    const studentUid = reqFields.studentUid?.stringValue || '';
+    const studentUid = reqFields.studentUid?.stringValue || reqFields.studentId?.stringValue || '';
     const studentName = reqFields.studentName?.stringValue || 'Học sinh';
     const className = reqFields.className?.stringValue || 'Lớp học';
 
-    if (teacherId !== caller.uid && !isUserAdmin(caller.uid, caller.email)) {
+    if (teacherId !== caller.uid && caller.role !== 'admin') {
       return res.status(403).json({ error: 'Từ chối: Bạn không sở hữu lớp học này.' });
     }
+    if (!classId || !studentUid) {
+      return res.status(400).json({ error: 'Dữ liệu yêu cầu tham gia lớp không đầy đủ (thiếu classId hoặc studentUid).' });
+    }
 
+    const encodedClassId = encodeURIComponent(classId);
+    const encodedStudentUid = encodeURIComponent(studentUid);
     const now = new Date().toISOString();
 
     // 2. Patch join request status to approved
-    await fetch(`${baseDocUrl}/class_join_requests/${id}?updateMask.fieldPaths=status&updateMask.fieldPaths=approvedAt&updateMask.fieldPaths=approvedBy&updateMask.fieldPaths=reviewedAt&updateMask.fieldPaths=reviewedBy`, {
+    await fetch(`${baseDocUrl}/class_join_requests/${encodedId}?updateMask.fieldPaths=status&updateMask.fieldPaths=approvedAt&updateMask.fieldPaths=approvedBy&updateMask.fieldPaths=reviewedAt&updateMask.fieldPaths=reviewedBy`, {
       method: 'PATCH',
       headers,
       body: JSON.stringify({
@@ -1701,7 +1774,7 @@ app.post('/api/classes/requests/:id/approve', async (req, res) => {
     });
 
     // 3. Fetch class and append studentUid
-    const clsResp = await fetch(`${baseDocUrl}/classes/${classId}`, { headers }).catch(() => null);
+    const clsResp = await fetch(`${baseDocUrl}/classes/${encodedClassId}`, { headers }).catch(() => null);
     if (clsResp && clsResp.ok) {
       const clsDoc = await clsResp.json();
       const existingValues = clsDoc.fields?.studentIds?.arrayValue?.values || [];
@@ -1709,7 +1782,7 @@ app.post('/api/classes/requests/:id/approve', async (req, res) => {
       studentIdsSet.add(studentUid);
 
       const updatedArray = Array.from(studentIdsSet).map(s => ({ stringValue: s }));
-      await fetch(`${baseDocUrl}/classes/${classId}?updateMask.fieldPaths=studentIds&updateMask.fieldPaths=updatedAt`, {
+      await fetch(`${baseDocUrl}/classes/${encodedClassId}?updateMask.fieldPaths=studentIds&updateMask.fieldPaths=updatedAt`, {
         method: 'PATCH',
         headers,
         body: JSON.stringify({
@@ -1722,7 +1795,7 @@ app.post('/api/classes/requests/:id/approve', async (req, res) => {
     }
 
     // 4. Update or create student profile in /students/{studentUid}
-    const stuResp = await fetch(`${baseDocUrl}/students/${studentUid}`, { headers }).catch(() => null);
+    const stuResp = await fetch(`${baseDocUrl}/students/${encodedStudentUid}`, { headers }).catch(() => null);
     if (stuResp && stuResp.ok) {
       const stuDoc = await stuResp.json();
       const existingClassValues = stuDoc.fields?.classIds?.arrayValue?.values || [];
@@ -1730,7 +1803,7 @@ app.post('/api/classes/requests/:id/approve', async (req, res) => {
       classIdsSet.add(classId);
       const updatedClassArray = Array.from(classIdsSet).map(c => ({ stringValue: c }));
 
-      await fetch(`${baseDocUrl}/students/${studentUid}?updateMask.fieldPaths=classIds&updateMask.fieldPaths=classId&updateMask.fieldPaths=updatedAt`, {
+      await fetch(`${baseDocUrl}/students/${encodedStudentUid}?updateMask.fieldPaths=classIds&updateMask.fieldPaths=classId&updateMask.fieldPaths=updatedAt`, {
         method: 'PATCH',
         headers,
         body: JSON.stringify({
@@ -1745,7 +1818,7 @@ app.post('/api/classes/requests/:id/approve', async (req, res) => {
 
     // 5. Create/Update deterministic class_enrollments record
     const enrId = `enr_${classId}_${studentUid}`;
-    await fetch(`${baseDocUrl}/class_enrollments/${enrId}`, {
+    await fetch(`${baseDocUrl}/class_enrollments/${encodeURIComponent(enrId)}`, {
       method: 'PATCH',
       headers,
       body: JSON.stringify({
@@ -1778,18 +1851,17 @@ app.post('/api/classes/requests/:id/approve', async (req, res) => {
 // Teacher rejects join request
 app.post('/api/classes/requests/:id/reject', async (req, res) => {
   try {
-    const caller = await verifyFirebaseTokenFromHeader(req.headers.authorization);
-    if (!caller) {
-      return res.status(401).json({ error: 'Yêu cầu đăng nhập.' });
-    }
+    const caller = await requireTeacherOrAdmin(req, res);
+    if (!caller) return;
 
     const { id } = req.params;
+    const encodedId = encodeURIComponent(id);
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
-      ...(req.headers.authorization ? { Authorization: req.headers.authorization } : {})
+      ...(req.headers.authorization ? { Authorization: normalizeBearerHeader(req.headers.authorization) } : {})
     };
 
-    const reqResp = await fetch(`${baseDocUrl}/class_join_requests/${id}`, { headers }).catch(() => null);
+    const reqResp = await fetch(`${baseDocUrl}/class_join_requests/${encodedId}`, { headers }).catch(() => null);
     if (!reqResp || !reqResp.ok) {
       return res.status(404).json({ error: 'Không tìm thấy yêu cầu tham gia lớp.' });
     }
@@ -1799,12 +1871,12 @@ app.post('/api/classes/requests/:id/reject', async (req, res) => {
     const teacherId = reqFields.teacherId?.stringValue || '';
     const studentName = reqFields.studentName?.stringValue || 'Học sinh';
 
-    if (teacherId !== caller.uid && !isUserAdmin(caller.uid, caller.email)) {
+    if (teacherId !== caller.uid && caller.role !== 'admin') {
       return res.status(403).json({ error: 'Từ chối: Bạn không sở hữu lớp học này.' });
     }
 
     const now = new Date().toISOString();
-    await fetch(`${baseDocUrl}/class_join_requests/${id}?updateMask.fieldPaths=status&updateMask.fieldPaths=reviewedAt&updateMask.fieldPaths=reviewedBy`, {
+    await fetch(`${baseDocUrl}/class_join_requests/${encodedId}?updateMask.fieldPaths=status&updateMask.fieldPaths=reviewedAt&updateMask.fieldPaths=reviewedBy`, {
       method: 'PATCH',
       headers,
       body: JSON.stringify({
@@ -2023,13 +2095,13 @@ app.put('/api/storage/direct-upload/:fileId', express.raw({ type: '*/*', limit: 
 
     if (shouldInspectImageMagicBytes) {
       if (normalizedMime === 'image/svg+xml') {
-        const headText = bodyBuffer.subarray(0, 65536).toString('utf-8');
+        const svgText = bodyBuffer.toString('utf-8');
         const hasUnsafeSvg =
-          /<script[\s>]/i.test(headText) ||
-          /<foreignObject[\s>]/i.test(headText) ||
-          /\bon[a-z]+\s*=/i.test(headText) ||
-          /javascript:/i.test(headText);
-        if (!/<svg[\s>]/i.test(headText) || hasUnsafeSvg) {
+          /<script[\s>]/i.test(svgText) ||
+          /<foreignObject[\s>]/i.test(svgText) ||
+          /\bon[a-z]+\s*=/i.test(svgText) ||
+          /javascript:/i.test(svgText);
+        if (!/<svg[\s>]/i.test(svgText) || hasUnsafeSvg) {
           return res.status(400).json({ error: 'Tệp SVG không hợp lệ hoặc chứa nội dung không an toàn.' });
         }
         safeExt = 'svg';
@@ -2068,6 +2140,10 @@ app.put('/api/storage/direct-upload/:fileId', express.raw({ type: '*/*', limit: 
     }
     fs.writeFileSync(destPath, bodyBuffer);
 
+    const safeDownloadUrl = isQuestionImage
+      ? `/api/storage/download/${encodeURIComponent(fileId)}?path=${encodeURIComponent(pending.objectPath)}`
+      : `/api/storage/download/${encodeURIComponent(fileId)}`;
+
     const records = loadRegistry().filter(r => r.fileId !== fileId);
     const record: StoredFileMetadata = {
       fileId,
@@ -2085,7 +2161,7 @@ app.put('/api/storage/direct-upload/:fileId', express.raw({ type: '*/*', limit: 
       createdAt: new Date().toISOString(),
       status: 'verified',
       localFilePath: destPath,
-      downloadUrl: `/uploads/${subFolder}/${localFileName}`
+      downloadUrl: safeDownloadUrl
     };
     records.push(record);
     saveRegistry(records);
@@ -2427,6 +2503,7 @@ app.post('/api/storage/verify-and-save', async (req, res) => {
     }
 
     let downloadUrl = '';
+    let preservedLocalFilePath: string | undefined;
     const isSupabase = Boolean(supabaseAdmin);
 
     if (supabaseAdmin) {
@@ -2434,7 +2511,7 @@ app.post('/api/storage/verify-and-save', async (req, res) => {
       if (isQuestionImage) {
         const { data: blobData, error: dlError } = await supabaseAdmin.storage
           .from(SUPABASE_BUCKET)
-          .download(objectPath);
+          .download(normalizedPath);
         if (dlError || !blobData) {
           return res.status(404).json({
             error: 'Xác thực ảnh thất bại: Không tìm thấy ảnh trong kho lưu trữ.',
@@ -2443,15 +2520,18 @@ app.post('/api/storage/verify-and-save', async (req, res) => {
         }
         const arrBuf = await blobData.arrayBuffer();
         const bytes = new Uint8Array(arrBuf);
-        if (normalizeImageMimeType(mimeType) === 'image/svg+xml') {
-          const headText = Buffer.from(bytes.subarray(0, 65536)).toString('utf-8');
+        const isSvgFile =
+          normalizedPath.toLowerCase().endsWith('.svg') &&
+          (normalizeImageMimeType(mimeType) === 'image/svg+xml' || !mimeType);
+        if (isSvgFile) {
+          const svgText = Buffer.from(bytes).toString('utf-8');
           const hasUnsafeSvg =
-            /<script[\s>]/i.test(headText) ||
-            /<foreignObject[\s>]/i.test(headText) ||
-            /\bon[a-z]+\s*=/i.test(headText) ||
-            /javascript:/i.test(headText);
-          if (bytes.length > MAX_QUESTION_IMAGE_BYTES || !/<svg[\s>]/i.test(headText) || hasUnsafeSvg) {
-            await supabaseAdmin.storage.from(SUPABASE_BUCKET).remove([objectPath]).catch(() => {});
+            /<script[\s>]/i.test(svgText) ||
+            /<foreignObject[\s>]/i.test(svgText) ||
+            /\bon[a-z]+\s*=/i.test(svgText) ||
+            /javascript:/i.test(svgText);
+          if (bytes.length > MAX_QUESTION_IMAGE_BYTES || !/<svg[\s>]/i.test(svgText) || hasUnsafeSvg) {
+            await supabaseAdmin.storage.from(SUPABASE_BUCKET).remove([normalizedPath]).catch(() => {});
             return res.status(400).json({ error: 'Tệp SVG không hợp lệ hoặc chứa mã không an toàn.' });
           }
         } else {
@@ -2461,7 +2541,7 @@ app.post('/api/storage/verify-and-save', async (req, res) => {
           });
           if (!imgCheck.valid) {
             // Immediately remove rejected/spoofed object from Supabase Storage
-            await supabaseAdmin.storage.from(SUPABASE_BUCKET).remove([objectPath]).catch(() => {});
+            await supabaseAdmin.storage.from(SUPABASE_BUCKET).remove([normalizedPath]).catch(() => {});
             return res.status(400).json({
               error: imgCheck.error || 'Tệp tải lên không phải hình ảnh hợp lệ.'
             });
@@ -2472,7 +2552,7 @@ app.post('/api/storage/verify-and-save', async (req, res) => {
       // Verify that the object actually exists in the private Supabase Storage bucket
       const { data, error } = await supabaseAdmin.storage
         .from(SUPABASE_BUCKET)
-        .createSignedUrl(objectPath, 3600); // 1 hour test signed URL
+        .createSignedUrl(normalizedPath, 3600); // 1 hour test signed URL
 
       if (error || !data?.signedUrl) {
         console.error('[Supabase Verification Failed]', error);
@@ -2484,10 +2564,10 @@ app.post('/api/storage/verify-and-save', async (req, res) => {
       // For question images, return a durable download redirect URL so saved questions keep working
       // even after signed URLs expire or serverless instances cold-start.
       downloadUrl = isQuestionImage
-        ? `/api/storage/download/${encodeURIComponent(fileId)}?path=${encodeURIComponent(objectPath)}`
+        ? `/api/storage/download/${encodeURIComponent(fileId)}?path=${encodeURIComponent(normalizedPath)}`
         : data.signedUrl;
     } else {
-      // Local fallback verification
+      // Local fallback verification: preserve localFilePath written by /api/storage/direct-upload/:fileId
       const records = loadRegistry();
       const existing = records.find(r => r.fileId === fileId);
       if (isQuestionImage && !existing) {
@@ -2495,7 +2575,10 @@ app.post('/api/storage/verify-and-save', async (req, res) => {
           error: 'Xác thực ảnh thất bại: Không tìm thấy tệp đã tải lên trên máy chủ.'
         });
       }
-      downloadUrl = existing?.downloadUrl || `/uploads/attachments/${fileId}`;
+      preservedLocalFilePath = existing?.localFilePath;
+      downloadUrl = isQuestionImage
+        ? `/api/storage/download/${encodeURIComponent(fileId)}?path=${encodeURIComponent(normalizedPath)}`
+        : `/api/storage/download/${encodeURIComponent(fileId)}`;
     }
 
     // Construct metadata strictly according to Requirement 6
@@ -2504,7 +2587,7 @@ app.post('/api/storage/verify-and-save', async (req, res) => {
       originalName: originalName || 'file',
       storageProvider: isSupabase ? 'supabase' : 'server',
       bucketName: SUPABASE_BUCKET,
-      objectPath,
+      objectPath: normalizedPath,
       mimeType: mimeType || 'application/octet-stream',
       fileSize: Number(fileSize) || 0,
       uploadedBy: uploadedBy || 'anonymous',
@@ -2514,6 +2597,7 @@ app.post('/api/storage/verify-and-save', async (req, res) => {
       examId: examId || null,
       createdAt: new Date().toISOString(),
       status: 'verified',
+      ...(preservedLocalFilePath ? { localFilePath: preservedLocalFilePath } : {}),
       downloadUrl
     };
 
@@ -2552,7 +2636,27 @@ app.post('/api/storage/signed-download-url', async (req, res) => {
     if (!caller) return;
 
     const { fileId, objectPath } = req.body || {};
-    const pathToCheck = normalizeObjectPath(objectPath || '');
+    let resolvedFileId = typeof fileId === 'string' ? fileId.trim() : '';
+    let rawObjectPath = typeof objectPath === 'string' ? objectPath.trim() : '';
+
+    // Support clients passing internal /api/storage/download/:fileId(?path=...) URLs as objectPath
+    if (rawObjectPath.startsWith('/api/storage/download/')) {
+      try {
+        const parsed = new URL(rawObjectPath, 'http://localhost');
+        const qp = parsed.searchParams.get('path');
+        const idMatch = parsed.pathname.match(/\/api\/storage\/download\/([a-zA-Z0-9_-]+)/);
+        if (idMatch && !resolvedFileId) {
+          resolvedFileId = idMatch[1];
+        }
+        rawObjectPath = qp ? qp.trim() : '';
+      } catch {
+        // leave rawObjectPath as-is so validation rejects malformed input
+      }
+    }
+
+    const registry = loadRegistry();
+    const matchById = resolvedFileId ? registry.find(r => r.fileId === resolvedFileId) : undefined;
+    const pathToCheck = normalizeObjectPath(rawObjectPath || matchById?.objectPath || '');
 
     const decision = authorizeStorageDownload({
       caller,
@@ -2580,8 +2684,7 @@ app.post('/api/storage/signed-download-url', async (req, res) => {
       });
     }
 
-    const registry = loadRegistry();
-    const match = registry.find(r => r.fileId === fileId || r.objectPath === pathToCheck);
+    const match = matchById || registry.find(r => r.objectPath === pathToCheck);
     if (!match) {
       return res.status(404).json({ error: 'Không tìm thấy tệp tin yêu cầu.' });
     }
@@ -2606,10 +2709,9 @@ app.get('/api/storage/download/:fileId', async (req, res) => {
     const record = registry.find(r => r.fileId === fileId);
 
     const rawQueryPath = typeof req.query.path === 'string' ? req.query.path.trim() : '';
-    const isAllowedImagePath = isPublicSafeImageObjectPath(rawQueryPath);
 
     const supabaseObjectPath = normalizeObjectPath(
-      record?.objectPath || (isAllowedImagePath ? rawQueryPath : '')
+      record?.objectPath || rawQueryPath
     );
 
     if (!supabaseObjectPath || isPathTraversalAttempt(supabaseObjectPath)) {
@@ -2776,11 +2878,14 @@ app.post('/api/storage/upload', async (req, res) => {
     const targetDir = path.join(UPLOADS_ROOT, safeFolder, safeUploader);
     fs.mkdirSync(targetDir, { recursive: true });
 
-    const sanitizedName = fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
+    const sanitizedName = fileName.replace(/[^a-zA-Z0-9._-]/g, '_').replace(/\.{2,}/g, '_');
     const timestamp = Date.now();
     const fileId = `file_${timestamp}_${Math.random().toString(36).substring(2, 8)}`;
     const savedFileName = `${timestamp}_${sanitizedName}`;
-    const destinationPath = path.join(targetDir, savedFileName);
+    const destinationPath = path.resolve(targetDir, savedFileName);
+    if (!destinationPath.startsWith(path.resolve(targetDir) + path.sep)) {
+      return res.status(400).json({ error: 'Tên tệp không hợp lệ.' });
+    }
 
     fs.writeFileSync(destinationPath, buffer);
 
@@ -2799,7 +2904,7 @@ app.post('/api/storage/upload', async (req, res) => {
       mimeType,
       fileSize: buffer.length,
       uploadedBy: uploaderId,
-      uploadedByRole: 'teacher',
+      uploadedByRole: effectiveRole,
       assignmentId,
       createdAt: new Date().toISOString(),
       status: 'verified',
@@ -3048,36 +3153,102 @@ function getDurableAnswerKeyStoragePath(examId: string): string {
   return `private/exam-answer-keys/${safeId}.json`;
 }
 
-async function persistAnswerKeyToDurableStorage(
-  examId: string,
-  keyDoc: ProtectedExamAnswerKeyDocument
-): Promise<void> {
-  if (!supabaseAdmin || !examId) return;
-  try {
-    const objectPath = getDurableAnswerKeyStoragePath(examId);
-    const payload = Buffer.from(JSON.stringify(keyDoc), 'utf-8');
-    const { error } = await supabaseAdmin.storage
-      .from(SUPABASE_BUCKET)
-      .upload(objectPath, payload, {
-        contentType: 'application/json',
-        upsert: true,
-      });
-    if (error) {
-      console.warn('[ExamAnswerKeys] Durable Supabase upload warning:', error.message);
-    }
-  } catch (err: any) {
-    console.warn('[ExamAnswerKeys] Durable Supabase upload exception:', err?.message || err);
+const examAnswerKeyReadCache = new Map<string, { keyDoc: ProtectedExamAnswerKeyDocument; expiresAt: number }>();
+const ANSWER_KEY_CACHE_TTL_MS = 5000;
+
+function invalidateAnswerKeyCache(examId?: string): void {
+  if (examId) {
+    examAnswerKeyReadCache.delete(examId);
+  } else {
+    examAnswerKeyReadCache.clear();
   }
 }
 
+async function persistAnswerKeyToDurableStorage(
+  examId: string,
+  keyDoc: ProtectedExamAnswerKeyDocument
+): Promise<{ persisted: boolean; backend?: 'supabase' | 'firestore' | 'supabase+firestore'; error?: string }> {
+  if (!examId) {
+    return { persisted: false, error: 'Missing examId' };
+  }
+  const hasSupabase = Boolean(supabaseAdmin);
+  const hasFirestore = isServerFirestoreAdminConfigured();
+  if (!hasSupabase && !hasFirestore) {
+    return { persisted: false, error: 'No durable answer-key backend configured' };
+  }
+
+  let supabasePersisted = false;
+  let firestorePersisted = false;
+  let lastError = '';
+
+  if (supabaseAdmin) {
+    try {
+      const objectPath = getDurableAnswerKeyStoragePath(examId);
+      const payload = Buffer.from(JSON.stringify(keyDoc), 'utf-8');
+      const { error } = await supabaseAdmin.storage
+        .from(SUPABASE_BUCKET)
+        .upload(objectPath, payload, {
+          contentType: 'application/json',
+          upsert: true,
+        });
+      if (error) {
+        lastError = error.message || 'Supabase upload failed';
+        console.warn('[ExamAnswerKeys] Durable Supabase upload warning:', error.message);
+      } else {
+        supabasePersisted = true;
+      }
+    } catch (err: any) {
+      lastError = err?.message || 'Supabase upload exception';
+      console.warn('[ExamAnswerKeys] Durable Supabase upload exception:', err?.message || err);
+    }
+  }
+
+  if (hasFirestore) {
+    try {
+      const fsRes = await adminUpsertFirestoreDocument(
+        'exam_answer_keys',
+        examId,
+        keyDoc as unknown as Record<string, unknown>
+      );
+      if (fsRes.persisted) {
+        firestorePersisted = true;
+      } else if (fsRes.error) {
+        lastError = fsRes.error;
+      }
+    } catch (err: any) {
+      lastError = err?.message || 'Firestore answer-key upsert exception';
+    }
+  }
+
+  if (!supabasePersisted && !firestorePersisted) {
+    return { persisted: false, error: lastError || 'Durable answer-key persistence failed' };
+  }
+
+  const backend =
+    supabasePersisted && firestorePersisted
+      ? 'supabase+firestore'
+      : supabasePersisted
+      ? 'supabase'
+      : 'firestore';
+  return { persisted: true, backend };
+}
+
 async function loadProtectedAnswerKeyDurable(
-  examId: string
+  examId: string,
+  options?: { forceRefresh?: boolean }
 ): Promise<ProtectedExamAnswerKeyDocument | null> {
   if (!examId) return null;
-  const registry = loadExamAnswerKeysRegistry();
-  if (registry[examId]) {
-    return registry[examId];
+  const forceRefresh = Boolean(options?.forceRefresh);
+  const hasDurableBackend = Boolean(supabaseAdmin) || isServerFirestoreAdminConfigured();
+
+  // Short-TTL in-memory cache ensures multi-instance teacher edits propagate quickly without stale /tmp keys
+  if (!forceRefresh) {
+    const cached = examAnswerKeyReadCache.get(examId);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.keyDoc;
+    }
   }
+
   if (supabaseAdmin) {
     try {
       const objectPath = getDurableAnswerKeyStoragePath(examId);
@@ -3088,6 +3259,11 @@ async function loadProtectedAnswerKeyDurable(
         const text = await data.text();
         const parsed = JSON.parse(text) as ProtectedExamAnswerKeyDocument;
         if (parsed && parsed.entries) {
+          examAnswerKeyReadCache.set(examId, {
+            keyDoc: parsed,
+            expiresAt: Date.now() + ANSWER_KEY_CACHE_TTL_MS,
+          });
+          const registry = loadExamAnswerKeysRegistry();
           registry[examId] = parsed;
           saveExamAnswerKeysRegistry(registry);
           return parsed;
@@ -3103,10 +3279,27 @@ async function loadProtectedAnswerKeyDurable(
     const fsKeyDoc = await adminGetFirestoreDocument('exam_answer_keys', examId);
     if (fsKeyDoc && fsKeyDoc.entries && typeof fsKeyDoc.entries === 'object') {
       const parsed = fsKeyDoc as unknown as ProtectedExamAnswerKeyDocument;
+      examAnswerKeyReadCache.set(examId, {
+        keyDoc: parsed,
+        expiresAt: Date.now() + ANSWER_KEY_CACHE_TTL_MS,
+      });
+      const registry = loadExamAnswerKeysRegistry();
       registry[examId] = parsed;
       saveExamAnswerKeysRegistry(registry);
       return parsed;
     }
+  }
+
+  // Fallback to local registry (primary store in local non-Supabase dev; last-resort fallback if durable fetch failed)
+  const registry = loadExamAnswerKeysRegistry();
+  if (registry[examId]) {
+    if (!hasDurableBackend) {
+      examAnswerKeyReadCache.set(examId, {
+        keyDoc: registry[examId],
+        expiresAt: Date.now() + ANSWER_KEY_CACHE_TTL_MS,
+      });
+    }
+    return registry[examId];
   }
 
   return null;
@@ -3129,7 +3322,7 @@ app.post('/api/exams/register-answer-key', async (req, res) => {
 
     // Enforce exam ownership against authoritative Firestore exam document
     const authExamMeta = await fetchAuthoritativeExamMetadata(resolvedExamId, req.headers.authorization);
-    const existingKey = await loadProtectedAnswerKeyDurable(resolvedExamId);
+    const existingKey = await loadProtectedAnswerKeyDurable(resolvedExamId, { forceRefresh: true });
     const examOwnerTeacherId = authExamMeta?.teacherId || (existingKey as any)?.teacherId || null;
 
     const decision = authorizeAnswerKeyAccess({
@@ -3146,17 +3339,38 @@ app.post('/api/exams/register-answer-key', async (req, res) => {
       teacherId: examOwnerTeacherId || caller.uid,
       updatedAt: new Date().toISOString(),
     };
+
+    const hasDurableBackend = Boolean(supabaseAdmin) || isServerFirestoreAdminConfigured();
+    const durableRes = await persistAnswerKeyToDurableStorage(resolvedExamId, normalizedKeyDoc);
+    if ((hasDurableBackend || IS_VERCEL) && !durableRes.persisted) {
+      console.error(
+        `[Protected Answer Key Persist Failed] Exam ${resolvedExamId} by ${caller.uid}: ${durableRes.error}`
+      );
+      return res.status(503).json({
+        success: false,
+        persisted: false,
+        reasonCode: 'ANSWER_KEY_PERSISTENCE_FAILED',
+        error: 'Không thể lưu bảng đáp án lên kho lưu trữ bảo mật của máy chủ. Vui lòng thử lại.',
+      });
+    }
+
+    invalidateAnswerKeyCache(resolvedExamId);
+    examAnswerKeyReadCache.set(resolvedExamId, {
+      keyDoc: normalizedKeyDoc,
+      expiresAt: Date.now() + ANSWER_KEY_CACHE_TTL_MS,
+    });
     const registry = loadExamAnswerKeysRegistry();
     registry[resolvedExamId] = normalizedKeyDoc;
     saveExamAnswerKeysRegistry(registry);
-    await persistAnswerKeyToDurableStorage(resolvedExamId, normalizedKeyDoc);
 
     console.log(
-      `[Protected Answer Key Saved] Exam ${resolvedExamId} (${Object.keys(keyDoc.entries || {}).length} keys) by ${caller.uid}`
+      `[Protected Answer Key Saved] Exam ${resolvedExamId} (${Object.keys(keyDoc.entries || {}).length} keys) by ${caller.uid} backend=${durableRes.backend || 'local'}`
     );
 
     return res.json({
       success: true,
+      persisted: true,
+      persistenceBackend: durableRes.backend || 'local',
       examId: resolvedExamId,
     });
   } catch (error: any) {
@@ -3172,7 +3386,7 @@ app.get('/api/exams/:examId/answer-key', async (req, res) => {
 
     const { examId } = req.params;
     const authExamMeta = await fetchAuthoritativeExamMetadata(examId, req.headers.authorization);
-    const keyDoc = await loadProtectedAnswerKeyDurable(examId);
+    const keyDoc = await loadProtectedAnswerKeyDurable(examId, { forceRefresh: true });
     const examOwnerTeacherId = authExamMeta?.teacherId || (keyDoc as any)?.teacherId || null;
 
     const decision = authorizeAnswerKeyAccess({
@@ -3284,12 +3498,15 @@ async function loadAuthoritativeAttemptFromSupabase(
 }
 
 async function listAuthoritativeAttemptsForExamFromSupabase(
-  examId: string
+  examId: string,
+  options?: { bypassCache?: boolean }
 ): Promise<AuthoritativeAttemptRecord[]> {
   if (!supabaseAdmin || !examId || !/^[a-zA-Z0-9_-]{2,128}$/.test(examId)) return [];
-  const cached = examAttemptsReadCache.get(examId);
-  if (cached && cached.expiresAt > Date.now()) {
-    return cached.attempts;
+  if (!options?.bypassCache) {
+    const cached = examAttemptsReadCache.get(examId);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.attempts;
+    }
   }
   try {
     const folderPath = `${SUPABASE_ATTEMPTS_PREFIX}/${examId}`;
@@ -3433,7 +3650,9 @@ async function handleStartExamAttempt(req: express.Request, res: express.Respons
 
     const result = await withAttemptOperationLock(lockKey, async () => {
       const registry = loadAttemptsRegistry();
-      const durableExamAttempts = await listAuthoritativeAttemptsForExamFromSupabase(resolvedExamId);
+      const durableExamAttempts = await listAuthoritativeAttemptsForExamFromSupabase(resolvedExamId, {
+        bypassCache: true,
+      });
 
       // Gather authoritative server attempts for this student + exam (local registry + durable Supabase store)
       const serverStudentAttempts = mergeAuthoritativeAttempts(
@@ -3670,8 +3889,9 @@ app.post('/api/exams/finalize-attempt', async (req, res) => {
 
     const lockKey = `${resolvedExamId || 'exam'}::${resolvedStudentUid || resolvedStudentId}`;
 
+    // Hold per-(examId, student) lock across the ENTIRE check -> grade -> durable persist -> registry update
+    // to prevent TOCTOU race conditions on concurrent double-submits or retake-limit bypasses.
     const outcome = await withAttemptOperationLock(lockKey, async () => {
-      // Idempotency & immutability: Check if this attempt has already been submitted or graded
       const attemptsRegistry = loadAttemptsRegistry();
       const existing = attemptsRegistry.find(a => a.id === attemptId);
 
@@ -3704,14 +3924,40 @@ app.post('/api/exams/finalize-attempt', async (req, res) => {
       const now = new Date().toISOString();
       const nowMs = Date.now();
 
-      // Server-authoritative Attempt Limit enforcement (excluding duplicate submission of same attemptId handled above)
+      // Server-authoritative Attempt Limit enforcement using BOTH durable Supabase store & local registry
+      const durableExamAttempts = resolvedExamId
+        ? await listAuthoritativeAttemptsForExamFromSupabase(resolvedExamId, { bypassCache: true })
+        : [];
+      const durableSameAttempt = durableExamAttempts.find((a) => a.id === attemptId);
+      if (durableSameAttempt && isCompletedAttemptStatus(durableSameAttempt.status)) {
+        return {
+          statusCode: 409,
+          body: {
+            success: false,
+            error: 'Lượt làm bài này đã được nộp và khóa điểm, không thể chỉnh sửa hoặc nộp lại.',
+            reasonCode: 'ATTEMPT_ALREADY_FINALIZED',
+          },
+        };
+      }
+
+      const combinedStudentAttempts = mergeAuthoritativeAttempts(
+        attemptsRegistry.filter(
+          (a: any) =>
+            a &&
+            a.examId === resolvedExamId &&
+            attemptBelongsToStudent(a, resolvedStudentId, resolvedStudentUid)
+        ),
+        durableExamAttempts.filter(
+          (a: any) =>
+            a &&
+            a.examId === resolvedExamId &&
+            attemptBelongsToStudent(a, resolvedStudentId, resolvedStudentUid)
+        )
+      );
+
       const limitConfig = normalizeMaxAttempts(effectiveExamConfig);
-      const priorFinalizedAttempts = attemptsRegistry.filter(
-        (a: any) =>
-          a.examId === resolvedExamId &&
-          attemptBelongsToStudent(a, resolvedStudentId, resolvedStudentUid) &&
-          a.id !== attemptId &&
-          isCompletedAttemptStatus(a.status)
+      const priorFinalizedAttempts = combinedStudentAttempts.filter(
+        (a: any) => a.id !== attemptId && isCompletedAttemptStatus(a.status)
       );
       const priorFinalizedCount = priorFinalizedAttempts.length;
 
@@ -3726,244 +3972,243 @@ app.post('/api/exams/finalize-attempt', async (req, res) => {
         };
       }
 
+      const existingMeta = existing || durableExistingAttempt || null;
       const resolvedAttemptNumber =
-        typeof existing?.attemptNumber === 'number' && existing.attemptNumber > 0
-          ? existing.attemptNumber
+        typeof existingMeta?.attemptNumber === 'number' && existingMeta.attemptNumber > 0
+          ? existingMeta.attemptNumber
           : typeof attemptNumber === 'number' && attemptNumber > 0
           ? Math.floor(attemptNumber)
           : priorFinalizedCount + 1;
 
-      return {
-        statusCode: 0,
-        context: {
-          existing,
-          now,
-          nowMs,
-          resolvedAttemptNumber,
-        },
-      };
-    });
+      // Server-authoritative Deadline & Late Submission enforcement (60s grace for auto-submit clock skew)
+      let isLateSubmission = false;
+      const configuredDeadline = effectiveExamConfig?.deadline || effectiveExamConfig?.endTime;
+      if (configuredDeadline) {
+        const deadlineMs = new Date(configuredDeadline).getTime();
+        if (Number.isFinite(deadlineMs) && nowMs > deadlineMs + 60_000) {
+          if (!effectiveExamConfig?.allowLateSubmission) {
+            return {
+              statusCode: 403,
+              body: {
+                success: false,
+                error: 'Đã quá hạn nộp bài và giáo viên không cho phép nộp muộn.',
+              },
+            };
+          }
+          isLateSubmission = true;
+        }
+      }
 
-    if (outcome.statusCode !== 0) {
-      return res.status(outcome.statusCode).json(outcome.body);
-    }
+      // Normalize incoming questions into canonical Examination format and STRIP any client-injected answer keys!
+      const rawQuestions = Array.isArray(examSnapshot?.questions) ? examSnapshot.questions : [];
+      const normalizedQuestions = rawQuestions.map((q: any, idx: number) => {
+        const rawType = String(q.type || q.questionType || 'multiple_choice').toLowerCase();
+        const mappedType =
+          rawType === 'single_choice'
+            ? 'multiple_choice'
+            : rawType === 'numeric'
+            ? 'short_answer'
+            : rawType;
+        return {
+          ...q,
+          id: q.id || q.questionId || `q_${idx + 1}`,
+          questionId: q.questionId || q.id || `q_${idx + 1}`,
+          order: q.order || idx + 1,
+          type: mappedType,
+          content: q.content || q.questionText || '',
+          points: typeof q.points === 'number' && q.points > 0 ? q.points : 0.25,
+          options: Array.isArray(q.options)
+            ? q.options.map((o: any, oIdx: number) => ({
+                id: o.id || `opt_${idx}_${oIdx}`,
+                label: o.label || (mappedType === 'true_false' ? ['a', 'b', 'c', 'd'][oIdx] : ['A', 'B', 'C', 'D'][oIdx]),
+                content: o.content ?? o.text ?? '',
+              }))
+            : undefined,
+        };
+      });
 
-    const { existing, now, nowMs, resolvedAttemptNumber } = outcome.context!;
+      const baseExam: any = stripAnswerKeysFromExamination({
+        ...(effectiveExamConfig || {}),
+        id: resolvedExamId,
+        examTemplateType: effectiveExamConfig?.examTemplateType || effectiveExamConfig?.templateType || 'custom',
+        resultReleaseMode: effectiveExamConfig?.resultReleaseMode || 'score_only',
+        totalPoints: Number(effectiveExamConfig?.totalPoints) || 10,
+        questions: normalizedQuestions,
+      } as any);
 
-    // Server-authoritative Deadline & Late Submission enforcement (60s grace for auto-submit clock skew)
-    let isLateSubmission = false;
-    const configuredDeadline = effectiveExamConfig?.deadline || effectiveExamConfig?.endTime;
-    if (configuredDeadline) {
-      const deadlineMs = new Date(configuredDeadline).getTime();
-      if (Number.isFinite(deadlineMs) && nowMs > deadlineMs + 60_000) {
-        if (!effectiveExamConfig?.allowLateSubmission) {
-          return res.status(403).json({
+      // Merge protected answer keys from durable storage (private Supabase Storage + TTL cache)
+      const protectedKeyDoc = resolvedExamId
+        ? await loadProtectedAnswerKeyDurable(resolvedExamId)
+        : null;
+      const examWithKeys = mergeAnswerKeysIntoExamination(baseExam, protectedKeyDoc);
+
+      // Fail-safe: NEVER grade an exam as bogus 0/N if the authoritative answer key is missing on this instance
+      if (!hasAuthoritativeAnswerKeys(examWithKeys)) {
+        console.error(
+          `[Exam Finalize Blocked] Missing authoritative answer keys for exam ${resolvedExamId} (attempt ${attemptId}). Refusing to persist 0-score.`
+        );
+        return {
+          statusCode: 503,
+          body: {
             success: false,
-            error: 'Đã quá hạn nộp bài và giáo viên không cho phép nộp muộn.',
-          });
-        }
-        isLateSubmission = true;
+            error:
+              'Bảng đáp án của đề thi chưa sẵn sàng trên máy chủ chấm bài. Vui lòng thử nộp lại sau giây lát hoặc báo giáo viên mở lại đề thi để đồng bộ đáp án.',
+            reasonCode: 'ANSWER_KEY_UNAVAILABLE',
+          },
+        };
       }
-    }
 
-    // Normalize incoming questions into canonical Examination format and STRIP any client-injected answer keys!
-    const rawQuestions = Array.isArray(examSnapshot?.questions) ? examSnapshot.questions : [];
-    const normalizedQuestions = rawQuestions.map((q: any, idx: number) => {
-      const rawType = String(q.type || q.questionType || 'multiple_choice').toLowerCase();
-      const mappedType =
-        rawType === 'single_choice'
-          ? 'multiple_choice'
-          : rawType === 'numeric'
-          ? 'short_answer'
-          : rawType;
-      return {
-        ...q,
-        id: q.id || q.questionId || `q_${idx + 1}`,
-        questionId: q.questionId || q.id || `q_${idx + 1}`,
-        order: q.order || idx + 1,
-        type: mappedType,
-        content: q.content || q.questionText || '',
-        points: typeof q.points === 'number' && q.points > 0 ? q.points : 0.25,
-        options: Array.isArray(q.options)
-          ? q.options.map((o: any, oIdx: number) => ({
-              id: o.id || `opt_${idx}_${oIdx}`,
-              label: o.label || (mappedType === 'true_false' ? ['a', 'b', 'c', 'd'][oIdx] : ['A', 'B', 'C', 'D'][oIdx]),
-              content: o.content ?? o.text ?? '',
-            }))
-          : undefined,
+      // Flatten answers map (handle both { [qId]: { answer: val } } and { [qId]: val })
+      const flatAnswers: Record<string, any> = {};
+      if (answers && typeof answers === 'object') {
+        for (const [k, v] of Object.entries(answers)) {
+          if (v && typeof v === 'object' && 'answer' in (v as any)) {
+            flatAnswers[k] = (v as any).answer;
+          } else {
+            flatAnswers[k] = v;
+          }
+        }
+      }
+
+      const revealCorrectAnswers = shouldRevealAnswersToStudent(examWithKeys);
+      const gradingOutput = gradeExaminationSubmission(examWithKeys, flatAnswers, {
+        revealCorrectAnswers,
+      });
+
+      const finalScore = gradingOutput.totalScore;
+      const maxPossibleScore = gradingOutput.maxScore;
+      const percentage = gradingOutput.percentage;
+      const configuredPassingScore =
+        typeof effectiveExamConfig?.passingScore === 'number' && Number.isFinite(effectiveExamConfig.passingScore)
+          ? effectiveExamConfig.passingScore
+          : undefined;
+      const passed =
+        configuredPassingScore !== undefined
+          ? finalScore >= configuredPassingScore
+          : percentage >= 50;
+      const hasEssayQuestions = gradingOutput.gradingPending;
+      const finalStatus = reason === 'timeout' ? 'timeout' : (hasEssayQuestions ? 'submitted' : 'graded');
+
+      const questionGradingResults = Object.values(gradingOutput.gradingResults).map((gr) => ({
+        ...gr,
+        questionType: examWithKeys.questions.find((q: any) => q.id === gr.questionId)?.type || 'multiple_choice',
+        needsTeacherReview: gr.gradingStatus === 'pending_review',
+      }));
+
+      const resolvedStartTime = startTime || existingMeta?.startTime || existingMeta?.createdAt || now;
+      const durationMinutes = Number(effectiveExamConfig?.durationMinutes) || 90;
+      const maxDurationSec = Math.max(60, durationMinutes * 60);
+      const rawDiffSec = Math.round((new Date(now).getTime() - new Date(resolvedStartTime).getTime()) / 1000);
+      const resolvedCompletionSec =
+        typeof completionTimeSeconds === 'number' && completionTimeSeconds > 0
+          ? Math.min(maxDurationSec, Math.max(1, Math.round(completionTimeSeconds)))
+          : Number.isFinite(rawDiffSec) && rawDiffSec > 0
+          ? Math.min(maxDurationSec, rawDiffSec)
+          : 60;
+
+      const finalizedAttempt = {
+        id: attemptId,
+        examId: resolvedExamId,
+        examTitle: effectiveExamConfig?.title || 'Kỳ thi trực tuyến',
+        subjectName: effectiveExamConfig?.subjectName || 'Môn học',
+        examTemplateType: examWithKeys.examTemplateType,
+        resultReleaseMode: examWithKeys.resultReleaseMode,
+        studentId: resolvedStudentId,
+        studentUid: resolvedStudentUid,
+        studentName: studentName || caller?.displayName || existing?.studentName || 'Học sinh',
+        classId: classId || existing?.classId || effectiveExamConfig?.classId || effectiveExamConfig?.classIds?.[0] || '',
+        className: className || existing?.className || effectiveExamConfig?.classNames?.[0] || '',
+        teacherId: effectiveExamConfig?.teacherId || (existing?.teacherId && existing.teacherId !== 'teacher_assigned' ? existing.teacherId : '') || 'teacher_assigned',
+        attemptNumber: resolvedAttemptNumber,
+        randomizedQuestionIds: existing?.randomizedQuestionIds || [],
+        randomizedOptionsMap: existing?.randomizedOptionsMap,
+        deadline: existing?.deadline || now,
+        answers: flatAnswers,
+        status: finalStatus,
+        startTime: resolvedStartTime,
+        submitTime: now,
+        submittedAt: now,
+        isLate: isLateSubmission,
+        completionTimeSeconds: resolvedCompletionSec,
+        score: finalScore,
+        totalScore: finalScore,
+        maxScore: maxPossibleScore,
+        percentage,
+        passed,
+        correctCount: gradingOutput.correctCount,
+        wrongCount: gradingOutput.wrongCount,
+        unansweredCount: gradingOutput.unansweredCount,
+        mcqCorrectCount: gradingOutput.mcqCorrectCount,
+        trueFalseCorrectStatementsCount: gradingOutput.trueFalseCorrectStatementsCount,
+        shortAnswerCorrectCount: gradingOutput.shortAnswerCorrectCount,
+        sectionScores: gradingOutput.sectionScores,
+        gradingResults: gradingOutput.gradingResults,
+        gradingCompletedAt: now,
+        gradingPending: hasEssayQuestions,
+        hasPendingEssayGrading: hasEssayQuestions,
+        questionGradingResults,
+        updatedAt: now,
+        createdAt: existingMeta?.createdAt || resolvedStartTime,
+        userId: resolvedStudentUid,
+        serverPersisted: true,
       };
-    });
 
-    const baseExam: any = stripAnswerKeysFromExamination({
-      ...(effectiveExamConfig || {}),
-      id: resolvedExamId,
-      examTemplateType: effectiveExamConfig?.examTemplateType || effectiveExamConfig?.templateType || 'custom',
-      resultReleaseMode: effectiveExamConfig?.resultReleaseMode || 'score_only',
-      totalPoints: Number(effectiveExamConfig?.totalPoints) || 10,
-      questions: normalizedQuestions,
-    } as any);
-
-    // Merge protected answer keys from durable storage (private Supabase Storage + /tmp cache)
-    const protectedKeyDoc = resolvedExamId
-      ? await loadProtectedAnswerKeyDurable(resolvedExamId)
-      : null;
-    const examWithKeys = mergeAnswerKeysIntoExamination(baseExam, protectedKeyDoc);
-
-    // Fail-safe: NEVER grade an exam as bogus 0/N if the authoritative answer key is missing on this instance
-    if (!hasAuthoritativeAnswerKeys(examWithKeys)) {
-      console.error(
-        `[Exam Finalize Blocked] Missing authoritative answer keys for exam ${resolvedExamId} (attempt ${attemptId}). Refusing to persist 0-score.`
-      );
-      return res.status(503).json({
-        success: false,
-        error:
-          'Bảng đáp án của đề thi chưa sẵn sàng trên máy chủ chấm bài. Vui lòng thử nộp lại sau giây lát hoặc báo giáo viên mở lại đề thi để đồng bộ đáp án.',
-        reasonCode: 'ANSWER_KEY_UNAVAILABLE',
+      // Fail-closed authoritative server-side persistence (Supabase Private Storage + optional Firebase Service Account; ZERO client-side score fallback)
+      const persistDecision = await persistFinalizedAttemptUnified({
+        examId: resolvedExamId,
+        attemptId,
+        finalizedAttempt,
+        supabaseConfigured: Boolean(supabaseAdmin),
+        persistToSupabase: saveAuthoritativeAttemptToSupabase,
+        firestoreConfigured: isServerFirestoreAdminConfigured(),
+        firestoreUpsertFn: adminUpsertFirestoreDocument,
       });
-    }
-
-    // Flatten answers map (handle both { [qId]: { answer: val } } and { [qId]: val })
-    const flatAnswers: Record<string, any> = {};
-    if (answers && typeof answers === 'object') {
-      for (const [k, v] of Object.entries(answers)) {
-        if (v && typeof v === 'object' && 'answer' in (v as any)) {
-          flatAnswers[k] = (v as any).answer;
-        } else {
-          flatAnswers[k] = v;
-        }
+      if (!persistDecision.ok || !persistDecision.serverPersisted) {
+        console.error(
+          `[Exam Finalize Fail-Closed] Authoritative persistence refused for attempt ${attemptId}: ${persistDecision.reasonCode}`
+        );
+        return {
+          statusCode: persistDecision.statusCode,
+          body: {
+            success: false,
+            serverPersisted: false,
+            reasonCode: persistDecision.reasonCode,
+            error: persistDecision.error,
+          },
+        };
       }
-    }
 
-    const revealCorrectAnswers = shouldRevealAnswersToStudent(examWithKeys);
-    const gradingOutput = gradeExaminationSubmission(examWithKeys, flatAnswers, {
-      revealCorrectAnswers,
-    });
+      invalidateExamAttemptsCache(resolvedExamId);
 
-    const finalScore = gradingOutput.totalScore;
-    const maxPossibleScore = gradingOutput.maxScore;
-    const percentage = gradingOutput.percentage;
-    const configuredPassingScore =
-      typeof effectiveExamConfig?.passingScore === 'number' && Number.isFinite(effectiveExamConfig.passingScore)
-        ? effectiveExamConfig.passingScore
-        : undefined;
-    const passed =
-      configuredPassingScore !== undefined
-        ? finalScore >= configuredPassingScore
-        : percentage >= 50;
-    const hasEssayQuestions = gradingOutput.gradingPending;
-    const finalStatus = reason === 'timeout' ? 'timeout' : (hasEssayQuestions ? 'submitted' : 'graded');
+      const persistedFinalAttempt = {
+        ...finalizedAttempt,
+        serverPersisted: true,
+        persistenceBackend: persistDecision.persistenceBackend,
+      };
 
-    const questionGradingResults = Object.values(gradingOutput.gradingResults).map((gr) => ({
-      ...gr,
-      questionType: examWithKeys.questions.find((q: any) => q.id === gr.questionId)?.type || 'multiple_choice',
-      needsTeacherReview: gr.gradingStatus === 'pending_review',
-    }));
-
-    const resolvedStartTime = startTime || existing?.startTime || existing?.createdAt || now;
-    const durationMinutes = Number(effectiveExamConfig?.durationMinutes) || 90;
-    const maxDurationSec = Math.max(60, durationMinutes * 60);
-    const rawDiffSec = Math.round((new Date(now).getTime() - new Date(resolvedStartTime).getTime()) / 1000);
-    const resolvedCompletionSec =
-      typeof completionTimeSeconds === 'number' && completionTimeSeconds > 0
-        ? Math.min(maxDurationSec, Math.max(1, Math.round(completionTimeSeconds)))
-        : Number.isFinite(rawDiffSec) && rawDiffSec > 0
-        ? Math.min(maxDurationSec, rawDiffSec)
-        : 60;
-
-    const finalizedAttempt = {
-      id: attemptId,
-      examId: resolvedExamId,
-      examTitle: examSnapshot?.title || 'Kỳ thi trực tuyến',
-      subjectName: examSnapshot?.subjectName || 'Môn học',
-      examTemplateType: examWithKeys.examTemplateType,
-      resultReleaseMode: examWithKeys.resultReleaseMode,
-      studentId: resolvedStudentId,
-      studentUid: resolvedStudentUid,
-      studentName: studentName || caller?.displayName || existing?.studentName || 'Học sinh',
-      classId: classId || existing?.classId || examSnapshot?.classId || examSnapshot?.classIds?.[0] || '',
-      className: className || existing?.className || examSnapshot?.classNames?.[0] || '',
-      teacherId: examSnapshot?.teacherId || existing?.teacherId || 'teacher_assigned',
-      attemptNumber: resolvedAttemptNumber,
-      randomizedQuestionIds: existing?.randomizedQuestionIds || [],
-      randomizedOptionsMap: existing?.randomizedOptionsMap,
-      deadline: existing?.deadline || now,
-      answers: flatAnswers,
-      status: finalStatus,
-      startTime: resolvedStartTime,
-      submitTime: now,
-      submittedAt: now,
-      isLate: isLateSubmission,
-      completionTimeSeconds: resolvedCompletionSec,
-      score: finalScore,
-      totalScore: finalScore,
-      maxScore: maxPossibleScore,
-      percentage,
-      passed,
-      correctCount: gradingOutput.correctCount,
-      wrongCount: gradingOutput.wrongCount,
-      unansweredCount: gradingOutput.unansweredCount,
-      mcqCorrectCount: gradingOutput.mcqCorrectCount,
-      trueFalseCorrectStatementsCount: gradingOutput.trueFalseCorrectStatementsCount,
-      shortAnswerCorrectCount: gradingOutput.shortAnswerCorrectCount,
-      sectionScores: gradingOutput.sectionScores,
-      gradingResults: gradingOutput.gradingResults,
-      gradingCompletedAt: now,
-      gradingPending: hasEssayQuestions,
-      hasPendingEssayGrading: hasEssayQuestions,
-      questionGradingResults,
-      updatedAt: now,
-      createdAt: existing?.createdAt || resolvedStartTime,
-      userId: resolvedStudentUid,
-      serverPersisted: true,
-    };
-
-    // Fail-closed authoritative server-side persistence (Supabase Private Storage + optional Firebase Service Account; ZERO client-side score fallback)
-    const persistDecision = await persistFinalizedAttemptUnified({
-      examId: resolvedExamId,
-      attemptId,
-      finalizedAttempt,
-      supabaseConfigured: Boolean(supabaseAdmin),
-      persistToSupabase: saveAuthoritativeAttemptToSupabase,
-      firestoreConfigured: isServerFirestoreAdminConfigured(),
-      firestoreUpsertFn: adminUpsertFirestoreDocument,
-    });
-    if (!persistDecision.ok || !persistDecision.serverPersisted) {
-      console.error(
-        `[Exam Finalize Fail-Closed] Authoritative persistence refused for attempt ${attemptId}: ${persistDecision.reasonCode}`
-      );
-      return res.status(persistDecision.statusCode).json({
-        success: false,
-        serverPersisted: false,
-        reasonCode: persistDecision.reasonCode,
-        error: persistDecision.error,
-      });
-    }
-
-    const persistedFinalAttempt = {
-      ...finalizedAttempt,
-      serverPersisted: true,
-      persistenceBackend: persistDecision.persistenceBackend,
-    };
-
-    // Update server-side cache registry only after authoritative durable write succeeded
-    await withAttemptOperationLock(lockKey, async () => {
+      // Update server-side cache registry only after authoritative durable write succeeded
       const latestRegistry = loadAttemptsRegistry();
       const updatedAttempts = latestRegistry.filter(a => a.id !== attemptId);
       updatedAttempts.push(persistedFinalAttempt);
       saveAttemptsRegistry(updatedAttempts);
+
+      console.log(`[Authoritative Exam Finalize] Attempt #${resolvedAttemptNumber} (${attemptId}) scored: ${finalScore}/${maxPossibleScore} (${percentage}%). Status: ${finalStatus}. Backend: ${persistDecision.persistenceBackend}`);
+
+      return {
+        statusCode: 200,
+        body: {
+          success: true,
+          serverPersisted: true,
+          persistenceBackend: persistDecision.persistenceBackend,
+          message: hasEssayQuestions
+            ? 'Đã nộp bài thi thành công! Điểm trắc nghiệm đã được ghi nhận, phần tự luận đang chờ giáo viên chấm.'
+            : `Đã nộp bài thi thành công! Điểm số: ${finalScore}/${maxPossibleScore}`,
+          attempt: persistedFinalAttempt,
+        },
+      };
     });
 
-    console.log(`[Authoritative Exam Finalize] Attempt #${resolvedAttemptNumber} (${attemptId}) scored: ${finalScore}/${maxPossibleScore} (${percentage}%). Status: ${finalStatus}. Backend: ${persistDecision.persistenceBackend}`);
-
-    return res.json({
-      success: true,
-      serverPersisted: true,
-      persistenceBackend: persistDecision.persistenceBackend,
-      message: hasEssayQuestions
-        ? 'Đã nộp bài thi thành công! Điểm trắc nghiệm đã được ghi nhận, phần tự luận đang chờ giáo viên chấm.'
-        : `Đã nộp bài thi thành công! Điểm số: ${finalScore}/${maxPossibleScore}`,
-      attempt: persistedFinalAttempt
-    });
+    return res.status(outcome.statusCode).json(outcome.body);
   } catch (error: any) {
     console.error('[Exam Finalize Error]', error?.message || 'Unexpected error');
     return res.status(500).json({
@@ -4139,17 +4384,29 @@ app.post('/api/exam-attempts/:attemptId/grade', async (req, res) => {
     const now = new Date().toISOString();
     const maxScore = Number((baseAttempt as any).maxScore) || Number(authExamMeta?.totalPoints) || 10;
     const percentage = maxScore > 0 ? Math.round((numericScore / maxScore) * 100) : 0;
+    const configuredPassingScore =
+      typeof authExamMeta?.passingScore === 'number' && Number.isFinite(authExamMeta.passingScore)
+        ? authExamMeta.passingScore
+        : undefined;
+    const passed =
+      configuredPassingScore !== undefined
+        ? numericScore >= configuredPassingScore
+        : percentage >= 50;
+    const existingTeacherId =
+      (baseAttempt as any).teacherId && (baseAttempt as any).teacherId !== 'teacher_assigned'
+        ? (baseAttempt as any).teacherId
+        : '';
 
     const gradedAttempt: AuthoritativeAttemptRecord = {
       ...baseAttempt,
       id: attemptId,
       examId: resolvedExamId,
-      teacherId: (baseAttempt as any).teacherId || authExamMeta?.teacherId || caller.uid,
+      teacherId: authExamMeta?.teacherId || existingTeacherId || caller.uid,
       score: numericScore,
       totalScore: numericScore,
       maxScore,
       percentage,
-      passed: percentage >= 50,
+      passed,
       status: 'graded',
       gradingPending: false,
       hasPendingEssayGrading: false,
@@ -4179,15 +4436,20 @@ app.post('/api/exam-attempts/:attemptId/grade', async (req, res) => {
       });
     }
 
+    invalidateExamAttemptsCache(resolvedExamId);
+
     const savedAttempt = {
       ...gradedAttempt,
       persistenceBackend: persistDecision.persistenceBackend,
     };
 
-    const latestRegistry = loadAttemptsRegistry();
-    const nextRegistry = latestRegistry.filter((a: any) => a?.id !== attemptId);
-    nextRegistry.push(savedAttempt);
-    saveAttemptsRegistry(nextRegistry);
+    const lockKey = `${resolvedExamId}::${String((baseAttempt as any).studentUid || (baseAttempt as any).studentId || attemptId)}`;
+    await withAttemptOperationLock(lockKey, async () => {
+      const latestRegistry = loadAttemptsRegistry();
+      const nextRegistry = latestRegistry.filter((a: any) => a?.id !== attemptId);
+      nextRegistry.push(savedAttempt);
+      saveAttemptsRegistry(nextRegistry);
+    });
 
     return res.json({
       success: true,
@@ -4384,12 +4646,29 @@ async function resolveDocumentBuffer(params: {
     }
   }
 
-  // Direct Supabase objectPath download if storagePath was provided directly
-  if (storagePath && supabaseAdmin && !storagePath.startsWith('http')) {
+  // Direct Supabase objectPath download if storagePath was provided directly or embedded in /api/storage/download/:id?path=...
+  let directSupabasePath = storagePath && !storagePath.startsWith('http') ? normalizeObjectPath(storagePath) : '';
+  if (!directSupabasePath && fileUrl && fileUrl.startsWith('/api/storage/download/')) {
+    try {
+      const parsedLocal = new URL(fileUrl, 'http://localhost');
+      const qp = parsedLocal.searchParams.get('path');
+      if (qp) {
+        directSupabasePath = normalizeObjectPath(qp);
+      }
+    } catch {
+      // ignore malformed URL
+    }
+  }
+  if (
+    directSupabasePath &&
+    supabaseAdmin &&
+    !isPathTraversalAttempt(directSupabasePath) &&
+    !directSupabasePath.toLowerCase().startsWith('private/')
+  ) {
     try {
       const { data, error } = await supabaseAdmin.storage
         .from(SUPABASE_BUCKET)
-        .download(storagePath);
+        .download(directSupabasePath);
       if (!error && data) {
         const arrBuf = await data.arrayBuffer();
         return Buffer.from(arrBuf);
@@ -4405,6 +4684,9 @@ async function resolveDocumentBuffer(params: {
       let fetchUrl = fileUrl;
       const isRelativeLocal = fileUrl.startsWith('/uploads/') || fileUrl.startsWith('/api/storage/');
       if (isRelativeLocal) {
+        if (IS_VERCEL) {
+          return null;
+        }
         fetchUrl = `http://localhost:${process.env.PORT || 3000}${fileUrl}`;
       } else {
         const parsed = new URL(fileUrl);
@@ -4412,12 +4694,17 @@ async function resolveDocumentBuffer(params: {
           console.warn('[Extraction] Blocked non-HTTPS external fileUrl');
           return null;
         }
-        const host = parsed.hostname.toLowerCase();
+        const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
         const isPrivateHost =
           host === 'localhost' ||
-          host === '127.0.0.1' ||
+          host.startsWith('127.') ||
           host === '0.0.0.0' ||
           host === '::1' ||
+          host === '::' ||
+          host.startsWith('::ffff:') ||
+          host.startsWith('fe80:') ||
+          host.startsWith('fc') ||
+          host.startsWith('fd') ||
           host === '169.254.169.254' ||
           host.startsWith('10.') ||
           host.startsWith('192.168.') ||
@@ -5293,11 +5580,11 @@ app.post('/api/ai/extraction-jobs', async (req, res) => {
 
     const { documentId, forceRestart, waitForCompletion } = req.body;
 
-    // If an active processing job already exists for this documentId and forceRestart is false, return it
+    // If an active processing job already exists for this documentId and caller (or admin) and forceRestart is false, return it
     if (documentId && !forceRestart) {
       const existingRegistry = loadExtractionJobsRegistry();
       const existingJob = Object.values(existingRegistry)
-        .filter(j => j.documentId === documentId)
+        .filter(j => j.documentId === documentId && (caller.role === 'admin' || j.teacherId === callerUid))
         .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())[0];
 
       if (existingJob && (existingJob.status === 'processing' || existingJob.status === 'pending')) {
@@ -6297,8 +6584,7 @@ app.post('/api/grading/auto-grade', async (req, res) => {
         questions: normalizedQuestions,
       };
 
-      const answerKeysRegistry = loadExamAnswerKeysRegistry();
-      const protectedKeyDoc = examId ? answerKeysRegistry[examId] : null;
+      const protectedKeyDoc = examId ? await loadProtectedAnswerKeyDurable(examId) : null;
       const examWithKeys = mergeAnswerKeysIntoExamination(baseExam, protectedKeyDoc);
 
       const flatAnswers: Record<string, any> = {};

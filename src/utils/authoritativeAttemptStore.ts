@@ -57,9 +57,17 @@ export function isTerminalAttemptStatus(status?: string | null): boolean {
 }
 
 function getAttemptFreshnessMs(a: AuthoritativeAttemptRecord): number {
-  const ts = a.gradedAt || a.updatedAt || a.submitTime || a.submittedAt || a.createdAt || '';
-  const ms = Date.parse(ts);
-  return Number.isFinite(ms) ? ms : 0;
+  const candidates = [a.gradedAt, a.updatedAt, a.submitTime, a.submittedAt, a.createdAt];
+  let maxMs = 0;
+  for (const ts of candidates) {
+    if (typeof ts === 'string' && ts) {
+      const ms = Date.parse(ts);
+      if (Number.isFinite(ms) && ms > maxMs) {
+        maxMs = ms;
+      }
+    }
+  }
+  return maxMs;
 }
 
 /**
@@ -118,7 +126,10 @@ export function mergeAuthoritativeAttempts<T extends AuthoritativeAttemptRecord>
     // Both terminal (e.g., teacher manually graded) or both in_progress -> pick newest (server wins ties)
     const srvMs = getAttemptFreshnessMs(srvAtt);
     const existingMs = getAttemptFreshnessMs(existing);
-    if (srvMs >= existingMs || srvAtt.serverPersisted === true) {
+    const serverWins =
+      srvMs > existingMs ||
+      (srvMs === existingMs && (srvAtt.serverPersisted === true || existing.serverPersisted !== true));
+    if (serverWins) {
       byId.set(srvAtt.id, { ...existing, ...srvAtt });
     }
   }

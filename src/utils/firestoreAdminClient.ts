@@ -47,7 +47,12 @@ export function parseServiceAccountFromEnv(
   env: Record<string, string | undefined> = process.env
 ): FirebaseServiceAccountConfig | null {
   const defaults = readDefaultProjectConfig();
-  const databaseId = (env.FIREBASE_FIRESTORE_DATABASE_ID || defaults.databaseId || '(default)').trim();
+  const databaseId = (
+    env.FIREBASE_FIRESTORE_DATABASE_ID ||
+    env.FIREBASE_DATABASE_ID ||
+    defaults.databaseId ||
+    '(default)'
+  ).trim();
 
   const rawJson = (env.FIREBASE_SERVICE_ACCOUNT_JSON || '').trim();
   if (rawJson) {
@@ -170,10 +175,13 @@ export function toFirestoreRestValue(val: unknown): Record<string, any> {
   }
   if (typeof val === 'number') {
     if (!Number.isFinite(val)) return { nullValue: null };
-    return Number.isInteger(val) ? { integerValue: String(val) } : { doubleValue: val };
+    return Number.isSafeInteger(val) ? { integerValue: String(val) } : { doubleValue: val };
   }
   if (typeof val === 'string') {
     return { stringValue: val };
+  }
+  if (val instanceof Date) {
+    return { stringValue: Number.isFinite(val.getTime()) ? val.toISOString() : '' };
   }
   if (Array.isArray(val)) {
     return {
