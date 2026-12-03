@@ -98,6 +98,32 @@ async function listCollection(col: string, token: string | null): Promise<Respon
   return fetch(`${BASE_URL}/${col}`, { method: 'GET', headers });
 }
 
+async function runEqualityQuery(
+  col: string,
+  fieldPath: string,
+  value: string,
+  token: string | null
+): Promise<Response> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  return fetch(`${BASE_URL}:runQuery`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      structuredQuery: {
+        from: [{ collectionId: col }],
+        where: {
+          fieldFilter: {
+            field: { fieldPath },
+            op: 'EQUAL',
+            value: { stringValue: value },
+          },
+        },
+      },
+    }),
+  });
+}
+
 async function seedDoc(docPath: string, data: Record<string, any>) {
   const res = await reqDoc('PATCH', docPath, 'owner', data);
   assert.equal(res.ok, true, `Failed to seed ${docPath}: HTTP ${res.status} ${await res.text()}`);
@@ -110,9 +136,11 @@ async function clearEmulator() {
 
 let totalAssertions = 0;
 let section9Assertions = 0;
+let section10Assertions = 0;
 let inSection9 = false;
+let inSection10 = false;
 
-async function expectAllow(label: string, promise: Promise<Response>) {
+async function expectAllow(label: string, promise: Promise<Response>): Promise<Response> {
   const res = await promise;
   if (!res.ok) {
     const txt = await res.text();
@@ -120,10 +148,25 @@ async function expectAllow(label: string, promise: Promise<Response>) {
   }
   totalAssertions += 1;
   if (inSection9) section9Assertions += 1;
+  if (inSection10) section10Assertions += 1;
   console.log(`  ✓ ALLOW: ${label}`);
+  return res;
 }
 
-async function expectDeny(label: string, promise: Promise<Response>) {
+async function expectAllowNotFound(label: string, promise: Promise<Response>): Promise<Response> {
+  const res = await promise;
+  if (res.status !== 404) {
+    const txt = await res.text();
+    assert.fail(`[EXPECTED ALLOWED 404 NOT FOUND] ${label} returned HTTP ${res.status}: ${txt}`);
+  }
+  totalAssertions += 1;
+  if (inSection9) section9Assertions += 1;
+  if (inSection10) section10Assertions += 1;
+  console.log(`  ✓ ALLOW (404 absent): ${label}`);
+  return res;
+}
+
+async function expectDeny(label: string, promise: Promise<Response>): Promise<Response> {
   const res = await promise;
   if (res.status !== 403) {
     const txt = await res.text();
@@ -131,7 +174,9 @@ async function expectDeny(label: string, promise: Promise<Response>) {
   }
   totalAssertions += 1;
   if (inSection9) section9Assertions += 1;
+  if (inSection10) section10Assertions += 1;
   console.log(`  ✓ DENY:  ${label}`);
+  return res;
 }
 
 async function main() {
@@ -1034,10 +1079,253 @@ async function main() {
   );
 
   inSection9 = false;
+
+  // 10. Phase E.1 — Ownership-Scoped Examination Queries, /admins/{uid} Verification & Legacy Teacher Status
+  inSection10 = true;
+  console.log('\nSection 10 — Phase E.1 Examination Listing, Admin Verification & Legacy Teacher Status:');
+
+  const fakeAdminToken = makeEmulatorToken('teacher_fake_admin', 'primary@example.com');
+  const legacyTeacherToken = makeEmulatorToken('teacher_legacy', 'legacy@example.com');
+  const suspendedTeacherToken = makeEmulatorToken('teacher_suspended', 'suspended@example.com');
+  const ghostUserToken = makeEmulatorToken('ghost_no_doc', 'ghost@example.com');
+
+  // Seed Phase E.1 fixtures (draft + published exams, unverified admin, legacy teacher without status, suspended teacher)
+  await seedDoc('examinations/exam_draft_a', {
+    id: 'exam_draft_a',
+    teacherId: 'teacher_a',
+    title: 'Teacher A Draft Exam',
+    status: 'draft',
+    durationMinutes: 45,
+    totalPoints: 10,
+    createdAt: now,
+  });
+  await seedDoc('examinations/exam_draft_b', {
+    id: 'exam_draft_b',
+    teacherId: 'teacher_b',
+    title: 'Teacher B Private Draft Exam',
+    status: 'draft',
+    durationMinutes: 45,
+    totalPoints: 10,
+    createdAt: now,
+  });
+  await seedDoc('users/teacher_fake_admin', {
+    uid: 'teacher_fake_admin',
+    email: 'primary@example.com',
+    role: 'admin',
+    teacherApprovalStatus: 'approved',
+    status: 'active',
+    createdAt: now,
+  });
+  await seedDoc('examinations/exam_draft_fake_admin', {
+    id: 'exam_draft_fake_admin',
+    teacherId: 'teacher_fake_admin',
+    title: 'Primary Teacher Draft Exam (no /admins doc)',
+    status: 'draft',
+    durationMinutes: 45,
+    totalPoints: 10,
+    createdAt: now,
+  });
+  // Legacy teacher document intentionally OMITS `status` and `teacherApprovalStatus` and has NO /teachers/{uid}
+  await seedDoc('users/teacher_legacy', {
+    uid: 'teacher_legacy',
+    email: 'legacy@example.com',
+    role: 'teacher',
+    createdAt: now,
+  });
+  await seedDoc('examinations/exam_draft_legacy', {
+    id: 'exam_draft_legacy',
+    teacherId: 'teacher_legacy',
+    title: 'Legacy Teacher Draft Exam',
+    status: 'draft',
+    durationMinutes: 45,
+    totalPoints: 10,
+    createdAt: now,
+  });
+  // Explicitly suspended teacher (no /teachers/{uid})
+  await seedDoc('users/teacher_suspended', {
+    uid: 'teacher_suspended',
+    email: 'suspended@example.com',
+    role: 'teacher',
+    teacherApprovalStatus: 'approved',
+    status: 'suspended',
+    createdAt: now,
+  });
+  await seedDoc('examinations/exam_draft_suspended', {
+    id: 'exam_draft_suspended',
+    teacherId: 'teacher_suspended',
+    title: 'Suspended Teacher Draft Exam',
+    status: 'draft',
+    durationMinutes: 45,
+    totalPoints: 10,
+    createdAt: now,
+  });
+
+  // Case 16: Teacher A can list own draft + published examinations using owner-scoped query
+  const teacherAOwnExamsRes = await expectAllow(
+    'Case 16: Teacher A owner-scoped LIST examinations (where teacherId == teacher_a) returns draft & published',
+    runEqualityQuery('examinations', 'teacherId', 'teacher_a', teacherAToken)
+  );
+  const teacherAOwnRows = (await teacherAOwnExamsRes.json()) as Array<{ document?: { name?: string } }>;
+  const teacherAOwnIds = teacherAOwnRows
+    .map((row) => row.document?.name?.split('/').pop())
+    .filter(Boolean);
+  assert.ok(teacherAOwnIds.includes('exam_1'), 'Owner-scoped query must include published exam_1');
+  assert.ok(teacherAOwnIds.includes('exam_draft_a'), 'Owner-scoped query must include draft exam_draft_a');
+  assert.ok(!teacherAOwnIds.includes('exam_draft_b'), 'Owner-scoped query must NOT include Teacher B draft');
+
+  // Self-verification of /admins/{uid} returns 404 (not 403) for non-admin, and 200 for verified admin
+  await expectAllowNotFound(
+    'Case 16/19: Non-admin Teacher A self-GET /admins/teacher_a allowed (404 absent, no 403)',
+    reqDoc('GET', 'admins/teacher_a', teacherAToken)
+  );
+  await expectAllowNotFound(
+    'Case 16/19: Unverified client admin (users.role==admin, no /admins doc) self-GET /admins/teacher_fake_admin allowed (404)',
+    reqDoc('GET', 'admins/teacher_fake_admin', fakeAdminToken)
+  );
+  await expectAllow(
+    'Case 19: Verified Admin self-GET /admins/admin_1 allowed (200 exists)',
+    reqDoc('GET', 'admins/admin_1', adminToken)
+  );
+
+  // Case 17: Teacher cannot list another teacher's private/draft examinations or run unfiltered list
+  await expectDeny(
+    'Case 17: Teacher A unfiltered LIST /examinations denied',
+    listCollection('examinations', teacherAToken)
+  );
+  await expectDeny(
+    'Case 17: Teacher A LIST Teacher B examinations (where teacherId == teacher_b) denied',
+    runEqualityQuery('examinations', 'teacherId', 'teacher_b', teacherAToken)
+  );
+  await expectDeny(
+    'Case 17: Teacher A GET Teacher B private draft examination denied',
+    reqDoc('GET', 'examinations/exam_draft_b', teacherAToken)
+  );
+  await expectDeny(
+    'Case 17: Unverified admin (users.role == admin without /admins/{uid}) unfiltered LIST /examinations denied',
+    listCollection('examinations', fakeAdminToken)
+  );
+  await expectAllow(
+    'Case 17: Unverified admin fallback owner-scoped LIST examinations (where teacherId == teacher_fake_admin) allowed',
+    runEqualityQuery('examinations', 'teacherId', 'teacher_fake_admin', fakeAdminToken)
+  );
+
+  // Case 18: Student cannot list private/draft teacher examinations (published-only preserved)
+  await expectDeny(
+    'Case 18: Student A unfiltered LIST /examinations denied',
+    listCollection('examinations', studentAToken)
+  );
+  await expectDeny(
+    'Case 18: Student A LIST Teacher A examinations (where teacherId == teacher_a) denied',
+    runEqualityQuery('examinations', 'teacherId', 'teacher_a', studentAToken)
+  );
+  await expectDeny(
+    'Case 18: Student A GET Teacher A draft examination denied',
+    reqDoc('GET', 'examinations/exam_draft_a', studentAToken)
+  );
+  await expectAllow(
+    'Case 18: Student A published-only LIST examinations (where status == published) still allowed',
+    runEqualityQuery('examinations', 'status', 'published', studentAToken)
+  );
+  await expectAllow(
+    'Case 18: Student A GET published exam_1 still allowed',
+    reqDoc('GET', 'examinations/exam_1', studentAToken)
+  );
+
+  // Case 19: Verified administrator retains authorized unfiltered /examinations listing
+  await expectAllow(
+    'Case 19: Verified Admin (/admins/admin_1) unfiltered LIST /examinations allowed',
+    listCollection('examinations', adminToken)
+  );
+
+  // Case 20: Legacy teacher with missing `status` field is handled safely
+  const legacyExamRes = await expectAllow(
+    'Case 20: Legacy teacher (missing status in /users) owner-scoped LIST own examinations allowed',
+    runEqualityQuery('examinations', 'teacherId', 'teacher_legacy', legacyTeacherToken)
+  );
+  const legacyExamRows = (await legacyExamRes.json()) as Array<{ document?: { name?: string } }>;
+  const legacyExamIds = legacyExamRows
+    .map((row) => row.document?.name?.split('/').pop())
+    .filter(Boolean);
+  assert.ok(legacyExamIds.includes('exam_draft_legacy'), 'Legacy teacher must see own draft exam');
+  await expectDeny(
+    'Case 20: Legacy teacher cannot read Teacher B private draft examination',
+    reqDoc('GET', 'examinations/exam_draft_b', legacyTeacherToken)
+  );
+  const legacyWsId = 'cw_teacher_legacy_exam_draft_legacy_1122334455667788';
+  await expectAllow(
+    'Case 20: Legacy teacher (missing status) CREATE own correction workspace allowed',
+    reqDoc('PATCH', `exam_correction_workspaces/${legacyWsId}`, legacyTeacherToken, {
+      ...validWorkspaceDoc,
+      id: legacyWsId,
+      teacherId: 'teacher_legacy',
+      examId: 'exam_draft_legacy',
+    })
+  );
+  await expectAllow(
+    'Case 20: Legacy teacher (missing status) owner-scoped LIST own correction workspaces allowed',
+    runEqualityQuery('exam_correction_workspaces', 'teacherId', 'teacher_legacy', legacyTeacherToken)
+  );
+
+  // Case 21: Explicitly suspended teacher & missing user document remain DENIED
+  await expectDeny(
+    'Case 21: Explicitly suspended teacher GET own draft examination denied',
+    reqDoc('GET', 'examinations/exam_draft_suspended', suspendedTeacherToken)
+  );
+  await expectDeny(
+    'Case 21: Explicitly suspended teacher owner-scoped LIST own examinations denied',
+    runEqualityQuery('examinations', 'teacherId', 'teacher_suspended', suspendedTeacherToken)
+  );
+  await expectDeny(
+    'Case 21: Explicitly suspended teacher CREATE correction workspace denied',
+    reqDoc(
+      'PATCH',
+      'exam_correction_workspaces/cw_teacher_suspended_exam_draft_suspended_0011223344556677',
+      suspendedTeacherToken,
+      {
+        ...validWorkspaceDoc,
+        id: 'cw_teacher_suspended_exam_draft_suspended_0011223344556677',
+        teacherId: 'teacher_suspended',
+        examId: 'exam_draft_suspended',
+      }
+    )
+  );
+  await expectDeny(
+    'Case 21: Explicitly suspended teacher LIST correction workspaces denied',
+    runEqualityQuery(
+      'exam_correction_workspaces',
+      'teacherId',
+      'teacher_suspended',
+      suspendedTeacherToken
+    )
+  );
+  await expectDeny(
+    'Case 21: Missing user doc (ghost_no_doc) cannot act as teacher on correction workspaces',
+    runEqualityQuery('exam_correction_workspaces', 'teacherId', 'ghost_no_doc', ghostUserToken)
+  );
+
+  // Case 22: Correction-workspace owner-scoped list isolation remains intact
+  await expectAllow(
+    'Case 22: Owner Teacher A owner-scoped LIST own correction workspaces allowed',
+    runEqualityQuery('exam_correction_workspaces', 'teacherId', 'teacher_a', teacherAToken)
+  );
+  await expectDeny(
+    'Case 22: Teacher A unfiltered LIST /exam_correction_workspaces denied',
+    listCollection('exam_correction_workspaces', teacherAToken)
+  );
+  await expectDeny(
+    'Case 22: Teacher B owner-scoped LIST Teacher A correction workspaces denied',
+    runEqualityQuery('exam_correction_workspaces', 'teacherId', 'teacher_a', teacherBToken)
+  );
+  await expectDeny(
+    'Case 22: Student A LIST /exam_correction_workspaces denied',
+    runEqualityQuery('exam_correction_workspaces', 'teacherId', 'teacher_a', studentAToken)
+  );
+
+  inSection10 = false;
   console.log(
     `\nALL FIRESTORE RULES EMULATOR TESTS PASSED! (Total: ${totalAssertions} assertions | Sections 1-8: ${
-      totalAssertions - section9Assertions
-    } | Section 9 Chữa đề: ${section9Assertions})`
+      totalAssertions - section9Assertions - section10Assertions
+    } | Section 9 Chữa đề: ${section9Assertions} | Section 10 Phase E.1: ${section10Assertions})`
   );
 }
 

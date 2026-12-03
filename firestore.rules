@@ -174,10 +174,10 @@ service cloud.firestore {
           (
             exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
             (
-              get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'teacher' ||
-              get(/databases/$(database)/documents/users/$(request.auth.uid)).data.teacherApprovalStatus == 'approved'
+              get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('role', '') == 'teacher' ||
+              get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('teacherApprovalStatus', 'none') == 'approved'
             ) &&
-            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status != 'suspended'
+            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('status', 'active') != 'suspended'
           ) ||
           exists(/databases/$(database)/documents/teachers/$(request.auth.uid))
         )

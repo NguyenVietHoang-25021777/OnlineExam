@@ -27,11 +27,14 @@ import {
   isValidFirestoreDocId,
   MAX_TOTAL_STROKES_PER_QUESTION,
   resolveStableQuestionKeysForExam,
-  sanitizeExaminationForCorrection,
   toAnnotationDocId,
   VALID_PAPER_STYLES,
   validateStrokesList,
 } from '../utils/correctionWorkspace';
+import {
+  loadCorrectionSourceExaminationsWithAdapter,
+  type RawFirestoreDocRecord,
+} from '../utils/correctionExamLoader';
 
 // ============================================================================
 // DEDICATED TEACHER-PRIVATE CORRECTION COLLECTIONS
@@ -104,7 +107,11 @@ function classifyFirestoreError(err: unknown): {
 function requireSignedInUid(): string {
   const uid = auth.currentUser?.uid?.trim();
   if (!uid) {
-    throw new Error('Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.');
+    const err = new Error('Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.') as Error & {
+      code?: string;
+    };
+    err.code = 'unauthenticated';
+    throw err;
   }
   return uid;
 }
@@ -114,10 +121,28 @@ function requireSignedInUid(): string {
 // ============================================================================
 
 /**
+ * Verifies administrator status against the authoritative `/admins/{uid}` document
+ * used by Firestore Rules `isAdmin()`. Existing rules (`match /admins/{adminId}`)
+ * explicitly permit `allow get: if isAdmin() || isOwner(adminId);`.
+ */
+async function verifyFirestoreAdminDocument(uid: string): Promise<boolean> {
+  const cleanUid = uid.trim();
+  if (!cleanUid) return false;
+  const adminSnap = await getDoc(doc(db, 'admins', cleanUid));
+  return adminSnap.exists();
+}
+
+/**
  * Fetches existing examinations directly from `/examinations` as read-only sources
  * for the "Chữa đề" workspace.
  *
- * Strictly enforces:
+ * Security & ownership guarantees:
+ * - Always defaults to the owner-scoped query `where('teacherId', '==', authenticatedUid)`.
+ * - NEVER executes an unfiltered `/examinations` query solely because client-side React
+ *   `isAdmin` is true (`PRIMARY_TEACHER_EMAIL`, `/users/{uid}.role`, etc. are not trusted).
+ * - Only runs an unfiltered admin query after independently verifying `/admins/{uid}` exists;
+ *   if verification fails, returns false, or the admin query returns `permission-denied`,
+ *   safely falls back to `where('teacherId', '==', authenticatedUid)`.
  * - Never fetches `/exam_answer_keys`, `/api/exams/:examId/answer-key`,
  *   `/exam_attempts`, or `/homework_submissions`.
  * - Maps every Firestore document through the explicit allowlist sanitizer
@@ -125,22 +150,31 @@ function requireSignedInUid(): string {
  *   scores, student IDs, or unexpected legacy fields can leak into the workspace.
  */
 export async function fetchCorrectionSourceExaminations(
-  isAdmin: boolean = false
+  requestAdminScope: boolean = false
 ): Promise<Examination[]> {
   const uid = requireSignedInUid();
   const examsCol = collection(db, SOURCE_EXAMINATIONS_COLLECTION);
-  const q = isAdmin ? examsCol : query(examsCol, where('teacherId', '==', uid));
-  const snapshot = await getDocs(q);
 
-  const exams: Examination[] = snapshot.docs.map((docSnap) =>
-    sanitizeExaminationForCorrection({ ...docSnap.data(), id: docSnap.id }, docSnap.id)
-  );
-
-  return exams.sort((a, b) => {
-    const aTime = Date.parse(a.updatedAt || a.createdAt || '') || 0;
-    const bTime = Date.parse(b.updatedAt || b.createdAt || '') || 0;
-    return bTime - aTime;
+  const result = await loadCorrectionSourceExaminationsWithAdapter(uid, requestAdminScope, {
+    verifyFirestoreAdminDoc: verifyFirestoreAdminDocument,
+    queryOwnedExaminations: async (ownerUid: string): Promise<RawFirestoreDocRecord[]> => {
+      const ownedQuery = query(examsCol, where('teacherId', '==', ownerUid));
+      const snapshot = await getDocs(ownedQuery);
+      return snapshot.docs.map((docSnap) => ({
+        id: docSnap.id,
+        data: docSnap.data() as Record<string, unknown>,
+      }));
+    },
+    queryAllExaminations: async (): Promise<RawFirestoreDocRecord[]> => {
+      const snapshot = await getDocs(examsCol);
+      return snapshot.docs.map((docSnap) => ({
+        id: docSnap.id,
+        data: docSnap.data() as Record<string, unknown>,
+      }));
+    },
   });
+
+  return result.examinations;
 }
 
 // ============================================================================

@@ -1,6 +1,7 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   BookOpen,
   FileText,
   PenTool,
@@ -16,6 +17,12 @@ import {
   fetchTeacherCorrectionWorkspaces,
 } from '../../services/correctionService';
 import {
+  CorrectionSelectorLoader,
+  WORKSPACE_PERMISSION_WARNING_GENERIC_MESSAGE,
+  type CorrectionLoadErrorKind,
+  type CorrectionSelectorLoadState,
+} from '../../utils/correctionExamLoader';
+import {
   PRACTICE_CATEGORY_META,
   resolvePracticeCategory,
 } from '../../utils/practiceClassification';
@@ -23,11 +30,25 @@ import {
 interface CorrectionExamSelectorProps {
   subjects: Subject[];
   isAdmin: boolean;
+  currentUid?: string | null;
   openingExamId: string | null;
   onSelectExam: (exam: Examination) => void;
 }
 
 type CategoryFilter = 'all' | PracticeCategory;
+
+function getWorkspaceWarningTitle(kind: CorrectionLoadErrorKind): string {
+  switch (kind) {
+    case 'permission_denied':
+      return 'Chưa có quyền truy cập dữ liệu không gian chữa đề';
+    case 'unauthenticated':
+      return 'Phiên đăng nhập chưa được xác thực cho không gian chữa đề';
+    case 'network_or_unavailable':
+      return 'Không thể kết nối tới dữ liệu không gian chữa đề';
+    default:
+      return 'Không thể tải trạng thái không gian chữa đề đã mở';
+  }
+}
 
 function formatRelativeDate(iso?: string): string {
   if (!iso) return '';
@@ -49,43 +70,68 @@ function formatRelativeDate(iso?: string): string {
 export const CorrectionExamSelector: React.FC<CorrectionExamSelectorProps> = ({
   subjects,
   isAdmin,
+  currentUid,
   openingExamId,
   onSelectExam,
 }) => {
-  const [examinations, setExaminations] = useState<Examination[]>([]);
-  const [workspaces, setWorkspaces] = useState<ExamCorrectionWorkspace[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const loaderRef = useRef<CorrectionSelectorLoader | null>(null);
+  if (!loaderRef.current) {
+    loaderRef.current = new CorrectionSelectorLoader({
+      fetchExaminations: () => fetchCorrectionSourceExaminations(isAdmin),
+      fetchWorkspaces: () => fetchTeacherCorrectionWorkspaces(),
+    });
+  }
+
+  const [loadState, setLoadState] = useState<CorrectionSelectorLoadState>(() =>
+    loaderRef.current!.getState()
+  );
 
   const [searchQuery, setSearchQuery] = useState('');
   const [subjectFilter, setSubjectFilter] = useState<string>('all');
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('all');
 
-  const loadData = async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const [sourceExams, teacherWorkspaces] = await Promise.all([
-        fetchCorrectionSourceExaminations(isAdmin),
-        fetchTeacherCorrectionWorkspaces(),
-      ]);
-      setExaminations(sourceExams);
-      setWorkspaces(teacherWorkspaces);
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Không thể tải danh sách đề thi. Vui lòng thử lại.'
-      );
-    } finally {
-      setLoading(false);
-    }
-  };
+  useEffect(() => {
+    const loader = loaderRef.current!;
+    const unsubscribe = loader.subscribe(setLoadState);
+    return () => {
+      unsubscribe();
+    };
+  }, []);
 
   useEffect(() => {
-    loadData();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isAdmin]);
+    const loader = loaderRef.current!;
+    loader.updateDeps({
+      fetchExaminations: () => fetchCorrectionSourceExaminations(isAdmin),
+      fetchWorkspaces: () => fetchTeacherCorrectionWorkspaces(),
+    });
+    void loader.loadAll({ invalidateInFlight: true });
+  }, [isAdmin, currentUid]);
+
+  useEffect(() => {
+    return () => {
+      loaderRef.current?.dispose();
+    };
+  }, []);
+
+  const examinations = loadState.examinations.data;
+  const workspaces = loadState.workspaces.data;
+  const examsLoading = loadState.examinations.loading;
+  const examsError = loadState.examinations.error;
+  const workspacesLoading = loadState.workspaces.loading;
+  const workspacesError = loadState.workspaces.error;
+  const isAnyLoading = examsLoading || workspacesLoading;
+
+  const handleRefreshAll = () => {
+    void loaderRef.current?.loadAll({ invalidateInFlight: false });
+  };
+
+  const handleRetryExams = () => {
+    void loaderRef.current?.retryExaminations();
+  };
+
+  const handleRetryWorkspaces = () => {
+    void loaderRef.current?.retryWorkspaces();
+  };
 
   const workspaceByExamId = useMemo(() => {
     const map = new Map<string, ExamCorrectionWorkspace>();
@@ -163,11 +209,11 @@ export const CorrectionExamSelector: React.FC<CorrectionExamSelectorProps> = ({
 
         <button
           type="button"
-          onClick={loadData}
-          disabled={loading}
+          onClick={handleRefreshAll}
+          disabled={isAnyLoading}
           className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 transition-colors cursor-pointer self-start sm:self-auto"
         >
-          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+          <RefreshCw className={`w-3.5 h-3.5 ${isAnyLoading ? 'animate-spin' : ''}`} />
           <span>Làm mới</span>
         </button>
       </header>
@@ -236,28 +282,64 @@ export const CorrectionExamSelector: React.FC<CorrectionExamSelectorProps> = ({
         </div>
       </section>
 
-      {/* Error State */}
-      {error && (
-        <div className="p-4 rounded-xl border border-red-200 bg-red-50/70 flex items-start justify-between gap-4">
+      {/* Independent Examination-List Error State */}
+      {examsError && (
+        <div
+          role="alert"
+          className="p-4 rounded-xl border border-red-200 bg-red-50/70 flex items-start justify-between gap-4"
+        >
           <div className="flex items-start gap-3">
             <AlertCircle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
             <div>
               <p className="text-sm font-medium text-red-900">Không thể tải danh sách đề thi</p>
-              <p className="text-xs text-red-700 mt-0.5">{error}</p>
+              <p className="text-xs text-red-700 mt-0.5">{examsError.message}</p>
             </div>
           </div>
           <button
             type="button"
-            onClick={loadData}
-            className="px-3 py-1.5 rounded-lg bg-white border border-red-200 text-xs font-medium text-red-800 hover:bg-red-50 transition cursor-pointer shrink-0"
+            onClick={handleRetryExams}
+            disabled={examsLoading}
+            className="px-3 py-1.5 rounded-lg bg-white border border-red-200 text-xs font-medium text-red-800 hover:bg-red-50 disabled:opacity-50 transition cursor-pointer shrink-0"
           >
-            Thử lại
+            {examsLoading ? 'Đang thử lại...' : 'Thử lại danh sách đề'}
           </button>
         </div>
       )}
 
-      {/* Loading State */}
-      {loading && (
+      {/* Independent Workspace Metadata Warning (never hides loaded examinations) */}
+      {workspacesError && (
+        <div
+          role="status"
+          className="p-4 rounded-xl border border-amber-200 bg-amber-50/80 flex items-start justify-between gap-4"
+        >
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+            <div>
+              <p className="text-sm font-medium text-amber-950">
+                {getWorkspaceWarningTitle(workspacesError.kind)}
+              </p>
+              <p className="text-xs text-amber-900/90 mt-0.5">
+                {workspacesError.kind === 'permission_denied' &&
+                (examsError !== null || !loadState.examinations.hasLoadedOnce)
+                  ? WORKSPACE_PERMISSION_WARNING_GENERIC_MESSAGE
+                  : workspacesError.message}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={handleRetryWorkspaces}
+            disabled={workspacesLoading}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-amber-300 text-xs font-medium text-amber-900 hover:bg-amber-50 disabled:opacity-50 transition cursor-pointer shrink-0"
+          >
+            {workspacesLoading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+            <span>{workspacesLoading ? 'Đang tải...' : 'Thử tải lại không gian'}</span>
+          </button>
+        </div>
+      )}
+
+      {/* Loading State (examinations only) */}
+      {examsLoading && !loadState.examinations.hasLoadedOnce && (
         <div className="py-16 flex flex-col items-center justify-center text-slate-500">
           <Loader2 className="w-6 h-6 animate-spin text-slate-400" />
           <p className="mt-3 text-sm">Đang tải danh sách đề thi...</p>
@@ -265,7 +347,7 @@ export const CorrectionExamSelector: React.FC<CorrectionExamSelectorProps> = ({
       )}
 
       {/* Empty State */}
-      {!loading && !error && filteredExams.length === 0 && (
+      {!examsLoading && !examsError && filteredExams.length === 0 && (
         <div className="py-16 px-6 rounded-xl border border-slate-200 bg-white text-center">
           <FileText className="w-8 h-8 text-slate-300 mx-auto" />
           <h2 className="mt-3 text-base font-medium text-slate-900">
@@ -292,18 +374,23 @@ export const CorrectionExamSelector: React.FC<CorrectionExamSelectorProps> = ({
         </div>
       )}
 
-      {/* Exam List */}
-      {!loading && !error && filteredExams.length > 0 && (
+      {/* Exam List (renders even if workspace metadata is loading or failed) */}
+      {!examsError && (!examsLoading || loadState.examinations.hasLoadedOnce) && filteredExams.length > 0 && (
         <div className="space-y-2.5">
           <div className="flex items-center justify-between text-xs text-slate-500 px-0.5">
             <span className="tabular-nums">
               Hiển thị {filteredExams.length} / {examinations.length} đề thi
             </span>
-            {workspaces.length > 0 && (
+            {workspacesLoading ? (
+              <span className="inline-flex items-center gap-1.5 text-slate-400">
+                <Loader2 className="w-3 h-3 animate-spin" />
+                <span>Đang kiểm tra không gian chữa đề...</span>
+              </span>
+            ) : workspaces.length > 0 ? (
               <span className="tabular-nums">
                 {workspaces.length} không gian chữa đề đã mở
               </span>
-            )}
+            ) : null}
           </div>
 
           <div className="bg-white border border-slate-200/90 rounded-xl divide-y divide-slate-200/80 overflow-hidden">

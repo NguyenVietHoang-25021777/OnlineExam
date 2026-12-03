@@ -54,6 +54,7 @@ import {
   CorrectionAutosaveManager,
   type QuestionAutosaveState,
 } from '../../utils/correctionAutosave';
+import { openCorrectionWorkspaceSafe } from '../../utils/correctionExamLoader';
 import {
   assessExportIntegrity,
   authorizeCorrectionPdfExport,
@@ -95,6 +96,7 @@ export const ExamCorrectionWorkspaceView: React.FC<ExamCorrectionWorkspaceViewPr
 
   const [openingExamId, setOpeningExamId] = useState<string | null>(null);
   const [workspaceLoadError, setWorkspaceLoadError] = useState<string | null>(null);
+  const [failedOpenExam, setFailedOpenExam] = useState<Examination | null>(null);
 
   const [viewMode, setViewMode] = useState<CorrectionViewMode>('focus');
   const [activeQuestionKey, setActiveQuestionKey] = useState<string>('');
@@ -340,22 +342,28 @@ export const ExamCorrectionWorkspaceView: React.FC<ExamCorrectionWorkspaceViewPr
     async (exam: Examination) => {
       setOpeningExamId(exam.id);
       setWorkspaceLoadError(null);
+      setFailedOpenExam(null);
       setSettingsSaveStatus('idle');
       setSettingsSaveError(null);
       setAggregateAnnotationStatus('idle');
       setSaveStatesByKey({});
 
       try {
-        const wsResult = await loadOrCreateCorrectionWorkspace(exam);
-        if (!wsResult.ok || !wsResult.data) {
-          const msg = wsResult.error || 'Không thể mở không gian chữa đề cho đề thi này.';
+        const openResult = await openCorrectionWorkspaceSafe(exam, {
+          loadOrCreateWorkspace: loadOrCreateCorrectionWorkspace,
+          loadWorkspaceAnnotations: loadWorkspaceQuestionAnnotations,
+        });
+        if (!openResult.ok) {
+          const msg =
+            openResult.error.message || 'Không thể mở không gian chữa đề cho đề thi này.';
           setWorkspaceLoadError(msg);
+          setFailedOpenExam(exam);
           showToast?.(msg, 'error');
           return;
         }
 
-        const loadedWorkspace = wsResult.data;
-        const loadedAnnotations = await loadWorkspaceQuestionAnnotations(loadedWorkspace.id);
+        const loadedWorkspace = openResult.workspace;
+        const loadedAnnotations = openResult.annotations;
         const initialReconciled = reconcileWorkspaceWithSourceExam(
           exam,
           loadedAnnotations,
@@ -406,6 +414,7 @@ export const ExamCorrectionWorkspaceView: React.FC<ExamCorrectionWorkspaceViewPr
             ? err.message
             : 'Không thể tải không gian chữa đề. Vui lòng thử lại.';
         setWorkspaceLoadError(msg);
+        setFailedOpenExam(exam);
         showToast?.(msg, 'error');
       } finally {
         setOpeningExamId(null);
@@ -1025,14 +1034,33 @@ export const ExamCorrectionWorkspaceView: React.FC<ExamCorrectionWorkspaceViewPr
     return (
       <div className="space-y-4">
         {workspaceLoadError && (
-          <div className="max-w-5xl mx-auto p-3.5 rounded-xl border border-red-200 bg-red-50/80 flex items-center gap-3 text-xs text-red-800">
-            <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
-            <span>{workspaceLoadError}</span>
+          <div
+            role="alert"
+            className="max-w-5xl mx-auto p-3.5 rounded-xl border border-red-200 bg-red-50/80 flex items-start justify-between gap-3 text-xs text-red-800"
+          >
+            <div className="flex items-start gap-2.5">
+              <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-medium text-red-900">Không thể mở không gian chữa đề</p>
+                <p className="mt-0.5 text-red-800">{workspaceLoadError}</p>
+              </div>
+            </div>
+            {failedOpenExam && (
+              <button
+                type="button"
+                onClick={() => void handleOpenExam(failedOpenExam)}
+                disabled={openingExamId !== null}
+                className="px-3 py-1.5 rounded-lg bg-white border border-red-200 text-xs font-medium text-red-800 hover:bg-red-50 disabled:opacity-50 transition cursor-pointer shrink-0"
+              >
+                {openingExamId === failedOpenExam.id ? 'Đang thử lại...' : 'Thử mở lại'}
+              </button>
+            )}
           </div>
         )}
         <CorrectionExamSelector
           subjects={subjects}
           isAdmin={isAdmin}
+          currentUid={currentUser?.uid || null}
           openingExamId={openingExamId}
           onSelectExam={handleOpenExam}
         />
