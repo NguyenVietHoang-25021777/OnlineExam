@@ -272,11 +272,12 @@ export function resolveChapterName(
   item: Pick<Assignment | Examination, 'curriculumChapterId' | 'curriculumChapterName'>,
   topics: Topic[]
 ): string | undefined {
-  if (item.curriculumChapterId) {
-    const live = topics.find((t) => t.id === item.curriculumChapterId);
+  const chapterId = cleanOptionalId(item.curriculumChapterId);
+  if (chapterId) {
+    const live = topics.find((t) => t.id === chapterId);
     if (live?.name) return live.name;
   }
-  return item.curriculumChapterName || undefined;
+  return cleanOptionalId(item.curriculumChapterName);
 }
 
 /**
@@ -287,11 +288,12 @@ export function resolveLessonName(
   item: Pick<Assignment | Examination, 'curriculumLessonId' | 'curriculumLessonName'>,
   skills: Skill[]
 ): string | undefined {
-  if (item.curriculumLessonId) {
-    const live = skills.find((s) => s.id === item.curriculumLessonId);
+  const lessonId = cleanOptionalId(item.curriculumLessonId);
+  if (lessonId) {
+    const live = skills.find((s) => s.id === lessonId);
     if (live?.name) return live.name;
   }
-  return item.curriculumLessonName || undefined;
+  return cleanOptionalId(item.curriculumLessonName);
 }
 
 /**
@@ -677,8 +679,13 @@ export function matchesPracticeFilters(
   }
 
   if (filters.classId && filters.classId !== 'all') {
-    const classIds = record.classIds || (record.classId ? [record.classId] : []);
-    if (!classIds.includes(filters.classId)) return false;
+    const classIds =
+      Array.isArray(record.classIds) && record.classIds.length > 0
+        ? record.classIds
+        : record.classId
+        ? [record.classId]
+        : [];
+    if (record.classId !== filters.classId && !classIds.includes(filters.classId)) return false;
   }
 
   if (filters.searchQuery && filters.searchQuery.trim()) {

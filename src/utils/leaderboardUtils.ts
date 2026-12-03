@@ -144,14 +144,36 @@ export function computeExamLeaderboard(
 ): ExamLeaderboardEntry[] {
   if (!exam || !Array.isArray(attempts)) return [];
 
-  const examAttempts = attempts.filter(
-    att => att && att.examId === exam.id && isValidLeaderboardAttempt(att)
-  );
+  // Deduplicate raw valid attempts by attempt ID so merged/retried records never inflate attemptCount
+  const validById = new Map<string, ExamAttempt>();
+  for (const att of attempts) {
+    if (!att || att.examId !== exam.id || !isValidLeaderboardAttempt(att)) continue;
+    const key = att.id || `anon_${validById.size}`;
+    const prev = validById.get(key);
+    if (!prev) {
+      validById.set(key, att);
+    } else {
+      const prevMs =
+        Date.parse(prev.gradedAt || prev.updatedAt || prev.submitTime || prev.submittedAt || prev.createdAt || '') || 0;
+      const currMs =
+        Date.parse(att.gradedAt || att.updatedAt || att.submitTime || att.submittedAt || att.createdAt || '') || 0;
+      if (
+        currMs > prevMs ||
+        (currMs === prevMs && (att.serverPersisted === true || prev.serverPersisted !== true))
+      ) {
+        validById.set(key, att);
+      }
+    }
+  }
+  const examAttempts = Array.from(validById.values());
 
   const studentById = new Map<string, Student>();
   for (const s of students) {
+    if (!s) continue;
     if (s.id) studentById.set(s.id, s);
     if (s.userId) studentById.set(s.userId, s);
+    const cleanEmail = (s.email || '').trim().toLowerCase();
+    if (cleanEmail) studentById.set(`email:${cleanEmail}`, s);
   }
 
   const classById = new Map<string, ClassRoom>();
@@ -181,11 +203,19 @@ export function computeExamLeaderboard(
   >();
 
   for (const att of examAttempts) {
-    const rawStudentId = (att.studentUid || att.studentId || '').trim();
+    const uidKey = (att.studentUid || '').trim();
+    const stuKey = (att.studentId || '').trim();
+    const userKey = (att.userId || '').trim();
+    const emailKey = (att.studentEmail || '').trim().toLowerCase();
+    const rawStudentId = uidKey || stuKey || userKey;
     if (!rawStudentId) continue;
 
     // Resolve canonical student key if linked in students collection
-    const matchedStudent = studentById.get(rawStudentId);
+    const matchedStudent =
+      (uidKey ? studentById.get(uidKey) : undefined) ||
+      (stuKey ? studentById.get(stuKey) : undefined) ||
+      (userKey ? studentById.get(userKey) : undefined) ||
+      (emailKey ? studentById.get(`email:${emailKey}`) : undefined);
     const canonicalStudentKey = matchedStudent?.id || rawStudentId;
 
     const score = Number(
@@ -245,7 +275,12 @@ export function computeExamLeaderboard(
     // Resolve student's class within this exam
     let resolvedClassId = bestAttempt.classId || '';
     if (!resolvedClassId && stu) {
-      const stuClasses = stu.classIds || (stu.classId ? [stu.classId] : []);
+      const stuClasses =
+        Array.isArray(stu.classIds) && stu.classIds.length > 0
+          ? stu.classIds
+          : stu.classId
+          ? [stu.classId]
+          : [];
       resolvedClassId =
         stuClasses.find(cid => examClassIdSet.has(cid)) || stuClasses[0] || '';
     }
@@ -309,7 +344,12 @@ export function computeExamLeaderboard(
         score,
         maxScore,
         percentage,
-        passed: bestAttempt.passed ?? percentage >= 50,
+        passed:
+          typeof bestAttempt.passed === 'boolean'
+            ? bestAttempt.passed
+            : typeof exam.passingScore === 'number' && Number.isFinite(exam.passingScore)
+            ? score >= exam.passingScore
+            : percentage >= 50,
         completionTimeSeconds,
         formattedCompletionTime: formatCompletionTime(completionTimeSeconds),
         startTime: bestAttempt.startTime || bestAttempt.createdAt,
@@ -486,11 +526,12 @@ export function canUserAccessExamLeaderboard(params: {
     ...(student?.classId ? [student.classId] : []),
   ]);
 
-  const examClassIds = Array.isArray(exam.classIds)
-    ? exam.classIds
-    : exam.classId
-    ? [exam.classId]
-    : [];
+  const examClassIds =
+    Array.isArray(exam.classIds) && exam.classIds.length > 0
+      ? exam.classIds
+      : exam.classId
+      ? [exam.classId]
+      : [];
 
   const isInExamClass = examClassIds.some(cid => studentClassSet.has(cid));
   const isDirectStudent =
@@ -501,7 +542,8 @@ export function canUserAccessExamLeaderboard(params: {
       a.examId === exam.id &&
       (a.studentId === userUid ||
         a.studentUid === userUid ||
-        (student?.id && a.studentId === student.id))
+        a.userId === userUid ||
+        (student?.id && (a.studentId === student.id || a.studentUid === student.id)))
   );
 
   if (!isInExamClass && !isDirectStudent && !hasSubmittedAttempt) {

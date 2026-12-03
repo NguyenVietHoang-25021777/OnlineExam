@@ -72,6 +72,7 @@ import {
 } from '../utils/teacherResolver';
 import {
   buildProtectedAnswerKeyDocument,
+  getQuestionType,
   gradeExaminationSubmission,
   hasAuthoritativeAnswerKeys,
   mergeAnswerKeysIntoExamination,
@@ -2635,12 +2636,50 @@ export async function seedSampleQuestions(teacherId: string, subjects: Subject[]
 
 // --- PHASE 3: EXAMINATION SERVICES ---
 
-// Track which exams have already synced their Firestore answer key to the backend durable store in this teacher session
+// Track which exams have VERIFIED answer-key sync to the backend durable store in this teacher session
 const syncedAnswerKeyExamIds = new Set<string>();
+const syncingAnswerKeyExamIds = new Set<string>();
+
+async function registerProtectedAnswerKeyOnServer(
+  examId: string,
+  keyDoc: ProtectedExamAnswerKeyDocument
+): Promise<boolean> {
+  if (!examId || !keyDoc) return false;
+  syncingAnswerKeyExamIds.add(examId);
+  try {
+    const token = await auth.currentUser?.getIdToken().catch(() => null);
+    const res = await fetch('/api/exams/register-answer-key', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({
+        examId,
+        keyDoc,
+      }),
+    });
+    if (res.ok) {
+      syncedAnswerKeyExamIds.add(examId);
+      return true;
+    }
+    syncedAnswerKeyExamIds.delete(examId);
+    console.warn(`[ProtectedAnswerKey Server Registry Notice] HTTP ${res.status} for exam ${examId}`);
+    return false;
+  } catch (err) {
+    syncedAnswerKeyExamIds.delete(examId);
+    console.warn('[ProtectedAnswerKey Server Registry Notice]', err);
+    return false;
+  } finally {
+    syncingAnswerKeyExamIds.delete(examId);
+  }
+}
 
 // Helper: Register protected answer keys in both Firestore (exam_answer_keys) and backend durable storage
 async function persistProtectedExamAnswerKey(exam: Examination): Promise<void> {
   const keyDoc = buildProtectedAnswerKeyDocument(exam);
+  // Invalidate prior sync flag until the new key version is confirmed saved on backend
+  syncedAnswerKeyExamIds.delete(exam.id);
   try {
     await setDoc(
       doc(db, EXAM_ANSWER_KEYS_COLLECTION, exam.id),
@@ -2650,22 +2689,7 @@ async function persistProtectedExamAnswerKey(exam: Examination): Promise<void> {
     console.warn('[ProtectedAnswerKey Firestore Save Notice]', err);
   }
 
-  try {
-    const token = await auth.currentUser?.getIdToken().catch(() => null);
-    await fetch('/api/exams/register-answer-key', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-      body: JSON.stringify({
-        examId: exam.id,
-        keyDoc,
-      }),
-    });
-  } catch (err) {
-    console.warn('[ProtectedAnswerKey Server Registry Notice]', err);
-  }
+  await registerProtectedAnswerKeyOnServer(exam.id, keyDoc);
 }
 
 export async function fetchExaminations(teacherId: string, isStudent = false): Promise<Examination[]> {
@@ -2710,19 +2734,10 @@ export async function fetchExaminations(teacherId: string, isStudent = false): P
           const keySnap = await getDoc(doc(db, EXAM_ANSWER_KEYS_COLLECTION, exam.id));
           if (keySnap.exists()) {
             const keyDoc = keySnap.data() as ProtectedExamAnswerKeyDocument;
-            // Non-blocking backfill so existing exams created before durable storage get synced automatically
-            if (!syncedAnswerKeyExamIds.has(exam.id)) {
-              syncedAnswerKeyExamIds.add(exam.id);
-              auth.currentUser?.getIdToken().then((token) =>
-                fetch('/api/exams/register-answer-key', {
-                  method: 'POST',
-                  headers: {
-                    'Content-Type': 'application/json',
-                    ...(token ? { Authorization: `Bearer ${token}` } : {}),
-                  },
-                  body: JSON.stringify({ examId: exam.id, keyDoc }),
-                }).catch(() => {})
-              ).catch(() => {});
+            // Non-blocking backfill so existing exams created before durable storage get synced automatically;
+            // only mark synced after server confirms HTTP 2xx so transient failures automatically retry
+            if (!syncedAnswerKeyExamIds.has(exam.id) && !syncingAnswerKeyExamIds.has(exam.id)) {
+              void registerProtectedAnswerKeyOnServer(exam.id, keyDoc);
             }
             return mergeAnswerKeysIntoExamination(exam, keyDoc);
           }
@@ -2734,8 +2749,17 @@ export async function fetchExaminations(teacherId: string, isStudent = false): P
           if (res.ok) {
             const data = await res.json();
             if (data.keyDoc) {
+              syncedAnswerKeyExamIds.add(exam.id);
               return mergeAnswerKeysIntoExamination(exam, data.keyDoc);
             }
+          }
+          // Legacy backfill: exam still has embedded answer keys on examinations/{id} but no protected key doc yet
+          if (
+            hasAuthoritativeAnswerKeys(exam) &&
+            !syncedAnswerKeyExamIds.has(exam.id) &&
+            !syncingAnswerKeyExamIds.has(exam.id)
+          ) {
+            void persistProtectedExamAnswerKey(exam);
           }
         } catch {
           // Return exam as-is if key fetch fails
@@ -2826,10 +2850,27 @@ export async function updateExamination(
       const existingSnap = await getDoc(docRef);
       const existingData = existingSnap.exists() ? (existingSnap.data() as Examination) : ({} as Examination);
       const keySnap = await getDoc(doc(db, EXAM_ANSWER_KEYS_COLLECTION, id)).catch(() => null);
-      const existingWithKeys =
+      let existingKeyDoc: ProtectedExamAnswerKeyDocument | null =
         keySnap && keySnap.exists()
-          ? mergeAnswerKeysIntoExamination(existingData, keySnap.data() as ProtectedExamAnswerKeyDocument)
-          : existingData;
+          ? (keySnap.data() as ProtectedExamAnswerKeyDocument)
+          : null;
+      if (!existingKeyDoc) {
+        try {
+          const headers = await getApiAuthHeaders(false);
+          const keyRes = await fetch(`/api/exams/${encodeURIComponent(id)}/answer-key`, { headers });
+          if (keyRes.ok) {
+            const keyBody = await keyRes.json().catch(() => null);
+            if (keyBody?.keyDoc) {
+              existingKeyDoc = keyBody.keyDoc as ProtectedExamAnswerKeyDocument;
+            }
+          }
+        } catch {
+          // Ignore server fallback failure
+        }
+      }
+      const existingWithKeys = existingKeyDoc
+        ? mergeAnswerKeysIntoExamination(existingData, existingKeyDoc)
+        : existingData;
 
       const candidateQuestions = Array.isArray(updates.questions)
         ? JSON.parse(JSON.stringify(updates.questions))
@@ -2847,7 +2888,8 @@ export async function updateExamination(
         id,
       } as Examination;
 
-      if (['published', 'scheduled', 'active'].includes(candidateFullExam.status)) {
+      const isPublishing = ['published', 'scheduled', 'active'].includes(candidateFullExam.status);
+      if (isPublishing) {
         const valRes = validateExaminationForPublish(candidateFullExam);
         if (!valRes.valid) {
           throw new Error(valRes.issues[0]?.message || 'Đề thi chưa đủ điều kiện xuất bản.');
@@ -2855,11 +2897,16 @@ export async function updateExamination(
       }
 
       if (Array.isArray(updates.questions) || Array.isArray(updates.stimulusGroups)) {
-        await persistProtectedExamAnswerKey(candidateFullExam);
+        if (Array.isArray(updates.questions) || hasAuthoritativeAnswerKeys(candidateFullExam)) {
+          await persistProtectedExamAnswerKey(candidateFullExam);
+        }
         const stripped = stripAnswerKeysFromExamination(candidateFullExam);
         sanitizedUpdates.questions = stripped.questions;
         sanitizedUpdates.stimulusGroups = stripped.stimulusGroups || [];
         sanitizedUpdates.totalQuestions = stripped.questions.length;
+      } else if (isPublishing && hasAuthoritativeAnswerKeys(candidateFullExam)) {
+        // Ensure answer key is synced to backend durable storage before exam becomes active/published
+        await persistProtectedExamAnswerKey(candidateFullExam);
       }
     }
 
@@ -2926,6 +2973,8 @@ export async function deleteExamination(id: string): Promise<void> {
     }
 
     await deleteDoc(doc(db, EXAMS_COLLECTION, id));
+    syncedAnswerKeyExamIds.delete(id);
+    syncingAnswerKeyExamIds.delete(id);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, docPath);
     throw error;
@@ -3100,27 +3149,44 @@ export async function fetchExamAttempts(
   const colPath = EXAM_ATTEMPTS_COLLECTION;
   const firestorePromise = (async (): Promise<ExamAttempt[]> => {
     try {
-      let q;
+      const queries = [];
       if (examId && studentId) {
-        q = query(collection(db, colPath), where('examId', '==', examId), where('studentId', '==', studentId));
+        queries.push(
+          query(collection(db, colPath), where('examId', '==', examId), where('studentId', '==', studentId)),
+          query(collection(db, colPath), where('examId', '==', examId), where('studentUid', '==', studentId))
+        );
       } else if (examId) {
-        q = query(collection(db, colPath), where('examId', '==', examId));
+        queries.push(query(collection(db, colPath), where('examId', '==', examId)));
       } else if (studentId) {
-        q = query(collection(db, colPath), where('studentId', '==', studentId));
+        queries.push(
+          query(collection(db, colPath), where('studentId', '==', studentId)),
+          query(collection(db, colPath), where('studentUid', '==', studentId))
+        );
       } else if (teacherId) {
-        q = query(collection(db, colPath), where('teacherId', '==', teacherId));
+        queries.push(query(collection(db, colPath), where('teacherId', '==', teacherId)));
       } else {
-        q = collection(db, colPath);
+        queries.push(collection(db, colPath));
       }
 
-      const snapshot = await getDocs(q);
-      const attempts: ExamAttempt[] = [];
-      snapshot.forEach(docSnap => {
-        attempts.push({ id: docSnap.id, ...docSnap.data() } as ExamAttempt);
-      });
-      return attempts;
-    } catch (error) {
-      handleFirestoreError(error, OperationType.LIST, colPath);
+      const snapshots = await Promise.all(
+        queries.map(q =>
+          getDocs(q).catch(err => {
+            console.warn('[fetchExamAttempts Firestore Query Notice]', err?.message || err);
+            return null;
+          })
+        )
+      );
+      const byId = new Map<string, ExamAttempt>();
+      for (const snapshot of snapshots) {
+        if (!snapshot) continue;
+        snapshot.forEach(docSnap => {
+          byId.set(docSnap.id, { id: docSnap.id, ...docSnap.data() } as ExamAttempt);
+        });
+      }
+      return Array.from(byId.values());
+    } catch (error: any) {
+      // Do NOT throw here so authoritative server/Supabase attempts are still returned
+      console.warn('[fetchExamAttempts Firestore Notice]', error?.message || error);
       return [];
     }
   })();
@@ -3142,20 +3208,50 @@ export async function fetchExamAttempts(
   }
 
   const merged = mergeAuthoritativeAttempts(fsAttempts, filteredServer);
-  return normalizeAttemptsOrder(merged).reverse();
+
+  // Normalize attemptNumber strictly per (examId, student) group so multi-student/multi-exam queries
+  // never overwrite Student B's or Exam B's attemptNumber #1 with a global sequence number.
+  const groupedByExamStudent = new Map<string, ExamAttempt[]>();
+  for (const att of merged) {
+    const stuKey = (att.studentUid || att.studentId || att.userId || '').trim() || att.id;
+    const groupKey = `${att.examId || ''}::${stuKey}`;
+    const list = groupedByExamStudent.get(groupKey);
+    if (list) {
+      list.push(att);
+    } else {
+      groupedByExamStudent.set(groupKey, [att]);
+    }
+  }
+
+  const normalized: ExamAttempt[] = [];
+  for (const group of groupedByExamStudent.values()) {
+    normalized.push(...normalizeAttemptsOrder(group));
+  }
+
+  const getActivityMs = (a: ExamAttempt): number => {
+    const raw = a.submitTime || a.submittedAt || a.updatedAt || a.createdAt || a.startTime || '';
+    const ms = Date.parse(raw);
+    return Number.isFinite(ms) ? ms : 0;
+  };
+
+  return normalized.sort((a, b) => {
+    const diff = getActivityMs(b) - getActivityMs(a);
+    if (diff !== 0) return diff;
+    return (b.attemptNumber || 0) - (a.attemptNumber || 0);
+  });
 }
 
 export async function fetchExamAttemptById(attemptId: string): Promise<ExamAttempt | null> {
   if (!attemptId || !isClientAuthorized()) return null;
-  const docPath = `${EXAM_ATTEMPTS_COLLECTION}/${attemptId}`;
   const [fsAttempt, srvAttempt] = await Promise.all([
     (async (): Promise<ExamAttempt | null> => {
       try {
         const snap = await getDoc(doc(db, EXAM_ATTEMPTS_COLLECTION, attemptId));
         if (!snap.exists()) return null;
         return { id: snap.id, ...snap.data() } as ExamAttempt;
-      } catch (error) {
-        handleFirestoreError(error, OperationType.GET, docPath);
+      } catch (error: any) {
+        // Do NOT throw here so authoritative server/Supabase attempt is still returned
+        console.warn('[fetchExamAttemptById Firestore Notice]', error?.message || error);
         return null;
       }
     })(),
@@ -3344,7 +3440,7 @@ export async function startExamAttempt(
     const randomizedOptionsMap: Record<string, string[]> = {};
     if (exam.shuffleOptions) {
       exam.questions.forEach(q => {
-        if (q.options && q.options.length > 0 && q.type !== 'true_false') {
+        if (q.options && q.options.length > 0 && getQuestionType(q) !== 'true_false') {
           randomizedOptionsMap[q.id] = [...q.options].map(o => o.id).sort(() => 0.5 - Math.random());
         }
       });
@@ -3496,7 +3592,7 @@ export async function submitExamAttempt(
     body: JSON.stringify({
       attemptId,
       examId: exam.id,
-      studentId: existingAttempt?.studentId || auth.currentUser?.uid || 'student_user',
+      studentId: auth.currentUser?.uid || existingAttempt?.studentId || 'student_user',
       studentUid: auth.currentUser?.uid || existingAttempt?.studentUid || existingAttempt?.studentId,
       studentName: existingAttempt?.studentName || auth.currentUser?.displayName || 'Học sinh',
       classId: existingAttempt?.classId || exam.classId || exam.classIds?.[0] || '',
@@ -3514,6 +3610,18 @@ export async function submitExamAttempt(
   const responseBody = await res.json().catch(() => ({}));
 
   if (!res.ok) {
+    // Idempotent recovery when attempt was already finalized & persisted on server (e.g. network retry after double-click)
+    if (res.status === 409 && responseBody?.reasonCode === 'ATTEMPT_ALREADY_FINALIZED') {
+      const alreadyFinalized = await fetchServerAuthoritativeAttemptById(attemptId);
+      if (
+        alreadyFinalized &&
+        alreadyFinalized.serverPersisted === true &&
+        isCompletedAttemptStatus(alreadyFinalized.status)
+      ) {
+        notifyExamAttemptListeners(exam.id);
+        return alreadyFinalized;
+      }
+    }
     const err = new Error(
       responseBody?.error ||
         (res.status === 503
@@ -3594,8 +3702,8 @@ export function subscribeToExamAttempts(
     const merged = mergeAuthoritativeAttempts(latestFirestore, latestServer);
     merged.sort(
       (a, b) =>
-        new Date(b.submitTime || b.updatedAt || b.createdAt).getTime() -
-        new Date(a.submitTime || a.updatedAt || a.createdAt).getTime()
+        (Date.parse(b.submitTime || b.submittedAt || b.updatedAt || b.createdAt || '') || 0) -
+        (Date.parse(a.submitTime || a.submittedAt || a.updatedAt || a.createdAt || '') || 0)
     );
     onUpdate(merged);
   };
@@ -3639,7 +3747,13 @@ export function subscribeToExamAttempts(
     disposed = true;
     unsubscribeFs();
     clearInterval(pollTimer);
-    examAttemptRefreshListeners.get(examId)?.delete(refreshServer);
+    const listeners = examAttemptRefreshListeners.get(examId);
+    if (listeners) {
+      listeners.delete(refreshServer);
+      if (listeners.size === 0) {
+        examAttemptRefreshListeners.delete(examId);
+      }
+    }
   };
 }
 
@@ -4161,29 +4275,49 @@ export async function fetchHomeworkSubmissions(
   };
 
   try {
-    let q;
+    const queries = [];
     if (assignmentId && studentId) {
-      q = query(
-        collection(db, colPath),
-        where('assignmentId', '==', assignmentId),
-        where('studentId', '==', studentId)
+      queries.push(
+        query(
+          collection(db, colPath),
+          where('assignmentId', '==', assignmentId),
+          where('studentId', '==', studentId)
+        ),
+        query(
+          collection(db, colPath),
+          where('assignmentId', '==', assignmentId),
+          where('studentUid', '==', studentId)
+        )
       );
     } else if (assignmentId) {
-      q = query(collection(db, colPath), where('assignmentId', '==', assignmentId));
+      queries.push(query(collection(db, colPath), where('assignmentId', '==', assignmentId)));
     } else if (studentId) {
-      q = query(collection(db, colPath), where('studentId', '==', studentId));
+      queries.push(
+        query(collection(db, colPath), where('studentId', '==', studentId)),
+        query(collection(db, colPath), where('studentUid', '==', studentId))
+      );
     } else if (teacherId) {
-      q = query(collection(db, colPath), where('teacherId', '==', teacherId));
+      queries.push(query(collection(db, colPath), where('teacherId', '==', teacherId)));
     } else {
-      q = collection(db, colPath);
+      queries.push(collection(db, colPath));
     }
 
-    const snapshot = await getDocs(q);
-    snapshot.forEach(docSnap => {
-      upsertSubmission({ id: docSnap.id, ...docSnap.data() } as HomeworkSubmission);
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, colPath);
+    const snapshots = await Promise.all(
+      queries.map(q =>
+        getDocs(q).catch(err => {
+          console.warn('[fetchHomeworkSubmissions Firestore Query Notice]', err?.message || err);
+          return null;
+        })
+      )
+    );
+    for (const snapshot of snapshots) {
+      if (!snapshot) continue;
+      snapshot.forEach(docSnap => {
+        upsertSubmission({ id: docSnap.id, ...docSnap.data() } as HomeworkSubmission);
+      });
+    }
+  } catch (error: any) {
+    console.warn('[fetchHomeworkSubmissions Firestore Notice]', error?.message || error);
   }
 
   // Also merge authoritative server registry records with verified Firebase token
@@ -4351,10 +4485,11 @@ export async function submitHomework(
         updatedAt: now
       };
 
-  // Sync to Firestore for real-time listener updates
+  // Sync to Firestore for real-time listener updates (using canonical submission ID matching server)
+  const effectiveDocId = finalSub.id || newId;
   let firestoreSaved = false;
   try {
-    await setDoc(doc(db, colPath, newId), finalSub, { merge: true });
+    await setDoc(doc(db, colPath, effectiveDocId), stripUndefinedFields(finalSub), { merge: true });
     firestoreSaved = true;
   } catch (fErr) {
     console.warn('Could not mirror homework submission into Firestore:', fErr);
@@ -4372,11 +4507,15 @@ export async function gradeHomework(
   grade: number,
   feedback: string
 ): Promise<void> {
+  const numericGrade = Number(grade);
+  if (!Number.isFinite(numericGrade) || numericGrade < 0 || numericGrade > 1000) {
+    throw new Error('Điểm bài tập không hợp lệ.');
+  }
   const docPath = `${HOMEWORK_SUBMISSIONS_COLLECTION}/${submissionId}`;
   const now = new Date().toISOString();
   try {
     await updateDoc(doc(db, HOMEWORK_SUBMISSIONS_COLLECTION, submissionId), {
-      grade,
+      grade: numericGrade,
       feedback,
       status: 'graded',
       gradedAt: now,
@@ -4391,7 +4530,7 @@ export async function gradeHomework(
     await fetch('/api/homework/grade', {
       method: 'POST',
       headers,
-      body: JSON.stringify({ submissionId, grade, feedback, gradedAt: now })
+      body: JSON.stringify({ submissionId, grade: numericGrade, feedback, gradedAt: now })
     });
   } catch (_e) {
     // Non-fatal server registry mirror
@@ -4403,6 +4542,10 @@ export async function gradeExamAttempt(
   score: number,
   feedback: string
 ): Promise<void> {
+  const numericScore = Number(score);
+  if (!Number.isFinite(numericScore) || numericScore < 0 || numericScore > 1000) {
+    throw new Error('Điểm số bài thi không hợp lệ.');
+  }
   const docPath = `${EXAM_ATTEMPTS_COLLECTION}/${attemptId}`;
   const now = new Date().toISOString();
   let examIdForNotify: string | undefined;
@@ -4414,7 +4557,7 @@ export async function gradeExamAttempt(
     const res = await fetch(`/api/exam-attempts/${encodeURIComponent(attemptId)}/grade`, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ score, feedback }),
+      body: JSON.stringify({ score: numericScore, feedback }),
     });
     if (res.ok) {
       const data = await res.json().catch(() => null);
@@ -4439,10 +4582,10 @@ export async function gradeExamAttempt(
       const data = snap.data();
       examIdForNotify = examIdForNotify || data.examId;
       const maxScore = data.maxScore || 10;
-      const percentage = maxScore > 0 ? Math.round((score / maxScore) * 100) : 0;
+      const percentage = maxScore > 0 ? Math.round((numericScore / maxScore) * 100) : 0;
       await updateDoc(attRef, {
-        score,
-        totalScore: score,
+        score: numericScore,
+        totalScore: numericScore,
         percentage,
         passed: percentage >= 50,
         status: 'graded',
@@ -4532,228 +4675,64 @@ export async function seedSampleExamsAndAssignments(
 // PHASE 4: AUTOMATIC GRADING, TOPIC ANALYTICS, WEAKNESS & PRACTICE SERVICES
 // =========================================================================
 
-// Deterministic Client/Server Grading Evaluator
+// Deterministic Grading Evaluator (delegates to canonical examStandard grading engine
+// so practice sets, analytics, and exams share identical scoring semantics)
 export function evaluateQuestionAnswer(
   q: Question,
-  studentAnswer: string | string[] | undefined
+  studentAnswer: any
 ): QuestionGradingResult {
-  const qPoints = q.points || 1;
-  const rawAns = studentAnswer !== undefined && studentAnswer !== null ? studentAnswer : '';
-  const qType = q.questionType || q.type || 'single_choice';
-
-  const clean = (val: any): string => {
-    return String(val ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const qType = getQuestionType(q);
+  const qPoints = Number(q.points) > 0 ? Number(q.points) : 1;
+  const syntheticExam: Examination = {
+    id: '__practice_eval__',
+    teacherId: q.teacherId || 'system',
+    title: 'Practice Evaluation',
+    subjectId: q.subjectId || '',
+    subjectName: q.subjectName || '',
+    examTemplateType: 'custom',
+    resultReleaseMode: 'immediate_with_answers',
+    classIds: [],
+    durationMinutes: 60,
+    totalQuestions: 1,
+    totalPoints: qPoints,
+    status: 'active',
+    shuffleQuestions: false,
+    shuffleOptions: false,
+    allowNavigation: true,
+    questions: [{ ...q, points: qPoints }],
+    createdAt: q.createdAt || new Date().toISOString(),
+    updatedAt: q.updatedAt || new Date().toISOString(),
   };
 
-  // 1. Single Choice
-  if (qType === 'single_choice') {
-    const correctOpt = q.options?.find(o => o.isCorrect)?.id || (typeof q.correctAnswer === 'string' ? q.correctAnswer : '');
-    const isCorr = clean(rawAns) === clean(correctOpt) && clean(rawAns) !== '';
-    return {
+  const graded = gradeExaminationSubmission(
+    syntheticExam,
+    { [q.id]: studentAnswer },
+    { revealCorrectAnswers: true }
+  );
+  const res = graded.gradingResults[q.id];
+
+  return {
+    ...(res || {
       questionId: q.id,
       questionType: qType,
-      studentAnswer: rawAns,
-      correctAnswer: correctOpt,
-      score: isCorr ? qPoints : 0,
-      maxScore: qPoints,
-      isCorrect: isCorr,
-      isPartial: false,
-      needsTeacherReview: false,
-      topicId: q.topicId,
-      topicName: q.topicName,
-      skillId: q.skillId,
-      skillName: q.skillName,
-      difficulty: q.difficulty,
-      subjectId: q.subjectId
-    };
-  }
-
-  // 2. Multiple Choice (Partial Credit)
-  if (qType === 'multiple_choice') {
-    const correctIds = (q.options?.filter(o => o.isCorrect).map(o => o.id) ||
-      (Array.isArray(q.correctAnswer) ? q.correctAnswer : [q.correctAnswer].filter(Boolean))).map(id => clean(id));
-    const studentIds = (Array.isArray(rawAns) ? rawAns : [rawAns].filter(Boolean)).map(id => clean(id));
-
-    if (correctIds.length === 0) {
-      return {
-        questionId: q.id,
-        questionType: qType,
-        studentAnswer: rawAns,
-        score: 0,
-        maxScore: qPoints,
-        isCorrect: false,
-        isPartial: false,
-        needsTeacherReview: false,
-        topicId: q.topicId,
-        topicName: q.topicName,
-        skillId: q.skillId,
-        skillName: q.skillName,
-        difficulty: q.difficulty,
-        subjectId: q.subjectId
-      };
-    }
-
-    const correctSelected = studentIds.filter(id => correctIds.includes(id)).length;
-    const incorrectSelected = studentIds.filter(id => !correctIds.includes(id)).length;
-
-    let earnedScore = 0;
-    let isCorr = false;
-    let isPartial = false;
-
-    if (correctSelected === correctIds.length && incorrectSelected === 0) {
-      earnedScore = qPoints;
-      isCorr = true;
-    } else if (correctSelected > 0 && incorrectSelected === 0) {
-      earnedScore = Number(((correctSelected / correctIds.length) * qPoints).toFixed(2));
-      isPartial = true;
-    } else if (correctSelected > incorrectSelected) {
-      earnedScore = Number((((correctSelected - incorrectSelected) / correctIds.length) * qPoints).toFixed(2));
-      earnedScore = Math.max(0, earnedScore);
-      isPartial = earnedScore > 0;
-    }
-
-    return {
-      questionId: q.id,
-      questionType: qType,
-      studentAnswer: rawAns,
-      correctAnswer: correctIds,
-      score: earnedScore,
-      maxScore: qPoints,
-      isCorrect: isCorr,
-      isPartial,
-      needsTeacherReview: false,
-      topicId: q.topicId,
-      topicName: q.topicName,
-      skillId: q.skillId,
-      skillName: q.skillName,
-      difficulty: q.difficulty,
-      subjectId: q.subjectId
-    };
-  }
-
-  // 3. True / False
-  if (qType === 'true_false') {
-    const canonicalAns = clean(q.correctAnswer || (q.options?.find(o => o.isCorrect)?.id));
-    const studentClean = clean(rawAns);
-    const normalizeTf = (val: string) => {
-      if (['true', 'dung', 'đúng', '1', 't'].includes(val)) return 'true';
-      if (['false', 'sai', '0', 'f'].includes(val)) return 'false';
-      return val;
-    };
-    const isCorr = normalizeTf(studentClean) === normalizeTf(canonicalAns) && studentClean !== '';
-
-    return {
-      questionId: q.id,
-      questionType: qType,
-      studentAnswer: rawAns,
-      correctAnswer: canonicalAns,
-      score: isCorr ? qPoints : 0,
-      maxScore: qPoints,
-      isCorrect: isCorr,
-      isPartial: false,
-      needsTeacherReview: false,
-      topicId: q.topicId,
-      topicName: q.topicName,
-      skillId: q.skillId,
-      skillName: q.skillName,
-      difficulty: q.difficulty,
-      subjectId: q.subjectId
-    };
-  }
-
-  // 4. Numeric Answers (Supports Numeric Tolerance)
-  if (qType === 'numeric') {
-    const parseNum = (v: any): number => {
-      if (typeof v === 'number') return v;
-      const str = String(v ?? '').trim().replace(',', '.');
-      return parseFloat(str);
-    };
-
-    const targetNum = parseNum(q.correctAnswer);
-    const studentNum = parseNum(rawAns);
-    const tolerance = 0.01;
-    const isCorr = !isNaN(studentNum) && !isNaN(targetNum) && Math.abs(studentNum - targetNum) <= tolerance;
-
-    return {
-      questionId: q.id,
-      questionType: qType,
-      studentAnswer: rawAns,
-      correctAnswer: String(q.correctAnswer || ''),
-      score: isCorr ? qPoints : 0,
-      maxScore: qPoints,
-      isCorrect: isCorr,
-      isPartial: false,
-      needsTeacherReview: false,
-      topicId: q.topicId,
-      topicName: q.topicName,
-      skillId: q.skillId,
-      skillName: q.skillName,
-      difficulty: q.difficulty,
-      subjectId: q.subjectId
-    };
-  }
-
-  // 5. Fill in the blank & Short answer
-  if (qType === 'fill_in_the_blank' || qType === 'short_answer') {
-    const target = clean(q.correctAnswer);
-    const studentClean = clean(rawAns);
-    const isCorr = studentClean !== '' && (studentClean === target || studentClean.includes(target));
-
-    return {
-      questionId: q.id,
-      questionType: qType,
-      studentAnswer: rawAns,
-      correctAnswer: String(q.correctAnswer || ''),
-      score: isCorr ? qPoints : 0,
-      maxScore: qPoints,
-      isCorrect: isCorr,
-      isPartial: false,
-      needsTeacherReview: false,
-      topicId: q.topicId,
-      topicName: q.topicName,
-      skillId: q.skillId,
-      skillName: q.skillName,
-      difficulty: q.difficulty,
-      subjectId: q.subjectId
-    };
-  }
-
-  // 6. Essay (Manual teacher grade; AI provides suggestion based on rubric)
-  if (qType === 'essay') {
-    return {
-      questionId: q.id,
-      questionType: qType,
-      studentAnswer: rawAns,
+      studentAnswer: studentAnswer ?? '',
       score: 0,
       maxScore: qPoints,
       isCorrect: false,
       isPartial: false,
-      needsTeacherReview: true,
-      rubricNotes: 'Chấm điểm tự luận theo rubric và xác nhận điểm cuối cùng.',
-      topicId: q.topicId,
-      topicName: q.topicName,
-      skillId: q.skillId,
-      skillName: q.skillName,
-      difficulty: q.difficulty,
-      subjectId: q.subjectId
-    };
-  }
-
-  return {
+    }),
     questionId: q.id,
     questionType: qType,
-    studentAnswer: rawAns,
-    score: 0,
-    maxScore: qPoints,
-    isCorrect: false,
-    isPartial: false,
-    needsTeacherReview: false,
+    needsTeacherReview: qType === 'essay' || res?.gradingStatus === 'pending_review',
+    ...(qType === 'essay'
+      ? { rubricNotes: 'Chấm điểm tự luận theo rubric và xác nhận điểm cuối cùng.' }
+      : {}),
     topicId: q.topicId,
     topicName: q.topicName,
     skillId: q.skillId,
     skillName: q.skillName,
     difficulty: q.difficulty,
-    subjectId: q.subjectId
+    subjectId: q.subjectId,
   };
 }
 
@@ -4836,16 +4815,33 @@ export async function updateStudentTopicStatsAndWeaknesses(
   const processQuestionResult = (
     attemptUniqueId: string,
     q: Question,
-    studentAnswer: any
+    studentAnswer: any,
+    authoritativeResult?: QuestionGradingResult,
+    fallbackContext?: { topicId?: string; topicName?: string; subjectId?: string; subjectName?: string }
   ) => {
     const dedupeKey = `${attemptUniqueId}_${q.id}`;
     if (processedQuestions.has(dedupeKey)) return;
+
+    // Prefer server-authoritative grading result (works even when exam questions have stripped answer keys).
+    // For legacy attempts without stored gradingResults, only re-evaluate if question actually carries keys.
+    let res: QuestionGradingResult;
+    if (authoritativeResult) {
+      if (authoritativeResult.gradingStatus === 'pending_review' || authoritativeResult.needsTeacherReview) {
+        return;
+      }
+      res = authoritativeResult;
+    } else {
+      if (getQuestionType(q) === 'essay') return;
+      if (!hasAuthoritativeAnswerKeys({ questions: [q] })) return;
+      res = evaluateQuestionAnswer(q, studentAnswer);
+    }
+
     processedQuestions.add(dedupeKey);
 
-    const topicId = q.topicId || 'topic_general';
-    const topicName = q.topicName || 'Kiến thức trọng tâm';
-    const subjectId = q.subjectId || 'sub_general';
-    const subjectName = q.subjectName || 'Môn học chung';
+    const topicId = q.topicId || res.topicId || fallbackContext?.topicId || 'topic_general';
+    const topicName = q.topicName || res.topicName || fallbackContext?.topicName || 'Kiến thức trọng tâm';
+    const subjectId = q.subjectId || res.subjectId || fallbackContext?.subjectId || 'sub_general';
+    const subjectName = q.subjectName || fallbackContext?.subjectName || 'Môn học chung';
 
     if (!topicMap[topicId]) {
       topicMap[topicId] = {
@@ -4868,11 +4864,10 @@ export async function updateStudentTopicStatsAndWeaknesses(
     }
 
     const t = topicMap[topicId];
-    const res = evaluateQuestionAnswer(q, studentAnswer);
 
     t.totalQuestions++;
-    t.totalScoreEarned += res.score;
-    t.totalPossibleScore += res.maxScore;
+    t.totalScoreEarned += Number(res.score) || 0;
+    t.totalPossibleScore += Number(res.maxScore) > 0 ? Number(res.maxScore) : (Number(q.points) || 1);
 
     if (res.isCorrect) {
       t.correctAnswers++;
@@ -4894,7 +4889,7 @@ export async function updateStudentTopicStatsAndWeaknesses(
     }
 
     // Question type breakdown
-    const qType = q.questionType || 'single_choice';
+    const qType = getQuestionType(q);
     if (!t.byType[qType]) t.byType[qType] = { total: 0, correct: 0 };
     t.byType[qType].total++;
     if (res.isCorrect) t.byType[qType].correct++;
@@ -4919,22 +4914,67 @@ export async function updateStudentTopicStatsAndWeaknesses(
     }
   };
 
-  // Process standard exam attempts
+  // Process standard exam attempts using server-authoritative gradingResults first
   completedAttempts.forEach(att => {
     const exam = examsCache[att.examId];
     if (!exam || !exam.questions) return;
 
+    const fallbackContext = {
+      topicId: exam.curriculumChapterId || undefined,
+      topicName: exam.curriculumChapterName || undefined,
+      subjectId: exam.subjectId || undefined,
+      subjectName: exam.subjectName || undefined,
+    };
+
+    const listResultsById = new Map<string, QuestionGradingResult>();
+    if (Array.isArray(att.questionGradingResults)) {
+      for (const r of att.questionGradingResults) {
+        if (r?.questionId) listResultsById.set(r.questionId, r);
+      }
+    }
+
     exam.questions.forEach(q => {
-      const studentAnsItem = att.answers?.[q.id];
-      processQuestionResult(att.id, q, studentAnsItem?.answer);
+      const authRes =
+        att.gradingResults?.[q.id] ||
+        (q.questionId ? att.gradingResults?.[q.questionId] : undefined) ||
+        listResultsById.get(q.id) ||
+        (q.questionId ? listResultsById.get(q.questionId) : undefined);
+
+      const rawEntry =
+        att.answers?.[q.id] !== undefined
+          ? att.answers[q.id]
+          : q.questionId && att.answers?.[q.questionId] !== undefined
+          ? att.answers[q.questionId]
+          : undefined;
+      const unwrappedAnswer =
+        rawEntry && typeof rawEntry === 'object' && 'answer' in rawEntry
+          ? rawEntry.answer
+          : rawEntry;
+
+      processQuestionResult(att.id, q, unwrappedAnswer, authRes, fallbackContext);
     });
   });
 
-  // Process personalized practice sets
+  // Process personalized practice sets only when stored gradingResults or answers exist
+  // (never feed undefined answers into legacy practice sets and corrupt student accuracy)
   completedPractices.forEach(prac => {
     if (!prac.questions) return;
+    const storedGradingResults = (prac as any).gradingResults as Record<string, QuestionGradingResult> | undefined;
+    const storedAnswers = (prac as any).answers as Record<string, any> | undefined;
+    if (!storedGradingResults && !storedAnswers) return;
+
+    const fallbackContext = {
+      topicId: prac.targetTopicId || undefined,
+      topicName: prac.targetTopicName || undefined,
+      subjectId: prac.subjectId || undefined,
+      subjectName: prac.subjectName || undefined,
+    };
+
     prac.questions.forEach(q => {
-      processQuestionResult(prac.id, q, undefined);
+      const storedRes = storedGradingResults?.[q.id];
+      const storedAns = storedAnswers?.[q.id];
+      if (!storedRes && storedAns === undefined) return;
+      processQuestionResult(prac.id, q, storedAns, storedRes, fallbackContext);
     });
   });
 
@@ -5231,10 +5271,12 @@ export async function completePracticeSet(
   const practice = pracDoc.data() as PersonalizedPracticeSet;
   let earnedScore = 0;
   const totalQuestions = practice.questions.length;
+  const gradingResults: Record<string, QuestionGradingResult> = {};
 
   practice.questions.forEach(q => {
     const studentAns = answers[q.id];
     const res = evaluateQuestionAnswer(q, studentAns);
+    gradingResults[q.id] = res;
     if (res.isCorrect) earnedScore++;
   });
 
@@ -5246,11 +5288,13 @@ export async function completePracticeSet(
     score: earnedScore,
     maxScore: totalQuestions,
     percentage,
+    answers,
+    gradingResults,
     completedAt: now,
     updatedAt: now
   };
 
-  await updateDoc(pracRef, updates);
+  await updateDoc(pracRef, stripUndefinedFields(updates));
 
   // Recalculate student statistics and learning status after practice
   await updateStudentTopicStatsAndWeaknesses(practice.studentId, practice.studentName);

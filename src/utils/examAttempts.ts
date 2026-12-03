@@ -148,6 +148,25 @@ function getAttemptSubmittedMs(attempt: Partial<ExamAttempt>): number {
   return Number.isFinite(ms) ? ms : 0;
 }
 
+function getAttemptFreshnessMs(attempt: Partial<ExamAttempt>): number {
+  const candidates = [
+    attempt.gradedAt,
+    attempt.updatedAt,
+    attempt.submitTime,
+    attempt.submittedAt,
+    attempt.createdAt,
+  ];
+  let best = 0;
+  for (const raw of candidates) {
+    if (!raw) continue;
+    const ms = new Date(raw).getTime();
+    if (Number.isFinite(ms) && ms > best) {
+      best = ms;
+    }
+  }
+  return best;
+}
+
 /**
  * Returns attempts sorted chronologically (oldest -> newest) with guaranteed sequential attemptNumber
  * for legacy records that did not persist attemptNumber.
@@ -155,7 +174,7 @@ function getAttemptSubmittedMs(attempt: Partial<ExamAttempt>): number {
 export function normalizeAttemptsOrder(attempts: ExamAttempt[]): ExamAttempt[] {
   if (!Array.isArray(attempts) || attempts.length === 0) return [];
 
-  // Deduplicate by attempt ID (keep the more complete/newer record if duplicate IDs exist)
+  // Deduplicate by attempt ID (keep the more complete/newer/authoritative record if duplicate IDs exist)
   const byId = new Map<string, ExamAttempt>();
   for (const att of attempts) {
     if (!att || !att.id) continue;
@@ -168,9 +187,13 @@ export function normalizeAttemptsOrder(attempts: ExamAttempt[]): ExamAttempt[] {
       if (currCompleted && !prevCompleted) {
         byId.set(att.id, att);
       } else if (currCompleted === prevCompleted) {
-        const prevUpdated = new Date(prev.updatedAt || prev.createdAt || 0).getTime() || 0;
-        const currUpdated = new Date(att.updatedAt || att.createdAt || 0).getTime() || 0;
-        if (currUpdated >= prevUpdated) {
+        const prevFresh = getAttemptFreshnessMs(prev);
+        const currFresh = getAttemptFreshnessMs(att);
+        if (
+          currFresh > prevFresh ||
+          (currFresh === prevFresh &&
+            (att.serverPersisted === true || prev.serverPersisted !== true))
+        ) {
           byId.set(att.id, att);
         }
       }
@@ -239,7 +262,10 @@ export function evaluateAttemptStartEligibility(
 ): AttemptStartEligibility {
   const nowMs = options.nowMs ?? Date.now();
   const normalizedLimit = normalizeMaxAttempts(exam);
-  const ordered = normalizeAttemptsOrder(studentAttempts || []);
+  const scopedAttempts = (studentAttempts || []).filter(
+    (a) => a && (!exam?.id || !a.examId || a.examId === exam.id)
+  );
+  const ordered = normalizeAttemptsOrder(scopedAttempts);
 
   const inProgressAttempts = ordered.filter(a => a.status === 'in_progress');
   const activeInProgressAttempt =
@@ -376,7 +402,10 @@ export function selectOfficialAttempt(
   completedAttempts: ExamAttempt[]
 ): ExamAttempt | null {
   if (!Array.isArray(completedAttempts) || completedAttempts.length === 0) return null;
-  const ordered = normalizeAttemptsOrder(completedAttempts);
+  const ordered = normalizeAttemptsOrder(completedAttempts).filter((a) =>
+    isCompletedAttemptStatus(a.status)
+  );
+  if (ordered.length === 0) return null;
   const policy = getAttemptScoringPolicy(exam);
 
   if (policy === 'latest') {
@@ -518,21 +547,30 @@ export function summarizeClassExamStatistics(
     if (!s) continue;
     if (s.id) studentByKey.set(s.id, s);
     if (s.userId) studentByKey.set(s.userId, s);
+    const cleanEmail = (s.email || '').trim().toLowerCase();
+    if (cleanEmail) studentByKey.set(`email:${cleanEmail}`, s);
   }
 
   const grouped = new Map<string, { student?: Student; attempts: ExamAttempt[] }>();
   for (const att of examAttempts) {
-    const rawKey = (att.studentUid || att.studentId || '').trim();
+    const uidKey = (att.studentUid || '').trim();
+    const stuKey = (att.studentId || '').trim();
+    const userKey = (att.userId || '').trim();
+    const emailKey = (att.studentEmail || '').trim().toLowerCase();
+    const rawKey = uidKey || stuKey || userKey;
     if (!rawKey) continue;
     const matchedStudent =
-      studentByKey.get(rawKey) ||
-      (att.studentId ? studentByKey.get(att.studentId) : undefined);
+      (uidKey ? studentByKey.get(uidKey) : undefined) ||
+      (stuKey ? studentByKey.get(stuKey) : undefined) ||
+      (userKey ? studentByKey.get(userKey) : undefined) ||
+      (emailKey ? studentByKey.get(`email:${emailKey}`) : undefined);
     const canonicalId = matchedStudent?.id || rawKey;
 
     const entry = grouped.get(canonicalId);
     if (!entry) {
       grouped.set(canonicalId, { student: matchedStudent, attempts: [att] });
     } else {
+      if (!entry.student && matchedStudent) entry.student = matchedStudent;
       entry.attempts.push(att);
     }
   }
@@ -541,12 +579,14 @@ export function summarizeClassExamStatistics(
   let uniqueSubmittedStudentsCount = 0;
   let uniqueInProgressStudentsCount = 0;
   let uniqueFlaggedStudentsCount = 0;
+  let totalAttemptsCount = 0;
   let totalCompletedAttemptsCount = 0;
   const officialScores: number[] = [];
   let passCount = 0;
 
   for (const [canonicalStudentId, group] of grouped.entries()) {
     const summary = summarizeStudentExamAttempts(exam, group.attempts);
+    totalAttemptsCount += summary.totalAttemptsCount;
     const anyAttempt = summary.attemptsNewestFirst[0];
     const resolvedName =
       group.student?.fullName && group.student.fullName !== 'Học sinh'
@@ -559,8 +599,27 @@ export function summarizeClassExamStatistics(
       if (summary.officialScore !== null) {
         officialScores.push(summary.officialScore);
       }
-      if (summary.officialAttempt?.passed) {
-        passCount += 1;
+      const officialAtt = summary.officialAttempt;
+      if (officialAtt) {
+        const isPassed =
+          typeof officialAtt.passed === 'boolean'
+            ? officialAtt.passed
+            : (() => {
+                if (summary.officialScore === null) return false;
+                if (typeof exam.passingScore === 'number' && Number.isFinite(exam.passingScore)) {
+                  return summary.officialScore >= exam.passingScore;
+                }
+                const maxPts =
+                  officialAtt.maxScore && officialAtt.maxScore > 0
+                    ? officialAtt.maxScore
+                    : exam.totalPoints && exam.totalPoints > 0
+                    ? exam.totalPoints
+                    : 10;
+                return (summary.officialScore / maxPts) * 100 >= 50;
+              })();
+        if (isPassed) {
+          passCount += 1;
+        }
       }
     }
     if (summary.inProgressAttempt) {
@@ -633,7 +692,7 @@ export function summarizeClassExamStatistics(
     uniqueSubmittedStudentsCount,
     uniqueInProgressStudentsCount,
     uniqueFlaggedStudentsCount,
-    totalAttemptsCount: examAttempts.length,
+    totalAttemptsCount,
     totalCompletedAttemptsCount,
     classAverageOfficialScore,
     passCount,

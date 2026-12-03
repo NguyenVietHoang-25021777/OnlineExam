@@ -107,17 +107,38 @@ export function calculateTrueFalse4StatementScore(correctCount: number, maxPoint
 
 /**
  * Normalizes a short-answer string for comparison:
- * - trims leading/trailing whitespace
- * - collapses internal whitespace
- * - converts decimal comma to decimal dot for numeric answers (e.g., "1,5" -> "1.5", "-2,3" -> "-2.3")
+ * - trims leading/trailing whitespace and collapses internal whitespace
+ * - normalizes Unicode minus signs (−, –, —) to ASCII '-'
+ * - converts decimal comma to decimal dot for numeric answers (e.g., "1,5" -> "1.5", "-2,3" -> "-2.3", ",5" -> "0.5")
+ * - canonicalizes equivalent numeric decimals (e.g., "+5" -> "5", "10.0" -> "10", "1.50" -> "1.5", "-0.0" -> "0")
+ *   without stripping leading zeros from integer codes (e.g., "0123" stays "0123")
  * - lowercases characters for case-insensitive matching
  */
 export function normalizeShortAnswer(raw: unknown): string {
   if (raw === null || raw === undefined) return '';
-  let str = String(raw).trim().replace(/\s+/g, '');
+  let str = String(raw)
+    .trim()
+    .replace(/\s+/g, '')
+    .replace(/[\u2212\u2013\u2014]/g, '-');
   if (!str) return '';
-  if (/^-?\d+,\d+$/.test(str)) {
+  if (/^[+-]?(?:\d+,\d+|,\d+)$/.test(str)) {
     str = str.replace(',', '.');
+  }
+  if (/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/.test(str)) {
+    if (str.startsWith('+')) {
+      str = str.slice(1);
+    }
+    if (str.startsWith('.')) {
+      str = `0${str}`;
+    } else if (str.startsWith('-.')) {
+      str = `-0${str.slice(1)}`;
+    }
+    if (str.includes('.')) {
+      str = str.replace(/(\.\d*?[1-9])0+$/, '$1').replace(/\.0+$/, '');
+    }
+    if (str === '-0') {
+      str = '0';
+    }
   }
   return str.toLowerCase();
 }
@@ -237,9 +258,11 @@ export function extractStatementAnswersMap(
     TRUE_FALSE_STATEMENT_KEYS.forEach((key, idx) => {
       if (result[key] === undefined) {
         const opt =
-          question.options?.find(
-            (o) => o.label?.toLowerCase() === key || o.id?.toLowerCase() === key
-          ) || question.options?.[idx];
+          question.options?.find((o) => {
+            const oLabel = o.label?.trim().toLowerCase();
+            const oId = o.id?.trim().toLowerCase();
+            return oLabel === key || oId === key || Boolean(oId && oId.endsWith(`_${key}`));
+          }) || question.options?.[idx];
         if (opt && typeof opt.isCorrect === 'boolean') {
           result[key] = opt.isCorrect;
         }
@@ -603,12 +626,18 @@ export function buildProtectedAnswerKeyDocument(exam: Examination): ProtectedExa
     });
 
     const stmtMapRaw = extractStatementAnswersMap(q);
-    const statementAnswers: Record<TrueFalseStatementKey, boolean> = {
-      a: Boolean(stmtMapRaw.a),
-      b: Boolean(stmtMapRaw.b),
-      c: Boolean(stmtMapRaw.c),
-      d: Boolean(stmtMapRaw.d),
-    };
+    const isFourStatementTf =
+      qType === 'true_false' &&
+      ((Array.isArray(q.options) && q.options.length === 4) ||
+        TRUE_FALSE_STATEMENT_KEYS.some((k) => typeof stmtMapRaw[k] === 'boolean'));
+    const statementAnswers: Record<TrueFalseStatementKey, boolean> | undefined = isFourStatementTf
+      ? {
+          a: Boolean(stmtMapRaw.a),
+          b: Boolean(stmtMapRaw.b),
+          c: Boolean(stmtMapRaw.c),
+          d: Boolean(stmtMapRaw.d),
+        }
+      : undefined;
 
     entries[qKey] = {
       questionId: q.questionId || q.id,
@@ -618,7 +647,7 @@ export function buildProtectedAnswerKeyDocument(exam: Examination): ProtectedExa
       points: Number(q.points || 0),
       correctAnswer: q.correctAnswer,
       acceptedAnswers: q.acceptedAnswers,
-      statementAnswers: qType === 'true_false' ? statementAnswers : undefined,
+      statementAnswers,
       optionCorrectMap,
       explanation: q.explanation,
     };
@@ -695,8 +724,17 @@ export function mergeAnswerKeysIntoExamination(
     const qType = getQuestionType(q);
     const mergedOptions = Array.isArray(q.options)
       ? q.options.map((opt, idx) => {
-          const stmtKey = TRUE_FALSE_STATEMENT_KEYS[idx];
           const lbl = getOptionLabel(opt, idx, qType === 'true_false');
+          const normalizedLbl = lbl.trim().toLowerCase() as TrueFalseStatementKey;
+          const normalizedId = String(opt.id || '').trim().toLowerCase();
+          const idSuffixKey = TRUE_FALSE_STATEMENT_KEYS.find(
+            (k) => normalizedId === k || normalizedId.endsWith(`_${k}`)
+          );
+          const stmtKey: TrueFalseStatementKey | undefined = TRUE_FALSE_STATEMENT_KEYS.includes(
+            normalizedLbl
+          )
+            ? normalizedLbl
+            : idSuffixKey || TRUE_FALSE_STATEMENT_KEYS[idx];
           let isCorrect = opt.isCorrect;
           if (
             qType === 'true_false' &&
@@ -810,13 +848,25 @@ export function hasAuthoritativeAnswerKeys(exam: Partial<Examination> | null | u
       const stmtMap = extractStatementAnswersMap(q);
       if (TRUE_FALSE_STATEMENT_KEYS.some((k) => typeof stmtMap[k] === 'boolean')) return true;
       const hasCorrectOpt = Array.isArray(q.options) && q.options.some((o) => typeof o.isCorrect === 'boolean');
-      const hasCorrectAns = typeof q.correctAnswer === 'string' && q.correctAnswer.trim().length > 0;
+      const hasCorrectAns =
+        typeof q.correctAnswer === 'boolean' ||
+        (typeof q.correctAnswer === 'string' && q.correctAnswer.trim().length > 0);
       return hasCorrectOpt || hasCorrectAns;
     }
-    // short_answer / numeric
+    // short_answer / numeric / fill_in_the_blank
+    const ruleAccepted =
+      q.gradingRule && typeof q.gradingRule === 'object' && Array.isArray(q.gradingRule.acceptedAnswers)
+        ? q.gradingRule.acceptedAnswers
+        : [];
+    const hasPrimaryAns = Array.isArray(q.correctAnswer)
+      ? q.correctAnswer.some((v) => String(v ?? '').trim().length > 0)
+      : typeof q.correctAnswer === 'number'
+      ? Number.isFinite(q.correctAnswer)
+      : typeof q.correctAnswer === 'string' && q.correctAnswer.trim().length > 0;
     const hasAccepted =
-      (Array.isArray(q.acceptedAnswers) && q.acceptedAnswers.some((a) => String(a || '').trim().length > 0)) ||
-      (typeof q.correctAnswer === 'string' && q.correctAnswer.trim().length > 0);
+      (Array.isArray(q.acceptedAnswers) && q.acceptedAnswers.some((a) => String(a ?? '').trim().length > 0)) ||
+      ruleAccepted.some((a) => String(a ?? '').trim().length > 0) ||
+      hasPrimaryAns;
     return hasAccepted;
   });
 }
@@ -909,19 +959,44 @@ export function gradeExaminationSubmission(
         : rawEntry;
 
     if (qType === 'multiple_choice' || qType === 'single_choice') {
-      const correctOptions = (q.options || []).filter((o) => o.isCorrect);
+      const optionsList = Array.isArray(q.options) ? q.options : [];
+      const findOptionByToken = (token: string) => {
+        const low = token.trim().toLowerCase();
+        if (!low) return undefined;
+        // Strict priority order: exact id -> exact label -> exact option text
+        // Prevents an option whose text happens to be "C" from hijacking label "C"
+        const byId = optionsList.find(
+          (o) => String(o.id || '').trim().toLowerCase() === low
+        );
+        if (byId) return byId;
+        const byLabel = optionsList.find(
+          (o, idx) => getOptionLabel(o, idx, false).trim().toLowerCase() === low
+        );
+        if (byLabel) return byLabel;
+        return optionsList.find((o) => getOptionText(o).trim().toLowerCase() === low);
+      };
+
+      const correctOptions = optionsList.filter((o) => o.isCorrect);
       const isMultiAnswer =
         correctOptions.length > 1 ||
         (Array.isArray(q.correctAnswer) && q.correctAnswer.length > 1);
 
       if (isMultiAnswer) {
-        const expectedTokens = new Set<string>(
+        const canonicalKeyForOption = (opt: QuestionOption, idx: number): string => {
+          const oid = String(opt.id || '').trim().toLowerCase();
+          const olbl = getOptionLabel(opt, idx, false).trim().toLowerCase();
+          return `opt_${idx}_${oid || olbl}`;
+        };
+        const expectedKeys = new Set<string>(
           correctOptions.length > 0
-            ? correctOptions.map((o) => (getOptionLabel(o) || o.id || '').trim().toLowerCase())
-            : (Array.isArray(q.correctAnswer) ? q.correctAnswer : []).map((a) => String(a).trim().toLowerCase())
-        );
-        const expectedIds = new Set<string>(
-          correctOptions.map((o) => String(o.id || '').trim().toLowerCase()).filter(Boolean)
+            ? correctOptions.map((o) => canonicalKeyForOption(o, optionsList.indexOf(o)))
+            : (Array.isArray(q.correctAnswer) ? q.correctAnswer : []).map((a) => {
+                const rawTok = String(a).trim();
+                const matched = findOptionByToken(rawTok);
+                return matched
+                  ? canonicalKeyForOption(matched, optionsList.indexOf(matched))
+                  : `tok_${rawTok.toLowerCase()}`;
+              })
         );
         const rawList: string[] = Array.isArray(rawAns)
           ? rawAns.map((v) => String(v).trim()).filter(Boolean)
@@ -931,20 +1006,29 @@ export function gradeExaminationSubmission(
               .map((v) => v.trim())
               .filter(Boolean)
           : [];
-        const uniqueSelected = Array.from(new Set(rawList.map((v) => v.toLowerCase())));
-        const isUnanswered = uniqueSelected.length === 0;
+        const uniqueSelectedKeys = Array.from(
+          new Set(
+            rawList.map((v) => {
+              const matched = findOptionByToken(v);
+              return matched
+                ? canonicalKeyForOption(matched, optionsList.indexOf(matched))
+                : `tok_${v.toLowerCase()}`;
+            })
+          )
+        );
+        const isUnanswered = uniqueSelectedKeys.length === 0;
 
         let correctSelected = 0;
         let incorrectSelected = 0;
-        for (const sel of uniqueSelected) {
-          if (expectedTokens.has(sel) || expectedIds.has(sel)) {
+        for (const selKey of uniqueSelectedKeys) {
+          if (expectedKeys.has(selKey)) {
             correctSelected += 1;
           } else {
             incorrectSelected += 1;
           }
         }
 
-        const totalExpected = Math.max(1, expectedTokens.size);
+        const totalExpected = Math.max(1, expectedKeys.size);
         const isFullyCorrect =
           !isUnanswered && incorrectSelected === 0 && correctSelected === totalExpected;
         const allowPartial = Boolean(
@@ -979,7 +1063,11 @@ export function gradeExaminationSubmission(
         const displayCorrect =
           correctOptions.length > 0
             ? correctOptions
-                .map((o) => `${getOptionLabel(o) ? `${getOptionLabel(o)}. ` : ''}${getOptionText(o)}`)
+                .map((o) => {
+                  const oIdx = optionsList.indexOf(o);
+                  const lbl = getOptionLabel(o, oIdx >= 0 ? oIdx : undefined, false);
+                  return `${lbl ? `${lbl}. ` : ''}${getOptionText(o)}`;
+                })
                 .join(' | ')
             : (Array.isArray(q.correctAnswer) ? q.correctAnswer : []).join(', ');
 
@@ -1027,24 +1115,12 @@ export function gradeExaminationSubmission(
             normalizedRawSingle === null ||
             String(normalizedRawSingle).trim() === '');
 
-        const optionsList = Array.isArray(q.options) ? q.options : [];
         const fallbackCorrect =
           Array.isArray(q.correctAnswer) && q.correctAnswer.length === 1
             ? String(q.correctAnswer[0] ?? '').trim()
             : typeof q.correctAnswer === 'string'
             ? q.correctAnswer.trim()
             : '';
-
-        const findOptionByToken = (token: string) => {
-          const low = token.trim().toLowerCase();
-          if (!low) return undefined;
-          return optionsList.find((o, idx) => {
-            const oid = String(o.id || '').trim().toLowerCase();
-            const olbl = getOptionLabel(o, idx, false).trim().toLowerCase();
-            const otxt = getOptionText(o).trim().toLowerCase();
-            return (oid && oid === low) || (olbl && olbl === low) || (otxt && otxt === low);
-          });
-        };
 
         const correctOption =
           correctOptions[0] || (fallbackCorrect ? findOptionByToken(fallbackCorrect) : undefined);
@@ -1065,16 +1141,19 @@ export function gradeExaminationSubmission(
             ? getOptionLabel(selectedOption, selectedIdx >= 0 ? selectedIdx : undefined, false)
             : undefined;
 
-          isCorrect = Boolean(
-            (selectedOption && correctOption && selectedOption === correctOption) ||
+          if (selectedOption && correctOption) {
+            isCorrect = selectedOption === correctOption;
+          } else {
+            isCorrect = Boolean(
               (expectedId && studentStr.toLowerCase() === expectedId.toLowerCase()) ||
-              (expectedId && selectedId && selectedId.toLowerCase() === expectedId.toLowerCase()) ||
-              (expectedLabel && studentStr.toLowerCase() === expectedLabel.toLowerCase()) ||
-              (expectedLabel && selectedLabel && selectedLabel.toLowerCase() === expectedLabel.toLowerCase()) ||
-              (expectedContent && studentStr.trim() === expectedContent.trim()) ||
-              (fallbackCorrect && studentStr.toLowerCase() === fallbackCorrect.toLowerCase()) ||
-              (fallbackCorrect && selectedLabel && selectedLabel.toLowerCase() === fallbackCorrect.toLowerCase())
-          );
+                (expectedId && selectedId && selectedId.toLowerCase() === expectedId.toLowerCase()) ||
+                (expectedLabel && studentStr.toLowerCase() === expectedLabel.toLowerCase()) ||
+                (expectedLabel && selectedLabel && selectedLabel.toLowerCase() === expectedLabel.toLowerCase()) ||
+                (expectedContent && studentStr.trim() === expectedContent.trim()) ||
+                (fallbackCorrect && studentStr.toLowerCase() === fallbackCorrect.toLowerCase()) ||
+                (fallbackCorrect && selectedLabel && selectedLabel.toLowerCase() === fallbackCorrect.toLowerCase())
+            );
+          }
         }
 
         const earned = isCorrect ? qMaxPoints : 0;
@@ -1138,16 +1217,28 @@ export function gradeExaminationSubmission(
         let correctStatements = 0;
 
         const breakdown: NonNullable<QuestionGradingResult['statementBreakdown']> = [];
+        const resolvedExpectedByKey: Record<TrueFalseStatementKey, boolean> = {
+          a: false,
+          b: false,
+          c: false,
+          d: false,
+        };
 
         TRUE_FALSE_STATEMENT_KEYS.forEach((key, idx) => {
           const opt =
-            (q.options || []).find(
-              (o) => o.label?.toLowerCase() === key || o.id?.toLowerCase() === key
-            ) || (q.options || [])[idx];
+            (q.options || []).find((o) => {
+              const oLabel = o.label?.trim().toLowerCase();
+              const oId = o.id?.trim().toLowerCase();
+              return oLabel === key || oId === key || Boolean(oId && oId.endsWith(`_${key}`));
+            }) || (q.options || [])[idx];
           const expectedBool =
             typeof stmtMap[key] === 'boolean' ? stmtMap[key]! : Boolean(opt?.isCorrect);
+          resolvedExpectedByKey[key] = expectedBool;
 
           let rawStmtVal = studentObj[key];
+          if (rawStmtVal === undefined && studentObj[key.toUpperCase()] !== undefined) {
+            rawStmtVal = studentObj[key.toUpperCase()];
+          }
           if (rawStmtVal === undefined && opt?.id && studentObj[opt.id] !== undefined) {
             rawStmtVal = studentObj[opt.id];
           }
@@ -1200,7 +1291,7 @@ export function gradeExaminationSubmission(
         }
 
         const formattedCorrectSummary = TRUE_FALSE_STATEMENT_KEYS.map((k) => {
-          const val = stmtMap[k];
+          const val = resolvedExpectedByKey[k];
           return `${k}) ${val ? 'Đúng' : 'Sai'}`;
         }).join(' | ');
 
@@ -1296,20 +1387,32 @@ export function gradeExaminationSubmission(
         unansweredCount += 1;
         feedbackMsg = 'Chưa trả lời (0 điểm).';
       } else if (useNumericToleranceMode) {
-        // Strict numeric parser supporting comma/dot decimals and optional unit suffix
-        const cleaned = rawText.replace(/\s+/g, ' ').replace(',', '.');
+        // Strict numeric parser supporting Unicode minus, comma/dot decimals, and optional unit suffix
+        const cleaned = rawText
+          .replace(/\s+/g, ' ')
+          .replace(/[\u2212\u2013\u2014]/g, '-')
+          .replace(',', '.');
         const numMatch = cleaned.match(/^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)(?:\s*([a-zA-Z°Ωµμ/%²³·^-]+))?$/);
-        if (!numMatch) {
+        const parsedStudent = numMatch ? Number(numMatch[1]) : NaN;
+        if (!numMatch || !Number.isFinite(parsedStudent)) {
           isInvalidFormat = true;
           wrongCount += 1;
           feedbackMsg = 'Giá trị nhập không phải định dạng số hợp lệ (0 điểm).';
         } else {
-          const parsedStudent = Number(numMatch[1]);
+          const studentUnit = (numMatch[2] || '').trim().toLowerCase();
           const tol = numericTol ?? 1e-6;
           isCorrect = allAcceptedRaw.some((acc) => {
-            const accMatch = acc.replace(',', '.').match(/^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)/);
+            const accCleaned = acc
+              .replace(/\s+/g, ' ')
+              .replace(/[\u2212\u2013\u2014]/g, '-')
+              .replace(',', '.');
+            const accMatch = accCleaned.match(/^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)(?:\s*([a-zA-Z°Ωµμ/%²³·^-]+))?$/);
             if (!accMatch) return false;
             const parsedExpected = Number(accMatch[1]);
+            const expectedUnit = (accMatch[2] || '').trim().toLowerCase();
+            if (studentUnit && expectedUnit && studentUnit !== expectedUnit) {
+              return false;
+            }
             return Number.isFinite(parsedExpected) && Math.abs(parsedStudent - parsedExpected) <= tol;
           });
           if (isCorrect) {
@@ -1413,7 +1516,9 @@ export function shouldRevealAnswersToStudent(exam: Partial<Examination>): boolea
   const mode: ExamResultReleaseMode = exam.resultReleaseMode || 'score_only';
   if (mode === 'immediate_with_answers') return true;
   if (mode === 'score_only') return false;
+  if (mode === 'manual_publish') return exam.resultsPublished === true;
   if (mode === 'after_exam_ends') {
+    if (exam.resultsPublished === true) return true;
     if (exam.status === 'closed' || exam.status === 'completed') return true;
     const endIso = exam.endTime || exam.deadline || exam.dueDate;
     if (endIso) {

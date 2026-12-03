@@ -236,13 +236,22 @@ export function resolveStudentHomeworkSubmission(
 } {
   const completedCandidates: HomeworkSubmission[] = [];
   const inProgressCandidates: HomeworkSubmission[] = [];
+  const assignmentClassIds = new Set<string>([
+    ...(Array.isArray(assignment.classIds) ? assignment.classIds : []),
+    ...(assignment.classId ? [assignment.classId] : []),
+  ]);
 
   for (const sub of allSubmissions) {
     if (!sub || sub.assignmentId !== assignment.id) continue;
 
     // If submission explicitly specifies a classId, ensure it belongs to this class
-    // or one of the classes on the assignment
-    if (sub.classId && sub.classId.trim() !== '' && sub.classId !== classId) {
+    // or another class on the same multi-class assignment (student identity is still strictly matched below)
+    const subClassId = (sub.classId || '').trim();
+    if (
+      subClassId !== '' &&
+      subClassId !== classId &&
+      !(assignmentClassIds.has(classId) && assignmentClassIds.has(subClassId))
+    ) {
       continue;
     }
 
@@ -276,7 +285,14 @@ export function resolveStudentHomeworkSubmission(
     );
 
   // Sort latest first so duplicate submission records resolve to the single most recent valid submission
-  completedCandidates.sort((a, b) => getLatestTimestampMs(b) - getLatestTimestampMs(a));
+  // On equal timestamps, prefer graded submissions over ungraded ones
+  completedCandidates.sort((a, b) => {
+    const timeDiff = getLatestTimestampMs(b) - getLatestTimestampMs(a);
+    if (timeDiff !== 0) return timeDiff;
+    const aGraded = a.status === 'graded' ? 1 : 0;
+    const bGraded = b.status === 'graded' ? 1 : 0;
+    return bGraded - aGraded;
+  });
 
   inProgressCandidates.sort((a, b) => getLatestTimestampMs(b) - getLatestTimestampMs(a));
 
@@ -342,7 +358,7 @@ export function computeStudentHomeworkCompletion(params: {
       const isGraded =
         completedSubmission.status === 'graded' &&
         typeof completedSubmission.grade === 'number' &&
-        !Number.isNaN(completedSubmission.grade);
+        Number.isFinite(completedSubmission.grade);
 
       if (isGraded) {
         gradedHomeworkCount++;
@@ -548,7 +564,8 @@ export function countClassHomeworkCompletionsForAssignment(params: {
       }
       if (
         completedSubmission.status === 'graded' &&
-        typeof completedSubmission.grade === 'number'
+        typeof completedSubmission.grade === 'number' &&
+        Number.isFinite(completedSubmission.grade)
       ) {
         gradedCount++;
       } else {
