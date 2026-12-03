@@ -10,6 +10,7 @@ import {
   PanelLeft,
   RefreshCw,
   ShieldAlert,
+  SlidersHorizontal,
   Square,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
@@ -31,11 +32,17 @@ import {
   updateCorrectionWorkspaceSettings,
 } from '../../services/correctionService';
 import {
+  clampSolutionHeight,
   CORRECTION_LOGICAL_SHEET_WIDTH,
   DEFAULT_SOLUTION_HEIGHT_PX,
-  MIN_SOLUTION_HEIGHT_PX,
   reconcileWorkspaceWithSourceExam,
 } from '../../utils/correctionWorkspace';
+import {
+  buildUnifiedQuestionSaveSnapshot,
+  computeSafeMinHeightPx,
+  resolveAutoExpandEnabled,
+  resolveQuestionAreaHeight,
+} from '../../utils/correctionResizing';
 import {
   clampZoomLevel,
   DEFAULT_TOOL_SETTINGS,
@@ -73,6 +80,7 @@ export const ExamCorrectionWorkspaceView: React.FC<ExamCorrectionWorkspaceViewPr
     Record<string, HydratedQuestionAnnotation>
   >({});
   const [strokesByKey, setStrokesByKey] = useState<Record<string, InkStroke[]>>({});
+  const [heightsByKey, setHeightsByKey] = useState<Record<string, number>>({});
 
   const [openingExamId, setOpeningExamId] = useState<string | null>(null);
   const [workspaceLoadError, setWorkspaceLoadError] = useState<string | null>(null);
@@ -83,14 +91,16 @@ export const ExamCorrectionWorkspaceView: React.FC<ExamCorrectionWorkspaceViewPr
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
   );
 
-  // Phase C drawing state
+  // Phase C/D drawing & writing-area state
   const [toolSettings, setToolSettings] = useState<CorrectionToolSettings>(DEFAULT_TOOL_SETTINGS);
   const [paperStyle, setPaperStyle] = useState<PaperBackgroundStyle>('blank');
+  const [autoExpandEnabled, setAutoExpandEnabled] = useState<boolean>(true);
   const [palmRejectionEnabled, setPalmRejectionEnabled] = useState<boolean>(false);
   const [zoomLevel, setZoomLevel] = useState<number>(1);
   const [dockPosition, setDockPosition] = useState<ToolbarDockPosition>('bottom');
   const [spacePanActive, setSpacePanActive] = useState<boolean>(false);
   const [isPanningDesk, setIsPanningDesk] = useState<boolean>(false);
+  const [workspaceSettingsOpen, setWorkspaceSettingsOpen] = useState<boolean>(false);
 
   // Per-question autosave & settings save states
   const [saveStatesByKey, setSaveStatesByKey] = useState<Record<string, QuestionAutosaveState>>({});
@@ -107,6 +117,8 @@ export const ExamCorrectionWorkspaceView: React.FC<ExamCorrectionWorkspaceViewPr
 
   const strokesByKeyRef = useRef<Record<string, InkStroke[]>>(strokesByKey);
   strokesByKeyRef.current = strokesByKey;
+  const heightsByKeyRef = useRef<Record<string, number>>(heightsByKey);
+  heightsByKeyRef.current = heightsByKey;
   const annotationsByKeyRef = useRef<Record<string, HydratedQuestionAnnotation>>(annotationsByKey);
   annotationsByKeyRef.current = annotationsByKey;
   const workspaceRef = useRef<ExamCorrectionWorkspace | null>(workspace);
@@ -119,6 +131,10 @@ export const ExamCorrectionWorkspaceView: React.FC<ExamCorrectionWorkspaceViewPr
   const historyRef = useRef<InkHistoryManager>(new InkHistoryManager(60));
   const autosaveRef = useRef<CorrectionAutosaveManager | null>(null);
   const pendingSettingsRetryRef = useRef<(() => Promise<void>) | null>(null);
+  const pendingSettingsPatchRef = useRef<
+    Parameters<typeof updateCorrectionWorkspaceSettings>[1]
+  >({});
+  const workspaceSettingsPopoverRef = useRef<HTMLDivElement | null>(null);
   const zoomPersistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastStylusTimeRef = useRef<number | null>(null);
 
@@ -198,19 +214,44 @@ export const ExamCorrectionWorkspaceView: React.FC<ExamCorrectionWorkspaceViewPr
     return undefined;
   }, [viewMode, activeItem?.questionKey, reconciled.items.length, Boolean(workspace)]);
 
+  // Close workspace writing-area settings popover on outside click or Escape
+  useEffect(() => {
+    if (!workspaceSettingsOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (
+        workspaceSettingsPopoverRef.current &&
+        !workspaceSettingsPopoverRef.current.contains(e.target as Node)
+      ) {
+        setWorkspaceSettingsOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setWorkspaceSettingsOpen(false);
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [workspaceSettingsOpen]);
+
   const persistWorkspaceSettings = useCallback(
     async (
       wsId: string,
       patch: Parameters<typeof updateCorrectionWorkspaceSettings>[1]
     ) => {
+      const mergedPatch = { ...pendingSettingsPatchRef.current, ...patch };
+      pendingSettingsPatchRef.current = mergedPatch;
       setSettingsSaveStatus('saving');
       setSettingsSaveError(null);
       pendingSettingsRetryRef.current = async () => {
-        await persistWorkspaceSettings(wsId, patch);
+        await persistWorkspaceSettings(wsId, pendingSettingsPatchRef.current);
       };
-      const res = await updateCorrectionWorkspaceSettings(wsId, patch);
+      const res = await updateCorrectionWorkspaceSettings(wsId, mergedPatch);
       if (res.ok) {
         pendingSettingsRetryRef.current = null;
+        pendingSettingsPatchRef.current = {};
         setSettingsSaveStatus('saved');
       } else {
         setSettingsSaveStatus('error');
@@ -228,6 +269,13 @@ export const ExamCorrectionWorkspaceView: React.FC<ExamCorrectionWorkspaceViewPr
       executor: async (snapshot) => {
         const resolved = reconciledItemsByKeyRef.current.get(snapshot.questionKey);
         const existingAnn = annotationsByKeyRef.current[snapshot.questionKey];
+        const areaHeightPx = clampSolutionHeight(
+          snapshot.areaHeightPx ?? existingAnn?.areaHeightPx ?? DEFAULT_SOLUTION_HEIGHT_PX
+        );
+        const minHeightPx = computeSafeMinHeightPx(
+          areaHeightPx,
+          snapshot.minHeightPx ?? existingAnn?.minHeightPx
+        );
         return saveQuestionAnnotationSafe({
           workspaceId: wsId,
           examId,
@@ -239,10 +287,8 @@ export const ExamCorrectionWorkspaceView: React.FC<ExamCorrectionWorkspaceViewPr
             existingAnn?.sourceQuestionId ||
             snapshot.questionKey,
           strokes: snapshot.strokes,
-          areaHeightPx:
-            snapshot.areaHeightPx ?? existingAnn?.areaHeightPx ?? DEFAULT_SOLUTION_HEIGHT_PX,
-          minHeightPx:
-            snapshot.minHeightPx ?? existingAnn?.minHeightPx ?? MIN_SOLUTION_HEIGHT_PX,
+          areaHeightPx,
+          minHeightPx,
           paperStyle: snapshot.paperStyle ?? existingAnn?.paperStyle ?? paperStyleRef.current,
         });
       },
@@ -307,23 +353,34 @@ export const ExamCorrectionWorkspaceView: React.FC<ExamCorrectionWorkspaceViewPr
           '';
 
         const initialStrokes: Record<string, InkStroke[]> = {};
+        const initialHeights: Record<string, number> = {};
         for (const [qKey, ann] of Object.entries(loadedAnnotations)) {
           initialStrokes[qKey] = Array.isArray(ann.strokes) ? ann.strokes.slice() : [];
+          initialHeights[qKey] = clampSolutionHeight(
+            ann.areaHeightPx ?? DEFAULT_SOLUTION_HEIGHT_PX
+          );
         }
 
         historyRef.current.clearAll();
         setHistoryTick((t) => t + 1);
         createAutosaveController(loadedWorkspace.id, exam.id);
+        pendingSettingsRetryRef.current = null;
+        pendingSettingsPatchRef.current = {};
 
         setSelectedExam(exam);
         setWorkspace(loadedWorkspace);
         setAnnotationsByKey(loadedAnnotations);
+        strokesByKeyRef.current = initialStrokes;
         setStrokesByKey(initialStrokes);
+        heightsByKeyRef.current = initialHeights;
+        setHeightsByKey(initialHeights);
         setViewMode(loadedWorkspace.viewMode || 'focus');
         setPaperStyle(loadedWorkspace.defaultPaperStyle || 'blank');
+        setAutoExpandEnabled(resolveAutoExpandEnabled(loadedWorkspace));
         setPalmRejectionEnabled(Boolean(loadedWorkspace.palmRejectionEnabled));
         setZoomLevel(clampZoomLevel(loadedWorkspace.zoomLevel ?? 1));
         setActiveQuestionKey(initialActiveKey);
+        setWorkspaceSettingsOpen(false);
       } catch (err) {
         const msg =
           err instanceof Error
@@ -360,33 +417,86 @@ export const ExamCorrectionWorkspaceView: React.FC<ExamCorrectionWorkspaceViewPr
     setSelectedExam(null);
     setWorkspace(null);
     setAnnotationsByKey({});
+    strokesByKeyRef.current = {};
     setStrokesByKey({});
+    heightsByKeyRef.current = {};
+    setHeightsByKey({});
     setSaveStatesByKey({});
     setAggregateAnnotationStatus('idle');
     setActiveQuestionKey('');
     setSettingsSaveStatus('idle');
     setSettingsSaveError(null);
+    setWorkspaceSettingsOpen(false);
     pendingSettingsRetryRef.current = null;
+    pendingSettingsPatchRef.current = {};
   }, [showToast]);
 
-  const handleCommitStrokes = useCallback((qKey: string, nextStrokes: InkStroke[]) => {
-    const prevStrokes = strokesByKeyRef.current[qKey] || EMPTY_STROKES;
-    historyRef.current.recordCommit(qKey, prevStrokes);
-    setHistoryTick((t) => t + 1);
-
-    const cloned = nextStrokes.slice();
-    strokesByKeyRef.current = { ...strokesByKeyRef.current, [qKey]: cloned };
-    setStrokesByKey((prev) => ({ ...prev, [qKey]: cloned }));
-
+  const scheduleUnifiedQuestionSave = useCallback((qKey: string) => {
     const existingAnn = annotationsByKeyRef.current[qKey];
-    autosaveRef.current?.scheduleSave({
+    const snapshot = buildUnifiedQuestionSaveSnapshot({
       questionKey: qKey,
-      strokes: cloned,
-      areaHeightPx: existingAnn?.areaHeightPx ?? DEFAULT_SOLUTION_HEIGHT_PX,
-      minHeightPx: existingAnn?.minHeightPx ?? MIN_SOLUTION_HEIGHT_PX,
+      strokesByKey: strokesByKeyRef.current,
+      heightsByKey: heightsByKeyRef.current,
+      fallbackHeightPx: existingAnn?.areaHeightPx,
+      existingMinHeightPx: existingAnn?.minHeightPx,
       paperStyle: existingAnn?.paperStyle ?? paperStyleRef.current,
     });
+    autosaveRef.current?.scheduleSave(snapshot);
   }, []);
+
+  const handleCommitStrokes = useCallback(
+    (qKey: string, nextStrokes: InkStroke[]) => {
+      const prevStrokes = strokesByKeyRef.current[qKey] || EMPTY_STROKES;
+      historyRef.current.recordCommit(qKey, prevStrokes);
+      setHistoryTick((t) => t + 1);
+
+      const cloned = nextStrokes.slice();
+      strokesByKeyRef.current = { ...strokesByKeyRef.current, [qKey]: cloned };
+      setStrokesByKey((prev) => ({ ...prev, [qKey]: cloned }));
+
+      scheduleUnifiedQuestionSave(qKey);
+    },
+    [scheduleUnifiedQuestionSave]
+  );
+
+  const handleResizeHeight = useCallback(
+    (qKey: string, nextHeightPx: number, options?: { commit?: boolean }) => {
+      const clamped = clampSolutionHeight(nextHeightPx);
+      const currentHeight = resolveQuestionAreaHeight(
+        qKey,
+        heightsByKeyRef.current,
+        annotationsByKeyRef.current[qKey]?.areaHeightPx
+      );
+
+      if (clamped !== currentHeight) {
+        heightsByKeyRef.current = { ...heightsByKeyRef.current, [qKey]: clamped };
+        setHeightsByKey((prev) => (prev[qKey] === clamped ? prev : { ...prev, [qKey]: clamped }));
+        scheduleUnifiedQuestionSave(qKey);
+      }
+
+      if (options?.commit) {
+        void autosaveRef.current?.flushQuestion(qKey);
+      }
+    },
+    [scheduleUnifiedQuestionSave]
+  );
+
+  const handleAutoExpandHeight = useCallback(
+    (qKey: string, nextHeightPx: number) => {
+      const clamped = clampSolutionHeight(nextHeightPx);
+      const currentHeight = resolveQuestionAreaHeight(
+        qKey,
+        heightsByKeyRef.current,
+        annotationsByKeyRef.current[qKey]?.areaHeightPx
+      );
+      if (clamped <= currentHeight) return;
+
+      heightsByKeyRef.current = { ...heightsByKeyRef.current, [qKey]: clamped };
+      setHeightsByKey((prev) => (prev[qKey] === clamped ? prev : { ...prev, [qKey]: clamped }));
+      scheduleUnifiedQuestionSave(qKey);
+    },
+    [scheduleUnifiedQuestionSave]
+  );
 
   const handleUndo = useCallback(() => {
     if (!resolvedActiveKey) return;
@@ -398,15 +508,8 @@ export const ExamCorrectionWorkspaceView: React.FC<ExamCorrectionWorkspaceViewPr
     strokesByKeyRef.current = { ...strokesByKeyRef.current, [resolvedActiveKey]: restored };
     setStrokesByKey((prev) => ({ ...prev, [resolvedActiveKey]: restored }));
 
-    const existingAnn = annotationsByKeyRef.current[resolvedActiveKey];
-    autosaveRef.current?.scheduleSave({
-      questionKey: resolvedActiveKey,
-      strokes: restored,
-      areaHeightPx: existingAnn?.areaHeightPx ?? DEFAULT_SOLUTION_HEIGHT_PX,
-      minHeightPx: existingAnn?.minHeightPx ?? MIN_SOLUTION_HEIGHT_PX,
-      paperStyle: existingAnn?.paperStyle ?? paperStyleRef.current,
-    });
-  }, [resolvedActiveKey]);
+    scheduleUnifiedQuestionSave(resolvedActiveKey);
+  }, [resolvedActiveKey, scheduleUnifiedQuestionSave]);
 
   const handleRedo = useCallback(() => {
     if (!resolvedActiveKey) return;
@@ -418,15 +521,8 @@ export const ExamCorrectionWorkspaceView: React.FC<ExamCorrectionWorkspaceViewPr
     strokesByKeyRef.current = { ...strokesByKeyRef.current, [resolvedActiveKey]: restored };
     setStrokesByKey((prev) => ({ ...prev, [resolvedActiveKey]: restored }));
 
-    const existingAnn = annotationsByKeyRef.current[resolvedActiveKey];
-    autosaveRef.current?.scheduleSave({
-      questionKey: resolvedActiveKey,
-      strokes: restored,
-      areaHeightPx: existingAnn?.areaHeightPx ?? DEFAULT_SOLUTION_HEIGHT_PX,
-      minHeightPx: existingAnn?.minHeightPx ?? MIN_SOLUTION_HEIGHT_PX,
-      paperStyle: existingAnn?.paperStyle ?? paperStyleRef.current,
-    });
-  }, [resolvedActiveKey]);
+    scheduleUnifiedQuestionSave(resolvedActiveKey);
+  }, [resolvedActiveKey, scheduleUnifiedQuestionSave]);
 
   const handleChangeToolSettings = useCallback((patch: Partial<CorrectionToolSettings>) => {
     setToolSettings((prev) => ({ ...prev, ...patch }));
@@ -477,6 +573,15 @@ export const ExamCorrectionWorkspaceView: React.FC<ExamCorrectionWorkspaceViewPr
     [workspace, persistWorkspaceSettings]
   );
 
+  const handleToggleAutoExpand = useCallback(() => {
+    const next = !autoExpandEnabled;
+    setAutoExpandEnabled(next);
+    if (workspace) {
+      setWorkspace((prev) => (prev ? { ...prev, autoExpandEnabled: next } : prev));
+      void persistWorkspaceSettings(workspace.id, { autoExpandEnabled: next });
+    }
+  }, [autoExpandEnabled, workspace, persistWorkspaceSettings]);
+
   const handleTogglePalmRejection = useCallback(() => {
     const next = !palmRejectionEnabled;
     setPalmRejectionEnabled(next);
@@ -489,10 +594,8 @@ export const ExamCorrectionWorkspaceView: React.FC<ExamCorrectionWorkspaceViewPr
   const handleChangeViewMode = useCallback(
     (nextMode: CorrectionViewMode) => {
       if (nextMode === viewMode) return;
-      // Flush active question without blocking UI switch or discarding local strokes
-      if (resolvedActiveKey) {
-        void autosaveRef.current?.flushQuestion(resolvedActiveKey);
-      }
+      // Flush all pending per-question strokes & height changes without blocking UI switch
+      void autosaveRef.current?.flushAll();
       setViewMode(nextMode);
       if (workspace) {
         setWorkspace((prev) => (prev ? { ...prev, viewMode: nextMode } : prev));
@@ -507,7 +610,7 @@ export const ExamCorrectionWorkspaceView: React.FC<ExamCorrectionWorkspaceViewPr
         deskScrollRef.current.scrollTo({ top: 0, behavior: 'auto' });
       }
     },
-    [viewMode, resolvedActiveKey, workspace, persistWorkspaceSettings, activeItem]
+    [viewMode, workspace, persistWorkspaceSettings, activeItem]
   );
 
   const handleSelectQuestion = useCallback(
@@ -731,9 +834,9 @@ export const ExamCorrectionWorkspaceView: React.FC<ExamCorrectionWorkspaceViewPr
 
       const el = deskScrollRef.current;
       if (!el) return;
-      // Don't hijack clicks on buttons/inputs inside questions
+      // Don't hijack clicks on buttons/inputs/resize handles inside questions
       const target = e.target as HTMLElement | null;
-      if (target && target.closest('button, input, textarea, a')) return;
+      if (target && target.closest('[data-resize-handle], button, input, textarea, a')) return;
 
       e.preventDefault();
       panGestureRef.current = {
@@ -934,8 +1037,72 @@ export const ExamCorrectionWorkspaceView: React.FC<ExamCorrectionWorkspaceViewPr
           </button>
         </div>
 
-        {/* Right: Quiet Question Counter + Explicit Save Lifecycle Status */}
-        <div className="flex items-center justify-end gap-3 shrink-0">
+        {/* Right: Writing-area settings popover, Quiet Question Counter & Explicit Save Status */}
+        <div className="flex items-center justify-end gap-2.5 sm:gap-3 shrink-0">
+          {/* Compact Workspace Writing-Area Preferences Popover (keeps DrawingToolbar uncluttered) */}
+          <div ref={workspaceSettingsPopoverRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setWorkspaceSettingsOpen((prev) => !prev)}
+              aria-expanded={workspaceSettingsOpen}
+              aria-haspopup="dialog"
+              aria-label="Tùy chọn vùng viết"
+              title="Tùy chọn vùng viết (tự động mở rộng)"
+              className={`inline-flex items-center gap-1.5 px-2 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer whitespace-nowrap ${
+                workspaceSettingsOpen
+                  ? 'bg-slate-100 text-slate-900'
+                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden lg:inline">Vùng viết</span>
+            </button>
+
+            {workspaceSettingsOpen && (
+              <div
+                role="dialog"
+                aria-label="Tùy chọn vùng viết"
+                className="absolute right-0 top-full mt-2 w-72 p-3.5 rounded-xl bg-white border border-slate-200 shadow-xl z-40"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="space-y-1 min-w-0">
+                    <label
+                      htmlFor="correction-auto-expand-toggle"
+                      className="block text-xs font-semibold text-slate-900 cursor-pointer"
+                    >
+                      Tự động mở rộng vùng viết
+                    </label>
+                    <p className="text-[11px] leading-relaxed text-slate-500">
+                      Tự động tăng chiều cao khi nét viết tiến gần mép dưới. Khi tắt, bạn vẫn có thể kéo mép dưới để chỉnh tay.
+                    </p>
+                  </div>
+                  <button
+                    id="correction-auto-expand-toggle"
+                    type="button"
+                    role="switch"
+                    aria-checked={autoExpandEnabled}
+                    onClick={handleToggleAutoExpand}
+                    className={`relative inline-flex h-5 w-9 shrink-0 mt-0.5 items-center rounded-full transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 ${
+                      autoExpandEnabled ? 'bg-slate-900' : 'bg-slate-300'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                        autoExpandEnabled ? 'translate-x-4.5' : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                </div>
+                <div className="mt-2.5 pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-400">
+                  <span>Áp dụng riêng cho không gian này</span>
+                  <span className={autoExpandEnabled ? 'text-slate-700 font-medium' : 'text-slate-400'}>
+                    {autoExpandEnabled ? 'Đang bật' : 'Đang tắt'}
+                  </span>
+                </div>
+              </div>
+            )}
+          </div>
+
           {totalQuestions > 0 && (
             <span className="text-xs font-medium text-slate-600 tabular-nums whitespace-nowrap">
               Câu {activeIndex + 1} / {totalQuestions}
@@ -1076,15 +1243,21 @@ export const ExamCorrectionWorkspaceView: React.FC<ExamCorrectionWorkspaceViewPr
               >
                 {viewMode === 'focus' && activeItem ? (
                   /* Mode A: Single-Question Focus Mode */
-                  <div className="space-y-6 pb-24">
+                  <div className="space-y-6 pb-28">
                     <QuestionSolutionSheet
                       key={activeItem.questionKey}
                       item={activeItem}
                       annotation={annotationsByKey[activeItem.questionKey]}
                       strokes={strokesByKey[activeItem.questionKey] || EMPTY_STROKES}
+                      areaHeightPx={resolveQuestionAreaHeight(
+                        activeItem.questionKey,
+                        heightsByKey,
+                        annotationsByKey[activeItem.questionKey]?.areaHeightPx
+                      )}
                       paperStyle={paperStyle}
                       toolSettings={toolSettings}
                       palmRejectionEnabled={palmRejectionEnabled}
+                      autoExpandEnabled={autoExpandEnabled}
                       lastStylusTimeRef={lastStylusTimeRef}
                       spacePanActive={spacePanActive}
                       zoomLevel={zoomLevel}
@@ -1092,6 +1265,8 @@ export const ExamCorrectionWorkspaceView: React.FC<ExamCorrectionWorkspaceViewPr
                       isActive={true}
                       saveState={saveStatesByKey[activeItem.questionKey]}
                       onCommitStrokes={handleCommitStrokes}
+                      onResizeHeight={handleResizeHeight}
+                      onAutoExpandHeight={handleAutoExpandHeight}
                       onRetrySave={handleRetryQuestionSave}
                     />
 
@@ -1131,9 +1306,15 @@ export const ExamCorrectionWorkspaceView: React.FC<ExamCorrectionWorkspaceViewPr
                         item={item}
                         annotation={annotationsByKey[item.questionKey]}
                         strokes={strokesByKey[item.questionKey] || EMPTY_STROKES}
+                        areaHeightPx={resolveQuestionAreaHeight(
+                          item.questionKey,
+                          heightsByKey,
+                          annotationsByKey[item.questionKey]?.areaHeightPx
+                        )}
                         paperStyle={paperStyle}
                         toolSettings={toolSettings}
                         palmRejectionEnabled={palmRejectionEnabled}
+                        autoExpandEnabled={autoExpandEnabled}
                         lastStylusTimeRef={lastStylusTimeRef}
                         spacePanActive={spacePanActive}
                         zoomLevel={zoomLevel}
@@ -1142,6 +1323,8 @@ export const ExamCorrectionWorkspaceView: React.FC<ExamCorrectionWorkspaceViewPr
                         saveState={saveStatesByKey[item.questionKey]}
                         onFocusQuestion={handleFocusQuestionInNotebook}
                         onCommitStrokes={handleCommitStrokes}
+                        onResizeHeight={handleResizeHeight}
+                        onAutoExpandHeight={handleAutoExpandHeight}
                         onRetrySave={handleRetryQuestionSave}
                       />
                     ))}

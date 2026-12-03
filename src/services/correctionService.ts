@@ -157,9 +157,15 @@ export async function fetchTeacherCorrectionWorkspaces(): Promise<ExamCorrection
     where('teacherId', '==', uid)
   );
   const snapshot = await getDocs(q);
-  const list = snapshot.docs.map(
-    (docSnap) => ({ ...(docSnap.data() as ExamCorrectionWorkspace), id: docSnap.id })
-  );
+  const list = snapshot.docs.map((docSnap) => {
+    const raw = docSnap.data() as Partial<ExamCorrectionWorkspace>;
+    return {
+      ...(raw as ExamCorrectionWorkspace),
+      id: docSnap.id,
+      autoExpandEnabled:
+        typeof raw.autoExpandEnabled === 'boolean' ? raw.autoExpandEnabled : true,
+    };
+  });
   return list.sort((a, b) => {
     const aTime = Date.parse(a.updatedAt || a.createdAt || '') || 0;
     const bTime = Date.parse(b.updatedAt || b.createdAt || '') || 0;
@@ -194,9 +200,14 @@ export async function loadOrCreateCorrectionWorkspace(
     const wsRef = doc(db, CORRECTION_WORKSPACES_COLLECTION, workspaceId);
     const existingSnap = await getDoc(wsRef);
     if (existingSnap.exists()) {
-      const existing = {
-        ...(existingSnap.data() as ExamCorrectionWorkspace),
+      const rawExisting = existingSnap.data() as Partial<ExamCorrectionWorkspace>;
+      const existing: ExamCorrectionWorkspace = {
+        ...(rawExisting as ExamCorrectionWorkspace),
         id: existingSnap.id,
+        autoExpandEnabled:
+          typeof rawExisting.autoExpandEnabled === 'boolean'
+            ? rawExisting.autoExpandEnabled
+            : true,
       };
       return { ok: true, data: existing, retryable: false };
     }

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, BookOpen, ChevronDown, ChevronUp, Loader2, RefreshCw } from 'lucide-react';
 import type {
   CorrectionResolvedQuestion,
@@ -20,18 +20,26 @@ import {
 } from '../../utils/examStandard';
 import {
   clampSolutionHeight,
-  DEFAULT_SOLUTION_HEIGHT_PX,
+  computeContentMaxY,
   getReadOnlyTrueFalseStatements,
+  MAX_SOLUTION_HEIGHT_PX,
+  MIN_SOLUTION_HEIGHT_PX,
 } from '../../utils/correctionWorkspace';
+import {
+  computeManualResizeHeight,
+  MANUAL_RESIZE_KEYBOARD_STEP_PX,
+} from '../../utils/correctionResizing';
 import { HandwritingCanvas } from './HandwritingCanvas';
 
 interface QuestionSolutionSheetProps {
   item: CorrectionResolvedQuestion;
   annotation?: HydratedQuestionAnnotation;
   strokes: InkStroke[];
+  areaHeightPx: number;
   paperStyle: PaperBackgroundStyle;
   toolSettings: CorrectionToolSettings;
   palmRejectionEnabled: boolean;
+  autoExpandEnabled: boolean;
   lastStylusTimeRef: React.MutableRefObject<number | null>;
   spacePanActive: boolean;
   zoomLevel: number;
@@ -40,6 +48,12 @@ interface QuestionSolutionSheetProps {
   saveState?: QuestionAutosaveState;
   onFocusQuestion?: (questionKey: string) => void;
   onCommitStrokes: (questionKey: string, nextStrokes: InkStroke[]) => void;
+  onResizeHeight: (
+    questionKey: string,
+    nextHeightPx: number,
+    options?: { commit?: boolean }
+  ) => void;
+  onAutoExpandHeight: (questionKey: string, nextHeightPx: number) => void;
   onRetrySave?: (questionKey: string) => void;
 }
 
@@ -58,9 +72,11 @@ export const QuestionSolutionSheet: React.FC<QuestionSolutionSheetProps> = React
     item,
     annotation,
     strokes,
+    areaHeightPx: rawAreaHeightPx,
     paperStyle,
     toolSettings,
     palmRejectionEnabled,
+    autoExpandEnabled,
     lastStylusTimeRef,
     spacePanActive,
     zoomLevel,
@@ -69,9 +85,161 @@ export const QuestionSolutionSheet: React.FC<QuestionSolutionSheetProps> = React
     saveState,
     onFocusQuestion,
     onCommitStrokes,
+    onResizeHeight,
+    onAutoExpandHeight,
     onRetrySave,
   }) => {
     const [showCollapsedStimulus, setShowCollapsedStimulus] = useState(false);
+    const [isResizing, setIsResizing] = useState(false);
+
+    const areaHeightPx = clampSolutionHeight(rawAreaHeightPx);
+    const areaHeightRef = useRef<number>(areaHeightPx);
+    areaHeightRef.current = areaHeightPx;
+    const zoomLevelRef = useRef<number>(zoomLevel);
+    zoomLevelRef.current = zoomLevel;
+
+    const resizeDragRef = useRef<{
+      pointerId: number;
+      startClientY: number;
+      startHeightPx: number;
+      latestHeightPx: number;
+      changed: boolean;
+      prevBodyUserSelect: string;
+      prevBodyCursor: string;
+    } | null>(null);
+
+    const restoreBodyResizeStyles = useCallback(() => {
+      const drag = resizeDragRef.current;
+      if (!drag || typeof document === 'undefined') return;
+      document.body.style.userSelect = drag.prevBodyUserSelect;
+      document.body.style.cursor = drag.prevBodyCursor;
+    }, []);
+
+    useEffect(() => {
+      return () => {
+        restoreBodyResizeStyles();
+        resizeDragRef.current = null;
+      };
+    }, [restoreBodyResizeStyles]);
+
+    const handleResizePointerDown = useCallback(
+      (e: React.PointerEvent<HTMLDivElement>) => {
+        if (e.pointerType === 'mouse' && e.button !== 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+
+        onFocusQuestion?.(item.questionKey);
+
+        const prevBodyUserSelect =
+          typeof document !== 'undefined' ? document.body.style.userSelect : '';
+        const prevBodyCursor =
+          typeof document !== 'undefined' ? document.body.style.cursor : '';
+        if (typeof document !== 'undefined') {
+          document.body.style.userSelect = 'none';
+          document.body.style.cursor = 'ns-resize';
+        }
+
+        const startHeight = areaHeightRef.current;
+        resizeDragRef.current = {
+          pointerId: e.pointerId,
+          startClientY: e.clientY,
+          startHeightPx: startHeight,
+          latestHeightPx: startHeight,
+          changed: false,
+          prevBodyUserSelect,
+          prevBodyCursor,
+        };
+        setIsResizing(true);
+
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // Ignore pointer capture errors on synthetic test events
+        }
+      },
+      [item.questionKey, onFocusQuestion]
+    );
+
+    const handleResizePointerMove = useCallback(
+      (e: React.PointerEvent<HTMLDivElement>) => {
+        const drag = resizeDragRef.current;
+        if (!drag || drag.pointerId !== e.pointerId) return;
+        e.preventDefault();
+        e.stopPropagation();
+
+        const nextHeight = computeManualResizeHeight(
+          drag.startHeightPx,
+          drag.startClientY,
+          e.clientY,
+          zoomLevelRef.current
+        );
+        if (nextHeight !== drag.latestHeightPx) {
+          drag.latestHeightPx = nextHeight;
+          drag.changed = drag.changed || nextHeight !== drag.startHeightPx;
+          onResizeHeight(item.questionKey, nextHeight, { commit: false });
+        }
+      },
+      [item.questionKey, onResizeHeight]
+    );
+
+    const finishResizeDrag = useCallback(
+      (e: React.PointerEvent<HTMLDivElement>) => {
+        const drag = resizeDragRef.current;
+        if (!drag || drag.pointerId !== e.pointerId) return;
+        e.preventDefault();
+        e.stopPropagation();
+
+        try {
+          if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+            e.currentTarget.releasePointerCapture(e.pointerId);
+          }
+        } catch {
+          // Ignore release capture errors
+        }
+
+        const finalHeight = computeManualResizeHeight(
+          drag.startHeightPx,
+          drag.startClientY,
+          e.clientY,
+          zoomLevelRef.current
+        );
+        const didChange = drag.changed || finalHeight !== drag.startHeightPx;
+
+        restoreBodyResizeStyles();
+        resizeDragRef.current = null;
+        setIsResizing(false);
+
+        if (didChange) {
+          onResizeHeight(item.questionKey, finalHeight, { commit: true });
+        }
+      },
+      [item.questionKey, onResizeHeight, restoreBodyResizeStyles]
+    );
+
+    const handleResizeKeyDown = useCallback(
+      (e: React.KeyboardEvent<HTMLDivElement>) => {
+        const step = e.shiftKey
+          ? MANUAL_RESIZE_KEYBOARD_STEP_PX * 4
+          : MANUAL_RESIZE_KEYBOARD_STEP_PX;
+        let targetHeight: number | null = null;
+        if (e.key === 'ArrowDown' || e.key === 'PageDown') {
+          targetHeight = clampSolutionHeight(areaHeightRef.current + step);
+        } else if (e.key === 'ArrowUp' || e.key === 'PageUp') {
+          targetHeight = clampSolutionHeight(areaHeightRef.current - step);
+        } else if (e.key === 'Home') {
+          targetHeight = MIN_SOLUTION_HEIGHT_PX;
+        }
+        if (targetHeight !== null && targetHeight !== areaHeightRef.current) {
+          e.preventDefault();
+          e.stopPropagation();
+          onResizeHeight(item.questionKey, targetHeight, { commit: true });
+        }
+      },
+      [item.questionKey, onResizeHeight]
+    );
+
+    const localContentMaxY = useMemo(() => computeContentMaxY(strokes, 0), [strokes]);
+    const hasHiddenStrokesBelow = localContentMaxY > areaHeightPx + 4;
 
     const { question, displayNumber, stimulusGroup } = item;
     const qType = getQuestionType(question);
@@ -92,11 +260,6 @@ export const QuestionSolutionSheet: React.FC<QuestionSolutionSheetProps> = React
     );
     const showCompactStimulusToggle = Boolean(
       stimulusGroup && viewMode === 'notebook' && !item.isFirstInStimulusGroup
-    );
-
-    // Fixed Phase B/C solution height (manual resizing & auto-expansion belong to Phase D)
-    const areaHeightPx = clampSolutionHeight(
-      annotation?.areaHeightPx ?? DEFAULT_SOLUTION_HEIGHT_PX
     );
 
     const effectivePaperStyle = annotation?.paperStyle || paperStyle;
@@ -380,12 +543,73 @@ export const QuestionSolutionSheet: React.FC<QuestionSolutionSheetProps> = React
             paperStyle={effectivePaperStyle}
             toolSettings={toolSettings}
             palmRejectionEnabled={palmRejectionEnabled}
+            autoExpandEnabled={autoExpandEnabled}
             lastStylusTimeRef={lastStylusTimeRef}
             spacePanActive={spacePanActive}
             zoomLevel={zoomLevel}
+            onAutoExpandHeight={onAutoExpandHeight}
             onCommitStrokes={onCommitStrokes}
             onActivateQuestion={onFocusQuestion}
           />
+
+          {/* Independent Bottom Edge Resize Handle (isolated from canvas pointer events) */}
+          <div
+            role="separator"
+            aria-orientation="horizontal"
+            aria-label={`Kéo để thay đổi chiều cao vùng viết câu ${displayNumber}`}
+            aria-valuemin={MIN_SOLUTION_HEIGHT_PX}
+            aria-valuemax={MAX_SOLUTION_HEIGHT_PX}
+            aria-valuenow={areaHeightPx}
+            tabIndex={0}
+            data-resize-handle={item.questionKey}
+            title="Kéo lên hoặc xuống để thay đổi chiều cao vùng viết"
+            onPointerDown={handleResizePointerDown}
+            onPointerMove={handleResizePointerMove}
+            onPointerUp={finishResizeDrag}
+            onPointerCancel={finishResizeDrag}
+            onClick={(e) => e.stopPropagation()}
+            onKeyDown={handleResizeKeyDown}
+            style={{ touchAction: 'none' }}
+            className={`group relative h-7 w-full rounded-b-xl border-t flex items-center justify-center cursor-ns-resize select-none transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-blue-600 ${
+              isResizing
+                ? 'border-blue-300 bg-blue-50/70'
+                : 'border-slate-100 bg-slate-50/50 hover:bg-slate-100/80'
+            }`}
+          >
+            {/* Subtle centered drag grip pill */}
+            <span
+              aria-hidden="true"
+              className={`h-1 rounded-full transition-all ${
+                isResizing
+                  ? 'w-14 bg-blue-500'
+                  : 'w-10 bg-slate-300 group-hover:w-12 group-hover:bg-slate-400'
+              }`}
+            />
+
+            {/* Unobtrusive height readout on hover/drag & hidden-content cue */}
+            <div className="pointer-events-none absolute inset-x-4 sm:inset-x-6 flex items-center justify-between text-[10px] tabular-nums">
+              <span
+                className={`transition-opacity ${
+                  isResizing
+                    ? 'opacity-100 text-blue-700 font-medium'
+                    : 'opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 text-slate-400'
+                }`}
+              >
+                {areaHeightPx} px
+                {areaHeightPx >= MAX_SOLUTION_HEIGHT_PX ? ' · Tối đa' : ''}
+              </span>
+
+              {hasHiddenStrokesBelow ? (
+                <span className="text-amber-700/90 font-medium">
+                  Có nét vẽ phía dưới · Kéo xuống để xem
+                </span>
+              ) : (
+                <span className="opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 text-slate-400 transition-opacity hidden sm:inline">
+                  Kéo để chỉnh chiều cao
+                </span>
+              )}
+            </div>
+          </div>
         </section>
       </article>
     );

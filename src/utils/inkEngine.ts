@@ -115,6 +115,9 @@ export function clientToLogicalPoint(
   return { x, y, pressure: p };
 }
 
+/** Safe cross-browser maximum backing-store dimension for Canvas 2D (prevents GPU texture allocation failures on very tall 12,000px writing areas at 2x-3x DPR). */
+export const MAX_CANVAS_BACKING_DIMENSION = 16384;
+
 /**
  * Computes physical backing-store dimensions and canvas transform scale factors
  * for crisp rendering on HiDPI / Retina displays at any logical size.
@@ -132,13 +135,19 @@ export function computeHiDpiCanvasMetrics(
   scaleY: number;
   dpr: number;
 } {
-  const dpr = Number.isFinite(devicePixelRatio) && devicePixelRatio > 0
-    ? Math.min(3, Math.max(1, devicePixelRatio))
-    : 1;
+  const requestedDpr =
+    Number.isFinite(devicePixelRatio) && devicePixelRatio > 0
+      ? Math.min(3, Math.max(1, devicePixelRatio))
+      : 1;
   const safeCssW = Math.max(1, cssWidth);
   const safeCssH = Math.max(1, cssHeight);
-  const pixelWidth = Math.max(1, Math.round(safeCssW * dpr));
-  const pixelHeight = Math.max(1, Math.round(safeCssH * dpr));
+  const maxSafeDpr = Math.min(
+    MAX_CANVAS_BACKING_DIMENSION / safeCssW,
+    MAX_CANVAS_BACKING_DIMENSION / safeCssH
+  );
+  const dpr = Math.min(requestedDpr, Math.max(0.25, maxSafeDpr));
+  const pixelWidth = Math.max(1, Math.min(MAX_CANVAS_BACKING_DIMENSION, Math.round(safeCssW * dpr)));
+  const pixelHeight = Math.max(1, Math.min(MAX_CANVAS_BACKING_DIMENSION, Math.round(safeCssH * dpr)));
   const scaleX = pixelWidth / Math.max(1, logicalWidth);
   const scaleY = pixelHeight / Math.max(1, logicalHeight);
   return { pixelWidth, pixelHeight, scaleX, scaleY, dpr };

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Trash2, Type } from 'lucide-react';
 import type {
   CorrectionToolSettings,
@@ -6,6 +6,10 @@ import type {
   PaperBackgroundStyle,
 } from '../../types/correction';
 import { CORRECTION_LOGICAL_SHEET_WIDTH } from '../../utils/correctionWorkspace';
+import {
+  computeAutoExpandedHeight,
+  computeStrokeRenderedBottomY,
+} from '../../utils/correctionResizing';
 import {
   appendSampledPoint,
   clientToLogicalPoint,
@@ -39,6 +43,10 @@ export interface HandwritingCanvasProps {
   spacePanActive?: boolean;
   /** Current workspace zoom scale (used to keep HiDPI canvas crisp when zoomed in) */
   zoomLevel?: number;
+  /** Whether handwriting near the bottom boundary automatically expands the writing area */
+  autoExpandEnabled?: boolean;
+  /** Called when active handwriting approaches the bottom safety margin and needs more height */
+  onAutoExpandHeight?: (questionKey: string, nextHeightPx: number) => void;
   /** Called ONLY when a discrete editing gesture commits (stroke end, erase end, move end, delete, text commit) */
   onCommitStrokes: (questionKey: string, nextStrokes: InkStroke[]) => void;
   /** Notifies workspace which question is actively being edited (for per-question undo/redo focus) */
@@ -67,6 +75,7 @@ type InteractionMode =
       points: number[];
       lastLogicalX: number;
       lastLogicalY: number;
+      maxLogicalY: number;
       lastTimestampMs: number;
     }
   | {
@@ -131,6 +140,9 @@ function buildPaperPatternStyle(paperStyle: PaperBackgroundStyle): React.CSSProp
   return {};
 }
 
+const useIsomorphicLayoutEffect =
+  typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+
 export const HandwritingCanvas: React.FC<HandwritingCanvasProps> = React.memo(
   ({
     questionKey,
@@ -142,6 +154,8 @@ export const HandwritingCanvas: React.FC<HandwritingCanvasProps> = React.memo(
     lastStylusTimeRef,
     spacePanActive = false,
     zoomLevel = 1,
+    autoExpandEnabled = true,
+    onAutoExpandHeight,
     onCommitStrokes,
     onActivateQuestion,
   }) => {
@@ -157,6 +171,18 @@ export const HandwritingCanvas: React.FC<HandwritingCanvasProps> = React.memo(
     areaHeightRef.current = areaHeightPx;
     const toolSettingsRef = useRef<CorrectionToolSettings>(toolSettings);
     toolSettingsRef.current = toolSettings;
+    const autoExpandEnabledRef = useRef<boolean>(autoExpandEnabled);
+    autoExpandEnabledRef.current = autoExpandEnabled;
+    const onAutoExpandHeightRef = useRef<HandwritingCanvasProps['onAutoExpandHeight']>(
+      onAutoExpandHeight
+    );
+    onAutoExpandHeightRef.current = onAutoExpandHeight;
+    // Tracks pending auto-expanded height between trigger and React DOM commit to prevent duplicate triggers
+    const effectiveAutoExpandHeightRef = useRef<number>(areaHeightPx);
+
+    useEffect(() => {
+      effectiveAutoExpandHeightRef.current = areaHeightPx;
+    }, [areaHeightPx, questionKey]);
 
     const interactionRef = useRef<InteractionMode>({ kind: 'idle' });
     const rafIdRef = useRef<number | null>(null);
@@ -325,8 +351,8 @@ export const HandwritingCanvas: React.FC<HandwritingCanvasProps> = React.memo(
       [redrawCommitted, redrawLive]
     );
 
-    // Sync HiDPI backing store whenever container size or logical height changes
-    useEffect(() => {
+    // Sync HiDPI backing store synchronously before paint whenever container size or logical height changes
+    useIsomorphicLayoutEffect(() => {
       const el = containerRef.current;
       if (!el) return;
 
@@ -356,6 +382,26 @@ export const HandwritingCanvas: React.FC<HandwritingCanvasProps> = React.memo(
       window.addEventListener('resize', updateMetrics);
       return () => window.removeEventListener('resize', updateMetrics);
     }, [areaHeightPx, zoomLevel, redrawCommitted, redrawLive]);
+
+    const maybeTriggerAutoExpand = useCallback(
+      (contentBottomY: number) => {
+        if (!autoExpandEnabledRef.current || !onAutoExpandHeightRef.current) return;
+        const currentEffectiveHeight = Math.max(
+          areaHeightRef.current,
+          effectiveAutoExpandHeightRef.current
+        );
+        const calc = computeAutoExpandedHeight({
+          autoExpandEnabled: autoExpandEnabledRef.current,
+          currentHeightPx: currentEffectiveHeight,
+          contentBottomY,
+        });
+        if (calc.shouldExpand && calc.nextHeightPx > currentEffectiveHeight) {
+          effectiveAutoExpandHeightRef.current = calc.nextHeightPx;
+          onAutoExpandHeightRef.current(questionKey, calc.nextHeightPx);
+        }
+      },
+      [questionKey]
+    );
 
     // Redraw committed canvas whenever strokes, selection, or text edit target changes
     useEffect(() => {
@@ -402,6 +448,7 @@ export const HandwritingCanvas: React.FC<HandwritingCanvasProps> = React.memo(
           const next = strokesRef.current.map((s) =>
             s.id === current.existingStrokeId ? updatedStroke : s
           );
+          maybeTriggerAutoExpand(computeStrokeRenderedBottomY(updatedStroke));
           onCommitStrokes(questionKey, next);
           return;
         }
@@ -415,9 +462,10 @@ export const HandwritingCanvas: React.FC<HandwritingCanvasProps> = React.memo(
           fontSize: current.fontSize,
           createdAtMs: Date.now(),
         });
+        maybeTriggerAutoExpand(computeStrokeRenderedBottomY(newStroke));
         onCommitStrokes(questionKey, [...strokesRef.current, newStroke]);
       },
-      [onCommitStrokes, questionKey]
+      [maybeTriggerAutoExpand, onCommitStrokes, questionKey]
     );
 
     const handleDeleteSelected = useCallback(() => {
@@ -453,12 +501,14 @@ export const HandwritingCanvas: React.FC<HandwritingCanvasProps> = React.memo(
       const canvas = liveCanvasRef.current;
       if (!canvas) return { x: 0, y: 0, pressure: 0.5 };
       const rect = canvas.getBoundingClientRect();
+      const laidOutLogicalHeight =
+        canvas.clientHeight > 0 ? canvas.clientHeight : areaHeightRef.current;
       return clientToLogicalPoint(
         e.clientX,
         e.clientY,
         rect,
         CORRECTION_LOGICAL_SHEET_WIDTH,
-        areaHeightRef.current,
+        laidOutLogicalHeight,
         e.pressure
       );
     }, []);
@@ -558,8 +608,10 @@ export const HandwritingCanvas: React.FC<HandwritingCanvasProps> = React.memo(
             points: [pt.x, pt.y, pressure],
             lastLogicalX: pt.x,
             lastLogicalY: pt.y,
+            maxLogicalY: pt.y,
             lastTimestampMs: e.timeStamp || Date.now(),
           };
+          maybeTriggerAutoExpand(pt.y + width / 2);
           scheduleFrame(false);
           return;
         }
@@ -649,6 +701,7 @@ export const HandwritingCanvas: React.FC<HandwritingCanvasProps> = React.memo(
         commitTextEditor,
         getLogicalFromPointerEvent,
         lastStylusTimeRef,
+        maybeTriggerAutoExpand,
         onActivateQuestion,
         palmRejectionEnabled,
         questionKey,
@@ -675,6 +728,10 @@ export const HandwritingCanvas: React.FC<HandwritingCanvasProps> = React.memo(
         const canvas = liveCanvasRef.current;
         if (!canvas) return;
         const rect = canvas.getBoundingClientRect();
+        // Pair rect.height with the exact laid-out clientHeight so logical Y stays seamless
+        // across the frame where automatic expansion resizes the canvas.
+        const laidOutLogicalHeight =
+          canvas.clientHeight > 0 ? canvas.clientHeight : areaHeightRef.current;
 
         if (mode.kind === 'freehand') {
           const samples = coalesced && coalesced.length > 0 ? coalesced : [nativeEvt];
@@ -686,7 +743,7 @@ export const HandwritingCanvas: React.FC<HandwritingCanvasProps> = React.memo(
               sample.clientY,
               rect,
               CORRECTION_LOGICAL_SHEET_WIDTH,
-              areaHeightRef.current,
+              laidOutLogicalHeight,
               sample.pressure
             );
             const nowTs = sample.timeStamp || Date.now();
@@ -702,11 +759,17 @@ export const HandwritingCanvas: React.FC<HandwritingCanvasProps> = React.memo(
             if (appendSampledPoint(mode.points, pt.x, pt.y, pressure, minDist)) {
               mode.lastLogicalX = pt.x;
               mode.lastLogicalY = pt.y;
+              if (pt.y > mode.maxLogicalY) {
+                mode.maxLogicalY = pt.y;
+              }
               mode.lastTimestampMs = nowTs;
               appended = true;
             }
           }
-          if (appended) scheduleFrame(false);
+          if (appended) {
+            maybeTriggerAutoExpand(mode.maxLogicalY + mode.width / 2);
+            scheduleFrame(false);
+          }
           return;
         }
 
@@ -715,7 +778,7 @@ export const HandwritingCanvas: React.FC<HandwritingCanvasProps> = React.memo(
           e.clientY,
           rect,
           CORRECTION_LOGICAL_SHEET_WIDTH,
-          areaHeightRef.current,
+          laidOutLogicalHeight,
           e.pressure
         );
 
@@ -723,6 +786,17 @@ export const HandwritingCanvas: React.FC<HandwritingCanvasProps> = React.memo(
           mode.x1 = pt.x;
           mode.y1 = pt.y;
           mode.shiftKey = e.shiftKey;
+          const constrained = constrainShapeEndPoint(
+            mode.tool,
+            mode.x0,
+            mode.y0,
+            mode.x1,
+            mode.y1,
+            mode.shiftKey
+          );
+          if (Math.hypot(constrained.x1 - mode.x0, constrained.y1 - mode.y0) >= 3) {
+            maybeTriggerAutoExpand(Math.max(mode.y0, constrained.y1) + mode.width / 2);
+          }
           scheduleFrame(false);
           return;
         }
@@ -769,7 +843,7 @@ export const HandwritingCanvas: React.FC<HandwritingCanvasProps> = React.memo(
           scheduleFrame(true);
         }
       },
-      [lastStylusTimeRef, scheduleFrame]
+      [lastStylusTimeRef, maybeTriggerAutoExpand, scheduleFrame]
     );
 
     const finishInteraction = useCallback(
@@ -869,12 +943,17 @@ export const HandwritingCanvas: React.FC<HandwritingCanvasProps> = React.memo(
               mode.dx,
               mode.dy
             );
+            const movedSelected = moved.filter((s) => selectedIdsRef.current.has(s.id));
+            const movedBox = computeCombinedBBox(movedSelected);
+            if (movedBox) {
+              maybeTriggerAutoExpand(movedBox.maxY);
+            }
             onCommitStrokes(questionKey, moved);
           }
           redrawCommitted();
         }
       },
-      [onCommitStrokes, questionKey, redrawCommitted, redrawLive]
+      [maybeTriggerAutoExpand, onCommitStrokes, questionKey, redrawCommitted, redrawLive]
     );
 
     const handleDoubleClick = useCallback(
@@ -883,12 +962,14 @@ export const HandwritingCanvas: React.FC<HandwritingCanvasProps> = React.memo(
         const canvas = liveCanvasRef.current;
         if (!canvas) return;
         const rect = canvas.getBoundingClientRect();
+        const laidOutLogicalHeight =
+          canvas.clientHeight > 0 ? canvas.clientHeight : areaHeightRef.current;
         const pt = clientToLogicalPoint(
           e.clientX,
           e.clientY,
           rect,
           CORRECTION_LOGICAL_SHEET_WIDTH,
-          areaHeightRef.current,
+          laidOutLogicalHeight,
           0.5
         );
         const hit = findTopmostStrokeAtPoint(strokesRef.current, pt.x, pt.y, 10);
@@ -940,7 +1021,7 @@ export const HandwritingCanvas: React.FC<HandwritingCanvasProps> = React.memo(
           height: `${areaHeightPx}px`,
           ...paperPatternStyle,
         }}
-        className="relative w-full overflow-hidden rounded-b-xl bg-transparent select-none"
+        className="relative w-full overflow-hidden bg-transparent select-none"
       >
         {/* Layer 1: Committed vector ink canvas (transparent over paper ruling) */}
         <canvas
