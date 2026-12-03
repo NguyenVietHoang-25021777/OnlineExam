@@ -108,12 +108,18 @@ async function clearEmulator() {
   assert.equal(res.ok, true, `Failed to clear emulator: HTTP ${res.status}`);
 }
 
+let totalAssertions = 0;
+let section9Assertions = 0;
+let inSection9 = false;
+
 async function expectAllow(label: string, promise: Promise<Response>) {
   const res = await promise;
   if (!res.ok) {
     const txt = await res.text();
     assert.fail(`[EXPECTED ALLOW] ${label} failed with HTTP ${res.status}: ${txt}`);
   }
+  totalAssertions += 1;
+  if (inSection9) section9Assertions += 1;
   console.log(`  ✓ ALLOW: ${label}`);
 }
 
@@ -123,6 +129,8 @@ async function expectDeny(label: string, promise: Promise<Response>) {
     const txt = await res.text();
     assert.fail(`[EXPECTED DENY 403] ${label} returned HTTP ${res.status}: ${txt}`);
   }
+  totalAssertions += 1;
+  if (inSection9) section9Assertions += 1;
   console.log(`  ✓ DENY:  ${label}`);
 }
 
@@ -572,7 +580,465 @@ async function main() {
     reqDoc('PATCH', 'class_messages/msg_1', studentAToken, { content: 'Edited' }, ['content'])
   );
 
-  console.log('\nALL FIRESTORE RULES EMULATOR TESTS PASSED!');
+  // 9. Chữa đề (Exam Correction Workspaces, Per-Question Annotations & Overflow Stroke Chunks)
+  inSection9 = true;
+  const validWorkspaceId = 'cw_teacher_a_exam_1_abcdef0123456789';
+  const validWorkspaceDoc = {
+    id: validWorkspaceId,
+    teacherId: 'teacher_a',
+    examId: 'exam_1',
+    sessionKey: 'default',
+    examTitleSnapshot: 'Đề kiểm tra Vật lý',
+    subjectId: 'sub_1',
+    subjectName: 'Vật lý 12',
+    sourceQuestionCount: 2,
+    sourceQuestionKeys: ['q_1', 'q_2'],
+    viewMode: 'focus',
+    defaultPaperStyle: 'blank',
+    autoExpandEnabled: true,
+    palmRejectionEnabled: false,
+    zoomLevel: 1,
+    activeQuestionKey: 'q_1',
+    questionSummaries: {},
+    schemaVersion: 1,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  // Unauthenticated, Student, and non-owner Teacher B cannot create workspace for Teacher A's exam
+  await expectDeny(
+    'Unauthenticated CREATE correction workspace',
+    reqDoc('PATCH', `exam_correction_workspaces/${validWorkspaceId}`, null, validWorkspaceDoc)
+  );
+  await expectDeny(
+    'Unauthenticated LIST correction workspaces',
+    listCollection('exam_correction_workspaces', null)
+  );
+  await expectDeny(
+    'Student CREATE correction workspace',
+    reqDoc('PATCH', `exam_correction_workspaces/${validWorkspaceId}`, studentAToken, {
+      ...validWorkspaceDoc,
+      teacherId: 'student_a',
+    })
+  );
+  await expectDeny(
+    'Other Teacher B CREATE correction workspace for Teacher A exam_1',
+    reqDoc('PATCH', 'exam_correction_workspaces/cw_teacher_b_exam_1_1234567890abcdef', teacherBToken, {
+      ...validWorkspaceDoc,
+      id: 'cw_teacher_b_exam_1_1234567890abcdef',
+      teacherId: 'teacher_b',
+    })
+  );
+  await expectDeny(
+    'Owner Teacher A CREATE correction workspace forging teacherId = teacher_b',
+    reqDoc('PATCH', `exam_correction_workspaces/${validWorkspaceId}`, teacherAToken, {
+      ...validWorkspaceDoc,
+      teacherId: 'teacher_b',
+    })
+  );
+  await expectDeny(
+    'Owner Teacher A CREATE correction workspace with forged shadow field',
+    reqDoc('PATCH', `exam_correction_workspaces/${validWorkspaceId}`, teacherAToken, {
+      ...validWorkspaceDoc,
+      injectedField: true,
+    })
+  );
+  await expectDeny(
+    'Owner Teacher A CREATE correction workspace with invalid zoomLevel = 99',
+    reqDoc('PATCH', `exam_correction_workspaces/${validWorkspaceId}`, teacherAToken, {
+      ...validWorkspaceDoc,
+      zoomLevel: 99,
+    })
+  );
+  await expectDeny(
+    'Owner Teacher A CREATE correction workspace with fractional sourceQuestionCount = 2.5',
+    reqDoc('PATCH', `exam_correction_workspaces/${validWorkspaceId}`, teacherAToken, {
+      ...validWorkspaceDoc,
+      sourceQuestionCount: 2.5,
+    })
+  );
+
+  // Reject forged non-empty questionSummaries on workspace create
+  await expectDeny(
+    'Owner Teacher A CREATE correction workspace with forged non-empty questionSummaries',
+    reqDoc('PATCH', `exam_correction_workspaces/${validWorkspaceId}`, teacherAToken, {
+      ...validWorkspaceDoc,
+      questionSummaries: {
+        qa_q_1_abcdef0123456789: { strokeCount: 99, areaHeightPx: 420, updatedAt: now },
+      },
+    })
+  );
+
+  // Owner Teacher A creates, reads, and updates own workspace UI preferences
+  await expectAllow(
+    'Owner Teacher A CREATE correction workspace for own exam_1',
+    reqDoc('PATCH', `exam_correction_workspaces/${validWorkspaceId}`, teacherAToken, validWorkspaceDoc)
+  );
+  await expectAllow(
+    'Owner Teacher A GET own correction workspace',
+    reqDoc('GET', `exam_correction_workspaces/${validWorkspaceId}`, teacherAToken)
+  );
+  await expectAllow(
+    'Owner Teacher A UPDATE workspace viewMode & activeQuestionKey',
+    reqDoc(
+      'PATCH',
+      `exam_correction_workspaces/${validWorkspaceId}`,
+      teacherAToken,
+      { viewMode: 'notebook', activeQuestionKey: 'q_2', updatedAt: now },
+      ['viewMode', 'activeQuestionKey', 'updatedAt']
+    )
+  );
+  await expectDeny(
+    'Owner Teacher A mutate server-owned questionSummaries directly on correction workspace',
+    reqDoc(
+      'PATCH',
+      `exam_correction_workspaces/${validWorkspaceId}`,
+      teacherAToken,
+      {
+        questionSummaries: {
+          qa_q_1_abcdef0123456789: { strokeCount: 5, areaHeightPx: 420, updatedAt: now },
+        },
+        updatedAt: now,
+      },
+      ['questionSummaries', 'updatedAt']
+    )
+  );
+  await expectDeny(
+    'Owner Teacher A mutate immutable examId on correction workspace',
+    reqDoc(
+      'PATCH',
+      `exam_correction_workspaces/${validWorkspaceId}`,
+      teacherAToken,
+      { examId: 'exam_other', updatedAt: now },
+      ['examId', 'updatedAt']
+    )
+  );
+  await expectDeny(
+    'Owner Teacher A mutate immutable sessionKey on correction workspace',
+    reqDoc(
+      'PATCH',
+      `exam_correction_workspaces/${validWorkspaceId}`,
+      teacherAToken,
+      { sessionKey: 'other_session', updatedAt: now },
+      ['sessionKey', 'updatedAt']
+    )
+  );
+
+  // Strict privacy: Unauthenticated, Student, and other Teacher B cannot read/update/delete Teacher A's workspace
+  await expectDeny(
+    'Unauthenticated GET Teacher A correction workspace',
+    reqDoc('GET', `exam_correction_workspaces/${validWorkspaceId}`, null)
+  );
+  await expectDeny(
+    'Student GET Teacher A correction workspace',
+    reqDoc('GET', `exam_correction_workspaces/${validWorkspaceId}`, studentAToken)
+  );
+  await expectDeny(
+    'Student DELETE Teacher A correction workspace',
+    reqDoc('DELETE', `exam_correction_workspaces/${validWorkspaceId}`, studentAToken)
+  );
+  await expectDeny(
+    'Other Teacher B GET Teacher A correction workspace',
+    reqDoc('GET', `exam_correction_workspaces/${validWorkspaceId}`, teacherBToken)
+  );
+  await expectDeny(
+    'Other Teacher B UPDATE Teacher A correction workspace',
+    reqDoc(
+      'PATCH',
+      `exam_correction_workspaces/${validWorkspaceId}`,
+      teacherBToken,
+      { viewMode: 'focus', updatedAt: now },
+      ['viewMode', 'updatedAt']
+    )
+  );
+  await expectDeny(
+    'Other Teacher B DELETE Teacher A correction workspace',
+    reqDoc('DELETE', `exam_correction_workspaces/${validWorkspaceId}`, teacherBToken)
+  );
+
+  // Direct client DELETE of workspace is denied (must cascade through server endpoint)
+  await expectDeny(
+    'Owner Teacher A direct client DELETE own correction workspace (server cascade-delete required)',
+    reqDoc('DELETE', `exam_correction_workspaces/${validWorkspaceId}`, teacherAToken)
+  );
+  await expectDeny(
+    'Admin direct client DELETE correction workspace (server cascade-delete required)',
+    reqDoc('DELETE', `exam_correction_workspaces/${validWorkspaceId}`, adminToken)
+  );
+
+  // Admin policy: Admin can read & update Teacher A's workspace preferences while schema & immutability hold
+  await expectAllow(
+    'Admin GET Teacher A correction workspace',
+    reqDoc('GET', `exam_correction_workspaces/${validWorkspaceId}`, adminToken)
+  );
+  await expectAllow(
+    'Admin UPDATE Teacher A correction workspace viewMode',
+    reqDoc(
+      'PATCH',
+      `exam_correction_workspaces/${validWorkspaceId}`,
+      adminToken,
+      { viewMode: 'focus', updatedAt: now },
+      ['viewMode', 'updatedAt']
+    )
+  );
+
+  // Per-question annotation subcollection: DIRECT CLIENT WRITES MUST BE 100% DENIED (server-authoritative only)
+  const validAnnId = 'qa_q_1_abcdef0123456789';
+  const validAnnPath = `exam_correction_workspaces/${validWorkspaceId}/question_annotations/${validAnnId}`;
+  const validTextStroke = {
+    id: 'txt_phase_c_1',
+    tool: 'text',
+    color: '#0F172A',
+    width: 1,
+    opacity: 1,
+    points: [40, 60, 0.5],
+    bbox: { minX: 40, minY: 60, maxX: 180, maxY: 85 },
+    text: 'Áp dụng định luật bảo toàn năng lượng',
+    fontSize: 18,
+    createdAtMs: 1700000000000,
+    updatedAtMs: 1700000001000,
+  };
+  const validHighlighterStroke = {
+    id: 'hl_phase_c_1',
+    tool: 'highlighter',
+    color: '#FDE047',
+    width: 18,
+    opacity: 0.34,
+    blendMode: 'multiply',
+    points: [10, 20, 0.5, 120, 22, 0.5],
+    bbox: { minX: 10, minY: 20, maxX: 120, maxY: 22 },
+    createdAtMs: 1700000000000,
+  };
+  const validAnnDoc = {
+    id: validAnnId,
+    workspaceId: validWorkspaceId,
+    teacherId: 'teacher_a',
+    examId: 'exam_1',
+    questionKey: 'q_1',
+    sourceQuestionId: 'q_1',
+    questionStemFingerprint: 'aabbccddeeff',
+    areaHeightPx: 420,
+    minHeightPx: 220,
+    paperStyle: 'blank',
+    strokes: [validTextStroke, validHighlighterStroke],
+    overflowChunkCount: 1,
+    chunkGeneration: 'g_rev1_abc',
+    strokeCount: 3,
+    inlineByteSizeEstimate: 350,
+    totalByteSizeEstimate: 700,
+    contentMaxY: 85,
+    schemaVersion: 1,
+    updatedAt: now,
+  };
+
+  // Adversarial direct Firestore bypass attempts MUST be denied (including valid strokes[0] + malformed strokes[1])
+  await expectDeny(
+    'Owner Teacher A direct client CREATE annotation bypassing server validation',
+    reqDoc('PATCH', validAnnPath, teacherAToken, validAnnDoc)
+  );
+  await expectDeny(
+    'Owner Teacher A direct client CREATE annotation with valid strokes[0] and malformed strokes[1] shadow field',
+    reqDoc('PATCH', validAnnPath, teacherAToken, {
+      ...validAnnDoc,
+      strokes: [validTextStroke, { ...validHighlighterStroke, rogueShadowKey: 'bypass_attempt' }],
+    })
+  );
+  await expectDeny(
+    'Admin direct client CREATE annotation bypassing server validation',
+    reqDoc('PATCH', validAnnPath, adminToken, validAnnDoc)
+  );
+  await expectDeny(
+    'Student direct client CREATE annotation',
+    reqDoc('PATCH', validAnnPath, studentAToken, validAnnDoc)
+  );
+  await expectDeny(
+    'Other Teacher B direct client CREATE annotation in Teacher A workspace',
+    reqDoc('PATCH', validAnnPath, teacherBToken, validAnnDoc)
+  );
+
+  // Seed server-validated annotation via Admin bypass (simulating authoritative /api/correction/* persistence)
+  await seedDoc(validAnnPath, validAnnDoc);
+
+  // Verify strict read privacy and post-seed direct-write lockdown on question_annotations
+  await expectAllow(
+    'Owner Teacher A GET server-persisted question_annotation',
+    reqDoc('GET', validAnnPath, teacherAToken)
+  );
+  await expectAllow(
+    'Owner Teacher A LIST own workspace question_annotations',
+    listCollection(`exam_correction_workspaces/${validWorkspaceId}/question_annotations`, teacherAToken)
+  );
+  await expectAllow(
+    'Admin GET Teacher A question_annotation',
+    reqDoc('GET', validAnnPath, adminToken)
+  );
+  await expectDeny(
+    'Unauthenticated GET Teacher A question_annotation',
+    reqDoc('GET', validAnnPath, null)
+  );
+  await expectDeny(
+    'Student GET Teacher A question_annotation',
+    reqDoc('GET', validAnnPath, studentAToken)
+  );
+  await expectDeny(
+    'Student WRITE Teacher A question_annotation',
+    reqDoc('PATCH', validAnnPath, studentAToken, { areaHeightPx: 500, updatedAt: now }, [
+      'areaHeightPx',
+      'updatedAt',
+    ])
+  );
+  await expectDeny(
+    'Other Teacher B GET Teacher A question_annotation',
+    reqDoc('GET', validAnnPath, teacherBToken)
+  );
+  await expectDeny(
+    'Other Teacher B LIST Teacher A question_annotations',
+    listCollection(`exam_correction_workspaces/${validWorkspaceId}/question_annotations`, teacherBToken)
+  );
+  await expectDeny(
+    'Owner Teacher A direct client UPDATE annotation with valid strokes[0] and malformed strokes[1] invalid tool',
+    reqDoc(
+      'PATCH',
+      validAnnPath,
+      teacherAToken,
+      {
+        strokes: [validTextStroke, { ...validHighlighterStroke, tool: 'script_inject' }],
+        strokeCount: 2,
+        updatedAt: now,
+      },
+      ['strokes', 'strokeCount', 'updatedAt']
+    )
+  );
+  await expectDeny(
+    'Owner Teacher A direct client UPDATE annotation even with valid strokes (server-only writes)',
+    reqDoc(
+      'PATCH',
+      validAnnPath,
+      teacherAToken,
+      { strokes: [validTextStroke], strokeCount: 1, updatedAt: now },
+      ['strokes', 'strokeCount', 'updatedAt']
+    )
+  );
+  await expectDeny(
+    'Owner Teacher A direct client DELETE own question_annotation (server-only)',
+    reqDoc('DELETE', validAnnPath, teacherAToken)
+  );
+  await expectDeny(
+    'Admin direct client UPDATE question_annotation (server-only)',
+    reqDoc(
+      'PATCH',
+      validAnnPath,
+      adminToken,
+      { areaHeightPx: 500, updatedAt: now },
+      ['areaHeightPx', 'updatedAt']
+    )
+  );
+  await expectDeny(
+    'Admin direct client DELETE question_annotation (server-only)',
+    reqDoc('DELETE', validAnnPath, adminToken)
+  );
+
+  // Overflow stroke chunk subcollection: DIRECT CLIENT WRITES MUST BE 100% DENIED (server-authoritative only)
+  const validChunkId = 'g_rev1_abc_c0000';
+  const validChunkPath = `${validAnnPath}/stroke_chunks/${validChunkId}`;
+  const validChunkDoc = {
+    id: validChunkId,
+    workspaceId: validWorkspaceId,
+    teacherId: 'teacher_a',
+    questionDocId: validAnnId,
+    generation: 'g_rev1_abc',
+    chunkIndex: 0,
+    strokes: [validHighlighterStroke],
+    strokeCount: 1,
+    byteSizeEstimate: 350,
+    schemaVersion: 1,
+    updatedAt: now,
+  };
+
+  await expectDeny(
+    'Owner Teacher A direct client CREATE overflow stroke chunk bypassing server validation',
+    reqDoc('PATCH', validChunkPath, teacherAToken, validChunkDoc)
+  );
+  await expectDeny(
+    'Owner Teacher A direct client CREATE stroke chunk with valid strokes[0] and malformed strokes[1]',
+    reqDoc('PATCH', validChunkPath, teacherAToken, {
+      ...validChunkDoc,
+      strokes: [validHighlighterStroke, { ...validTextStroke, fontSize: 999, rogueField: true }],
+      strokeCount: 2,
+    })
+  );
+  await expectDeny(
+    'Admin direct client CREATE overflow stroke chunk bypassing server validation',
+    reqDoc('PATCH', validChunkPath, adminToken, validChunkDoc)
+  );
+  await expectDeny(
+    'Student direct client CREATE overflow stroke chunk',
+    reqDoc('PATCH', validChunkPath, studentAToken, validChunkDoc)
+  );
+  await expectDeny(
+    'Other Teacher B direct client CREATE overflow stroke chunk',
+    reqDoc('PATCH', validChunkPath, teacherBToken, validChunkDoc)
+  );
+
+  // Seed server-validated overflow chunk via Admin bypass
+  await seedDoc(validChunkPath, validChunkDoc);
+
+  // Verify strict read privacy and post-seed direct-write lockdown on stroke_chunks
+  await expectAllow(
+    'Owner Teacher A GET server-persisted overflow stroke chunk',
+    reqDoc('GET', validChunkPath, teacherAToken)
+  );
+  await expectAllow(
+    'Owner Teacher A LIST own overflow stroke chunks',
+    listCollection(`${validAnnPath}/stroke_chunks`, teacherAToken)
+  );
+  await expectAllow(
+    'Admin GET Teacher A overflow stroke chunk',
+    reqDoc('GET', validChunkPath, adminToken)
+  );
+  await expectDeny(
+    'Unauthenticated GET overflow stroke chunk',
+    reqDoc('GET', validChunkPath, null)
+  );
+  await expectDeny(
+    'Student GET overflow stroke chunk',
+    reqDoc('GET', validChunkPath, studentAToken)
+  );
+  await expectDeny(
+    'Other Teacher B GET overflow stroke chunk',
+    reqDoc('GET', validChunkPath, teacherBToken)
+  );
+  await expectDeny(
+    'Other Teacher B LIST overflow stroke chunks',
+    listCollection(`${validAnnPath}/stroke_chunks`, teacherBToken)
+  );
+  await expectDeny(
+    'Owner Teacher A direct client UPDATE overflow stroke chunk',
+    reqDoc('PATCH', validChunkPath, teacherAToken, { strokes: [], strokeCount: 0, updatedAt: now }, [
+      'strokes',
+      'strokeCount',
+      'updatedAt',
+    ])
+  );
+  await expectDeny(
+    'Owner Teacher A direct client DELETE overflow stroke chunk',
+    reqDoc('DELETE', validChunkPath, teacherAToken)
+  );
+  await expectDeny(
+    'Other Teacher B direct client DELETE overflow stroke chunk',
+    reqDoc('DELETE', validChunkPath, teacherBToken)
+  );
+  await expectDeny(
+    'Admin direct client DELETE overflow stroke chunk',
+    reqDoc('DELETE', validChunkPath, adminToken)
+  );
+
+  inSection9 = false;
+  console.log(
+    `\nALL FIRESTORE RULES EMULATOR TESTS PASSED! (Total: ${totalAssertions} assertions | Sections 1-8: ${
+      totalAssertions - section9Assertions
+    } | Section 9 Chữa đề: ${section9Assertions})`
+  );
 }
 
 main().catch((err) => {

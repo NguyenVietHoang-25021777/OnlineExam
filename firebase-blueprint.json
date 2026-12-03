@@ -415,6 +415,100 @@
         "createdAtMs": { "type": "number" }
       },
       "required": ["id", "classId", "senderId", "senderName", "senderRole", "content", "createdAt", "createdAtMs"]
+    },
+    "ExamCorrectionWorkspace": {
+      "title": "ExamCorrectionWorkspace",
+      "description": "Teacher-private Chữa đề workspace metadata linked read-only to an existing examination",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "teacherId": { "type": "string", "maxLength": 128 },
+        "examId": { "type": "string", "maxLength": 128 },
+        "sessionKey": { "type": "string", "maxLength": 64 },
+        "sessionLabel": { "type": "string", "maxLength": 200 },
+        "examTitleSnapshot": { "type": "string", "maxLength": 500 },
+        "subjectId": { "type": "string", "maxLength": 128 },
+        "subjectName": { "type": "string", "maxLength": 200 },
+        "sourceExamUpdatedAt": { "type": "string", "maxLength": 64 },
+        "sourceQuestionCount": { "type": "number" },
+        "sourceQuestionKeys": { "type": "array", "items": { "type": "string" } },
+        "viewMode": { "type": "string", "enum": ["focus", "notebook"] },
+        "defaultPaperStyle": { "type": "string", "enum": ["blank", "lined", "grid", "dot"] },
+        "autoExpandEnabled": { "type": "boolean" },
+        "palmRejectionEnabled": { "type": "boolean" },
+        "zoomLevel": { "type": "number" },
+        "activeQuestionKey": { "type": "string", "maxLength": 200 },
+        "questionSummaries": { "type": "object" },
+        "schemaVersion": { "type": "number" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": [
+        "id", "teacherId", "examId", "sessionKey", "examTitleSnapshot",
+        "subjectId", "subjectName", "sourceQuestionCount", "sourceQuestionKeys",
+        "viewMode", "defaultPaperStyle", "autoExpandEnabled", "palmRejectionEnabled",
+        "zoomLevel", "questionSummaries", "schemaVersion", "createdAt", "updatedAt"
+      ]
+    },
+    "QuestionAnnotation": {
+      "title": "QuestionAnnotation",
+      "description": "Independent per-question annotation document keyed by stable question ID; writes are strictly server-authoritative via /api/correction/* with full-array stroke and point validation (direct client writes denied in firestore.rules)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "workspaceId": { "type": "string", "maxLength": 128 },
+        "teacherId": { "type": "string", "maxLength": 128 },
+        "examId": { "type": "string", "maxLength": 128 },
+        "questionKey": { "type": "string", "maxLength": 200 },
+        "sourceQuestionId": { "type": "string", "maxLength": 200 },
+        "questionStemFingerprint": { "type": "string", "maxLength": 64 },
+        "areaHeightPx": { "type": "number" },
+        "minHeightPx": { "type": "number" },
+        "paperStyle": { "type": "string", "enum": ["blank", "lined", "grid", "dot"] },
+        "strokes": {
+          "type": "array",
+          "description": "Server-validated InkStroke items (0..N-1, pen/highlighter/line/arrow/rect/ellipse/text) with full point/bbox/key allowlist validation"
+        },
+        "overflowChunkCount": { "type": "number" },
+        "chunkGeneration": { "type": "string", "maxLength": 64 },
+        "strokeCount": { "type": "number" },
+        "inlineByteSizeEstimate": { "type": "number" },
+        "totalByteSizeEstimate": { "type": "number" },
+        "contentMaxY": { "type": "number" },
+        "schemaVersion": { "type": "number" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": [
+        "id", "workspaceId", "teacherId", "examId", "questionKey", "sourceQuestionId",
+        "areaHeightPx", "minHeightPx", "strokes", "overflowChunkCount", "chunkGeneration",
+        "strokeCount", "inlineByteSizeEstimate", "totalByteSizeEstimate",
+        "contentMaxY", "schemaVersion", "updatedAt"
+      ]
+    },
+    "StrokeChunk": {
+      "title": "StrokeChunk",
+      "description": "Copy-on-write overflow stroke chunk document written exclusively by the server-authoritative validation endpoint (direct client writes denied in firestore.rules)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "workspaceId": { "type": "string", "maxLength": 128 },
+        "teacherId": { "type": "string", "maxLength": 128 },
+        "questionDocId": { "type": "string", "maxLength": 128 },
+        "generation": { "type": "string", "maxLength": 64 },
+        "chunkIndex": { "type": "number" },
+        "strokes": {
+          "type": "array",
+          "description": "Server-validated InkStroke items (every index and every point validated before chunk persistence)"
+        },
+        "strokeCount": { "type": "number" },
+        "byteSizeEstimate": { "type": "number" },
+        "schemaVersion": { "type": "number" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": [
+        "id", "workspaceId", "teacherId", "questionDocId", "generation", "chunkIndex",
+        "strokes", "strokeCount", "byteSizeEstimate", "schemaVersion", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -511,6 +605,18 @@
     "/class_messages/{messageId}": {
       "schema": "ClassMessage",
       "description": "Real-time class chat messages scoped to class members and teachers"
+    },
+    "/exam_correction_workspaces/{workspaceId}": {
+      "schema": "ExamCorrectionWorkspace",
+      "description": "Teacher-private Chữa đề workspace metadata records (questionSummaries and cascade delete are server-authoritative)"
+    },
+    "/exam_correction_workspaces/{workspaceId}/question_annotations/{questionDocId}": {
+      "schema": "QuestionAnnotation",
+      "description": "Independent per-question annotation documents keyed by stable question ID (owner/admin read-only in client SDK; writes strictly server-authoritative)"
+    },
+    "/exam_correction_workspaces/{workspaceId}/question_annotations/{questionDocId}/stroke_chunks/{chunkId}": {
+      "schema": "StrokeChunk",
+      "description": "Overflow stroke chunks for single-question annotations exceeding inline byte budget (owner/admin read-only in client SDK; writes strictly server-authoritative)"
     }
   }
 }

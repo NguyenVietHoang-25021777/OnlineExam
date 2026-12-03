@@ -378,3 +378,238 @@ export async function persistFinalizedAttemptFailClosed(params: {
     serverPersisted: true,
   };
 }
+
+// ============================================================================
+// SUBCOLLECTION & ATOMIC BATCH COMMIT HELPERS (SERVER-AUTHORITATIVE WRITES)
+// ============================================================================
+
+const SAFE_FIRESTORE_PATH_SEGMENT_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+
+function validateRelativeFirestorePath(
+  relativePath: string,
+  expectedParity: 'document' | 'collection'
+): string[] | null {
+  const cleaned = String(relativePath || '')
+    .trim()
+    .replace(/^\/+|\/+$/g, '');
+  if (!cleaned) return null;
+  const segments = cleaned.split('/');
+  if (expectedParity === 'document' && segments.length % 2 !== 0) return null;
+  if (expectedParity === 'collection' && segments.length % 2 !== 1) return null;
+  for (const seg of segments) {
+    if (!SAFE_FIRESTORE_PATH_SEGMENT_RE.test(seg)) return null;
+  }
+  return segments;
+}
+
+function buildDocumentsBaseUrl(cfg: FirebaseServiceAccountConfig): string {
+  return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    cfg.projectId
+  )}/databases/${encodeURIComponent(cfg.databaseId)}/documents`;
+}
+
+function buildResourceDocName(cfg: FirebaseServiceAccountConfig, segments: string[]): string {
+  return `projects/${cfg.projectId}/databases/${cfg.databaseId}/documents/${segments.join('/')}`;
+}
+
+export async function adminGetFirestoreDocumentByPath(
+  relativeDocPath: string,
+  env: Record<string, string | undefined> = process.env
+): Promise<Record<string, any> | null> {
+  const cfg = parseServiceAccountFromEnv(env);
+  const segments = validateRelativeFirestorePath(relativeDocPath, 'document');
+  if (!cfg || !segments) return null;
+
+  try {
+    const accessToken = await getServiceAccountAccessToken(cfg);
+    const encodedPath = segments.map((s) => encodeURIComponent(s)).join('/');
+    const url = `${buildDocumentsBaseUrl(cfg)}/${encodedPath}`;
+    const resp = await fetch(url, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (!resp.ok) return null;
+    const json = await resp.json();
+    return fromFirestoreRestDocument(json);
+  } catch {
+    return null;
+  }
+}
+
+export async function adminSetFirestoreDocumentByPath(
+  relativeDocPath: string,
+  data: Record<string, unknown>,
+  env: Record<string, string | undefined> = process.env
+): Promise<{ ok: boolean; statusCode: number; error?: string }> {
+  const cfg = parseServiceAccountFromEnv(env);
+  if (!cfg) {
+    return { ok: false, statusCode: 503, error: 'Trusted Firebase server credentials are not configured.' };
+  }
+  const segments = validateRelativeFirestorePath(relativeDocPath, 'document');
+  if (!segments) {
+    return { ok: false, statusCode: 400, error: 'Invalid Firestore document path.' };
+  }
+
+  try {
+    const accessToken = await getServiceAccountAccessToken(cfg);
+    const encodedPath = segments.map((s) => encodeURIComponent(s)).join('/');
+    const url = `${buildDocumentsBaseUrl(cfg)}/${encodedPath}`;
+    const resp = await fetch(url, {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(toFirestoreRestDocument(data)),
+    });
+    if (!resp.ok) {
+      return { ok: false, statusCode: resp.status, error: `Firestore Admin SET failed (HTTP ${resp.status})` };
+    }
+    return { ok: true, statusCode: resp.status };
+  } catch {
+    return { ok: false, statusCode: 503, error: 'Firestore Admin SET request failed.' };
+  }
+}
+
+export async function adminDeleteFirestoreDocumentByPath(
+  relativeDocPath: string,
+  env: Record<string, string | undefined> = process.env
+): Promise<{ ok: boolean; statusCode: number; error?: string }> {
+  const cfg = parseServiceAccountFromEnv(env);
+  if (!cfg) {
+    return { ok: false, statusCode: 503, error: 'Trusted Firebase server credentials are not configured.' };
+  }
+  const segments = validateRelativeFirestorePath(relativeDocPath, 'document');
+  if (!segments) {
+    return { ok: false, statusCode: 400, error: 'Invalid Firestore document path.' };
+  }
+
+  try {
+    const accessToken = await getServiceAccountAccessToken(cfg);
+    const encodedPath = segments.map((s) => encodeURIComponent(s)).join('/');
+    const url = `${buildDocumentsBaseUrl(cfg)}/${encodedPath}`;
+    const resp = await fetch(url, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (!resp.ok && resp.status !== 404) {
+      return { ok: false, statusCode: resp.status, error: `Firestore Admin DELETE failed (HTTP ${resp.status})` };
+    }
+    return { ok: true, statusCode: resp.status };
+  } catch {
+    return { ok: false, statusCode: 503, error: 'Firestore Admin DELETE request failed.' };
+  }
+}
+
+export async function adminListFirestoreCollectionByPath(
+  relativeCollectionPath: string,
+  env: Record<string, string | undefined> = process.env
+): Promise<Array<{ id: string; data: Record<string, any> }>> {
+  const cfg = parseServiceAccountFromEnv(env);
+  const segments = validateRelativeFirestorePath(relativeCollectionPath, 'collection');
+  if (!cfg || !segments) return [];
+
+  const accessToken = await getServiceAccountAccessToken(cfg);
+  const encodedPath = segments.map((s) => encodeURIComponent(s)).join('/');
+  const baseUrl = `${buildDocumentsBaseUrl(cfg)}/${encodedPath}`;
+
+  const docs: Array<{ id: string; data: Record<string, any> }> = [];
+  let pageToken: string | undefined;
+
+  for (let page = 0; page < 20; page++) {
+    const params = new URLSearchParams({ pageSize: '500' });
+    if (pageToken) params.set('pageToken', pageToken);
+    const resp = await fetch(`${baseUrl}?${params.toString()}`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (resp.status === 404) {
+      break;
+    }
+    if (!resp.ok) {
+      throw new Error(`Firestore Admin LIST failed (HTTP ${resp.status})`);
+    }
+    const json = (await resp.json()) as {
+      documents?: Array<{ name?: string; fields?: Record<string, any> }>;
+      nextPageToken?: string;
+    };
+    for (const rawDoc of json.documents || []) {
+      const parsed = fromFirestoreRestDocument(rawDoc);
+      const nameParts = String(rawDoc.name || '').split('/');
+      const docId = nameParts[nameParts.length - 1] || '';
+      if (docId && parsed) {
+        docs.push({ id: docId, data: parsed });
+      }
+    }
+    if (!json.nextPageToken) break;
+    pageToken = json.nextPageToken;
+  }
+
+  return docs;
+}
+
+export interface FirestoreAdminCommitOperation {
+  type: 'set' | 'update';
+  relativeDocPath: string;
+  data: Record<string, unknown>;
+  /** Required when type === 'update'; dot-separated Firestore REST updateMask fieldPaths */
+  updateMaskFieldPaths?: string[];
+}
+
+/**
+ * Atomically executes multiple Firestore writes using the Firestore v1 `documents:commit` REST API.
+ * All writes succeed together or none are applied.
+ */
+export async function adminCommitFirestoreWrites(
+  operations: FirestoreAdminCommitOperation[],
+  env: Record<string, string | undefined> = process.env
+): Promise<{ ok: boolean; statusCode: number; error?: string }> {
+  const cfg = parseServiceAccountFromEnv(env);
+  if (!cfg) {
+    return { ok: false, statusCode: 503, error: 'Trusted Firebase server credentials are not configured.' };
+  }
+  if (!Array.isArray(operations) || operations.length === 0) {
+    return { ok: false, statusCode: 400, error: 'At least one commit write operation is required.' };
+  }
+
+  const writes: Array<Record<string, unknown>> = [];
+  for (const op of operations) {
+    const segments = validateRelativeFirestorePath(op.relativeDocPath, 'document');
+    if (!segments) {
+      return { ok: false, statusCode: 400, error: `Invalid Firestore document path: ${op.relativeDocPath}` };
+    }
+    const restDoc = toFirestoreRestDocument(op.data);
+    const writeObj: Record<string, unknown> = {
+      update: {
+        name: buildResourceDocName(cfg, segments),
+        fields: restDoc.fields,
+      },
+    };
+    if (op.type === 'update') {
+      if (!Array.isArray(op.updateMaskFieldPaths) || op.updateMaskFieldPaths.length === 0) {
+        return { ok: false, statusCode: 400, error: 'updateMaskFieldPaths is required for partial update commits.' };
+      }
+      writeObj.updateMask = { fieldPaths: op.updateMaskFieldPaths };
+      writeObj.currentDocument = { exists: true };
+    }
+    writes.push(writeObj);
+  }
+
+  try {
+    const accessToken = await getServiceAccountAccessToken(cfg);
+    const url = `${buildDocumentsBaseUrl(cfg)}:commit`;
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ writes }),
+    });
+    if (!resp.ok) {
+      return { ok: false, statusCode: resp.status, error: `Firestore Admin COMMIT failed (HTTP ${resp.status})` };
+    }
+    return { ok: true, statusCode: resp.status };
+  } catch {
+    return { ok: false, statusCode: 503, error: 'Firestore Admin COMMIT request failed.' };
+  }
+}
+

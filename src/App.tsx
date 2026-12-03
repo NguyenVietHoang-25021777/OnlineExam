@@ -30,6 +30,7 @@ import { StudentAnalyticsDashboard } from './components/analytics/StudentAnalyti
 import { ClassAnalyticsDashboard } from './components/analytics/ClassAnalyticsDashboard';
 import { FloatingClassChatWidget } from './components/classes/FloatingClassChatWidget';
 import { VirtualPhysicsLabView } from './components/physicsLab/VirtualPhysicsLabView';
+import { ExamCorrectionWorkspaceView } from './components/correction/ExamCorrectionWorkspaceView';
 import { computeTeacherDashboardMetrics } from './utils/dashboardMetrics';
 import { computeRealAnalytics, EMPTY_GRADED_RESULTS_MESSAGE } from './utils/analyticsEngine';
 import {
@@ -168,6 +169,7 @@ const MainApp: React.FC = () => {
   const [homeworkSubmissions, setHomeworkSubmissions] = useState<HomeworkSubmission[]>([]);
   const [examAttempts, setExamAttempts] = useState<ExamAttempt[]>([]);
   const [takingExam, setTakingExam] = useState<Examination | null>(null);
+  const [isCorrectionWorkspaceOpen, setIsCorrectionWorkspaceOpen] = useState(false);
   const [examSessionOptions, setExamSessionOptions] = useState<{
     mode?: 'resume_or_start' | 'retake' | 'view_result';
     attemptId?: string;
@@ -601,6 +603,7 @@ const MainApp: React.FC = () => {
       'questions',
       'exam_generator',
       'exam_monitoring',
+      'exam_correction',
       'results',
       'analytics',
       'weakness_analysis',
@@ -629,10 +632,14 @@ const MainApp: React.FC = () => {
     ];
 
     if (effectiveRole === 'student') {
+      setIsCorrectionWorkspaceOpen(false);
       if (teacherOnlyTabs.includes(currentTab)) {
         setCurrentTab('student_dashboard');
       }
     } else {
+      if (currentTab !== 'exam_correction') {
+        setIsCorrectionWorkspaceOpen(false);
+      }
       if (studentOnlyTabs.includes(currentTab)) {
         setCurrentTab('dashboard');
       }
@@ -1571,22 +1578,35 @@ const MainApp: React.FC = () => {
 
       {/* Main Container */}
       <div className="flex-1 flex flex-col md:flex-row">
-        {/* If taking an exam in student mode, hide sidebar for full-screen focus */}
-        {!takingExam && (
-          <Sidebar
-            currentTab={currentTab}
-            onSelectTab={setCurrentTab}
-            studentsCount={teacherDashboardMetrics.totalStudents}
-            classesCount={teacherDashboardMetrics.totalClasses}
-            subjectsCount={subjects.length}
-            documentsCount={documents.length}
-            questionsCount={questions.length}
-            onSeedData={handleSeedData}
-            isSeeding={isSeeding}
-          />
-        )}
+        {/* If taking an exam or inside an active Chữa đề paper workspace, hide sidebar for full-viewport focus */}
+        {!takingExam &&
+          !(
+            currentTab === 'exam_correction' &&
+            isCorrectionWorkspaceOpen &&
+            (effectiveRole === 'teacher' || effectiveRole === 'admin')
+          ) && (
+            <Sidebar
+              currentTab={currentTab}
+              onSelectTab={setCurrentTab}
+              studentsCount={teacherDashboardMetrics.totalStudents}
+              classesCount={teacherDashboardMetrics.totalClasses}
+              subjectsCount={subjects.length}
+              documentsCount={documents.length}
+              questionsCount={questions.length}
+              onSeedData={handleSeedData}
+              isSeeding={isSeeding}
+            />
+          )}
 
-        <main className={`flex-1 ${takingExam ? 'p-4 sm:p-6' : 'p-4 sm:p-6 md:p-8'} overflow-y-auto max-w-7xl mx-auto w-full`}>
+        <main
+          className={`flex-1 ${
+            currentTab === 'exam_correction' &&
+            isCorrectionWorkspaceOpen &&
+            (effectiveRole === 'teacher' || effectiveRole === 'admin')
+              ? 'p-0 overflow-hidden w-full max-w-none'
+              : `${takingExam ? 'p-4 sm:p-6' : 'p-4 sm:p-6 md:p-8'} overflow-y-auto max-w-7xl mx-auto w-full`
+          }`}
+        >
           {/* Active Examination Taking Mode */}
           {takingExam ? (
             <OnlineExamEngine
@@ -1817,6 +1837,15 @@ const MainApp: React.FC = () => {
               )}
 
               {/* Phase 5: Class Analytics & Learning Diagnostics */}
+              {currentTab === 'exam_correction' &&
+                (effectiveRole === 'teacher' || effectiveRole === 'admin') && (
+                  <ExamCorrectionWorkspaceView
+                    subjects={subjects}
+                    onWorkspaceActiveChange={setIsCorrectionWorkspaceOpen}
+                    showToast={showToast}
+                  />
+                )}
+
               {currentTab === 'analytics' && (
                 <ClassAnalyticsDashboard
                   students={students}
@@ -2103,19 +2132,25 @@ const MainApp: React.FC = () => {
         </main>
       </div>
 
-      {/* Persistent Floating Class Chat Widget (accessible across all pages, auto-locked during active exams) */}
-      <FloatingClassChatWidget
-        classes={classes}
-        students={students}
-        currentStudent={effectiveRole === 'student' ? currentStudent : null}
-        enrolledClassIds={approvedClassIds}
-        joinRequests={joinRequests}
-        isTakingExam={Boolean(takingExam)}
-        onNavigateToClasses={() =>
-          setCurrentTab(effectiveRole === 'student' ? 'my_classes' : 'classes')
-        }
-        showToast={showToast}
-      />
+      {/* Persistent Floating Class Chat Widget (auto-hidden during active Chữa đề writing workspace; locked during exams) */}
+      {!(
+        currentTab === 'exam_correction' &&
+        isCorrectionWorkspaceOpen &&
+        (effectiveRole === 'teacher' || effectiveRole === 'admin')
+      ) && (
+        <FloatingClassChatWidget
+          classes={classes}
+          students={students}
+          currentStudent={effectiveRole === 'student' ? currentStudent : null}
+          enrolledClassIds={approvedClassIds}
+          joinRequests={joinRequests}
+          isTakingExam={Boolean(takingExam)}
+          onNavigateToClasses={() =>
+            setCurrentTab(effectiveRole === 'student' ? 'my_classes' : 'classes')
+          }
+          showToast={showToast}
+        />
+      )}
     </div>
   );
 };

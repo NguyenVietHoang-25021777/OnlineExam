@@ -103,6 +103,11 @@ rules_version = '2';
 //
 // Collection: /monitoring_logs/{eventId}
 //   - Exam telemetry; students can only append own events, owning teacher/admin can read/manage.
+//
+// Collection: /exam_correction_workspaces/{workspaceId}
+//   - Teacher-private "Chữa đề" solution workspaces, plus subcollections:
+//     /question_annotations/{questionDocId} and /stroke_chunks/{chunkId}.
+//   - Strictly scoped to the owning teacher (must own source exam on create) or admin; zero student access.
 // ===============================================================
 
 service cloud.firestore {
@@ -184,6 +189,14 @@ service cloud.firestore {
       return isTeacher() &&
         exists(/databases/$(database)/documents/examinations/$(examId)) &&
         get(/databases/$(database)/documents/examinations/$(examId)).data.teacherId == request.auth.uid;
+    }
+
+    // Verify ownership of a teacher-private correction workspace document
+    function isCorrectionWorkspaceOwner(workspaceId) {
+      return isTeacher() &&
+        isValidId(workspaceId) &&
+        exists(/databases/$(database)/documents/exam_correction_workspaces/$(workspaceId)) &&
+        get(/databases/$(database)/documents/exam_correction_workspaces/$(workspaceId)).data.teacherId == request.auth.uid;
     }
 
     // Verify ownership of a class document
@@ -592,6 +605,52 @@ service cloud.firestore {
         isValidOptionalNumber(data, 'durationMs', 0, 86400000) &&
         isValidOptionalString(data, 'createdAt', 64);
     }
+
+    function isValidCorrectionWorkspace(data) {
+      return data.keys().hasAll([
+          'id', 'teacherId', 'examId', 'sessionKey', 'examTitleSnapshot',
+          'subjectId', 'subjectName', 'sourceQuestionCount', 'sourceQuestionKeys',
+          'viewMode', 'defaultPaperStyle', 'autoExpandEnabled', 'palmRejectionEnabled',
+          'zoomLevel', 'questionSummaries', 'schemaVersion', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'teacherId', 'examId', 'sessionKey', 'sessionLabel', 'examTitleSnapshot',
+          'subjectId', 'subjectName', 'sourceExamUpdatedAt', 'sourceQuestionCount',
+          'sourceQuestionKeys', 'viewMode', 'defaultPaperStyle', 'autoExpandEnabled',
+          'palmRejectionEnabled', 'zoomLevel', 'activeQuestionKey', 'questionSummaries',
+          'schemaVersion', 'createdAt', 'updatedAt'
+        ]) &&
+        isNonEmptyString(data, 'id', 128) &&
+        isNonEmptyString(data, 'teacherId', 128) &&
+        isNonEmptyString(data, 'examId', 128) &&
+        isNonEmptyString(data, 'sessionKey', 64) &&
+        isValidOptionalString(data, 'sessionLabel', 200) &&
+        isNonEmptyString(data, 'examTitleSnapshot', 500) &&
+        isNonEmptyString(data, 'subjectId', 128) &&
+        isNonEmptyString(data, 'subjectName', 200) &&
+        isValidOptionalString(data, 'sourceExamUpdatedAt', 64) &&
+        (data.sourceQuestionCount is int && data.sourceQuestionCount >= 0 && data.sourceQuestionCount <= 300) &&
+        (
+          data.sourceQuestionKeys is list &&
+          data.sourceQuestionKeys.size() <= 300 &&
+          (data.sourceQuestionKeys.size() == 0 || data.sourceQuestionKeys[0] is string)
+        ) &&
+        (data.viewMode in ['focus', 'notebook']) &&
+        (data.defaultPaperStyle in ['blank', 'lined', 'grid', 'dot']) &&
+        (data.autoExpandEnabled is bool) &&
+        (data.palmRejectionEnabled is bool) &&
+        (data.zoomLevel is number && data.zoomLevel >= 0.25 && data.zoomLevel <= 4) &&
+        isValidOptionalString(data, 'activeQuestionKey', 200) &&
+        (data.questionSummaries is map && data.questionSummaries.keys().size() <= 300) &&
+        (data.schemaVersion == 1) &&
+        isNonEmptyString(data, 'createdAt', 64) &&
+        isNonEmptyString(data, 'updatedAt', 64);
+    }
+
+    // Note: Direct client writes to question_annotations and stroke_chunks are strictly
+    // denied below (allow create, update, delete: if false). All stroke payloads are validated
+    // end-to-end across every stroke (0..N-1) and every point triple (x, y, p) by the
+    // server-authoritative /api/correction/* endpoints before Admin persistence.
 
     // ===============================================================
     // Collection Rules
@@ -1312,6 +1371,50 @@ service cloud.firestore {
         isValidId(eventId) &&
         resource.data.teacherId == request.auth.uid
       );
+    }
+
+    // 19. Exam Correction Workspaces ("Chữa đề"): strictly teacher-private or admin; zero student access.
+    // Handwriting persistence (question_annotations, stroke_chunks, questionSummaries, cascade delete)
+    // is strictly server-authoritative via /api/correction/* so EVERY stroke and point is validated.
+    match /exam_correction_workspaces/{workspaceId} {
+      allow get, list: if isAdmin() || (isTeacher() && resource.data.teacherId == request.auth.uid);
+      allow create: if isValidId(workspaceId) &&
+        request.resource.data.id == workspaceId &&
+        isValidCorrectionWorkspace(request.resource.data) &&
+        request.resource.data.questionSummaries.keys().size() == 0 && (
+          isAdmin() || (
+            isTeacher() &&
+            request.resource.data.teacherId == request.auth.uid &&
+            isExamOwner(request.resource.data.examId)
+          )
+        );
+      allow update: if isValidId(workspaceId) &&
+        request.resource.data.id == workspaceId &&
+        isValidCorrectionWorkspace(request.resource.data) &&
+        areImmutableFieldsUnchanged(['id', 'teacherId', 'examId', 'sessionKey', 'createdAt', 'questionSummaries']) && (
+          isAdmin() || (
+            isTeacher() &&
+            resource.data.teacherId == request.auth.uid &&
+            request.resource.data.teacherId == request.auth.uid
+          )
+        );
+      // Cascade deletion is strictly server-authoritative (DELETE /api/correction/workspaces/:workspaceId)
+      // so stroke_chunks and question_annotations are never left orphaned.
+      allow delete: if false;
+
+      // Independent per-question annotation records (keyed by collision-safe stable questionDocId).
+      // Reads are strictly teacher-owner/admin scoped; all writes are server-authoritative only.
+      match /question_annotations/{questionDocId} {
+        allow get, list: if isAdmin() || isCorrectionWorkspaceOwner(workspaceId);
+        allow create, update, delete: if false;
+
+        // Copy-on-write byte-budget overflow stroke chunks for heavy single-question solutions.
+        // Reads are strictly teacher-owner/admin scoped; all writes are server-authoritative only.
+        match /stroke_chunks/{chunkId} {
+          allow get, list: if isAdmin() || isCorrectionWorkspaceOwner(workspaceId);
+          allow create, update, delete: if false;
+        }
+      }
     }
   }
 }

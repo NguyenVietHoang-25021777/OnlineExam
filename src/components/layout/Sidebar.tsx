@@ -12,7 +12,8 @@ import {
   Database,
   Brain,
   ShieldAlert,
-  Atom
+  Atom,
+  PenTool
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 
@@ -29,6 +30,7 @@ export type NavTab =
   | 'examinations'
   | 'exam_generator'
   | 'exam_monitoring'
+  | 'exam_correction'
   | 'homework'
   | 'results'
   | 'analytics'
@@ -83,6 +85,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { id: 'dashboard', label: 'Bảng điều khiển', icon: <LayoutDashboard className="w-5 h-5" /> },
     { id: 'classes', label: 'Lớp học của tôi', icon: <School className="w-5 h-5" />, badge: classesCount },
     { id: 'assignments_exams', label: 'Bài tập & Bài thi', icon: <ClipboardList className="w-5 h-5" /> },
+    { id: 'exam_correction', label: 'Chữa đề', icon: <PenTool className="w-5 h-5" /> },
     { id: 'questions', label: 'Ngân hàng câu hỏi', icon: <Database className="w-5 h-5" />, badge: questionsCount },
     { id: 'physics_lab', label: 'Phòng thí nghiệm Vật lý', icon: <Atom className="w-5 h-5" /> },
     { id: 'analytics', label: 'Phân tích & Chẩn đoán', icon: <BarChart3 className="w-5 h-5" /> },
@@ -95,6 +98,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { id: 'dashboard', label: 'Tổng quan Học thuật', icon: <LayoutDashboard className="w-5 h-5" /> },
     { id: 'classes', label: 'Lớp học & Học sinh', icon: <School className="w-5 h-5" />, badge: classesCount },
     { id: 'assignments_exams', label: 'Bài tập & Bài thi', icon: <ClipboardList className="w-5 h-5" /> },
+    { id: 'exam_correction', label: 'Chữa đề', icon: <PenTool className="w-5 h-5" /> },
     { id: 'questions', label: 'Ngân hàng câu hỏi', icon: <Database className="w-5 h-5" />, badge: questionsCount },
     { id: 'physics_lab', label: 'Phòng thí nghiệm Vật lý', icon: <Atom className="w-5 h-5" /> },
     { id: 'subjects', label: 'Môn học & Chương trình', icon: <BookOpen className="w-5 h-5" />, badge: subjectsCount },
