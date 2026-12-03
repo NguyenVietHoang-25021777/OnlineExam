@@ -156,11 +156,16 @@ const SafeDiagramImage: React.FC<SafeDiagramImageProps> = ({
   const [resolvedSrc, setResolvedSrc] = useState<string>(diagram.imageUrl || '');
   const [attemptedRefresh, setAttemptedRefresh] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
+  const activeRequestIdRef = useRef(0);
 
   useEffect(() => {
+    activeRequestIdRef.current += 1;
     setResolvedSrc(diagram.imageUrl || '');
     setAttemptedRefresh(false);
     setLoadFailed(false);
+    return () => {
+      activeRequestIdRef.current += 1;
+    };
   }, [diagram.imageUrl, diagram.storagePath]);
 
   if (!isSafeImageUrl(resolvedSrc)) {
@@ -183,14 +188,17 @@ const SafeDiagramImage: React.FC<SafeDiagramImageProps> = ({
 
   const handleError = async () => {
     if (!attemptedRefresh && diagram.storagePath) {
+      const reqId = ++activeRequestIdRef.current;
       setAttemptedRefresh(true);
       try {
         const freshUrl = await getAuthenticatedFileUrl(diagram.storagePath);
+        if (activeRequestIdRef.current !== reqId) return;
         if (freshUrl && isSafeImageUrl(freshUrl) && freshUrl !== resolvedSrc) {
           setResolvedSrc(freshUrl);
           return;
         }
       } catch {
+        if (activeRequestIdRef.current !== reqId) return;
         // Fall through to error fallback
       }
     }
@@ -347,6 +355,7 @@ export const DiagramRenderer: React.FC<DiagramRendererProps> = ({
             fileId: replacement.fileId,
             storagePath: replacement.storagePath,
             referencedPath: replacement.referencedPath,
+            svgContent: undefined,
             status: 'rendered',
             warning: undefined,
           };
@@ -366,6 +375,7 @@ export const DiagramRenderer: React.FC<DiagramRendererProps> = ({
     pendingReplaceIdRef.current = targetDiagramId;
     clearError();
     if (fileInputRef.current) {
+      fileInputRef.current.multiple = !targetDiagramId;
       fileInputRef.current.value = '';
       fileInputRef.current.click();
     }
@@ -442,6 +452,9 @@ export const DiagramRenderer: React.FC<DiagramRendererProps> = ({
             ...d,
             sourceType: res.sourceType,
             svgContent: res.svgContent,
+            ...(res.status === 'rendered'
+              ? { imageUrl: undefined, fileId: undefined, storagePath: undefined }
+              : {}),
             rawSource: editingTikzCode,
             status: res.status,
             warning: res.warning,

@@ -37,7 +37,13 @@ import { SharedStimulusCard } from './SharedStimulusCard';
 export interface StimulusManagedQuestionItem extends StimulusLinkableQuestion {
   questionText?: string;
   content?: string;
-  options?: Array<{ id: string; text?: string; content?: string; diagrams?: QuestionDiagram[] }>;
+  options?: Array<{
+    id: string;
+    label?: string;
+    text?: string;
+    content?: string;
+    diagrams?: QuestionDiagram[];
+  }>;
 }
 
 interface SharedStimulusManagerProps<T extends StimulusManagedQuestionItem> {
@@ -205,6 +211,10 @@ export function SharedStimulusManager<T extends StimulusManagedQuestionItem>({
         .map(id => questionMetaMap.get(id))
         .filter((x): x is { index: number; question: T } => Boolean(x))
     : [];
+  const safePreviewQuestionIdx =
+    previewLinkedQuestions.length > 0
+      ? Math.min(previewQuestionIdx, previewLinkedQuestions.length - 1)
+      : 0;
 
   return (
     <div
@@ -815,7 +825,7 @@ export function SharedStimulusManager<T extends StimulusManagedQuestionItem>({
                       type="button"
                       onClick={() => setPreviewQuestionIdx(idx)}
                       className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
-                        idx === previewQuestionIdx
+                        idx === safePreviewQuestionIdx
                           ? 'bg-indigo-600 text-white'
                           : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                       }`}
@@ -829,37 +839,39 @@ export function SharedStimulusManager<T extends StimulusManagedQuestionItem>({
               <SharedStimulusCard
                 group={previewGroup}
                 questionPositionInGroup={
-                  previewLinkedQuestions.length > 0 ? previewQuestionIdx + 1 : undefined
+                  previewLinkedQuestions.length > 0 ? safePreviewQuestionIdx + 1 : undefined
                 }
                 totalQuestionsInGroup={previewLinkedQuestions.length}
                 displayQuestionNumbers={previewLinkedQuestions.map(i => i.index + 1)}
                 collapsible
               />
 
-              {previewLinkedQuestions[previewQuestionIdx] ? (
+              {previewLinkedQuestions[safePreviewQuestionIdx] ? (
                 <div className="p-4 rounded-2xl border border-slate-200 bg-white space-y-3">
                   <div className="text-xs font-bold text-indigo-700">
-                    Câu {previewLinkedQuestions[previewQuestionIdx].index + 1}
+                    Câu {previewLinkedQuestions[safePreviewQuestionIdx].index + 1}
                   </div>
                   <div className="text-sm text-slate-900 leading-relaxed">
                     <MathRenderer
-                      content={getQStem(previewLinkedQuestions[previewQuestionIdx].question)}
+                      content={getQStem(previewLinkedQuestions[safePreviewQuestionIdx].question)}
                     />
                   </div>
                   <DiagramRenderer
-                    diagrams={previewLinkedQuestions[previewQuestionIdx].question.diagrams}
-                    images={previewLinkedQuestions[previewQuestionIdx].question.images}
+                    diagrams={previewLinkedQuestions[safePreviewQuestionIdx].question.diagrams}
+                    images={previewLinkedQuestions[safePreviewQuestionIdx].question.images}
                     compact
                   />
-                  {previewLinkedQuestions[previewQuestionIdx].question.options &&
-                    previewLinkedQuestions[previewQuestionIdx].question.options!.length > 0 && (
+                  {previewLinkedQuestions[safePreviewQuestionIdx].question.options &&
+                    previewLinkedQuestions[safePreviewQuestionIdx].question.options!.length > 0 && (
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
-                        {previewLinkedQuestions[previewQuestionIdx].question.options!.map(opt => (
+                        {previewLinkedQuestions[safePreviewQuestionIdx].question.options!.map(opt => (
                           <div
                             key={opt.id}
                             className="p-2.5 rounded-xl border border-slate-200 bg-slate-50/70 text-xs text-slate-800 flex items-start gap-2"
                           >
-                            <span className="font-bold text-slate-700 shrink-0">{opt.id}.</span>
+                            <span className="font-bold text-slate-700 shrink-0">
+                              {opt.label || opt.id}.
+                            </span>
                             <div className="flex-1 min-w-0">
                               <MathRenderer content={opt.text || opt.content || ''} />
                             </div>

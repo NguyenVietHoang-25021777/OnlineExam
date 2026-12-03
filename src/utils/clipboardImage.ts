@@ -211,6 +211,31 @@ export function generateSafeClipboardImageName(
   return `${safePrefix}-${stamp}-${rand}.${safeExt}`;
 }
 
+function hasUnsafeSvgMarkup(svgText: string): boolean {
+  return (
+    /<script[\s>/]/i.test(svgText) ||
+    /<foreignObject[\s>/]/i.test(svgText) ||
+    /<(?:iframe|object|embed)[\s>/]/i.test(svgText) ||
+    /\bon[a-z]+\s*=/i.test(svgText) ||
+    /(?:javascript|vbscript):/i.test(svgText) ||
+    /data\s*:\s*text\/html/i.test(svgText)
+  );
+}
+
+function decodeBase64Utf8(b64: string): string | null {
+  try {
+    if (typeof Buffer !== 'undefined') {
+      return Buffer.from(b64, 'base64').toString('utf8');
+    }
+    if (typeof atob === 'function') {
+      return atob(b64);
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Validates a browser File/Blob image using both MIME type and binary magic bytes.
  */
@@ -248,13 +273,8 @@ export async function validateImageFile(
 
   // Explicit SVG support ONLY when opted in (e.g. file picker for vector diagrams, never clipboard raster paste)
   if (allowSvg && (normalizedMime === 'image/svg+xml' || extFromName === 'svg')) {
-    const textHead = await file.slice(0, 65536).text();
-    const hasUnsafeSvg =
-      /<script[\s>]/i.test(textHead) ||
-      /<foreignObject[\s>]/i.test(textHead) ||
-      /\bon[a-z]+\s*=/i.test(textHead) ||
-      /javascript:/i.test(textHead);
-    if (!/<svg[\s>]/i.test(textHead) || hasUnsafeSvg) {
+    const fullSvgText = await file.text();
+    if (!/<svg[\s>]/i.test(fullSvgText) || hasUnsafeSvgMarkup(fullSvgText)) {
       return {
         valid: false,
         error: 'Tệp SVG không hợp lệ hoặc chứa mã không an toàn.',
@@ -372,8 +392,13 @@ export function extractClipboardImageFiles(
     }
   }
 
-  // Fallback to clipboardData.files only if items had no image files
-  if (imageFiles.length === 0 && clipboardData.files && clipboardData.files.length > 0) {
+  // Fallback to clipboardData.files only if items yielded neither images nor image rejections
+  if (
+    imageFiles.length === 0 &&
+    rejectedErrors.length === 0 &&
+    clipboardData.files &&
+    clipboardData.files.length > 0
+  ) {
     for (let i = 0; i < clipboardData.files.length; i++) {
       const file = clipboardData.files[i];
       if (!file) continue;
@@ -428,8 +453,25 @@ export function isSafeImageUrl(url?: string | null): boolean {
     return true;
   }
 
-  if (/^data:image\/(png|jpeg|jpg|webp|gif|svg\+xml);base64,/i.test(trimmed)) {
+  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(trimmed)) {
     return true;
+  }
+
+  if (/^data:image\/svg\+xml;base64,/i.test(trimmed)) {
+    const commaIdx = trimmed.indexOf(',');
+    const decoded = decodeBase64Utf8(trimmed.slice(commaIdx + 1));
+    if (!decoded) return false;
+    return /<svg[\s>]/i.test(decoded) && !hasUnsafeSvgMarkup(decoded);
+  }
+
+  if (/^data:image\/svg\+xml;(?:utf8|charset=utf-8),/i.test(trimmed)) {
+    const commaIdx = trimmed.indexOf(',');
+    try {
+      const decoded = decodeURIComponent(trimmed.slice(commaIdx + 1));
+      return /<svg[\s>]/i.test(decoded) && !hasUnsafeSvgMarkup(decoded);
+    } catch {
+      return false;
+    }
   }
 
   return false;

@@ -27,6 +27,17 @@ export interface LatexConversionResult {
 }
 
 /**
+ * Returns true if the character at `index` is preceded by an odd number of backslashes.
+ */
+function isEscaped(str: string, index: number): boolean {
+  let backslashes = 0;
+  for (let i = index - 1; i >= 0 && str[i] === '\\'; i--) {
+    backslashes++;
+  }
+  return backslashes % 2 === 1;
+}
+
+/**
  * Checks a LaTeX string for unbalanced delimiters or dangerous HTML/script tags
  * while preserving all math expressions.
  */
@@ -34,13 +45,12 @@ export function validateLatexSnippet(latex: string): string[] {
   const warnings: string[] = [];
   if (!latex) return warnings;
 
-  // Check for unbalanced curly braces (ignoring escaped \{ and \})
+  // Check for unbalanced curly braces (ignoring escaped \{ and \}, handling \\{ correctly)
   let braceDepth = 0;
   for (let i = 0; i < latex.length; i++) {
     const ch = latex[i];
-    const prev = i > 0 ? latex[i - 1] : '';
-    if (ch === '{' && prev !== '\\') braceDepth++;
-    else if (ch === '}' && prev !== '\\') braceDepth--;
+    if (ch === '{' && !isEscaped(latex, i)) braceDepth++;
+    else if (ch === '}' && !isEscaped(latex, i)) braceDepth--;
     if (braceDepth < 0) {
       warnings.push('Dấu ngoặc nhọn đóng "}" dư thừa trong công thức LaTeX.');
       break;
@@ -50,25 +60,54 @@ export function validateLatexSnippet(latex: string): string[] {
     warnings.push(`Thiếu ${braceDepth} dấu ngoặc nhọn đóng "}" trong công thức LaTeX.`);
   }
 
-  // Check unclosed inline math $ (ignoring \$ and $$)
-  const strippedDisplay = latex.replace(/\$\$[\s\S]*?\$\$/g, '');
-  let dollarCount = 0;
-  for (let i = 0; i < strippedDisplay.length; i++) {
-    if (strippedDisplay[i] === '$' && (i === 0 || strippedDisplay[i - 1] !== '\\')) {
-      dollarCount++;
+  // Check unclosed display $$ and inline $ math (ignoring escaped \$ and handling \\$ correctly)
+  let inDisplayDollar = false;
+  let inInlineDollar = false;
+  for (let i = 0; i < latex.length; i++) {
+    if (latex[i] === '$' && !isEscaped(latex, i)) {
+      if (!inInlineDollar && latex[i + 1] === '$') {
+        inDisplayDollar = !inDisplayDollar;
+        i++;
+      } else if (!inDisplayDollar) {
+        inInlineDollar = !inInlineDollar;
+      }
     }
   }
-  if (dollarCount % 2 !== 0) {
+  if (inDisplayDollar) {
+    warnings.push('Dấu "$$" mở công thức toán học chưa được đóng đúng cặp.');
+  } else if (inInlineDollar) {
     warnings.push('Dấu "$" mở công thức toán học chưa được đóng đúng cặp.');
   }
 
-  // Check matching \begin{...} and \end{...}
-  const beginMatches = [...latex.matchAll(/\\begin\{([a-zA-Z0-9*]+)\}/g)].map((m) => m[1]);
-  const endMatches = [...latex.matchAll(/\\end\{([a-zA-Z0-9*]+)\}/g)].map((m) => m[1]);
-  if (beginMatches.length !== endMatches.length) {
+  // Check matching \begin{...} and \end{...} with stack order validation
+  const envRegex = /\\(begin|end)\{([a-zA-Z0-9*]+)\}/g;
+  const envStack: string[] = [];
+  let envMismatch = false;
+  let beginCount = 0;
+  let endCount = 0;
+  let envMatch: RegExpExecArray | null;
+  while ((envMatch = envRegex.exec(latex)) !== null) {
+    if (isEscaped(latex, envMatch.index)) continue;
+    const kind = envMatch[1];
+    const name = envMatch[2];
+    if (kind === 'begin') {
+      beginCount++;
+      envStack.push(name);
+    } else {
+      endCount++;
+      if (envStack.length === 0 || envStack[envStack.length - 1] !== name) {
+        envMismatch = true;
+      } else {
+        envStack.pop();
+      }
+    }
+  }
+  if (beginCount !== endCount) {
     warnings.push(
-      `Số lượng môi trường \\begin (${beginMatches.length}) và \\end (${endMatches.length}) không khớp nhau.`
+      `Số lượng môi trường \\begin (${beginCount}) và \\end (${endCount}) không khớp nhau.`
     );
+  } else if (envMismatch || envStack.length > 0) {
+    warnings.push('Tên môi trường \\begin{...} và \\end{...} không khớp thứ tự đóng mở.');
   }
 
   return warnings;
@@ -90,10 +129,9 @@ function extractBraceGroups(str: string, startIndex: number, maxGroups: number =
     let i = idx;
     for (; i < str.length; i++) {
       const ch = str[i];
-      const prev = i > 0 ? str[i - 1] : '';
-      if (ch === '{' && prev !== '\\') {
+      if (ch === '{' && !isEscaped(str, i)) {
         depth++;
-      } else if (ch === '}' && prev !== '\\') {
+      } else if (ch === '}' && !isEscaped(str, i)) {
         depth--;
         if (depth === 0) {
           groups.push(str.slice(groupStart, i).trim());
@@ -114,18 +152,46 @@ function extractBraceGroups(str: string, startIndex: number, maxGroups: number =
 }
 
 /**
+ * Strips unescaped LaTeX `%` line comments while preserving escaped `\%` and handling `\\%` correctly.
+ */
+function stripLatexComments(raw: string): string {
+  return raw
+    .split(/\r?\n/)
+    .map((line) => {
+      for (let i = 0; i < line.length; i++) {
+        if (line[i] === '%' && !isEscaped(line, i)) {
+          return line.slice(0, i);
+        }
+      }
+      return line;
+    })
+    .join('\n');
+}
+
+/**
  * Cleans structural LaTeX noise (e.g. comments, \noindent) while keeping math and text formatting intact.
  */
 function cleanLatexTextPreservingMath(raw: string): string {
   if (!raw) return '';
-  return raw
-    .replace(/(^|[^\\])%.*$/gm, '$1') // strip LaTeX line comments not preceded by \
+  return stripLatexComments(raw)
     .replace(/\\noindent\b/g, '')
     .replace(/\\hfill\b/g, ' ')
     .replace(/\\quad\b/g, ' ')
     .replace(/\\qquad\b/g, '  ')
-    .replace(/\r\n/g, '\n')
     .trim();
+}
+
+const GLOBAL_ANSWER_SECTION_REGEX =
+  /(?:^|\n)\s*(?:\\(?:section|subsection|textbf|centerline)\*?\{[^}]*(?:BẢNG ĐÁP ÁN|ĐÁP ÁN|ANSWER KEY|HƯỚNG DẪN GIẢI)[^}]*\}|(?:BẢNG ĐÁP ÁN|ANSWER KEY)\b|(?:ĐÁP ÁN(?:\s+(?:CHI TIẾT|THAM KHẢO|CHÍNH THỨC))?|HƯỚNG DẪN GIẢI)(?=\s*[:.]?\s*(?:\r?\n|$|(?:Câu\s*)?\d+\s*[.:|-])))[\s\S]*$/;
+
+const GLOBAL_ANSWER_SECTION_CASE_INSENSITIVE_REGEX =
+  /(?:^|\n)\s*(?:\\(?:section|subsection|textbf|centerline)\*?\{[^}]*(?:BẢNG ĐÁP ÁN|ĐÁP ÁN|ANSWER KEY|HƯỚNG DẪN GIẢI)[^}]*\}|(?:BẢNG ĐÁP ÁN|ANSWER KEY)\b)[\s\S]*$/i;
+
+function matchGlobalAnswerSection(source: string): RegExpMatchArray | null {
+  return (
+    source.match(GLOBAL_ANSWER_SECTION_CASE_INSENSITIVE_REGEX) ||
+    source.match(GLOBAL_ANSWER_SECTION_REGEX)
+  );
 }
 
 /**
@@ -134,11 +200,12 @@ function cleanLatexTextPreservingMath(raw: string): string {
  */
 function parseGlobalAnswerTable(source: string): Record<number, string> {
   const map: Record<number, string> = {};
-  const tableHeaderMatch = source.match(/(?:BẢNG ĐÁP ÁN|ĐÁP ÁN|ANSWER KEY|HƯỚNG DẪN GIẢI)[\s\S]*$/i);
+  const tableHeaderMatch = matchGlobalAnswerSection(source);
   if (!tableHeaderMatch) return map;
 
   const tail = tableHeaderMatch[0];
-  const regex = /(?:Câu\s*)?(\d{1,3})\s*[.:|-]\s*([A-D]|Đúng|Sai|True|False|-?\d+(?:[.,]\d+)?)/gi;
+  const regex =
+    /(?<![\p{L}\d])(?:Câu\s*)?(\d{1,3})\s*[.:|-]\s*([A-D](?!\p{L})|(?:Đúng|Sai|True|False)(?!\p{L})|-?\d+(?:[.,]\d+)?)/giu;
   let match: RegExpExecArray | null;
   while ((match = regex.exec(tail)) !== null) {
     const qNum = parseInt(match[1], 10);
@@ -210,15 +277,14 @@ function parseSingleQuestionBlock(
 
   // 1. Extract \loigiai{...} if present
   let explanation = '';
-  const loigiaiIdx = working.indexOf('\\loigiai');
-  if (loigiaiIdx !== -1) {
-    const afterCmd = working.indexOf('{', loigiaiIdx);
-    if (afterCmd !== -1) {
-      const { groups, endIndex } = extractBraceGroups(working, afterCmd, 1);
-      if (groups.length > 0) {
-        explanation = groups[0].trim();
-        working = (working.slice(0, loigiaiIdx) + ' ' + working.slice(endIndex)).trim();
-      }
+  const loigiaiMatch = working.match(/\\loigiai\b(?:\s*\[[^\]]*\])?\s*\{/);
+  if (loigiaiMatch && loigiaiMatch.index !== undefined) {
+    const loigiaiIdx = loigiaiMatch.index;
+    const afterCmd = loigiaiIdx + loigiaiMatch[0].length - 1;
+    const { groups, endIndex } = extractBraceGroups(working, afterCmd, 1);
+    if (groups.length > 0) {
+      explanation = groups[0].trim();
+      working = (working.slice(0, loigiaiIdx) + ' ' + working.slice(endIndex)).trim();
     }
   } else {
     // Check plain "Lời giải:" or "Giải:" section
@@ -248,7 +314,7 @@ function parseSingleQuestionBlock(
   }
 
   // 2. Check for ex_test \choiceTF (True/False 4 statements)
-  const choiceTfMatch = working.match(/\\choiceTF(?:t|\[[^\]]*\])?/);
+  const choiceTfMatch = working.match(/\\choiceTF(?:t)?\b(?:\s*\[[^\]]*\])?/);
   if (choiceTfMatch && choiceTfMatch.index !== undefined) {
     const cmdStart = choiceTfMatch.index;
     const braceStart = working.indexOf('{', cmdStart + choiceTfMatch[0].length);
@@ -325,7 +391,7 @@ function parseSingleQuestionBlock(
   }
 
   // 3. Check for ex_test \choice or \motcot / \haicot / \boncot (Multiple Choice)
-  const choiceMatch = working.match(/\\(?:choice|motcot|haicot|boncot)(?:\[[^\]]*\])?/);
+  const choiceMatch = working.match(/\\(?:choice|motcot|haicot|boncot)\b(?:\s*\[[^\]]*\])?/);
   if (choiceMatch && choiceMatch.index !== undefined) {
     const cmdStart = choiceMatch.index;
     const braceStart = working.indexOf('{', cmdStart + choiceMatch[0].length);
@@ -397,13 +463,13 @@ function parseSingleQuestionBlock(
   }
 
   // 4. Check for \shortans{...} or \kq{...} (Short Answer)
-  const shortAnsMatch = working.match(/\\(?:shortans|kq)(?:\[[^\]]*\])?/);
+  const shortAnsMatch = working.match(/\\(?:shortans|kq)\b(?:\s*\[[^\]]*\])?/);
   if (shortAnsMatch && shortAnsMatch.index !== undefined) {
     const cmdStart = shortAnsMatch.index;
     const braceStart = working.indexOf('{', cmdStart + shortAnsMatch[0].length);
     if (braceStart !== -1) {
       const { groups } = extractBraceGroups(working, braceStart, 1);
-      const rawAns = (groups[0] || '').replace(/^\$|\$$/g, '').trim();
+      const rawAns = (groups[0] || '').replace(/^\$+|\$+$/g, '').trim();
       const stem = working
         .slice(0, cmdStart)
         .replace(/^(?:Câu|Question|Bài)\s*\d+\s*[.:)]?\s*/i, '')
@@ -448,12 +514,13 @@ function parseSingleQuestionBlock(
   const inlineShortMatch = working.match(/(?:^|\n)\s*(?:Đáp án|Đáp số|Trả lời|Answer)\s*[:=]\s*([^\n]+)$/i);
   let extractedInlineAnswer = '';
   if (inlineShortMatch) {
-    extractedInlineAnswer = inlineShortMatch[1].replace(/^\$|\$$/g, '').trim();
+    extractedInlineAnswer = inlineShortMatch[1].replace(/^\$+|\$+$/g, '').trim();
     working = working.slice(0, inlineShortMatch.index).trim();
   }
 
-  // 6. Check for standard 4 statements a), b), c), d) in plain/LaTeX format
-  const tfRegex = /(?:^|\n)\s*(?:\\item\s*)?([a-d])\)\s*([\s\S]*?)(?=(?:\n\s*(?:\\item\s*)?[a-d]\)\s*)|$)/gi;
+  // 6. Check for standard 4 statements a), b), c), d) in plain/LaTeX format (strictly lowercase so A) B) C) D) stays MCQ)
+  const tfRegex =
+    /(?:^|\n)\s*(?:\\item\s*)?(?:\\textbf\{\s*([a-d])\)\s*\}|([a-d])\))\s*([\s\S]*?)(?=(?:\n\s*(?:\\item\s*)?(?:\\textbf\{\s*[a-d]\)\s*\}|[a-d]\))\s*)|$)/g;
   const tfMatches = [...working.matchAll(tfRegex)];
   if (tfMatches.length === 4) {
     const firstMatchIdx = tfMatches[0].index ?? working.length;
@@ -471,8 +538,8 @@ function parseSingleQuestionBlock(
     let configuredCount = 0;
 
     const options: QuestionOption[] = TRUE_FALSE_STATEMENT_KEYS.map((key, idx) => {
-      const m = tfMatches.find((item) => item[1].toLowerCase() === key) || tfMatches[idx];
-      let content = (m ? m[2] : '').trim();
+      const m = tfMatches.find((item) => (item[1] || item[2] || '').toLowerCase() === key) || tfMatches[idx];
+      let content = (m ? m[3] : '').trim();
 
       let isCorrect = false;
       if (/\\True\b|\((?:Đúng|Đ|True)\)|\[(?:Đúng|Đ|True)\]|\*\s*$/i.test(content)) {
@@ -531,8 +598,13 @@ function parseSingleQuestionBlock(
     );
   }
 
-  // 7. Check for standard A. B. C. D. options
-  const mcqRegex = /(?:^|\n|\s{2,})([A-D])[.)]\s*([\s\S]*?)(?=(?:\n\s*[A-D][.)]\s*|\s{2,}[A-D][.)]\s*)|$)/g;
+  // 7. Check for standard A. B. C. D. (or A) B) C) D), *A., \underline{A}., \textbf{A.}) options
+  const mcqMarkerNonCap = String.raw`(?:\*[A-D][.)]|\\underline\{\s*[A-D]\s*[.)]?\s*\}[.)]?|\\textbf\{\s*\\underline\{\s*[A-D]\s*[.)]?\s*\}[.)]?\s*\}[.)]?|\\textbf\{\s*[A-D]\s*[.)]\s*\}|\\textbf\{\s*[A-D]\s*\}[.)]|[A-D][.)])`;
+  const mcqMarkerCap = String.raw`(?:(\*)([A-D])[.)]|(\\underline)\{\s*([A-D])\s*[.)]?\s*\}[.)]?|\\textbf\{\s*(\\underline)\{\s*([A-D])\s*[.)]?\s*\}[.)]?\s*\}[.)]?|\\textbf\{\s*([A-D])\s*[.)]\s*\}|\\textbf\{\s*([A-D])\s*\}[.)]|([A-D])[.)])`;
+  const mcqRegex = new RegExp(
+    String.raw`(?:^|\n|\s{2,})${mcqMarkerCap}\s*([\s\S]*?)(?=(?:\n\s*${mcqMarkerNonCap}\s*|\s{2,}${mcqMarkerNonCap}\s*)|$)`,
+    'g'
+  );
   const mcqMatches = [...working.matchAll(mcqRegex)];
   if (mcqMatches.length >= 2) {
     const firstOptIdx = mcqMatches[0].index ?? working.length;
@@ -543,14 +615,25 @@ function parseSingleQuestionBlock(
 
     let correctLabel = '';
     const options: QuestionOption[] = mcqMatches.slice(0, 4).map((m, idx) => {
-      const label = (m[1] || ['A', 'B', 'C', 'D'][idx]).toUpperCase();
-      let content = (m[2] || '').trim();
+      const label = (
+        m[2] ||
+        m[4] ||
+        m[6] ||
+        m[7] ||
+        m[8] ||
+        m[9] ||
+        ['A', 'B', 'C', 'D'][idx]
+      ).toUpperCase();
+      const markerMarkedCorrect = Boolean(m[1] || m[3] || m[5]);
+      let content = (m[10] || '').trim();
       const isMarkedCorrect =
+        markerMarkedCorrect ||
         /\\True\b|\\underline\{[A-D]\}|\((?:Đúng|True)\)|^\*/i.test(content);
       if (isMarkedCorrect) correctLabel = label;
 
       content = content
         .replace(/\\True\b|\\False\b/gi, '')
+        .replace(/\\underline\{([A-D])\}/g, '$1')
         .replace(/\((?:Đúng|True)\)/gi, '')
         .replace(/^\*\s*/, '')
         .trim();
@@ -675,11 +758,12 @@ export function parseLatexDeterministic(
 
   const globalAnswerMap = parseGlobalAnswerTable(latexSource);
 
-  // Strip global answer table from the body so it isn't parsed as a question
-  const bodyWithoutAnswerTable = latexSource.replace(
-    /\n\s*(?:\\section\*?\{[^}]*(?:BẢNG ĐÁP ÁN|ĐÁP ÁN)[^}]*\}|(?:BẢNG ĐÁP ÁN|ANSWER KEY))[\s\S]*$/i,
-    ''
-  );
+  // Strip global answer/solution table from the body so it isn't parsed as duplicate questions
+  const globalAnsSectionMatch = matchGlobalAnswerSection(latexSource);
+  const bodyWithoutAnswerTable =
+    globalAnsSectionMatch && globalAnsSectionMatch.index !== undefined
+      ? latexSource.slice(0, globalAnsSectionMatch.index)
+      : latexSource;
 
   // Strategy A: Check for \begin{ex} ... \end{ex} or \begin{bt} ... \end{bt} or \begin{question} ... \end{question}
   const envRegex = /\\begin\{(ex|bt|question|problem)\}([\s\S]*?)\\end\{\1\}/gi;
@@ -734,18 +818,29 @@ export function parseLatexDeterministic(
         currentSection = 'part_3_short';
         continue;
       }
+      // Stop cleanly at \end{document} so it does not leak into the final question
+      if (/^\\end\{document\}(?:\s|$)/i.test(trimmed)) {
+        flushBlock();
+        break;
+      }
       // Skip preamble commands before the first question
       if (
         currentBlockLines.length === 0 &&
-        (/^\\(?:documentclass|usepackage|geometry|title|author|date|begin\{document\}|end\{document\}|maketitle)/i.test(trimmed))
+        (/^\\(?:documentclass|usepackage|geometry|title|author|date|begin\{document\}|maketitle)/i.test(trimmed))
       ) {
         continue;
       }
 
-      if (/^(?:\\textbf\{)?(?:Câu|Question|Bài)\s*\d+\s*(?:\})?[.:)]/i.test(trimmed)) {
+      if (
+        /^(?:\\textbf\{\s*(?:Câu|Question|Bài)\s*\d+\s*[.:)]?\s*\}[.:)]?|(?:Câu|Question|Bài)\s*\d+\s*[.:)])/i.test(
+          trimmed
+        )
+      ) {
         flushBlock();
         currentSectionForBlock = currentSection;
-        currentBlockLines.push(line.replace(/^\\textbf\{(Câu\s*\d+[^}]*)\}/i, '$1'));
+        currentBlockLines.push(
+          line.replace(/^\s*\\textbf\{\s*((?:Câu|Question|Bài)\s*\d+[^}]*)\}/i, '$1')
+        );
       } else if (currentBlockLines.length > 0) {
         currentBlockLines.push(line);
       }

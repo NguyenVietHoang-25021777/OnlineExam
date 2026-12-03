@@ -55,7 +55,7 @@ export interface DocumentStimulusAnalysisResult {
 // ============================================================================
 
 const EXPLICIT_PAGE_BREAK_REGEX =
-  /(?:\f|\r?\n\s*(?:={3,}|-{3,})\s*(?:PAGE|TRANG)\s+(\d+)(?:\s*(?:\/|of)\s*\d+)?\s*(?:={3,}|-{3,})\s*\r?\n|\r?\n\s*\[(?:PAGE|TRANG)\s+(\d+)\]\s*\r?\n)/gi;
+  /(?:\f|^[ \t]*(?:={3,}|-{3,})\s*(?:PAGE|TRANG)\s+(\d+)(?:\s*(?:\/|of)\s*\d+)?\s*(?:={3,}|-{3,})[ \t]*(?:\r?\n|$)|^[ \t]*\[(?:PAGE|TRANG)\s+(\d+)\][ \t]*(?:\r?\n|$))/gim;
 
 const STANDALONE_PAGE_FOOTER_REGEX =
   /^\s*(?:[-–—_=*\s]*)(?:Trang|Page)\s+\d+(?:\s*(?:\/|of|trên)\s*\d+)?(?:\s*[-–—_=*]*)\s*$/i;
@@ -249,9 +249,9 @@ export function parseQuestionNumbersFromDirective(directiveLine: string): number
 
   const nums = new Set<number>();
 
-  // 1. Ranges: "từ câu 6 đến câu 8", "câu 1-3", "questions 4 to 6", "6–8"
+  // 1. Ranges attached to question cues: "từ câu 6 đến câu 8", "các câu từ 5 đến 8", "câu 1-3", "questions 4 to 6"
   const rangeRegex =
-    /(?:(?:từ\s+)?(?:các\s+)?(?:câu(?:\s+hỏi)?|questions?)\s+)?(\d{1,3})\s*(?:đến|tới|to|-|–|—)\s*(?:câu(?:\s+hỏi)?\s+)?(\d{1,3})\b/gi;
+    /(?:(?:từ\s+)?(?:các\s+)?(?:câu(?:\s+hỏi)?|questions?)\s+(?:từ\s+)?)(\d{1,3})\s*(?:đến|tới|to|-|–|—)\s*(?:câu(?:\s+hỏi)?\s+)?(\d{1,3})\b/gi;
   let rm: RegExpExecArray | null;
   while ((rm = rangeRegex.exec(line)) !== null) {
     const start = parseInt(rm[1], 10);
@@ -345,6 +345,34 @@ export function parseSharedStimulusDirective(line: string): ParsedDirectiveInfo 
 // 3. STRUCTURED TABLE EXTRACTION FROM SHARED STIMULUS TEXT
 // ============================================================================
 
+function splitPipeOutsideMath(row: string): string[] {
+  const cells: string[] = [];
+  let inMath = false;
+  let start = 0;
+
+  for (let i = 0; i < row.length; i++) {
+    const ch = row[i];
+    if (ch === '\\') {
+      i++;
+      continue;
+    }
+    if (ch === '$') {
+      inMath = !inMath;
+      continue;
+    }
+    if (ch === '|' && !inMath) {
+      cells.push(row.slice(start, i));
+      start = i + 1;
+    }
+  }
+  cells.push(row.slice(start));
+  return cells;
+}
+
+function countPipesOutsideMath(row: string): number {
+  return splitPipeOutsideMath(row).length - 1;
+}
+
 /**
  * Extracts Markdown pipe tables or tab-separated tables from a shared passage
  * without altering numbers, signs, decimals, or units.
@@ -360,17 +388,35 @@ export function extractTablesFromText(
   let i = 0;
   let tableIdx = 1;
 
+  const isPipeDivider = (row: string) =>
+    /^\|?[\s:\-–—|]+\|?$/.test(row) && row.includes('-');
+
+  const parsePipeRow = (row: string): string[] => {
+    let s = row.trim();
+    if (s.startsWith('|')) s = s.slice(1);
+    if (s.endsWith('|')) s = s.slice(0, -1);
+    return splitPipeOutsideMath(s).map((cell) => cell.trim());
+  };
+
   while (i < lines.length) {
     const line = lines[i];
     const trimmed = line.trim();
+    const nextTrimmed = i + 1 < lines.length ? lines[i + 1].trim() : '';
 
-    // Case 1: Markdown pipe table (at least 2 pipes on header and next line is separator or another pipe row)
-    if (
-      trimmed.includes('|') &&
-      trimmed.split('|').filter((c) => c.trim().length > 0).length >= 2 &&
-      i + 1 < lines.length &&
-      lines[i + 1].trim().includes('|')
-    ) {
+    // Case 1: Markdown pipe table (ignoring | inside $...$ math like $|q_1|$)
+    const pipesOnLine = countPipesOutsideMath(trimmed);
+    const pipesOnNext = countPipesOutsideMath(nextTrimmed);
+    const hasValidPipeTableStart =
+      pipesOnLine >= 1 &&
+      pipesOnNext >= 1 &&
+      parsePipeRow(trimmed).filter((c) => c.length > 0).length >= 2 &&
+      (isPipeDivider(nextTrimmed) ||
+        (trimmed.startsWith('|') &&
+          trimmed.endsWith('|') &&
+          nextTrimmed.startsWith('|') &&
+          nextTrimmed.endsWith('|')));
+
+    if (hasValidPipeTableStart) {
       const tableLines: string[] = [];
       let caption: string | undefined;
       if (
@@ -380,22 +426,12 @@ export function extractTablesFromText(
         caption = keptLines.pop()?.trim();
       }
 
-      while (i < lines.length && lines[i].trim().includes('|')) {
+      while (i < lines.length && countPipesOutsideMath(lines[i].trim()) >= 1) {
         tableLines.push(lines[i].trim());
         i++;
       }
 
-      const parsePipeRow = (row: string): string[] => {
-        let s = row.trim();
-        if (s.startsWith('|')) s = s.slice(1);
-        if (s.endsWith('|')) s = s.slice(0, -1);
-        return s.split('|').map((cell) => cell.trim());
-      };
-
-      const isDivider = (row: string) =>
-        /^\|?[\s:\-–—|]+\|?$/.test(row) && row.includes('-');
-
-      const nonDividerRows = tableLines.filter((r) => !isDivider(r)).map(parsePipeRow);
+      const nonDividerRows = tableLines.filter((r) => !isPipeDivider(r)).map(parsePipeRow);
       if (nonDividerRows.length >= 2) {
         const headers = nonDividerRows[0];
         const rows = nonDividerRows.slice(1).map((r) => {
@@ -924,10 +960,12 @@ export function reconcileExtractedStimuli<
   const numToQuestionId = new Map<number, string>();
   workingQuestions.forEach((q, idx) => {
     const qId = getQId(q, idx);
+    const maybeDraftNum = (q as { number?: unknown }).number;
     const qNum =
       typeof q.sourceQuestionNumber === 'number' && q.sourceQuestionNumber > 0
         ? q.sourceQuestionNumber
-        : extractQuestionNumberFromText(q.questionText);
+        : extractQuestionNumberFromText(q.questionText) ??
+          (typeof maybeDraftNum === 'number' && maybeDraftNum > 0 ? maybeDraftNum : undefined);
     if (qNum && !numToQuestionId.has(qNum)) {
       numToQuestionId.set(qNum, qId);
       q.sourceQuestionNumber = qNum;
@@ -976,18 +1014,34 @@ export function reconcileExtractedStimuli<
       if (raw.tempGroupId) oldIdToStableId.set(raw.tempGroupId, existing.id);
       if (raw.id) oldIdToStableId.set(raw.id, existing.id);
 
-      // Keep the richer text content without dropping data
-      if (rawContent.length > existing.content.length) {
-        existing.content = rawContent;
+      // Keep the richer text content without re-injecting already-extracted inline tables
+      const extractedMerge =
+        rawTables.length === 0 && rawContent
+          ? extractTablesFromText(rawContent, `${existing.id}_tbl`)
+          : { tables: rawTables, textWithoutTables: rawContent };
+      const normalizedIncomingContent = extractedMerge.textWithoutTables || rawContent;
+      if (normalizedIncomingContent.length > existing.content.length) {
+        existing.content = normalizedIncomingContent;
       }
       if (!existing.introDirective && raw.introDirective) {
         existing.introDirective = raw.introDirective;
       }
-      if (rawTables.length > 0 && (!existing.tables || existing.tables.length === 0)) {
-        existing.tables = rawTables;
+      if (extractedMerge.tables.length > 0 && (!existing.tables || existing.tables.length === 0)) {
+        existing.tables = extractedMerge.tables;
       }
       if (rawDiagrams.length > 0) {
-        existing.diagrams = [...(existing.diagrams || []), ...rawDiagrams];
+        const mergedDiagrams = [...(existing.diagrams || [])];
+        const seenDiagKeys = new Set(
+          mergedDiagrams.map((d) => d.id || d.imageUrl || d.rawSource || '')
+        );
+        for (const d of rawDiagrams) {
+          const key = d.id || d.imageUrl || d.rawSource || '';
+          if (!key || !seenDiagKeys.has(key)) {
+            if (key) seenDiagKeys.add(key);
+            mergedDiagrams.push(d);
+          }
+        }
+        existing.diagrams = mergedDiagrams;
       }
       if (rawImages.length > 0) {
         existing.images = Array.from(new Set([...(existing.images || []), ...rawImages]));

@@ -71,6 +71,109 @@ const UNICODE_SUB_MAP: Record<string, string> = {
   '₋': '-',
 };
 
+function isEscaped(str: string, index: number): boolean {
+  let backslashes = 0;
+  for (let i = index - 1; i >= 0 && str[i] === '\\'; i--) {
+    backslashes++;
+  }
+  return backslashes % 2 === 1;
+}
+
+function escapeHtml(text: string): string {
+  return String(text || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+const ALLOWED_STANDALONE_MATH_WORDS = new Set([
+  'sin',
+  'cos',
+  'tan',
+  'cot',
+  'sec',
+  'csc',
+  'arcsin',
+  'arccos',
+  'arctan',
+  'sinh',
+  'cosh',
+  'tanh',
+  'log',
+  'exp',
+  'lim',
+  'max',
+  'min',
+  'sup',
+  'inf',
+  'det',
+  'mod',
+  'arg',
+  'deg',
+  'rad',
+  'abs',
+  'rms',
+  'eff',
+  'net',
+  'tot',
+  'atm',
+  'mol',
+  'cal',
+  'kcal',
+  'kpa',
+  'mpa',
+  'mev',
+  'gev',
+  'kev',
+  'cmh',
+  'kwh',
+  'mah',
+  'ppm',
+  'ppb',
+  'const',
+]);
+
+/**
+ * Replaces balanced `\cmd{...}` blocks (even with nested braces like `\mathrm{cmH_{2}O}`)
+ * using a replacer callback.
+ */
+function replaceBalancedMacroBlocks(
+  input: string,
+  macroPattern: RegExp,
+  replacer: (fullMatch: string) => string
+): string {
+  let out = '';
+  let lastIdx = 0;
+  macroPattern.lastIndex = 0;
+  let m: RegExpExecArray | null;
+
+  while ((m = macroPattern.exec(input)) !== null) {
+    const start = m.index;
+    const openBrace = start + m[0].length - 1;
+    let depth = 0;
+    let end = -1;
+    for (let i = openBrace; i < input.length; i++) {
+      if (input[i] === '{' && !isEscaped(input, i)) depth++;
+      else if (input[i] === '}' && !isEscaped(input, i)) {
+        depth--;
+        if (depth === 0) {
+          end = i + 1;
+          break;
+        }
+      }
+    }
+    if (end === -1) break;
+    out += input.slice(lastIdx, start) + replacer(input.slice(start, end));
+    lastIdx = end;
+    macroPattern.lastIndex = end;
+  }
+
+  out += input.slice(lastIdx);
+  return out;
+}
+
 /**
  * Normalizes non-math LaTeX text macros (like \textbf{...}, \textit{...}, \underline{...})
  * in plain text segments outside math mode.
@@ -86,7 +189,9 @@ function formatPlainLatexText(text: string): string {
     .replace(/\\noindent\b/g, '')
     .replace(/\\quad\b/g, ' ')
     .replace(/\\qquad\b/g, '  ')
-    .replace(/\\,/g, ' ');
+    .replace(/\\,/g, ' ')
+    .replace(/\\\$/g, '$')
+    .replace(/\\%/g, '%');
 }
 
 /**
@@ -100,16 +205,20 @@ function formatPlainLatexText(text: string): string {
 export function normalizeMathExpression(rawExpr: string): string {
   if (!rawExpr) return '';
 
-  // 1. Protect existing \text{...}, \mathrm{...}, \textbf{...}, \operatorname{...} blocks
+  // 1. Protect existing \text{...}, \mathrm{...}, \textbf{...}, \operatorname{...} blocks (including nested braces)
   const protectedBlocks: string[] = [];
-  let expr = rawExpr.replace(
-    /\\(?:text|mathrm|textbf|textit|operatorname)\{[^{}]*\}/g,
+  let expr = replaceBalancedMacroBlocks(
+    rawExpr,
+    /\\(?:text|mathrm|textbf|textit|operatorname)\{/g,
     (match) => {
       const idx = protectedBlocks.length;
       protectedBlocks.push(match);
       return `@@MATH_TEXT_${idx}@@`;
     }
   );
+
+  // Normalize Unicode minus sign (U+2212) to ASCII minus so unbraced exponents like 10^−3 normalize cleanly
+  expr = expr.replace(/\u2212/g, '-');
 
   // 2. Special chemical/unit formulas
   expr = expr.replace(/\bcmH_2O\b/g, '\\text{cmH}_{2}\\text{O}');
@@ -246,9 +355,10 @@ function isStandaloneMathExpression(input: string): boolean {
   }
 
   // Strip out \text{...}, \mathrm{...}, \textbf{...} and check what remains
-  const withoutTextMacros = trimmed.replace(
-    /\\(?:text|mathrm|textbf|textit|operatorname)\{[^{}]*\}/g,
-    ''
+  const withoutTextMacros = replaceBalancedMacroBlocks(
+    trimmed,
+    /\\(?:text|mathrm|textbf|textit|operatorname)\{/g,
+    () => ''
   );
 
   // If Vietnamese diacritics remain outside \text{...} (except inside a subscript like _dư), it is mixed prose
@@ -261,9 +371,11 @@ function isStandaloneMathExpression(input: string): boolean {
     return false;
   }
 
-  // Strip LaTeX commands (`\sqrt`, `\frac`, `\Delta`, etc.) and check that there are no prose word sequences
+  // Strip LaTeX commands (`\sqrt`, `\frac`, `\Delta`, etc.) and reject ordinary prose words
+  // (e.g. "Cho x_{1} = 2", "Find v_{0} in m/s", "Let x_{1} = 5")
   const withoutCommands = withoutSubscripts.replace(/\\[A-Za-z]+/g, ' ');
-  if (/[A-Za-z]{4,}\s+[A-Za-z]{4,}/.test(withoutCommands)) {
+  const remainingWords = withoutCommands.match(/[A-Za-z]{3,}/g) || [];
+  if (remainingWords.some((w) => !ALLOWED_STANDALONE_MATH_WORDS.has(w.toLowerCase()))) {
     return false;
   }
 
@@ -335,10 +447,25 @@ function tokenizeInlineMathInText(text: string): ParsedSegment[] {
   return result;
 }
 
+const BLOCK_MATH_ENV_NAMES = new Set([
+  'align',
+  'align*',
+  'equation',
+  'equation*',
+  'gather',
+  'gather*',
+  'cases',
+  'matrix',
+  'pmatrix',
+  'bmatrix',
+  'vmatrix',
+]);
+
 /**
  * Splits a string containing mixed text and LaTeX math into ordered segments:
  * - Display math: `$$...$$`, `\[...\]`, `\begin{align|align*|equation|equation*|cases|matrix|pmatrix|bmatrix|vmatrix}...`
  * - Inline math: `$...$`, `\(...\)`, or standalone/inline mathematical notation (`p_{abs}`, `p_abs`, `h_l`, `v_0^2`, etc.)
+ * Safely handles backslash parity (`\\$` vs `\$`), currency conflicts (`$50 ... $40`), and unclosed delimiters.
  */
 export function tokenizeMathSegments(input: string, forceMath = false): ParsedSegment[] {
   if (!input) return [];
@@ -347,63 +474,150 @@ export function tokenizeMathSegments(input: string, forceMath = false): ParsedSe
     return [{ type: 'inline-math', value: input.trim() }];
   }
 
-  const tokenRegex =
-    /(\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\begin\{(align\*?|equation\*?|gather\*?|cases|matrix|pmatrix|bmatrix|vmatrix)\}[\s\S]+?\\end\{\2\}|\\\([\s\S]+?\\\)|(?<!\\)\$[^\$\n]+?(?<!\\)\$)/g;
-
   const rawSegments: ParsedSegment[] = [];
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
+  let textStart = 0;
+  let i = 0;
 
-  while ((match = tokenRegex.exec(input)) !== null) {
-    if (match.index > lastIndex) {
-      rawSegments.push({
-        type: 'text',
-        value: input.slice(lastIndex, match.index),
-      });
+  const flushText = (endIdx: number) => {
+    if (endIdx > textStart) {
+      rawSegments.push({ type: 'text', value: input.slice(textStart, endIdx) });
+    }
+  };
+
+  while (i < input.length) {
+    const ch = input[i];
+
+    // 1. Display math $$...$$
+    if (ch === '$' && input[i + 1] === '$' && !isEscaped(input, i)) {
+      let closeIdx = -1;
+      for (let j = i + 2; j < input.length - 1; j++) {
+        if (input[j] === '$' && input[j + 1] === '$' && !isEscaped(input, j)) {
+          closeIdx = j;
+          break;
+        }
+      }
+      if (closeIdx !== -1 && closeIdx > i + 2) {
+        flushText(i);
+        rawSegments.push({
+          type: 'block-math',
+          value: input.slice(i + 2, closeIdx).trim(),
+        });
+        i = closeIdx + 2;
+        textStart = i;
+        continue;
+      }
+      i += 2;
+      continue;
     }
 
-    const token = match[0];
-    if (token.startsWith('$$') && token.endsWith('$$')) {
-      rawSegments.push({
-        type: 'block-math',
-        value: token.slice(2, -2).trim(),
-      });
-    } else if (token.startsWith('\\[') && token.endsWith('\\]')) {
-      rawSegments.push({
-        type: 'block-math',
-        value: token.slice(2, -2).trim(),
-      });
-    } else if (token.startsWith('\\begin{')) {
-      rawSegments.push({
-        type: 'block-math',
-        value: token.trim(),
-      });
-    } else if (token.startsWith('\\(') && token.endsWith('\\)')) {
-      rawSegments.push({
-        type: 'inline-math',
-        value: token.slice(2, -2).trim(),
-      });
-    } else if (token.startsWith('$') && token.endsWith('$')) {
-      rawSegments.push({
-        type: 'inline-math',
-        value: token.slice(1, -1).trim(),
-      });
-    } else {
-      rawSegments.push({
-        type: 'text',
-        value: token,
-      });
+    // 2. Inline math $...$ (same line, supporting \$ inside math, skipping currency conflicts like "$50 và $40")
+    if (ch === '$' && !isEscaped(input, i)) {
+      let closeIdx = -1;
+      for (let j = i + 1; j < input.length; j++) {
+        if (input[j] === '\n') break;
+        if (input[j] === '$' && !isEscaped(input, j)) {
+          if (input[j + 1] === '$') break; // Don't cross into display $$
+          closeIdx = j;
+          break;
+        }
+      }
+      if (closeIdx !== -1 && closeIdx > i + 1) {
+        const inner = input.slice(i + 1, closeIdx);
+        const afterClose = input[closeIdx + 1] || '';
+        const isCurrencyOrUnclosed =
+          /\s$/.test(inner) && /^[A-Za-z0-9\\]/.test(afterClose);
+        if (!isCurrencyOrUnclosed) {
+          flushText(i);
+          rawSegments.push({
+            type: 'inline-math',
+            value: inner.trim(),
+          });
+          i = closeIdx + 1;
+          textStart = i;
+          continue;
+        }
+      }
+      i++;
+      continue;
     }
 
-    lastIndex = tokenRegex.lastIndex;
+    // 3. Backslash-delimited math: \[...\], \(...\), \begin{env}...\end{env}
+    if (ch === '\\' && !isEscaped(input, i)) {
+      const next = input[i + 1];
+
+      if (next === '[') {
+        let closeIdx = -1;
+        for (let j = i + 2; j < input.length - 1; j++) {
+          if (input[j] === '\\' && input[j + 1] === ']' && !isEscaped(input, j)) {
+            closeIdx = j;
+            break;
+          }
+        }
+        if (closeIdx !== -1 && closeIdx > i + 2) {
+          flushText(i);
+          rawSegments.push({
+            type: 'block-math',
+            value: input.slice(i + 2, closeIdx).trim(),
+          });
+          i = closeIdx + 2;
+          textStart = i;
+          continue;
+        }
+      } else if (next === '(') {
+        let closeIdx = -1;
+        for (let j = i + 2; j < input.length - 1; j++) {
+          if (input[j] === '\\' && input[j + 1] === ')' && !isEscaped(input, j)) {
+            closeIdx = j;
+            break;
+          }
+        }
+        if (closeIdx !== -1 && closeIdx > i + 2) {
+          flushText(i);
+          rawSegments.push({
+            type: 'inline-math',
+            value: input.slice(i + 2, closeIdx).trim(),
+          });
+          i = closeIdx + 2;
+          textStart = i;
+          continue;
+        }
+      } else if (input.startsWith('\\begin{', i)) {
+        const endBrace = input.indexOf('}', i + 7);
+        if (endBrace !== -1) {
+          const envName = input.slice(i + 7, endBrace);
+          if (BLOCK_MATH_ENV_NAMES.has(envName)) {
+            const endTag = `\\end{${envName}}`;
+            let searchFrom = endBrace + 1;
+            let closeIdx = -1;
+            while (searchFrom < input.length) {
+              const found = input.indexOf(endTag, searchFrom);
+              if (found === -1) break;
+              if (!isEscaped(input, found)) {
+                closeIdx = found;
+                break;
+              }
+              searchFrom = found + endTag.length;
+            }
+            if (closeIdx !== -1) {
+              const blockEnd = closeIdx + endTag.length;
+              flushText(i);
+              rawSegments.push({
+                type: 'block-math',
+                value: input.slice(i, blockEnd).trim(),
+              });
+              i = blockEnd;
+              textStart = i;
+              continue;
+            }
+          }
+        }
+      }
+    }
+
+    i++;
   }
 
-  if (lastIndex < input.length) {
-    rawSegments.push({
-      type: 'text',
-      value: input.slice(lastIndex),
-    });
-  }
+  flushText(input.length);
 
   // Second pass: expand plain 'text' segments that contain standalone or inline math notation
   const finalSegments: ParsedSegment[] = [];
@@ -426,20 +640,21 @@ export function renderMathToHtml(
   content: string,
   options?: { block?: boolean; math?: boolean }
 ): string {
-  if (!content) return '';
+  const safeContent = typeof content === 'string' ? content : content == null ? '' : String(content);
+  if (!safeContent) return '';
   const block = options?.block ?? false;
   const math = options?.math ?? false;
 
   const normalizedInput =
-    block && !content.includes('$') && !content.includes('\\[')
-      ? `$$${content}$$`
-      : content;
+    block && !safeContent.includes('$') && !safeContent.includes('\\[')
+      ? `$$${safeContent}$$`
+      : safeContent;
 
   const segments = tokenizeMathSegments(normalizedInput, math);
   return segments
     .map((seg) => {
       if (seg.type === 'text') {
-        return formatPlainLatexText(seg.value);
+        return escapeHtml(formatPlainLatexText(seg.value));
       }
       const isDisplay = seg.type === 'block-math';
       const normalizedMath = normalizeMathExpression(seg.value);
@@ -451,7 +666,7 @@ export function renderMathToHtml(
           trust: false,
         });
       } catch {
-        return `<span class="math-fallback">${seg.value}</span>`;
+        return `<span class="math-fallback">${escapeHtml(seg.value)}</span>`;
       }
     })
     .join('');
@@ -469,24 +684,25 @@ export const MathRenderer: React.FC<MathRendererProps> = ({
   math = false,
   showWarnings = false,
 }) => {
+  const safeContent = typeof content === 'string' ? content : content == null ? '' : String(content);
   const { segments, renderErrors } = useMemo(() => {
-    if (!content) {
+    if (!safeContent) {
       return { segments: [] as ParsedSegment[], renderErrors: [] as string[] };
     }
 
-    const errs = showWarnings ? validateLatexSnippet(content) : [];
+    const errs = showWarnings ? validateLatexSnippet(safeContent) : [];
     const normalized =
-      block && !content.includes('$') && !content.includes('\\[')
-        ? `$$${content}$$`
-        : content;
+      block && !safeContent.includes('$') && !safeContent.includes('\\[')
+        ? `$$${safeContent}$$`
+        : safeContent;
 
     return {
       segments: tokenizeMathSegments(normalized, math),
       renderErrors: errs,
     };
-  }, [content, block, math, showWarnings]);
+  }, [safeContent, block, math, showWarnings]);
 
-  if (!content) return null;
+  if (!safeContent) return null;
 
   return (
     <span className={`math-renderer leading-relaxed ${className}`}>

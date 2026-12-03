@@ -45,18 +45,101 @@ const COLOR_MAP: Record<string, string> = {
   emerald: '#059669',
 };
 
+function isEscaped(str: string, index: number): boolean {
+  let backslashes = 0;
+  for (let i = index - 1; i >= 0 && str[i] === '\\'; i--) {
+    backslashes++;
+  }
+  return backslashes % 2 === 1;
+}
+
+function stripTikzComments(raw: string): string {
+  return raw
+    .split(/\r?\n/)
+    .map((line) => {
+      for (let i = 0; i < line.length; i++) {
+        if (line[i] === '%' && !isEscaped(line, i)) {
+          return line.slice(0, i);
+        }
+      }
+      return line;
+    })
+    .join('\n');
+}
+
+function extractBalancedBraceGroup(
+  str: string,
+  openBraceIdx: number
+): { content: string; endIndex: number } | null {
+  if (openBraceIdx < 0 || openBraceIdx >= str.length || str[openBraceIdx] !== '{') {
+    return null;
+  }
+  let depth = 0;
+  for (let i = openBraceIdx; i < str.length; i++) {
+    const ch = str[i];
+    if (ch === '{' && !isEscaped(str, i)) {
+      depth++;
+    } else if (ch === '}' && !isEscaped(str, i)) {
+      depth--;
+      if (depth === 0) {
+        return { content: str.slice(openBraceIdx + 1, i), endIndex: i + 1 };
+      }
+    }
+  }
+  return null;
+}
+
+function splitTopLevel(str: string, delimiter: string): string[] {
+  const parts: string[] = [];
+  let braceDepth = 0;
+  let parenDepth = 0;
+  let start = 0;
+
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    if (ch === '{' && !isEscaped(str, i)) {
+      braceDepth++;
+    } else if (ch === '}' && !isEscaped(str, i)) {
+      if (braceDepth > 0) braceDepth--;
+    } else if (ch === '(' && !isEscaped(str, i)) {
+      parenDepth++;
+    } else if (ch === ')' && !isEscaped(str, i)) {
+      if (parenDepth > 0) parenDepth--;
+    } else if (ch === delimiter && braceDepth === 0 && parenDepth === 0 && !isEscaped(str, i)) {
+      parts.push(str.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(str.slice(start));
+  return parts;
+}
+
+function computeSvgIdSuffix(source: string): string {
+  let hash = 2166136261;
+  for (let i = 0; i < source.length; i++) {
+    hash ^= source.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(36).slice(0, 8);
+}
+
 /**
  * Sanitizes SVG markup to prevent XSS, script execution, or external resource loading.
  */
 export function sanitizeSvgContent(svg: string): string {
   if (!svg || typeof svg !== 'string') return '';
-  let clean = svg
+  const clean = svg
     .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<script\b[^>]*\/?>/gi, '')
+    .replace(/<style[\s\S]*?<\/style>/gi, '')
     .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '')
     .replace(/<(?:iframe|object|embed|link|meta|style)[^>]*>/gi, '')
     .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/(?:href|xlink:href)\s*=\s*(?:"\s*javascript:[^"]*"|'\s*javascript:[^']*')/gi, '')
-    .replace(/(?:href|xlink:href)\s*=\s*(?:"\s*https?:\/\/[^"]*"|'\s*https?:\/\/[^']*')/gi, '');
+    .replace(
+      /(?:href|xlink:href)\s*=\s*(?:"\s*(?:javascript|vbscript|data\s*:\s*text\/html):?[^"]*"|'\s*(?:javascript|vbscript|data\s*:\s*text\/html):?[^']*'|(?:javascript|vbscript):[^\s>]+)/gi,
+      ''
+    )
+    .replace(/(?:href|xlink:href)\s*=\s*(?:"\s*https?:\/\/[^"]*"|'\s*https?:\/\/[^']*'|https?:\/\/[^\s>]+)/gi, '');
 
   if (!clean.trim().startsWith('<svg')) {
     return '';
@@ -212,74 +295,211 @@ function resolveTikzColor(rawColor?: string): { color: string; opacity: number }
   return { color: baseHex, opacity: 1 };
 }
 
+type MathToken =
+  | { kind: 'num'; value: number }
+  | { kind: 'ident'; value: string }
+  | { kind: 'op'; value: '+' | '-' | '*' | '/' | '^' }
+  | { kind: 'lparen' }
+  | { kind: 'rparen' };
+
+function tokenizeMathExpression(expr: string): MathToken[] | null {
+  const s = expr
+    .trim()
+    .replace(/^\{+|\}+$/g, '')
+    .replace(/\u2212/g, '-')
+    .replace(/\\x\b/g, 'x')
+    .replace(/\\pi\b/gi, 'pi')
+    .replace(/\*\*/g, '^');
+
+  const tokens: MathToken[] = [];
+  let i = 0;
+
+  while (i < s.length) {
+    const ch = s[i];
+    if (/\s/.test(ch)) {
+      i++;
+      continue;
+    }
+
+    if (/[0-9.]/.test(ch)) {
+      const start = i;
+      let sawDot = false;
+      while (i < s.length && (/[0-9]/.test(s[i]) || (!sawDot && s[i] === '.'))) {
+        if (s[i] === '.') sawDot = true;
+        i++;
+      }
+      // Scientific notation e.g. 1e-3 (only when followed by digits or +/-digits)
+      if (i < s.length && (s[i] === 'e' || s[i] === 'E')) {
+        const next = s[i + 1];
+        const next2 = s[i + 2];
+        if ((next && /[0-9]/.test(next)) || ((next === '+' || next === '-') && next2 && /[0-9]/.test(next2))) {
+          i++;
+          if (s[i] === '+' || s[i] === '-') i++;
+          while (i < s.length && /[0-9]/.test(s[i])) i++;
+        }
+      }
+      const numStr = s.slice(start, i);
+      const val = Number(numStr);
+      if (numStr === '.' || Number.isNaN(val)) return null;
+      tokens.push({ kind: 'num', value: val });
+      continue;
+    }
+
+    if (/[a-zA-Z]/.test(ch)) {
+      const start = i;
+      while (i < s.length && /[a-zA-Z]/.test(s[i])) i++;
+      tokens.push({ kind: 'ident', value: s.slice(start, i).toLowerCase() });
+      continue;
+    }
+
+    if (ch === '+' || ch === '-' || ch === '*' || ch === '/' || ch === '^') {
+      tokens.push({ kind: 'op', value: ch });
+      i++;
+      continue;
+    }
+
+    if (ch === '(') {
+      tokens.push({ kind: 'lparen' });
+      i++;
+      continue;
+    }
+
+    if (ch === ')') {
+      tokens.push({ kind: 'rparen' });
+      i++;
+      continue;
+    }
+
+    return null;
+  }
+
+  return tokens;
+}
+
+const MATH_FUNCS: Record<string, (v: number) => number> = {
+  sin: (v) => Math.sin(v),
+  cos: (v) => Math.cos(v),
+  tan: (v) => Math.tan(v),
+  deg: (v) => (v * 180) / Math.PI,
+  rad: (v) => (v * Math.PI) / 180,
+  sqrt: (v) => Math.sqrt(v),
+  abs: (v) => Math.abs(v),
+  exp: (v) => Math.exp(v),
+  ln: (v) => Math.log(v),
+  log: (v) => Math.log10(v),
+};
+
 /**
  * Safe mathematical expression evaluator for TikZ / PGFPlots \addplot and plot(\x, {expr})
- * Supports x, \x, +, -, *, /, ^, **, sin, cos, tan, deg, rad, sqrt, abs, exp, ln, log, pi, e
- * Does NOT use eval() or Function() on untrusted strings; strictly validates tokens first.
+ * Supports x, \x, +, -, *, /, ^, **, sin, cos, tan, deg, rad, sqrt, abs, exp, ln, log, pi, e.
+ * Uses a strict recursive-descent parser (no eval() or Function()) and handles unary minus
+ * before exponentiation (e.g. -x^2 = -(x^2)) and implicit multiplication (e.g. 2x, 2sin(x)).
  */
 export function evaluateMathExpression(expr: string, xVal: number): number {
   if (!expr) return NaN;
-  let s = expr
-    .trim()
-    .replace(/^\{+|\}+$/g, '')
-    .replace(/\\x\b/g, 'x')
-    .replace(/\\pi\b/gi, 'PI')
-    .replace(/\bpi\b/gi, 'PI')
-    .replace(/\^/g, '**')
-    // Implicit multiplication like 2x -> 2*x, 3(x+1) -> 3*(x+1), (x)(x+1) -> (x)*(x+1)
-    .replace(/(\d)\s*(x|PI|\()/g, '$1*$2')
-    .replace(/(\))\s*(\d|x|PI|\()/g, '$1*$2')
-    .replace(/\bsin\s*\(/gi, 'SIN(')
-    .replace(/\bcos\s*\(/gi, 'COS(')
-    .replace(/\btan\s*\(/gi, 'TAN(')
-    .replace(/\bdeg\s*\(/gi, 'DEG(')
-    .replace(/\brad\s*\(/gi, 'RAD(')
-    .replace(/\bsqrt\s*\(/gi, 'SQRT(')
-    .replace(/\babs\s*\(/gi, 'ABS(')
-    .replace(/\bexp\s*\(/gi, 'EXP(')
-    .replace(/\bln\s*\(/gi, 'LN(')
-    .replace(/\blog\s*\(/gi, 'LOG(');
+  const tokens = tokenizeMathExpression(expr);
+  if (!tokens || tokens.length === 0) return NaN;
 
-  // Strict allowlist check: only digits, x, operators, parentheses, spaces, decimal points, and our uppercase math tokens
-  const strippedCheck = s.replace(/\b(SIN|COS|TAN|DEG|RAD|SQRT|ABS|EXP|LN|LOG|PI|x)\b/g, '');
-  if (/[^0-9+\-*/().,\s]/.test(strippedCheck)) {
-    return NaN;
-  }
+  let pos = 0;
+  const peek = (): MathToken | undefined => tokens[pos];
+  const consume = (): MathToken => tokens[pos++];
 
-  try {
-    const fn = new Function(
-      'x',
-      'SIN',
-      'COS',
-      'TAN',
-      'DEG',
-      'RAD',
-      'SQRT',
-      'ABS',
-      'EXP',
-      'LN',
-      'LOG',
-      'PI',
-      `"use strict"; return (${s});`
-    );
-    const result = fn(
-      xVal,
-      (v: number) => Math.sin(v),
-      (v: number) => Math.cos(v),
-      (v: number) => Math.tan(v),
-      (v: number) => (v * 180) / Math.PI,
-      (v: number) => (v * Math.PI) / 180,
-      (v: number) => Math.sqrt(v),
-      (v: number) => Math.abs(v),
-      (v: number) => Math.exp(v),
-      (v: number) => Math.log(v),
-      (v: number) => Math.log10(v),
-      Math.PI
-    );
-    return typeof result === 'number' && Number.isFinite(result) ? result : NaN;
-  } catch {
+  const parseAddSub = (): number => {
+    let left = parseMulDiv();
+    while (pos < tokens.length) {
+      const tok = peek();
+      if (tok?.kind === 'op' && (tok.value === '+' || tok.value === '-')) {
+        consume();
+        const right = parseMulDiv();
+        left = tok.value === '+' ? left + right : left - right;
+      } else {
+        break;
+      }
+    }
+    return left;
+  };
+
+  const canStartImplicitFactor = (tok: MathToken | undefined): boolean =>
+    Boolean(tok && (tok.kind === 'lparen' || tok.kind === 'ident' || tok.kind === 'num'));
+
+  const parseMulDiv = (): number => {
+    let left = parseUnary();
+    while (pos < tokens.length) {
+      const tok = peek();
+      if (tok?.kind === 'op' && (tok.value === '*' || tok.value === '/')) {
+        consume();
+        const right = parseUnary();
+        left = tok.value === '*' ? left * right : left / right;
+      } else if (canStartImplicitFactor(tok)) {
+        const right = parsePower();
+        left = left * right;
+      } else {
+        break;
+      }
+    }
+    return left;
+  };
+
+  const parseUnary = (): number => {
+    const tok = peek();
+    if (tok?.kind === 'op' && (tok.value === '+' || tok.value === '-')) {
+      consume();
+      const val = parseUnary();
+      return tok.value === '-' ? -val : val;
+    }
+    return parsePower();
+  };
+
+  const parsePower = (): number => {
+    const base = parsePrimary();
+    const tok = peek();
+    if (tok?.kind === 'op' && tok.value === '^') {
+      consume();
+      const exponent = parseUnary();
+      return Math.pow(base, exponent);
+    }
+    return base;
+  };
+
+  const parsePrimary = (): number => {
+    const tok = peek();
+    if (!tok) return NaN;
+
+    if (tok.kind === 'num') {
+      consume();
+      return tok.value;
+    }
+
+    if (tok.kind === 'lparen') {
+      consume();
+      const val = parseAddSub();
+      if (peek()?.kind !== 'rparen') return NaN;
+      consume();
+      return val;
+    }
+
+    if (tok.kind === 'ident') {
+      consume();
+      if (tok.value === 'x') return xVal;
+      if (tok.value === 'pi') return Math.PI;
+      if (tok.value === 'e') return Math.E;
+      const fn = MATH_FUNCS[tok.value];
+      if (fn && peek()?.kind === 'lparen') {
+        consume();
+        const arg = parseAddSub();
+        if (peek()?.kind !== 'rparen') return NaN;
+        consume();
+        return fn(arg);
+      }
+      return NaN;
+    }
+
     return NaN;
-  }
+  };
+
+  const result = parseAddSub();
+  if (pos !== tokens.length) return NaN;
+  return typeof result === 'number' && Number.isFinite(result) ? result : NaN;
 }
 
 function evalCoordValue(raw: string): number {
@@ -295,9 +515,28 @@ function evalCoordValue(raw: string): number {
  * Renders Vietnamese High School Variation Tables (\tkzTabInit / \tkzTabLine / \tkzTabVar) into SVG.
  */
 function renderTkzTabToSvg(source: string): TikzRenderResult {
+  const idSuffix = computeSvgIdSuffix(source);
+  const arrowId = `tikz-arrow-${idSuffix}`;
+
+  const extractCmdBraceArgs = (cmdName: string, count: number): string[] | null => {
+    const rx = new RegExp(`\\\\${cmdName}\\b(?:\\s*\\[[^\\]]*\\])?\\s*\\{`);
+    const m = source.match(rx);
+    if (!m || m.index === undefined) return null;
+    let cursor = m.index + m[0].length - 1;
+    const args: string[] = [];
+    for (let k = 0; k < count; k++) {
+      while (cursor < source.length && /\s/.test(source[cursor])) cursor++;
+      const grp = extractBalancedBraceGroup(source, cursor);
+      if (!grp) return null;
+      args.push(grp.content);
+      cursor = grp.endIndex;
+    }
+    return args;
+  };
+
   // Extract headers from \tkzTabInit[...]{row1 / h1, row2 / h2, ...}{x_1, x_2, ...}
-  const initMatch = source.match(/\\tkzTabInit(?:\[[^\]]*\])?\s*\{([\s\S]*?)\}\s*\{([\s\S]*?)\}/);
-  if (!initMatch) {
+  const initArgs = extractCmdBraceArgs('tkzTabInit', 2);
+  if (!initArgs) {
     return {
       success: false,
       sourceType: 'tikz',
@@ -307,23 +546,21 @@ function renderTkzTabToSvg(source: string): TikzRenderResult {
     };
   }
 
-  const rowHeaders = initMatch[1]
-    .split(',')
+  const rowHeaders = splitTopLevel(initArgs[0], ',')
     .map((r) => formatLatexLabelForSvg(r.split('/')[0] || ''))
     .filter(Boolean);
-  const xValues = initMatch[2]
-    .split(',')
+  const xValues = splitTopLevel(initArgs[1], ',')
     .map((x) => formatLatexLabelForSvg(x))
     .filter(Boolean);
 
-  const lineMatch = source.match(/\\tkzTabLine\s*\{([\s\S]*?)\}/);
-  const lineTokens = lineMatch
-    ? lineMatch[1].split(',').map((t) => t.trim())
+  const lineArgs = extractCmdBraceArgs('tkzTabLine', 1);
+  const lineTokens = lineArgs
+    ? splitTopLevel(lineArgs[0], ',').map((t) => t.trim())
     : [];
 
-  const varMatch = source.match(/\\tkzTabVar\s*\{([\s\S]*?)\}/);
-  const varTokens = varMatch
-    ? varMatch[1].split(',').map((t) => t.trim())
+  const varArgs = extractCmdBraceArgs('tkzTabVar', 1);
+  const varTokens = varArgs
+    ? splitTopLevel(varArgs[0], ',').map((t) => t.trim())
     : [];
 
   const colCount = Math.max(2, xValues.length);
@@ -405,7 +642,8 @@ function renderTkzTabToSvg(source: string): TikzRenderResult {
       const cx = leftColWidth + idx * colWidth + colWidth / 2;
       const isHigh = tok.startsWith('+');
       const isLow = tok.startsWith('-');
-      const rawVal = tok.split('/')[1] || tok.replace(/^[+-]+/, '');
+      const slashIdx = tok.indexOf('/');
+      const rawVal = slashIdx !== -1 ? tok.slice(slashIdx + 1) : tok.replace(/^[+-]+/, '');
       const lbl = formatLatexLabelForSvg(rawVal);
       const py = isHigh ? topY : isLow ? botY : midY;
       points.push({ x: cx, y: py, label: lbl });
@@ -428,7 +666,7 @@ function renderTkzTabToSvg(source: string): TikzRenderResult {
         const x2 = p2.x - (dx / len) * padEnd;
         const y2 = p2.y - (dy / len) * padEnd;
         elements.push(
-          `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="#2563eb" stroke-width="1.8" marker-end="url(#tikz-arrow)"/>`
+          `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="#2563eb" stroke-width="1.8" marker-end="url(#${arrowId})"/>`
         );
       }
     }
@@ -436,7 +674,7 @@ function renderTkzTabToSvg(source: string): TikzRenderResult {
 
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="100%" style="max-width:${width}px;height:auto;display:block;margin:0 auto;">
     <defs>
-      <marker id="tikz-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <marker id="${arrowId}" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
         <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#2563eb"/>
       </marker>
     </defs>
@@ -469,6 +707,9 @@ function renderPgfPlotsAxisToSvg(source: string): TikzRenderResult {
 
   const optsStr = axisMatch[1] || '';
   const body = axisMatch[2] || '';
+  const idSuffix = computeSvgIdSuffix(source);
+  const clipId = `pgf-plot-clip-${idSuffix}`;
+  const axisArrowId = `axis-arrow-${idSuffix}`;
 
   const getNumOpt = (name: string, fallback: number): number => {
     const m = optsStr.match(new RegExp(`\\b${name}\\s*=\\s*([+-]?\\d+(?:\\.\\d+)?)`, 'i'));
@@ -549,8 +790,8 @@ function renderPgfPlotsAxisToSvg(source: string): TikzRenderResult {
 
   // X-axis & Y-axis with arrows
   svgElements.push(
-    `<line x1="${padL}" y1="${originY.toFixed(1)}" x2="${padL + plotW + 8}" y2="${originY.toFixed(1)}" stroke="#334155" stroke-width="1.5" marker-end="url(#axis-arrow)"/>`,
-    `<line x1="${originX.toFixed(1)}" y1="${padT + plotH}" x2="${originX.toFixed(1)}" y2="${padT - 8}" stroke="#334155" stroke-width="1.5" marker-end="url(#axis-arrow)"/>`
+    `<line x1="${padL}" y1="${originY.toFixed(1)}" x2="${padL + plotW + 8}" y2="${originY.toFixed(1)}" stroke="#334155" stroke-width="1.5" marker-end="url(#${axisArrowId})"/>`,
+    `<line x1="${originX.toFixed(1)}" y1="${padT + plotH}" x2="${originX.toFixed(1)}" y2="${padT - 8}" stroke="#334155" stroke-width="1.5" marker-end="url(#${axisArrowId})"/>`
   );
 
   // Axis labels
@@ -681,37 +922,78 @@ function renderPgfPlotsAxisToSvg(source: string): TikzRenderResult {
     if (segments.length > 0) plotCount++;
   }
 
-  // Also parse any \node at (axis cs:x,y) {label}; inside axis
-  const nodeRegex = /\\node(?:\s*\[([^\]]*)\])?\s*at\s*\(\s*(?:axis\s*cs\s*:\s*)?([+-]?\d+(?:\.\d+)?)\s*,\s*([+-]?\d+(?:\.\d+)?)\s*\)\s*\{([\s\S]*?)\}\s*;/g;
+  const pushAxisLabel = (nx: number, ny: number, nOpts: string, rawLabel: string) => {
+    const lbl = formatLatexLabelForSvg(rawLabel);
+    if (!lbl) return;
+    let dx = 0;
+    let dy = -6;
+    let anchor: 'middle' | 'start' | 'end' = 'middle';
+    if (/\bbelow\b/i.test(nOpts)) dy = 14;
+    if (/\bleft\b/i.test(nOpts)) {
+      dx = -8;
+      anchor = 'end';
+    }
+    if (/\bright\b/i.test(nOpts)) {
+      dx = 8;
+      anchor = 'start';
+    }
+    svgElements.push(
+      `<text x="${(nx + dx).toFixed(1)}" y="${(ny + dy).toFixed(1)}" text-anchor="${anchor}" font-family="sans-serif" font-size="12" font-weight="600" fill="#0f172a">${escapeXml(lbl)}</text>`
+    );
+  };
+
+  const cleanBody = stripTikzComments(body);
+
+  // Also parse any \node at (axis cs:x,y) {label}; inside axis (with brace-balanced labels)
+  const nodeHeadRegex =
+    /\\node(?:\s*\[([^\]]*)\])?\s*at\s*\(\s*(?:axis\s*cs\s*:\s*)?([+-]?\d+(?:\.\d+)?)\s*,\s*([+-]?\d+(?:\.\d+)?)\s*\)\s*\{/g;
   let nMatch: RegExpExecArray | null;
-  while ((nMatch = nodeRegex.exec(body)) !== null) {
+  while ((nMatch = nodeHeadRegex.exec(cleanBody)) !== null) {
+    const bracePos = nMatch.index + nMatch[0].length - 1;
+    const grp = extractBalancedBraceGroup(cleanBody, bracePos);
+    if (!grp) continue;
     const nOpts = nMatch[1] || '';
     const nx = toSvgX(parseFloat(nMatch[2]));
     const ny = toSvgY(parseFloat(nMatch[3]));
-    const lbl = formatLatexLabelForSvg(nMatch[4]);
-    let dx = 0;
-    let dy = -6;
-    if (/\bbelow\b/i.test(nOpts)) dy = 14;
-    if (/\bleft\b/i.test(nOpts)) dx = -10;
-    if (/\bright\b/i.test(nOpts)) dx = 10;
-    if (lbl) {
-      svgElements.push(
-        `<text x="${(nx + dx).toFixed(1)}" y="${(ny + dy).toFixed(1)}" text-anchor="middle" font-family="sans-serif" font-size="12" font-weight="600" fill="#0f172a">${escapeXml(lbl)}</text>`
-      );
+    pushAxisLabel(nx, ny, nOpts, grp.content);
+  }
+
+  // Also parse \fill[opts] (axis cs:x,y) circle (r) [node[pos]{label}]; inside axis
+  const fillDotRegex =
+    /\\fill(?:\s*\[([^\]]*)\])?\s*\(\s*(?:axis\s*cs\s*:\s*)?([+-]?\d+(?:\.\d+)?)\s*,\s*([+-]?\d+(?:\.\d+)?)\s*\)\s*circle\s*(?:\(\s*([0-9.]+)\s*(?:pt|cm|mm)?\s*\)|\[\s*radius\s*=\s*([0-9.]+)\s*(?:pt|cm|mm)?\s*\])/gi;
+  let fMatch: RegExpExecArray | null;
+  while ((fMatch = fillDotRegex.exec(cleanBody)) !== null) {
+    const fOpts = fMatch[1] || '';
+    const nx = toSvgX(parseFloat(fMatch[2]));
+    const ny = toSvgY(parseFloat(fMatch[3]));
+    const rawR = parseFloat(fMatch[4] || fMatch[5] || '2.5');
+    const colorName = Object.keys(COLOR_MAP).find((c) => new RegExp(`\\b${c}\\b`, 'i').test(fOpts));
+    const dotColor = colorName ? COLOR_MAP[colorName] : '#0f172a';
+    svgElements.push(
+      `<circle cx="${nx.toFixed(1)}" cy="${ny.toFixed(1)}" r="${Math.max(2.5, Math.min(6, rawR)).toFixed(1)}" fill="${dotColor}"/>`
+    );
+
+    const afterCircle = cleanBody.slice(fMatch.index + fMatch[0].length);
+    const trailingNodeHead = afterCircle.match(/^\s*node(?:\s*\[([^\]]*)\])?\s*\{/);
+    if (trailingNodeHead) {
+      const grp = extractBalancedBraceGroup(afterCircle, trailingNodeHead[0].length - 1);
+      if (grp) {
+        pushAxisLabel(nx, ny, trailingNodeHead[1] || '', grp.content);
+      }
     }
   }
 
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="100%" style="max-width:${width}px;height:auto;display:block;margin:0 auto;">
     <defs>
-      <clipPath id="pgf-plot-clip">
+      <clipPath id="${clipId}">
         <rect x="${padL}" y="${padT}" width="${plotW}" height="${plotH}"/>
       </clipPath>
-      <marker id="axis-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <marker id="${axisArrowId}" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
         <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#334155"/>
       </marker>
     </defs>
     ${svgElements.join('\n    ')}
-    <g clip-path="url(#pgf-plot-clip)">
+    <g clip-path="url(#${clipId})">
       ${clipPlotElements.join('\n      ')}
     </g>
   </svg>`;
@@ -916,10 +1198,8 @@ export function renderTikzOrPgfplotsToSvg(rawLatex: string): TikzRenderResult {
     }
   }
 
-  // Split statements by semicolon
-  const statements = body
-    .replace(/%.*$/gm, '')
-    .split(';')
+  // Split statements by top-level semicolon (preserving semicolons inside {labels} such as {$A(0;2)$} and \;)
+  const statements = splitTopLevel(stripTikzComments(body), ';')
     .map((s) => s.trim())
     .filter(Boolean);
 
@@ -1072,7 +1352,7 @@ export function renderTikzOrPgfplotsToSvg(rawLatex: string): TikzRenderResult {
         continue;
       }
 
-      // Check for circle: (center) circle (r) or circle[radius=r]
+      // Check for circle: (center) circle (r) or circle[radius=r], with optional trailing node[pos]{label}
       const circleM = pathStr.match(
         /\(\s*([^()]+)\s*\)\s*circle\s*(?:\(\s*([0-9.]+)\s*(pt|cm|mm)?\s*\)|\[\s*radius\s*=\s*([0-9.]+)\s*(pt|cm|mm)?\s*\])/i
       );
@@ -1098,6 +1378,18 @@ export function renderTikzOrPgfplotsToSvg(rawLatex: string): TikzRenderResult {
               fill,
               fillOpacity,
             });
+          }
+          // Preserve trailing label node e.g. \fill (A) circle (2pt) node[below left]{$A$};
+          const afterCircle = pathStr.slice((circleM.index ?? 0) + circleM[0].length);
+          const trailingCircleNode = afterCircle.match(/^\s*node(?:\s*\[([^\]]*)\])?\s*\{/);
+          if (trailingCircleNode) {
+            const grp = extractBalancedBraceGroup(afterCircle, trailingCircleNode[0].length - 1);
+            if (grp) {
+              const nTxt = formatLatexLabelForSvg(grp.content);
+              if (nTxt) {
+                nodes.push({ pt: center, text: nTxt, pos: trailingCircleNode[1] || 'above' });
+              }
+            }
           }
         }
         continue;
@@ -1218,15 +1510,17 @@ export function renderTikzOrPgfplotsToSvg(rawLatex: string): TikzRenderResult {
       }
 
       // Trailing node at the end of a draw path: \draw (0,0) -- (4,0) node[right]{$x$};
-      const trailingNodeM = pathStr.match(
-        /\(\s*([^()]+)\s*\)\s*node\s*(?:\[([^\]]*)\])?\s*\{([^{}]*)\}\s*$/
-      );
-      if (trailingNodeM) {
-        const lastPt = resolveCoordExpr(trailingNodeM[1]);
-        const nOpts = trailingNodeM[2] || 'right';
-        const nTxt = formatLatexLabelForSvg(trailingNodeM[3]);
-        if (lastPt && nTxt) {
-          nodes.push({ pt: lastPt, text: nTxt, pos: nOpts });
+      const trailingNodeHead = pathStr.match(/\(\s*([^()]+)\s*\)\s*node\s*(?:\[([^\]]*)\])?\s*\{/);
+      if (trailingNodeHead && trailingNodeHead.index !== undefined) {
+        const braceStart = trailingNodeHead.index + trailingNodeHead[0].length - 1;
+        const grp = extractBalancedBraceGroup(pathStr, braceStart);
+        if (grp && pathStr.slice(grp.endIndex).trim() === '') {
+          const lastPt = resolveCoordExpr(trailingNodeHead[1]);
+          const nOpts = trailingNodeHead[2] || 'right';
+          const nTxt = formatLatexLabelForSvg(grp.content);
+          if (lastPt && nTxt) {
+            nodes.push({ pt: lastPt, text: nTxt, pos: nOpts });
+          }
         }
       }
 
@@ -1419,6 +1713,7 @@ export function renderTikzOrPgfplotsToSvg(rawLatex: string): TikzRenderResult {
   const tx = (x: number) => padPx + (x - minX) * unitScale;
   const ty = (y: number) => svgH - padPx - (y - minY) * unitScale;
 
+  const tikzArrowId = `tikz-arrow-head-${computeSvgIdSuffix(source)}`;
   const svgBody: string[] = [];
   svgBody.push(
     `<rect x="0" y="0" width="${svgW}" height="${svgH}" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>`
@@ -1427,8 +1722,8 @@ export function renderTikzOrPgfplotsToSvg(rawLatex: string): TikzRenderResult {
   // Render shapes
   for (const sh of shapes) {
     const dashAttr = sh.dashArray ? ` stroke-dasharray="${sh.dashArray}"` : '';
-    const markerStartAttr = sh.arrowStart ? ` marker-start="url(#tikz-arrow-head)"` : '';
-    const markerEndAttr = sh.arrowEnd ? ` marker-end="url(#tikz-arrow-head)"` : '';
+    const markerStartAttr = sh.arrowStart ? ` marker-start="url(#${tikzArrowId})"` : '';
+    const markerEndAttr = sh.arrowEnd ? ` marker-end="url(#${tikzArrowId})"` : '';
     const fillAttr =
       sh.fill !== 'none'
         ? ` fill="${sh.fill}" fill-opacity="${sh.fillOpacity}"`
@@ -1439,12 +1734,14 @@ export function renderTikzOrPgfplotsToSvg(rawLatex: string): TikzRenderResult {
       const gx2 = Math.floor(Math.max(sh.points[0].x, sh.points[1].x));
       const gy1 = Math.ceil(Math.min(sh.points[0].y, sh.points[1].y));
       const gy2 = Math.floor(Math.max(sh.points[0].y, sh.points[1].y));
-      for (let gx = gx1; gx <= gx2; gx++) {
+      const xStep = Math.max(1, Math.ceil((gx2 - gx1 + 1) / 80));
+      const yStep = Math.max(1, Math.ceil((gy2 - gy1 + 1) / 80));
+      for (let gx = gx1; gx <= gx2; gx += xStep) {
         svgBody.push(
           `<line x1="${tx(gx).toFixed(1)}" y1="${ty(gy1).toFixed(1)}" x2="${tx(gx).toFixed(1)}" y2="${ty(gy2).toFixed(1)}" stroke="#e2e8f0" stroke-width="1"/>`
         );
       }
-      for (let gy = gy1; gy <= gy2; gy++) {
+      for (let gy = gy1; gy <= gy2; gy += yStep) {
         svgBody.push(
           `<line x1="${tx(gx1).toFixed(1)}" y1="${ty(gy).toFixed(1)}" x2="${tx(gx2).toFixed(1)}" y2="${ty(gy).toFixed(1)}" stroke="#e2e8f0" stroke-width="1"/>`
         );
@@ -1534,7 +1831,7 @@ export function renderTikzOrPgfplotsToSvg(rawLatex: string): TikzRenderResult {
 
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${svgW} ${svgH}" width="100%" style="max-width:${svgW}px;height:auto;display:block;margin:0 auto;">
     <defs>
-      <marker id="tikz-arrow-head" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <marker id="${tikzArrowId}" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
         <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#0f172a"/>
       </marker>
     </defs>
@@ -1586,32 +1883,17 @@ export function extractAndRenderLatexDiagrams(
     const firstBraceStart = working.indexOf('{', startIdx);
     if (firstBraceStart === -1) break;
 
-    const extractBalanced = (str: string, openPos: number): { content: string; endPos: number } | null => {
-      if (str[openPos] !== '{') return null;
-      let depth = 0;
-      for (let i = openPos; i < str.length; i++) {
-        if (str[i] === '{' && (i === 0 || str[i - 1] !== '\\')) depth++;
-        else if (str[i] === '}' && (i === 0 || str[i - 1] !== '\\')) {
-          depth--;
-          if (depth === 0) {
-            return { content: str.slice(openPos + 1, i), endPos: i + 1 };
-          }
-        }
-      }
-      return null;
-    };
-
-    const g1 = extractBalanced(working, firstBraceStart);
+    const g1 = extractBalancedBraceGroup(working, firstBraceStart);
     if (!g1) break;
-    let nextPos = g1.endPos;
+    let nextPos = g1.endIndex;
     while (nextPos < working.length && /\s/.test(working[nextPos])) nextPos++;
-    const g2 = extractBalanced(working, nextPos);
+    const g2 = extractBalancedBraceGroup(working, nextPos);
     if (!g2) break;
 
     working =
       working.slice(0, startIdx) +
       `${g1.content}\n${g2.content}` +
-      working.slice(g2.endPos);
+      working.slice(g2.endIndex);
     imminiRegex.lastIndex = 0;
   }
 
