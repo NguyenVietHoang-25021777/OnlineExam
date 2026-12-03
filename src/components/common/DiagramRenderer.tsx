@@ -35,6 +35,10 @@ export interface DiagramRendererProps {
   variant?: 'default' | 'option';
   /** Show TikZ/PGFPlots button in editable mode (defaults to true for default variant, false for option variant) */
   allowTikz?: boolean;
+  /** Print-optimized read-only mode: eager image loading, sync decoding, no interactive zoom/source buttons */
+  printMode?: boolean;
+  /** Optional map of preloaded refreshed signed image URLs keyed by original imageUrl or storagePath */
+  resolvedUrlOverrides?: Readonly<Record<string, string>>;
   teacherId?: string;
   onChange?: (nextDiagrams: QuestionDiagram[], nextImageUrls: string[]) => void;
   className?: string;
@@ -142,6 +146,8 @@ interface SafeDiagramImageProps {
   diagram: QuestionDiagram;
   className: string;
   alt: string;
+  printMode?: boolean;
+  overrideUrl?: string;
 }
 
 /**
@@ -152,21 +158,24 @@ const SafeDiagramImage: React.FC<SafeDiagramImageProps> = ({
   diagram,
   className,
   alt,
+  printMode = false,
+  overrideUrl,
 }) => {
-  const [resolvedSrc, setResolvedSrc] = useState<string>(diagram.imageUrl || '');
+  const initialSrc = overrideUrl || diagram.imageUrl || '';
+  const [resolvedSrc, setResolvedSrc] = useState<string>(initialSrc);
   const [attemptedRefresh, setAttemptedRefresh] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
   const activeRequestIdRef = useRef(0);
 
   useEffect(() => {
     activeRequestIdRef.current += 1;
-    setResolvedSrc(diagram.imageUrl || '');
+    setResolvedSrc(overrideUrl || diagram.imageUrl || '');
     setAttemptedRefresh(false);
     setLoadFailed(false);
     return () => {
       activeRequestIdRef.current += 1;
     };
-  }, [diagram.imageUrl, diagram.storagePath]);
+  }, [diagram.imageUrl, diagram.storagePath, overrideUrl]);
 
   if (!isSafeImageUrl(resolvedSrc)) {
     return (
@@ -181,7 +190,11 @@ const SafeDiagramImage: React.FC<SafeDiagramImageProps> = ({
     return (
       <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-500 flex items-center gap-1.5">
         <ImageIcon className="w-4 h-4 shrink-0 text-slate-400" />
-        <span>Không thể hiển thị hình ảnh. Vui lòng tải lại hoặc thay ảnh khác.</span>
+        <span>
+          {printMode
+            ? `Không thể tải hình ảnh minh họa${diagram.caption ? ` (${diagram.caption})` : ''}.`
+            : 'Không thể hiển thị hình ảnh. Vui lòng tải lại hoặc thay ảnh khác.'}
+        </span>
       </div>
     );
   }
@@ -209,7 +222,8 @@ const SafeDiagramImage: React.FC<SafeDiagramImageProps> = ({
     <img
       src={resolvedSrc}
       alt={alt}
-      loading="lazy"
+      loading={printMode ? 'eager' : 'lazy'}
+      decoding={printMode ? 'sync' : 'async'}
       onError={handleError}
       className={className}
     />
@@ -301,10 +315,13 @@ export const DiagramRenderer: React.FC<DiagramRendererProps> = ({
   compact = false,
   variant = 'default',
   allowTikz,
+  printMode = false,
+  resolvedUrlOverrides,
   teacherId = 'teacher_user',
   onChange,
   className = '',
 }) => {
+  const effectiveEditable = printMode ? false : editable;
   const isOptionVariant = variant === 'option';
   const showTikzButton = allowTikz ?? !isOptionVariant;
 
@@ -367,7 +384,7 @@ export const DiagramRenderer: React.FC<DiagramRendererProps> = ({
     },
   });
 
-  if (effectiveDiagrams.length === 0 && !editable) {
+  if (effectiveDiagrams.length === 0 && !effectiveEditable) {
     return null;
   }
 
@@ -535,153 +552,159 @@ export const DiagramRenderer: React.FC<DiagramRendererProps> = ({
                     : 'border-amber-300 bg-amber-50/30'
                 }`}
               >
-                {/* Header bar (simplified in option variant when read-only) */}
-                {(!isOptionVariant || editable) && (
-                  <div className="px-3 py-1.5 bg-slate-50/80 border-b border-slate-100 flex flex-wrap items-center justify-between gap-1.5">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      {!isOptionVariant && (
-                        <span
-                          className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${badge.badgeClass}`}
-                        >
-                          {badge.label}
-                        </span>
-                      )}
-                      {diag.caption && (
-                        <span className="text-[11px] font-medium text-slate-600 truncate">
-                          {diag.caption}
-                        </span>
-                      )}
-                      {diag.referencedPath && diag.sourceType === 'includegraphics' && (
-                        <code className="text-[10px] px-1.5 py-0.5 rounded bg-slate-200/70 text-slate-700 font-mono">
-                          {diag.referencedPath}
-                        </code>
-                      )}
-                    </div>
-
-                    <div className="flex items-center gap-1">
-                      {editable && diag.status === 'rendered' && diag.imageUrl && (
-                        <div
-                          className="inline-flex items-center rounded-md border border-slate-200 bg-white overflow-hidden mr-0.5"
-                          title="Kích thước hiển thị ảnh"
-                        >
-                          {(['sm', 'md', 'lg'] as const).map((sz) => (
-                            <button
-                              key={sz}
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleChangeDisplaySize(diag.id, sz);
-                              }}
-                              className={`px-1.5 py-0.5 text-[10px] font-bold uppercase transition-colors ${
-                                (diag.displaySize || 'md') === sz
-                                  ? 'bg-indigo-600 text-white'
-                                  : 'text-slate-500 hover:bg-slate-100'
-                              }`}
+                {/* Header bar (simplified in option variant when read-only; caption-only in printMode) */}
+                {printMode
+                  ? diag.caption && (
+                      <div className="px-3 py-1 bg-slate-50/70 border-b border-slate-100 text-[11px] font-medium text-slate-600">
+                        {diag.caption}
+                      </div>
+                    )
+                  : (!isOptionVariant || effectiveEditable) && (
+                      <div className="px-3 py-1.5 bg-slate-50/80 border-b border-slate-100 flex flex-wrap items-center justify-between gap-1.5">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          {!isOptionVariant && (
+                            <span
+                              className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${badge.badgeClass}`}
                             >
-                              {sz === 'sm' ? 'S' : sz === 'md' ? 'M' : 'L'}
-                            </button>
-                          ))}
+                              {badge.label}
+                            </span>
+                          )}
+                          {diag.caption && (
+                            <span className="text-[11px] font-medium text-slate-600 truncate">
+                              {diag.caption}
+                            </span>
+                          )}
+                          {diag.referencedPath && diag.sourceType === 'includegraphics' && (
+                            <code className="text-[10px] px-1.5 py-0.5 rounded bg-slate-200/70 text-slate-700 font-mono">
+                              {diag.referencedPath}
+                            </code>
+                          )}
                         </div>
-                      )}
 
-                      {diag.status === 'rendered' && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setZoomedDiagram(diag);
-                            setZoomScale(1.25);
-                          }}
-                          className="inline-flex items-center gap-1 px-1.5 py-1 rounded-lg text-[11px] font-semibold text-slate-600 hover:text-indigo-600 hover:bg-indigo-50 transition-colors"
-                          title="Phóng to hình vẽ"
-                        >
-                          <Maximize2 className="w-3.5 h-3.5" />
-                          {!compact && !isOptionVariant && <span>Phóng to</span>}
-                        </button>
-                      )}
+                        <div className="flex items-center gap-1">
+                          {effectiveEditable && diag.status === 'rendered' && diag.imageUrl && (
+                            <div
+                              className="inline-flex items-center rounded-md border border-slate-200 bg-white overflow-hidden mr-0.5"
+                              title="Kích thước hiển thị ảnh"
+                            >
+                              {(['sm', 'md', 'lg'] as const).map((sz) => (
+                                <button
+                                  key={sz}
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleChangeDisplaySize(diag.id, sz);
+                                  }}
+                                  className={`px-1.5 py-0.5 text-[10px] font-bold uppercase transition-colors ${
+                                    (diag.displaySize || 'md') === sz
+                                      ? 'bg-indigo-600 text-white'
+                                      : 'text-slate-500 hover:bg-slate-100'
+                                  }`}
+                                >
+                                  {sz === 'sm' ? 'S' : sz === 'md' ? 'M' : 'L'}
+                                </button>
+                              ))}
+                            </div>
+                          )}
 
-                      {diag.rawSource && !editable && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setShowRawSourceId(isShowingRaw ? null : diag.id);
-                          }}
-                          className="inline-flex items-center gap-1 px-1.5 py-1 rounded-lg text-[11px] font-semibold text-slate-500 hover:text-slate-800 hover:bg-slate-100 transition-colors"
-                          title="Xem mã nguồn LaTeX/TikZ"
-                        >
-                          <Code2 className="w-3.5 h-3.5" />
-                          {!compact && !isOptionVariant && <span>Mã nguồn</span>}
-                        </button>
-                      )}
-
-                      {editable && (
-                        <>
-                          {(diag.sourceType === 'tikz' ||
-                            diag.sourceType === 'pgfplots' ||
-                            Boolean(diag.rawSource)) && (
+                          {diag.status === 'rendered' && (
                             <button
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                if (isEditingThisTikz) {
-                                  setEditingTikzId(null);
-                                } else {
-                                  setEditingTikzId(diag.id);
-                                  setEditingTikzCode(diag.rawSource || '');
-                                }
+                                setZoomedDiagram(diag);
+                                setZoomScale(1.25);
                               }}
-                              className={`inline-flex items-center gap-1 px-1.5 py-1 rounded-lg text-[11px] font-semibold transition-colors ${
-                                isEditingThisTikz
-                                  ? 'bg-indigo-100 text-indigo-700'
-                                  : 'text-slate-600 hover:text-indigo-600 hover:bg-indigo-50'
-                              }`}
+                              className="inline-flex items-center gap-1 px-1.5 py-1 rounded-lg text-[11px] font-semibold text-slate-600 hover:text-indigo-600 hover:bg-indigo-50 transition-colors"
+                              title="Phóng to hình vẽ"
                             >
-                              <Code2 className="w-3.5 h-3.5" />
-                              <span>Sửa mã TikZ</span>
+                              <Maximize2 className="w-3.5 h-3.5" />
+                              {!compact && !isOptionVariant && <span>Phóng to</span>}
                             </button>
                           )}
 
-                          <button
-                            type="button"
-                            disabled={isUploadingThis}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              triggerImageUpload(diag.id);
-                            }}
-                            className="inline-flex items-center gap-1 px-1.5 py-1 rounded-lg text-[11px] font-semibold text-slate-600 hover:text-emerald-700 hover:bg-emerald-50 transition-colors disabled:opacity-50"
-                            title="Thay thế hình ảnh này"
-                          >
-                            {isUploadingThis ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            ) : (
-                              <Upload className="w-3.5 h-3.5" />
-                            )}
-                            {!isOptionVariant && (
-                              <span>
-                                {diag.status === 'missing_asset'
-                                  ? 'Tải ảnh còn thiếu'
-                                  : 'Thay ảnh'}
-                              </span>
-                            )}
-                          </button>
+                          {diag.rawSource && !effectiveEditable && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setShowRawSourceId(isShowingRaw ? null : diag.id);
+                              }}
+                              className="inline-flex items-center gap-1 px-1.5 py-1 rounded-lg text-[11px] font-semibold text-slate-500 hover:text-slate-800 hover:bg-slate-100 transition-colors"
+                              title="Xem mã nguồn LaTeX/TikZ"
+                            >
+                              <Code2 className="w-3.5 h-3.5" />
+                              {!compact && !isOptionVariant && <span>Mã nguồn</span>}
+                            </button>
+                          )}
 
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleRemoveDiagram(diag.id);
-                            }}
-                            className="inline-flex items-center gap-1 px-1.5 py-1 rounded-lg text-[11px] font-semibold text-rose-600 hover:bg-rose-50 transition-colors"
-                            title="Xóa hình ảnh này"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                )}
+                          {effectiveEditable && (
+                            <>
+                              {(diag.sourceType === 'tikz' ||
+                                diag.sourceType === 'pgfplots' ||
+                                Boolean(diag.rawSource)) && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    if (isEditingThisTikz) {
+                                      setEditingTikzId(null);
+                                    } else {
+                                      setEditingTikzId(diag.id);
+                                      setEditingTikzCode(diag.rawSource || '');
+                                    }
+                                  }}
+                                  className={`inline-flex items-center gap-1 px-1.5 py-1 rounded-lg text-[11px] font-semibold transition-colors ${
+                                    isEditingThisTikz
+                                      ? 'bg-indigo-100 text-indigo-700'
+                                      : 'text-slate-600 hover:text-indigo-600 hover:bg-indigo-50'
+                                  }`}
+                                >
+                                  <Code2 className="w-3.5 h-3.5" />
+                                  <span>Sửa mã TikZ</span>
+                                </button>
+                              )}
+
+                              <button
+                                type="button"
+                                disabled={isUploadingThis}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  triggerImageUpload(diag.id);
+                                }}
+                                className="inline-flex items-center gap-1 px-1.5 py-1 rounded-lg text-[11px] font-semibold text-slate-600 hover:text-emerald-700 hover:bg-emerald-50 transition-colors disabled:opacity-50"
+                                title="Thay thế hình ảnh này"
+                              >
+                                {isUploadingThis ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <Upload className="w-3.5 h-3.5" />
+                                )}
+                                {!isOptionVariant && (
+                                  <span>
+                                    {diag.status === 'missing_asset'
+                                      ? 'Tải ảnh còn thiếu'
+                                      : 'Thay ảnh'}
+                                  </span>
+                                )}
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleRemoveDiagram(diag.id);
+                                }}
+                                className="inline-flex items-center gap-1 px-1.5 py-1 rounded-lg text-[11px] font-semibold text-rose-600 hover:bg-rose-50 transition-colors"
+                                title="Xóa hình ảnh này"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    )}
 
                 {/* Body: Rendered SVG or Image */}
                 <div
@@ -691,30 +714,50 @@ export const DiagramRenderer: React.FC<DiagramRendererProps> = ({
                 >
                   {diag.status === 'rendered' && diag.imageUrl ? (
                     <div
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setZoomedDiagram(diag);
-                        setZoomScale(1.25);
-                      }}
-                      className="cursor-zoom-in group relative flex items-center justify-center max-w-full"
-                      title="Bấm để phóng to hình ảnh"
+                      onClick={
+                        printMode
+                          ? undefined
+                          : (e) => {
+                              e.stopPropagation();
+                              setZoomedDiagram(diag);
+                              setZoomScale(1.25);
+                            }
+                      }
+                      className={`${
+                        printMode ? '' : 'cursor-zoom-in group'
+                      } relative flex items-center justify-center max-w-full`}
+                      title={printMode ? undefined : 'Bấm để phóng to hình ảnh'}
                     >
                       <SafeDiagramImage
                         diagram={diag}
+                        printMode={printMode}
+                        overrideUrl={
+                          (diag.storagePath && resolvedUrlOverrides?.[diag.storagePath]) ||
+                          (diag.imageUrl && resolvedUrlOverrides?.[diag.imageUrl]) ||
+                          undefined
+                        }
                         alt={diag.caption || 'Hình minh họa câu hỏi'}
-                        className={`object-contain rounded-lg border border-slate-100 ${heightCls} max-w-full w-auto mx-auto transition-transform group-hover:scale-[1.01]`}
+                        className={`object-contain rounded-lg border border-slate-100 ${heightCls} max-w-full w-auto mx-auto ${
+                          printMode ? '' : 'transition-transform group-hover:scale-[1.01]'
+                        }`}
                       />
                     </div>
                   ) : diag.status === 'rendered' && diag.svgContent ? (
                     <div
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setZoomedDiagram(diag);
-                        setZoomScale(1.25);
-                      }}
-                      className={`cursor-zoom-in w-full flex items-center justify-center overflow-x-auto py-1 ${
-                        compact || isOptionVariant ? 'max-h-52' : 'max-h-80'
-                      }`}
+                      onClick={
+                        printMode
+                          ? undefined
+                          : (e) => {
+                              e.stopPropagation();
+                              setZoomedDiagram(diag);
+                              setZoomScale(1.25);
+                            }
+                      }
+                      className={`${
+                        printMode ? '' : 'cursor-zoom-in'
+                      } w-full flex items-center justify-center ${
+                        printMode ? 'overflow-visible' : 'overflow-x-auto'
+                      } py-1 ${compact || isOptionVariant ? 'max-h-52' : 'max-h-80'}`}
                       dangerouslySetInnerHTML={{
                         __html: sanitizeSvgContent(diag.svgContent),
                       }}
@@ -737,7 +780,7 @@ export const DiagramRenderer: React.FC<DiagramRendererProps> = ({
                         </div>
                       </div>
 
-                      {editable && (
+                      {effectiveEditable && (
                         <div className="flex flex-wrap items-center gap-2 pt-1">
                           <button
                             type="button"
@@ -794,7 +837,7 @@ export const DiagramRenderer: React.FC<DiagramRendererProps> = ({
                   )}
 
                   {/* Interactive TikZ editor for Teacher */}
-                  {editable && isEditingThisTikz && (
+                  {effectiveEditable && isEditingThisTikz && (
                     <div className="w-full mt-3 pt-3 border-t border-slate-200 space-y-2">
                       <div className="flex items-center justify-between">
                         <span className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
@@ -839,7 +882,7 @@ export const DiagramRenderer: React.FC<DiagramRendererProps> = ({
       )}
 
       {/* Unified Paste (Ctrl+V) + Drag & Drop + File Browse Upload Area */}
-      {editable && (
+      {effectiveEditable && (
         <div
           tabIndex={0}
           onPaste={(e) => {

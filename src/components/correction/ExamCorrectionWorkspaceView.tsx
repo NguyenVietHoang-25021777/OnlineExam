@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   ChevronLeft,
   ChevronRight,
+  FileDown,
   FileText,
   Layers,
   Loader2,
@@ -53,7 +54,17 @@ import {
   CorrectionAutosaveManager,
   type QuestionAutosaveState,
 } from '../../utils/correctionAutosave';
+import {
+  assessExportIntegrity,
+  authorizeCorrectionPdfExport,
+  type CorrectionPdfExportConfig,
+  prepareExportQuestions,
+  type PreparedExportQuestion,
+  validatePdfExportConfig,
+} from '../../utils/correctionPdfExport';
 import { CorrectionExamSelector } from './CorrectionExamSelector';
+import { CorrectionPdfExportModal } from './CorrectionPdfExportModal';
+import { CorrectionPdfPrintPortal } from './CorrectionPdfPrintPortal';
 import { DrawingToolbar, type ToolbarDockPosition } from './DrawingToolbar';
 import { QuestionNavigatorSidebar } from './QuestionNavigatorSidebar';
 import { QuestionSolutionSheet } from './QuestionSolutionSheet';
@@ -71,7 +82,7 @@ export const ExamCorrectionWorkspaceView: React.FC<ExamCorrectionWorkspaceViewPr
   onWorkspaceActiveChange,
   showToast,
 }) => {
-  const { effectiveRole, isAdmin } = useAuth();
+  const { currentUser, effectiveRole, isAdmin } = useAuth();
   const isAuthorizedTeacher = effectiveRole === 'teacher' || effectiveRole === 'admin';
 
   const [selectedExam, setSelectedExam] = useState<Examination | null>(null);
@@ -111,6 +122,14 @@ export const ExamCorrectionWorkspaceView: React.FC<ExamCorrectionWorkspaceViewPr
   const [isSyncingSnapshot, setIsSyncingSnapshot] = useState(false);
   const [isExiting, setIsExiting] = useState(false);
   const [historyTick, setHistoryTick] = useState(0);
+
+  // Phase E PDF export workflow state
+  const [exportModalOpen, setExportModalOpen] = useState(false);
+  const [isPreparingExport, setIsPreparingExport] = useState(false);
+  const [activePrintJob, setActivePrintJob] = useState<{
+    config: CorrectionPdfExportConfig;
+    preparedQuestions: PreparedExportQuestion[];
+  } | null>(null);
 
   // Scaled desk wrapper height so scrollbars stay exact at any zoom level
   const [unscaledContentHeight, setUnscaledContentHeight] = useState<number>(0);
@@ -427,6 +446,9 @@ export const ExamCorrectionWorkspaceView: React.FC<ExamCorrectionWorkspaceViewPr
     setSettingsSaveStatus('idle');
     setSettingsSaveError(null);
     setWorkspaceSettingsOpen(false);
+    setExportModalOpen(false);
+    setIsPreparingExport(false);
+    setActivePrintJob(null);
     pendingSettingsRetryRef.current = null;
     pendingSettingsPatchRef.current = {};
   }, [showToast]);
@@ -671,6 +693,75 @@ export const ExamCorrectionWorkspaceView: React.FC<ExamCorrectionWorkspaceViewPr
       void pendingSettingsRetryRef.current();
     }
   }, []);
+
+  const handleConfirmPdfExport = useCallback(
+    async (exportConfig: CorrectionPdfExportConfig) => {
+      const ws = workspaceRef.current;
+      const exam = selectedExamRef.current;
+
+      const authCheck = authorizeCorrectionPdfExport({
+        callerUid: currentUser?.uid,
+        callerRole: effectiveRole,
+        isAdmin,
+        workspace: ws,
+        selectedExam: exam,
+      });
+      if (!authCheck.allowed) {
+        showToast?.(authCheck.reason || 'Không có quyền xuất PDF cho không gian này.', 'error');
+        return;
+      }
+
+      const availableKeys = reconciled.items.map((it) => it.questionKey);
+      const configCheck = validatePdfExportConfig(exportConfig, availableKeys);
+      if (!configCheck.valid) {
+        showToast?.(configCheck.errors[0] || 'Tùy chọn xuất PDF không hợp lệ.', 'error');
+        return;
+      }
+
+      setIsPreparingExport(true);
+      try {
+        // Flush pending annotation/height edits through authenticated /api/correction/* before exporting
+        if (autosaveRef.current?.hasPendingChanges()) {
+          await autosaveRef.current.flushAll();
+        }
+
+        const latestSaveStates = autosaveRef.current?.getAllStates() || saveStatesByKey;
+        const preparedQuestions = prepareExportQuestions({
+          reconciledItems: reconciled.items,
+          config: exportConfig,
+          strokesByKey: strokesByKeyRef.current,
+          heightsByKey: heightsByKeyRef.current,
+          annotationsByKey: annotationsByKeyRef.current,
+          defaultPaperStyle: paperStyleRef.current,
+        });
+
+        const integrity = assessExportIntegrity({
+          preparedQuestions,
+          annotationsByKey: annotationsByKeyRef.current,
+          saveStatesByKey: latestSaveStates,
+          includeHandwriting: exportConfig.includeHandwriting,
+        });
+
+        if (!integrity.canProceed) {
+          showToast?.(
+            integrity.blockingReason ||
+              'Không thể xuất PDF vì dữ liệu bài giải chưa toàn vẹn. Vui lòng thử lại.',
+            'error'
+          );
+          return;
+        }
+
+        setExportModalOpen(false);
+        setActivePrintJob({
+          config: exportConfig,
+          preparedQuestions,
+        });
+      } finally {
+        setIsPreparingExport(false);
+      }
+    },
+    [currentUser?.uid, effectiveRole, isAdmin, reconciled.items, saveStatesByKey, showToast]
+  );
 
   // Keyboard shortcuts: Undo/Redo, Tools, Spacebar Pan, Zoom, Focus Prev/Next
   useEffect(() => {
@@ -1037,8 +1128,24 @@ export const ExamCorrectionWorkspaceView: React.FC<ExamCorrectionWorkspaceViewPr
           </button>
         </div>
 
-        {/* Right: Writing-area settings popover, Quiet Question Counter & Explicit Save Status */}
-        <div className="flex items-center justify-end gap-2.5 sm:gap-3 shrink-0">
+        {/* Right: PDF Export, Writing-area settings popover, Quiet Question Counter & Save Status */}
+        <div className="flex items-center justify-end gap-2 sm:gap-2.5 shrink-0">
+          {totalQuestions > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setWorkspaceSettingsOpen(false);
+                setExportModalOpen(true);
+              }}
+              disabled={Boolean(activePrintJob)}
+              title="Xuất PDF bài chữa đề (A4 vector)"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-50 transition cursor-pointer whitespace-nowrap"
+            >
+              <FileDown className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden md:inline">Xuất PDF</span>
+            </button>
+          )}
+
           {/* Compact Workspace Writing-Area Preferences Popover (keeps DrawingToolbar uncluttered) */}
           <div ref={workspaceSettingsPopoverRef} className="relative">
             <button
@@ -1357,6 +1464,35 @@ export const ExamCorrectionWorkspaceView: React.FC<ExamCorrectionWorkspaceViewPr
           onToggleDockPosition={() =>
             setDockPosition((prev) => (prev === 'bottom' ? 'top' : 'bottom'))
           }
+        />
+      )}
+
+      {/* Phase E: Compact PDF Export Configuration Modal */}
+      <CorrectionPdfExportModal
+        isOpen={exportModalOpen}
+        examTitle={selectedExam.title}
+        subjectName={selectedExam.subjectName || workspace.subjectName}
+        reconciledItems={reconciled.items}
+        strokesByKey={strokesByKey}
+        heightsByKey={heightsByKey}
+        annotationsByKey={annotationsByKey}
+        saveStatesByKey={saveStatesByKey}
+        defaultPaperStyle={paperStyle}
+        isPreparingExport={isPreparingExport}
+        onRetryFailedSaves={handleGlobalRetry}
+        onConfirmExport={(cfg) => void handleConfirmPdfExport(cfg)}
+        onClose={() => setExportModalOpen(false)}
+      />
+
+      {/* Phase E: Top-Level React Print Portal (#smartexam-pdf-print-root) */}
+      {activePrintJob && (
+        <CorrectionPdfPrintPortal
+          config={activePrintJob.config}
+          preparedQuestions={activePrintJob.preparedQuestions}
+          subjectName={selectedExam.subjectName || workspace.subjectName}
+          callerUid={currentUser?.uid}
+          onComplete={() => setActivePrintJob(null)}
+          onError={(msg) => showToast?.(msg, 'error')}
         />
       )}
     </div>

@@ -18,6 +18,9 @@ interface SharedStimulusCardProps {
   defaultExpanded?: boolean;
   /** Compact spacing for preview/modals */
   compact?: boolean;
+  /** Print-optimized mode: disables collapsing, passes printMode & overrides to DiagramRenderer */
+  printMode?: boolean;
+  resolvedUrlOverrides?: Readonly<Record<string, string>>;
 }
 
 export const SharedStimulusCard: React.FC<SharedStimulusCardProps> = ({
@@ -28,8 +31,12 @@ export const SharedStimulusCard: React.FC<SharedStimulusCardProps> = ({
   collapsible = true,
   defaultExpanded = true,
   compact = false,
+  printMode = false,
+  resolvedUrlOverrides,
 }) => {
-  const [expanded, setExpanded] = useState(defaultExpanded);
+  const [expanded, setExpanded] = useState(printMode ? true : defaultExpanded);
+  const isExpanded = printMode ? true : expanded;
+  const allowCollapse = printMode ? false : collapsible;
 
   const hasContent = Boolean(group.content && group.content.trim().length > 0);
   const hasDiagrams = Boolean(
@@ -96,15 +103,15 @@ export const SharedStimulusCard: React.FC<SharedStimulusCardProps> = ({
               Trang {group.sourcePages.join(', ')}
             </span>
           )}
-          {collapsible && (
+          {allowCollapse && (
             <button
               type="button"
               onClick={() => setExpanded(prev => !prev)}
-              aria-expanded={expanded}
+              aria-expanded={isExpanded}
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white hover:bg-indigo-50 border border-indigo-200 text-indigo-700 text-[11px] font-bold transition-colors cursor-pointer"
             >
-              <span>{expanded ? 'Thu gọn dữ kiện' : 'Xem dữ kiện chung'}</span>
-              {expanded ? (
+              <span>{isExpanded ? 'Thu gọn dữ kiện' : 'Xem dữ kiện chung'}</span>
+              {isExpanded ? (
                 <ChevronUp className="w-3.5 h-3.5" />
               ) : (
                 <ChevronDown className="w-3.5 h-3.5" />
@@ -115,7 +122,7 @@ export const SharedStimulusCard: React.FC<SharedStimulusCardProps> = ({
       </div>
 
       {/* Collapsible Body */}
-      {expanded && (
+      {isExpanded && (
         <div className={`${compact ? 'p-3.5 space-y-3' : 'p-4 sm:p-5 space-y-4'}`}>
           {group.introDirective && (
             <p className="text-xs font-semibold italic text-indigo-900/80 border-l-2 border-indigo-400 pl-2.5">
@@ -139,6 +146,8 @@ export const SharedStimulusCard: React.FC<SharedStimulusCardProps> = ({
                 diagrams={group.diagrams}
                 images={group.images}
                 compact={compact}
+                printMode={printMode}
+                resolvedUrlOverrides={resolvedUrlOverrides}
               />
             </div>
           )}

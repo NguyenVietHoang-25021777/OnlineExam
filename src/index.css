@@ -47,3 +47,101 @@
 .math-renderer .katex {
   font-size: 1.02em;
 }
+
+/* ============================================================================
+ * Phase E: Scoped Print Portal Styles (#smartexam-pdf-print-root)
+ * Never alters normal application layout outside active print sessions.
+ * ============================================================================ */
+
+#smartexam-pdf-print-root [data-pdf-measure-stage="true"] {
+  position: fixed;
+  left: -20000px;
+  top: 0;
+  visibility: hidden;
+  pointer-events: none;
+  z-index: -1;
+}
+
+#smartexam-pdf-print-root [data-pdf-pages-stage="true"] {
+  position: fixed;
+  left: -20000px;
+  top: 0;
+  visibility: hidden;
+  pointer-events: none;
+  z-index: -1;
+}
+
+@media print {
+  html,
+  body {
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+  }
+
+  body > :not(#smartexam-pdf-print-root) {
+    display: none !important;
+  }
+
+  #smartexam-pdf-print-root {
+    display: block !important;
+    position: static !important;
+    left: auto !important;
+    top: auto !important;
+    width: auto !important;
+    height: auto !important;
+    overflow: visible !important;
+    visibility: visible !important;
+    pointer-events: auto !important;
+    background: #ffffff !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  #smartexam-pdf-print-root [data-pdf-measure-stage="true"],
+  #smartexam-pdf-print-root [data-pdf-progress-overlay="true"] {
+    display: none !important;
+  }
+
+  #smartexam-pdf-print-root [data-pdf-pages-stage="true"] {
+    display: block !important;
+    position: static !important;
+    left: auto !important;
+    top: auto !important;
+    visibility: visible !important;
+    pointer-events: auto !important;
+    z-index: auto !important;
+  }
+
+  #smartexam-pdf-print-root .smartexam-pdf-page {
+    box-sizing: border-box !important;
+    background: #ffffff !important;
+    overflow: hidden !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  #smartexam-pdf-print-root .smartexam-pdf-page:not(:last-child) {
+    break-after: page !important;
+    page-break-after: always !important;
+  }
+
+  #smartexam-pdf-print-root .smartexam-pdf-page:last-child {
+    break-after: auto !important;
+    page-break-after: auto !important;
+  }
+
+  #smartexam-pdf-print-root .math-renderer .katex-display {
+    overflow: visible !important;
+    max-width: 100% !important;
+  }
+
+  #smartexam-pdf-print-root .math-renderer .katex {
+    color: #0f172a !important;
+  }
+}
