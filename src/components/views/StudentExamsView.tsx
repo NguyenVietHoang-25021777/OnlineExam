@@ -98,10 +98,15 @@ const StudentExamsView: React.FC<StudentExamsViewProps> = ({
     );
   }, [attempts, student]);
 
-  const myHomeworkSubmissions = useMemo(
-    () => homeworkSubmissions.filter(s => s.studentId === student.id),
-    [homeworkSubmissions, student.id]
-  );
+  const myHomeworkSubmissions = useMemo(() => {
+    const stuIds = new Set([student.id, student.userId, (student as any).uid].filter(Boolean));
+    return homeworkSubmissions.filter(
+      s =>
+        stuIds.has(s.studentId) ||
+        (s.studentUid && stuIds.has(s.studentUid)) ||
+        (s.userId && stuIds.has(s.userId))
+    );
+  }, [homeworkSubmissions, student]);
 
   const examCategoryCounts = useMemo(() => {
     let classroom = 0;

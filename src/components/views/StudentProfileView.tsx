@@ -161,7 +161,9 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({ students
               <div>
                 <p className="text-slate-400 text-[11px]">Điểm trung bình toàn khóa</p>
                 <p className="font-bold text-blue-600 text-sm">
-                  {currentStudent?.averageScore ? currentStudent.averageScore.toFixed(1) : '8.8'}/10
+                  {typeof currentStudent?.averageScore === 'number' && currentStudent.averageScore > 0
+                    ? `${currentStudent.averageScore.toFixed(1)}/10`
+                    : 'Chưa có điểm'}
                 </p>
               </div>
             </div>

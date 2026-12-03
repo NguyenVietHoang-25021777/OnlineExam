@@ -46,8 +46,8 @@ export const ClassDetailModal: React.FC<ClassDetailModalProps> = ({
 
   // Filtered by search
   const filteredClassStudents = classStudents.filter(s =>
-    s.fullName.toLowerCase().includes(searchStudent.toLowerCase()) ||
-    s.studentCode.toLowerCase().includes(searchStudent.toLowerCase())
+    (s.fullName || '').toLowerCase().includes(searchStudent.toLowerCase()) ||
+    (s.studentCode || '').toLowerCase().includes(searchStudent.toLowerCase())
   );
 
   // Available students not yet in this class
@@ -212,7 +212,9 @@ export const ClassDetailModal: React.FC<ClassDetailModalProps> = ({
                         <td className="py-2.5 px-3 font-mono text-slate-600">{stu.studentCode}</td>
                         <td className="py-2.5 px-3 text-slate-500 truncate max-w-[150px]">{stu.email}</td>
                         <td className="py-2.5 px-3 text-center font-bold text-amber-600">
-                          {stu.averageScore ? stu.averageScore.toFixed(1) : '7.5'}
+                          {typeof stu.averageScore === 'number' && stu.averageScore > 0
+                            ? stu.averageScore.toFixed(1)
+                            : '—'}
                         </td>
                         <td className="py-2.5 px-3 text-right">
                           <button

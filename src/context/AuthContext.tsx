@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import {
   User as FirebaseUser,
   GoogleAuthProvider,
@@ -44,6 +44,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
   const [isSimulatingStudent, setIsSimulatingStudent] = useState(false);
+  const authSeqRef = useRef<number>(0);
+  const isMountedRef = useRef<boolean>(true);
 
   // Load user profile from Firestore or initialize with safe defaults
   const loadOrCreateProfile = async (
@@ -89,6 +91,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const data = snap.data() as UserProfile;
         let finalRole: UserRole = data.role;
         let approvalStatus = data.teacherApprovalStatus || 'none';
+        let nextRequestedRole = data.requestedRole;
 
         if (isRegisteredAdmin) {
           finalRole = 'admin';
@@ -96,6 +99,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         } else if (isApprovedTeacher || data.teacherApprovalStatus === 'approved' || data.role === 'teacher') {
           finalRole = 'teacher';
           approvalStatus = 'approved';
+        } else if (requestedRole === 'teacher' && approvalStatus === 'none') {
+          // Handle race where onAuthStateChanged created the user doc before register/login passed requestedRole='teacher'
+          finalRole = 'student';
+          nextRequestedRole = 'teacher';
+          approvalStatus = 'pending';
         }
 
         // Canonical display name determination:
@@ -113,19 +121,42 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
         const syncedProfile: UserProfile = {
           ...data,
+          uid: data.uid || user.uid,
           role: finalRole,
+          ...(nextRequestedRole ? { requestedRole: nextRequestedRole } : {}),
           teacherApprovalStatus: approvalStatus as any,
           displayName: resolvedName,
           email: user.email || data.email || ''
         };
 
-        // Sync back if role or display name was improved/promoted
+        // Sync back if role, teacher request status, or display name was improved/promoted
         if (
           syncedProfile.role !== data.role ||
           syncedProfile.teacherApprovalStatus !== data.teacherApprovalStatus ||
+          syncedProfile.requestedRole !== data.requestedRole ||
           syncedProfile.displayName !== data.displayName
         ) {
           await setDoc(userRef, syncedProfile, { merge: true }).catch(() => null);
+        }
+
+        if (requestedRole === 'teacher' && approvalStatus === 'pending' && data.teacherApprovalStatus !== 'pending') {
+          const appRef = doc(db, 'teacher_applications', user.uid);
+          await setDoc(
+            appRef,
+            {
+              id: user.uid,
+              userId: user.uid,
+              userEmail: user.email || '',
+              userName: resolvedName,
+              status: 'pending',
+              schoolName: '',
+              subjectSpecialty: '',
+              phone: '',
+              bio: 'Đăng ký vai trò Giáo viên trực tiếp từ màn hình đăng ký',
+              createdAt: new Date().toISOString()
+            },
+            { merge: true }
+          ).catch((err) => console.warn('Could not auto-write teacher application document:', err));
         }
 
         // Also ensure student document in /students has the canonical name
@@ -153,7 +184,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           }
         }
 
-        setProfile(syncedProfile);
+        if (isMountedRef.current && auth.currentUser?.uid === user.uid) {
+          setProfile(syncedProfile);
+        }
         return syncedProfile;
       } else {
         // Safe Default Role Assignment
@@ -226,7 +259,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           }).catch((err) => console.warn('Could not auto-write teacher application document:', err));
         }
 
-        setProfile(newProfile);
+        if (isMountedRef.current && auth.currentUser?.uid === user.uid) {
+          setProfile(newProfile);
+        }
         return newProfile;
       }
     } catch (err) {
@@ -241,40 +276,58 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString()
       };
-      setProfile(fallback);
+      if (isMountedRef.current && auth.currentUser?.uid === user.uid) {
+        setProfile(fallback);
+      }
       return fallback;
     }
   };
 
   useEffect(() => {
+    isMountedRef.current = true;
     let unsubUserDoc: (() => void) | null = null;
     let unsubTeacherDoc: (() => void) | null = null;
 
-    const unsubscribeAuth = onAuthStateChanged(auth, async (user) => {
-      setCurrentUser(user);
-
+    const cleanupDocListeners = () => {
       if (unsubUserDoc) { unsubUserDoc(); unsubUserDoc = null; }
       if (unsubTeacherDoc) { unsubTeacherDoc(); unsubTeacherDoc = null; }
+    };
+
+    const unsubscribeAuth = onAuthStateChanged(auth, async (user) => {
+      const reqSeq = ++authSeqRef.current;
+      cleanupDocListeners();
+
+      if (!isMountedRef.current) return;
+      setCurrentUser(user);
 
       if (user) {
+        setIsSimulatingStudent(false);
+        setProfile((prev) => (prev && prev.uid === user.uid ? prev : null));
+
         await loadOrCreateProfile(user);
+
+        // Guard against unmount, logout, or newer auth event completing while profile loaded
+        if (!isMountedRef.current || reqSeq !== authSeqRef.current) return;
 
         // Real-time listener for /users/{uid}
         unsubUserDoc = onSnapshot(doc(db, 'users', user.uid), (snap) => {
+          if (!isMountedRef.current || reqSeq !== authSeqRef.current) return;
           if (snap.exists()) {
             const data = snap.data() as UserProfile;
             setProfile((prev) => {
-              if (!prev) return data;
+              const sameUserPrev = prev && prev.uid === user.uid ? prev : null;
+              if (!sameUserPrev) return { ...data, uid: data.uid || user.uid };
               const isTeacherRole = (data.role === 'teacher' || data.teacherApprovalStatus === 'approved');
               const newRole = isTeacherRole
-                ? (prev.role === 'admin' ? 'admin' : 'teacher')
-                : (prev.role === 'admin' ? 'admin' : data.role);
+                ? (sameUserPrev.role === 'admin' ? 'admin' : 'teacher')
+                : (sameUserPrev.role === 'admin' ? 'admin' : data.role);
 
               return {
-                ...prev,
+                ...sameUserPrev,
                 ...data,
+                uid: data.uid || user.uid,
                 role: newRole,
-                teacherApprovalStatus: data.teacherApprovalStatus || prev.teacherApprovalStatus
+                teacherApprovalStatus: data.teacherApprovalStatus || sameUserPrev.teacherApprovalStatus
               };
             });
           }
@@ -284,9 +337,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
         // Real-time listener for /teachers/{uid}
         unsubTeacherDoc = onSnapshot(doc(db, 'teachers', user.uid), (snap) => {
+          if (!isMountedRef.current || reqSeq !== authSeqRef.current) return;
           if (snap.exists()) {
             setProfile((prev) => {
-              if (!prev) return null;
+              if (!prev || prev.uid !== user.uid) return prev;
               if (prev.role === 'admin') return prev;
               return {
                 ...prev,
@@ -301,14 +355,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       } else {
         setProfile(null);
+        setIsSimulatingStudent(false);
       }
-      setLoading(false);
+
+      if (isMountedRef.current && reqSeq === authSeqRef.current) {
+        setLoading(false);
+      }
     });
 
     return () => {
+      isMountedRef.current = false;
+      authSeqRef.current += 1;
       unsubscribeAuth();
-      if (unsubUserDoc) unsubUserDoc();
-      if (unsubTeacherDoc) unsubTeacherDoc();
+      cleanupDocListeners();
     };
   }, []);
 
@@ -418,15 +477,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const getIdToken = async (forceRefresh?: boolean): Promise<string | null> => {
-    if (currentUser) {
-      return await currentUser.getIdToken(forceRefresh);
+    const activeUser = currentUser || auth.currentUser;
+    if (activeUser) {
+      return await activeUser.getIdToken(forceRefresh);
     }
     return null;
   };
 
   const refreshProfile = async () => {
-    if (currentUser) {
-      await loadOrCreateProfile(currentUser, undefined, true);
+    const activeUser = currentUser || auth.currentUser;
+    if (activeUser) {
+      await loadOrCreateProfile(activeUser, undefined, true);
     }
   };
 

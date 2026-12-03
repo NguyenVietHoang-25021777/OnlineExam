@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   X,
   FileCheck,
@@ -77,6 +77,16 @@ interface ExamEditorModalProps {
   bankQuestions: Question[];
   onSave: (examData: any) => Promise<void>;
   isSaving?: boolean;
+}
+
+function formatDeadlineForDatetimeLocal(raw?: string): string {
+  if (!raw) return '';
+  // Already in YYYY-MM-DDTHH:mm local format
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(raw)) return raw;
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return '';
+  const local = new Date(d.getTime() - d.getTimezoneOffset() * 60000);
+  return local.toISOString().slice(0, 16);
 }
 
 export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
@@ -158,7 +168,7 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
       ? 'active'
       : exam?.status || 'active'
   );
-  const [deadline, setDeadline] = useState(exam?.deadline || '');
+  const [deadline, setDeadline] = useState(() => formatDeadlineForDatetimeLocal(exam?.deadline));
   const [shuffleQuestions, setShuffleQuestions] = useState(exam?.shuffleQuestions ?? false);
   const [shuffleOptions, setShuffleOptions] = useState(exam?.shuffleOptions ?? false);
   const [allowNavigation, setAllowNavigation] = useState(exam?.allowNavigation ?? true);
@@ -183,6 +193,75 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
   const [filterTopic, setFilterTopic] = useState<string>('all');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isLatexModalOpen, setIsLatexModalOpen] = useState(false);
+
+  // Re-initialize form state whenever modal opens or target exam changes (safe when persistently mounted)
+  useEffect(() => {
+    if (!isOpen) return;
+    const quizMode = Boolean(isHomeworkQuizMode || exam?.isHomeworkQuiz);
+    const nextTemplate: ExamTemplateType =
+      exam?.examTemplateType || exam?.templateType || initialTemplateType || (quizMode ? 'custom' : 'standard_10pt');
+
+    setActiveTab('settings');
+    setTitle(exam?.title || '');
+    setDescription(exam?.description || '');
+    setExamTemplateType(nextTemplate);
+    setPracticeCategory(
+      exam
+        ? resolvePracticeCategory(exam)
+        : quizMode
+        ? 'classroom_topic'
+        : (initialTemplateType || 'standard_10pt') === 'standard_10pt'
+        ? 'thptqg'
+        : 'classroom_topic'
+    );
+    setCurriculumChapterId(exam?.curriculumChapterId || '');
+    setCurriculumLessonId(exam?.curriculumLessonId || '');
+    setResultReleaseMode(
+      exam?.resultReleaseMode || (quizMode ? 'immediate_with_answers' : 'score_only')
+    );
+    setMaxAttempts(exam?.maxAttempts === 0 ? 3 : exam?.maxAttempts || 1);
+    setIsUnlimitedAttempts(exam?.maxAttempts === 0);
+    setAttemptScoringPolicy(exam?.attemptScoringPolicy === 'latest' ? 'latest' : 'highest');
+    setAllowLateSubmission(exam?.allowLateSubmission ?? false);
+    setAllowReviewAttempts(exam?.allowReviewAttempts ?? true);
+    setPassingScore(typeof exam?.passingScore === 'number' ? String(exam.passingScore) : '');
+    setGradeLevel(exam?.gradeLevel || '');
+    setLeaderboardVisibility(exam?.leaderboardVisibility || 'immediate');
+    setResultsPublished(
+      exam?.resultsPublished !== undefined
+        ? exam.resultsPublished
+        : exam?.leaderboardVisibility === 'manual_publish'
+        ? false
+        : true
+    );
+    setSubjectId(exam?.subjectId || subjects[0]?.id || '');
+    setSelectedClassIds(exam?.classIds || (classes.length > 0 ? [classes[0].id] : []));
+    setDurationMinutes(exam?.durationMinutes || 90);
+    setTotalPoints(nextTemplate === 'standard_10pt' ? 10 : exam?.totalPoints || 10);
+    setStatus(
+      exam?.status === 'archived' || exam?.status === 'completed' || exam?.status === 'closed'
+        ? 'active'
+        : exam?.status || 'active'
+    );
+    setDeadline(formatDeadlineForDatetimeLocal(exam?.deadline));
+    setShuffleQuestions(exam?.shuffleQuestions ?? false);
+    setShuffleOptions(exam?.shuffleOptions ?? false);
+    setAllowNavigation(exam?.allowNavigation ?? true);
+    setExamQuestions(
+      exam?.questions && exam.questions.length > 0 ? JSON.parse(JSON.stringify(exam.questions)) : []
+    );
+    setStimulusGroups(
+      exam?.stimulusGroups && exam.stimulusGroups.length > 0
+        ? JSON.parse(JSON.stringify(exam.stimulusGroups))
+        : []
+    );
+    setActiveSectionFilter('all');
+    setSearchTerm('');
+    setFilterDifficulty('all');
+    setFilterTopic('all');
+    setErrorMsg(null);
+    setIsLatexModalOpen(false);
+  }, [isOpen, exam?.id, initialTemplateType, isHomeworkQuizMode]);
 
   const selectedSubject = useMemo(
     () => subjects.find((s) => s.id === subjectId),
@@ -601,7 +680,10 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
         totalQuestions: syncedForSave.questions.length,
         totalPoints: finalTotalPoints,
         status,
-        deadline: deadline || undefined,
+        deadline:
+          deadline && !Number.isNaN(new Date(deadline).getTime())
+            ? new Date(deadline).toISOString()
+            : undefined,
         shuffleQuestions,
         shuffleOptions,
         allowNavigation,
@@ -1045,6 +1127,7 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                     className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 focus:ring-2 focus:ring-indigo-500"
                   >
                     <option value="active">🟢 Đang diễn ra (Active) - Học sinh thấy & làm bài ngay</option>
+                    <option value="published">🟢 Đã phát hành (Published) - Học sinh thấy & làm bài ngay</option>
                     <option value="draft">🟡 Bản nháp (Draft) - Lưu nháp, chưa yêu cầu đủ 28 câu</option>
                     <option value="scheduled">🔵 Lên lịch (Scheduled) - Mở theo thời gian</option>
                   </select>

@@ -188,17 +188,23 @@ const ClassManagement: React.FC<ClassManagementProps> = ({
 
   // Filter classes for grid view
   const filteredClasses = useMemo(() => {
+    const normalizeGradeValue = (raw?: string) =>
+      (raw || '').trim().toLowerCase().replace(/^(khối|lớp)\s*/i, '');
+
     return classes.filter(cls => {
       const q = searchQuery.toLowerCase().trim();
       const resolvedTeacher = resolveClassTeacherDisplayName(cls, teacherProfiles);
       const matchesSearch =
         !q ||
-        cls.name.toLowerCase().includes(q) ||
-        cls.code.toLowerCase().includes(q) ||
+        (cls.name || '').toLowerCase().includes(q) ||
+        (cls.code || '').toLowerCase().includes(q) ||
         resolvedTeacher.toLowerCase().includes(q) ||
-        cls.room?.toLowerCase().includes(q);
+        (cls.room || '').toLowerCase().includes(q);
 
-      const matchesGrade = gradeFilter === 'all' || cls.grade === gradeFilter;
+      const matchesGrade =
+        gradeFilter === 'all' ||
+        cls.grade === gradeFilter ||
+        normalizeGradeValue(cls.grade) === normalizeGradeValue(gradeFilter);
       const matchesStatus = statusFilter === 'all' || cls.status === statusFilter;
 
       return matchesSearch && matchesGrade && matchesStatus;
@@ -468,9 +474,9 @@ const ClassManagement: React.FC<ClassManagementProps> = ({
       const q = rosterSearch.toLowerCase().trim();
       if (!q) return true;
       return (
-        m.student.fullName.toLowerCase().includes(q) ||
-        m.student.email.toLowerCase().includes(q) ||
-        m.student.studentCode.toLowerCase().includes(q)
+        (m.student.fullName || '').toLowerCase().includes(q) ||
+        (m.student.email || '').toLowerCase().includes(q) ||
+        (m.student.studentCode || '').toLowerCase().includes(q)
       );
     });
 
@@ -759,7 +765,7 @@ const ClassManagement: React.FC<ClassManagementProps> = ({
                           <td className="py-3.5 px-4">
                             <div className="flex items-center gap-3">
                               <div className="w-9 h-9 rounded-full bg-gradient-to-tr from-blue-600 to-indigo-500 text-white font-bold text-xs flex items-center justify-center shrink-0">
-                                {student.fullName.charAt(0).toUpperCase()}
+                                {(student.fullName || 'H').charAt(0).toUpperCase()}
                               </div>
                               <div>
                                 <p className="font-bold text-slate-800 hover:text-blue-600 transition">
@@ -1311,7 +1317,7 @@ const ClassManagement: React.FC<ClassManagementProps> = ({
               <div className="p-6 border-b border-slate-100 flex items-center justify-between bg-slate-50">
                 <div className="flex items-center gap-3.5">
                   <div className="w-12 h-12 rounded-2xl bg-blue-600 text-white font-bold text-lg flex items-center justify-center">
-                    {inspectingStudentMetric.student.fullName.charAt(0).toUpperCase()}
+                    {(inspectingStudentMetric.student.fullName || 'H').charAt(0).toUpperCase()}
                   </div>
                   <div>
                     <h3 className="text-lg font-bold text-slate-900">

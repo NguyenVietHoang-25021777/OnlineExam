@@ -144,13 +144,19 @@ const StudentClassesView: React.FC<StudentClassesViewProps> = ({
   // Canonical set of approved class IDs for this student
   const effectiveApprovedClassIds = useMemo(() => {
     const set = new Set<string>(approvedClassIds);
+    const stuIds = new Set<string>(
+      [studentUid, user?.uid || '', currentStudent?.id || '', currentStudent?.userId || ''].filter(Boolean)
+    );
     classes.forEach(cls => {
-      if (cls.studentIds?.includes(studentUid)) {
+      if (cls.studentIds?.some(id => stuIds.has(id))) {
         set.add(cls.id);
       }
     });
     joinRequests.forEach(req => {
-      if ((req.studentUid === studentUid || req.studentId === studentUid) && req.status === 'approved') {
+      if (
+        (stuIds.has(req.studentUid || '') || stuIds.has(req.studentId || '')) &&
+        req.status === 'approved'
+      ) {
         set.add(req.classId);
       }
     });
@@ -158,7 +164,7 @@ const StudentClassesView: React.FC<StudentClassesViewProps> = ({
       currentStudent.classIds.forEach(cid => set.add(cid));
     }
     return set;
-  }, [approvedClassIds, classes, joinRequests, studentUid, currentStudent]);
+  }, [approvedClassIds, classes, joinRequests, studentUid, user?.uid, currentStudent]);
 
   // Classes the student is officially enrolled & approved in
   const myClasses = useMemo(
@@ -816,7 +822,7 @@ const StudentClassesView: React.FC<StudentClassesViewProps> = ({
                     className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/60 flex items-center gap-3"
                   >
                     <div className="w-9 h-9 rounded-full bg-blue-600 text-white font-bold text-xs flex items-center justify-center shrink-0">
-                      {mate.fullName.charAt(0).toUpperCase()}
+                      {(mate.fullName || 'H').charAt(0).toUpperCase()}
                     </div>
                     <div className="min-w-0">
                       <p className="text-xs font-bold text-slate-800 truncate">

@@ -28,9 +28,9 @@ interface UserRecord {
   displayName: string;
   role: 'admin' | 'teacher' | 'student';
   requestedRole?: 'admin' | 'teacher' | 'student';
-  teacherApprovalStatus?: 'none' | 'pending' | 'approved' | 'revoked';
+  teacherApprovalStatus?: 'none' | 'pending' | 'approved' | 'rejected' | 'revoked';
   status: 'active' | 'suspended' | 'inactive';
-  updatedAt: string;
+  updatedAt?: string;
 }
 
 interface AdminStats {
@@ -303,10 +303,21 @@ export const AdminDashboard: React.FC = () => {
     }
   };
 
-  const pendingApprovals = users.filter(u => u.teacherApprovalStatus === 'pending' || u.requestedRole === 'teacher' && u.role !== 'teacher');
+  const pendingApprovals = users.filter(
+    u =>
+      u.role !== 'admin' &&
+      u.role !== 'teacher' &&
+      (u.teacherApprovalStatus === 'pending' ||
+        (u.requestedRole === 'teacher' &&
+          (!u.teacherApprovalStatus || u.teacherApprovalStatus === 'none')))
+  );
 
   const [currentPage, setCurrentPage] = useState(1);
   const pageSize = 10;
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchQuery, roleFilter]);
 
   const filteredUsers = users.filter(u => {
     const matchesSearch =
@@ -318,7 +329,8 @@ export const AdminDashboard: React.FC = () => {
   });
 
   const totalPages = Math.ceil(filteredUsers.length / pageSize) || 1;
-  const paginatedUsers = filteredUsers.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+  const safeCurrentPage = Math.min(currentPage, totalPages);
+  const paginatedUsers = filteredUsers.slice((safeCurrentPage - 1) * pageSize, safeCurrentPage * pageSize);
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto pb-12">
@@ -399,7 +411,7 @@ export const AdminDashboard: React.FC = () => {
             <span className="text-xs font-semibold uppercase tracking-wider">Hồ sơ chờ duyệt</span>
             <UserCheck className="w-4 h-4 text-amber-600" />
           </div>
-          <div className="text-2xl font-bold text-slate-900">{stats?.pendingTeacherRequests || pendingApprovals.length}</div>
+          <div className="text-2xl font-bold text-slate-900">{stats?.pendingTeacherRequests ?? pendingApprovals.length}</div>
           <p className="text-[11px] text-amber-700 mt-1 font-medium">Yêu cầu đăng ký Giáo viên mới</p>
         </div>
 
@@ -408,7 +420,7 @@ export const AdminDashboard: React.FC = () => {
             <span className="text-xs font-semibold uppercase tracking-wider">Giáo viên hợp lệ</span>
             <Users className="w-4 h-4 text-blue-600" />
           </div>
-          <div className="text-2xl font-bold text-slate-900">{stats?.totalApprovedTeachers || 1}</div>
+          <div className="text-2xl font-bold text-slate-900">{stats?.totalApprovedTeachers ?? 0}</div>
           <p className="text-[11px] text-slate-500 mt-1">Được cấp quyền quản lý lớp & đề</p>
         </div>
 
@@ -524,7 +536,11 @@ export const AdminDashboard: React.FC = () => {
                           Chờ Quản trị duyệt
                         </span>
                       </td>
-                      <td className="py-3.5 px-4 text-slate-500">{new Date(u.updatedAt).toLocaleString('vi-VN')}</td>
+                      <td className="py-3.5 px-4 text-slate-500">
+                        {u.updatedAt && !Number.isNaN(new Date(u.updatedAt).getTime())
+                          ? new Date(u.updatedAt).toLocaleString('vi-VN')
+                          : '—'}
+                      </td>
                       <td className="py-3.5 px-4 text-right space-x-2">
                         <button
                           onClick={() => handleApproveTeacher(u.uid, u.email, u.displayName)}
@@ -658,22 +674,22 @@ export const AdminDashboard: React.FC = () => {
           {filteredUsers.length > pageSize && (
             <div className="p-3 bg-slate-50 border-t border-slate-200 flex items-center justify-between text-xs text-slate-600">
               <div>
-                Hiển thị <strong>{Math.min(filteredUsers.length, (currentPage - 1) * pageSize + 1)}</strong> - <strong>{Math.min(filteredUsers.length, currentPage * pageSize)}</strong> trên tổng số <strong>{filteredUsers.length}</strong> người dùng
+                Hiển thị <strong>{Math.min(filteredUsers.length, (safeCurrentPage - 1) * pageSize + 1)}</strong> - <strong>{Math.min(filteredUsers.length, safeCurrentPage * pageSize)}</strong> trên tổng số <strong>{filteredUsers.length}</strong> người dùng
               </div>
               <div className="flex items-center space-x-2">
                 <button
                   onClick={() => setCurrentPage(prev => Math.max(1, prev - 1))}
-                  disabled={currentPage <= 1}
+                  disabled={safeCurrentPage <= 1}
                   className="px-3 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-40 disabled:hover:bg-white text-xs font-semibold transition-colors"
                 >
                   Trang trước
                 </button>
                 <span className="font-semibold text-slate-800">
-                  {currentPage} / {totalPages}
+                  {safeCurrentPage} / {totalPages}
                 </span>
                 <button
                   onClick={() => setCurrentPage(prev => Math.min(totalPages, prev + 1))}
-                  disabled={currentPage >= totalPages}
+                  disabled={safeCurrentPage >= totalPages}
                   className="px-3 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-40 disabled:hover:bg-white text-xs font-semibold transition-colors"
                 >
                   Trang sau

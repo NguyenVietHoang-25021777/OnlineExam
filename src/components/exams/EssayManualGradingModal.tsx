@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Sparkles,
   CheckCircle2,
@@ -36,7 +36,7 @@ export const EssayManualGradingModal: React.FC<EssayManualGradingModalProps> = (
   const essayQuestions = questions.filter(q => (q.questionType || q.type) === 'essay');
 
   const [scores, setScores] = useState<Record<string, number>>({});
-  const [feedback, setFeedback] = useState<string>('');
+  const [feedback, setFeedback] = useState<string>(attempt?.feedback || '');
   const [aiSuggestions, setAiSuggestions] = useState<Record<string, {
     suggestedScore: number;
     criteriaMet: string[];
@@ -49,6 +49,25 @@ export const EssayManualGradingModal: React.FC<EssayManualGradingModalProps> = (
   const [loadingAi, setLoadingAi] = useState<Record<string, boolean>>({});
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isOpen || !attempt) return;
+    const initialScores: Record<string, number> = {};
+    for (const q of questions) {
+      if ((q.questionType || q.type) !== 'essay') continue;
+      const existing =
+        attempt.gradingResults?.[q.id] ||
+        attempt.questionGradingResults?.find(r => r.questionId === q.id);
+      const existingPts = existing?.earnedPoints ?? existing?.score;
+      if (typeof existingPts === 'number' && Number.isFinite(existingPts)) {
+        initialScores[q.id] = existingPts;
+      }
+    }
+    setScores(initialScores);
+    setFeedback(attempt.feedback || '');
+    setAiSuggestions({});
+    setErrorMsg(null);
+  }, [isOpen, attempt?.id]);
 
   if (!isOpen) return null;
 

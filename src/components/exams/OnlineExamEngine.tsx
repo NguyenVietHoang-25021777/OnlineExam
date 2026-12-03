@@ -173,12 +173,29 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
   const isStandard10Pt =
     exam.examTemplateType === 'standard_10pt' || exam.templateType === 'standard_10pt';
 
-  // References for debounce, periodic autosave, and double-click retake guard
-  const saveTimeoutRef = useRef<any>(null);
+  // References for debounce, periodic autosave, timer, unmount safety, and double-click guards
+  const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingAnswersRef = useRef<Record<string, StudentAnswerItem>>({});
   const attemptRef = useRef<ExamAttempt | null>(null);
   const retakeInFlightRef = useRef<boolean>(false);
+  const isSubmittingRef = useRef<boolean>(false);
+  const isMountedRef = useRef<boolean>(true);
+  const deadlineMsRef = useRef<number>(0);
+  const autoSubmittedAttemptIdRef = useRef<string | null>(null);
+  const historyLoadSeqRef = useRef<number>(0);
+  const handleFinalSubmitRef = useRef<(isTimeout?: boolean) => Promise<void>>(async () => {});
   attemptRef.current = attempt;
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (saveTimeoutRef.current) {
+        clearTimeout(saveTimeoutRef.current);
+        saveTimeoutRef.current = null;
+      }
+    };
+  }, []);
 
   const upsertStudentAttemptHistory = useCallback((incoming: ExamAttempt) => {
     setStudentAttemptsHistory(prev => [
@@ -192,6 +209,8 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
       clearTimeout(saveTimeoutRef.current);
       saveTimeoutRef.current = null;
     }
+    isSubmittingRef.current = false;
+    autoSubmittedAttemptIdRef.current = null;
     setAttempt(freshAttempt);
     const freshAnswers = (freshAttempt.answers || {}) as Record<string, StudentAnswerItem>;
     setAnswers(freshAnswers);
@@ -214,6 +233,7 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
     const diffSeconds = Number.isFinite(deadlineTime)
       ? Math.max(0, Math.floor((deadlineTime - now) / 1000))
       : fallbackSeconds;
+    deadlineMsRef.current = now + diffSeconds * 1000;
     setTimeRemainingSeconds(diffSeconds);
     setLastSavedTime(new Date().toLocaleTimeString('vi-VN'));
   }, [exam.durationMinutes]);
@@ -221,12 +241,20 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
   // Initialize attempt according to launchMode ('resume_or_start' | 'retake' | 'view_result') and initialAttemptId
   useEffect(() => {
     let isMounted = true;
+    if (saveTimeoutRef.current) {
+      clearTimeout(saveTimeoutRef.current);
+      saveTimeoutRef.current = null;
+    }
     async function init() {
       try {
         setLoading(true);
         setInitError(null);
         setRetakeErrorMsg(null);
+        setSubmitErrorMsg(null);
+        setShowSubmitModal(false);
         setShowRetakeConfirm(false);
+        setExamAttemptsList([]);
+        setStudentAttemptsHistory(existingStudentAttempts);
 
         const userAttempt = await startExamAttempt(exam, student.id, student.fullName, {
           teacherId: exam.teacherId,
@@ -351,7 +379,9 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
   // Switch between individual historical attempts on the result screen by exact attemptId
   const handleViewHistoricalAttempt = async (target: ExamAttempt) => {
     if (!target?.id) return;
+    const reqSeq = ++historyLoadSeqRef.current;
     if (target.status === 'in_progress') {
+      setLoadingHistoryAttemptId(null);
       activateFreshInProgressAttempt(target);
       return;
     }
@@ -360,8 +390,12 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
       let fullAttempt = target;
       if (!target.gradingResults && !target.questionGradingResults) {
         const fetched = await fetchExamAttemptById(target.id);
-        if (fetched) fullAttempt = fetched;
+        if (fetched) {
+          fullAttempt = fetched;
+          upsertStudentAttemptHistory(fetched);
+        }
       }
+      if (!isMountedRef.current || reqSeq !== historyLoadSeqRef.current) return;
       setAttempt(fullAttempt);
       const histAnswers = (fullAttempt.answers || {}) as Record<string, StudentAnswerItem>;
       setAnswers(histAnswers);
@@ -370,6 +404,7 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
       setIsExamCompleted(true);
       setInitError(null);
     } catch (err) {
+      if (!isMountedRef.current || reqSeq !== historyLoadSeqRef.current) return;
       console.warn('Could not load full historical attempt, showing summary:', err);
       setAttempt(target);
       const targetAnswers = (target.answers || {}) as Record<string, StudentAnswerItem>;
@@ -377,8 +412,11 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
       pendingAnswersRef.current = targetAnswers;
       setCompletedAttempt(target);
       setIsExamCompleted(true);
+      setInitError(null);
     } finally {
-      setLoadingHistoryAttemptId(null);
+      if (isMountedRef.current && reqSeq === historyLoadSeqRef.current) {
+        setLoadingHistoryAttemptId(null);
+      }
     }
   };
 
@@ -477,14 +515,23 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
   // --- AUTOSAVE LOGIC ---
   const triggerAutosave = useCallback(
     async (latestAnswers: Record<string, StudentAnswerItem>) => {
-      if (!attemptRef.current || attemptRef.current.status !== 'in_progress') return;
+      if (
+        !isMountedRef.current ||
+        isSubmittingRef.current ||
+        !attemptRef.current ||
+        attemptRef.current.status !== 'in_progress'
+      ) {
+        return;
+      }
       setSaveStatus('saving');
       try {
         await autosaveExamAnswers(attemptRef.current.id, latestAnswers);
+        if (!isMountedRef.current) return;
         setSaveStatus('saved');
         setLastSavedTime(new Date().toLocaleTimeString('vi-VN'));
       } catch (error) {
         console.error('Autosave failed:', error);
+        if (!isMountedRef.current) return;
         if (!navigator.onLine) {
           setSaveStatus('offline');
         } else {
@@ -500,7 +547,7 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
     questionId: string,
     answerValue: string | string[] | Partial<Record<TrueFalseStatementKey, boolean>>
   ) => {
-    if (isExamCompleted) return;
+    if (isExamCompleted || isSubmittingRef.current) return;
 
     const nowIso = new Date().toISOString();
     const existingRef = pendingAnswersRef.current[questionId];
@@ -515,27 +562,13 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
     };
     // Update ref synchronously BEFORE React state batching so an immediate Submit click never reads stale answers
     pendingAnswersRef.current = nextRefSnapshot;
+    setAnswers(nextRefSnapshot);
 
-    setAnswers(prev => {
-      const existing = prev[questionId];
-      const updated: Record<string, StudentAnswerItem> = {
-        ...prev,
-        [questionId]: {
-          questionId,
-          answer: answerValue,
-          markedForReview: existing?.markedForReview || false,
-          updatedAt: nowIso
-        }
-      };
-      pendingAnswersRef.current = updated;
-
-      if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
-      saveTimeoutRef.current = setTimeout(() => {
-        triggerAutosave(updated);
-      }, 800);
-
-      return updated;
-    });
+    if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
+    saveTimeoutRef.current = setTimeout(() => {
+      saveTimeoutRef.current = null;
+      triggerAutosave(pendingAnswersRef.current);
+    }, 800);
   };
 
   const handleShortAnswerChange = (questionId: string, rawVal: string) => {
@@ -557,7 +590,7 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
     stmtKey: TrueFalseStatementKey,
     val: boolean
   ) => {
-    const existingRaw = answers[questionId]?.answer;
+    const existingRaw = pendingAnswersRef.current[questionId]?.answer ?? answers[questionId]?.answer;
     const currentMap = parseTrueFalseAnswerRecord(existingRaw);
     const nextMap: Partial<Record<TrueFalseStatementKey, boolean>> = {
       ...currentMap,
@@ -567,21 +600,24 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
   };
 
   const toggleMarkForReview = (questionId: string) => {
-    setAnswers(prev => {
-      const existing = prev[questionId];
-      const updated: Record<string, StudentAnswerItem> = {
-        ...prev,
-        [questionId]: {
-          questionId,
-          answer: existing ? existing.answer : '',
-          markedForReview: !existing?.markedForReview,
-          updatedAt: new Date().toISOString()
-        }
-      };
-      pendingAnswersRef.current = updated;
-      triggerAutosave(updated);
-      return updated;
-    });
+    if (isExamCompleted || isSubmittingRef.current) return;
+    const existing = pendingAnswersRef.current[questionId];
+    const updated: Record<string, StudentAnswerItem> = {
+      ...pendingAnswersRef.current,
+      [questionId]: {
+        questionId,
+        answer: existing ? existing.answer : '',
+        markedForReview: !existing?.markedForReview,
+        updatedAt: new Date().toISOString()
+      }
+    };
+    pendingAnswersRef.current = updated;
+    setAnswers(updated);
+    if (saveTimeoutRef.current) {
+      clearTimeout(saveTimeoutRef.current);
+      saveTimeoutRef.current = null;
+    }
+    triggerAutosave(updated);
   };
 
   // Periodic autosave every 20s
@@ -595,20 +631,28 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
     return () => clearInterval(interval);
   }, [triggerAutosave, isExamCompleted]);
 
-  // Countdown timer
+  // Countdown timer (deadline-anchored to prevent tab-throttle drift; triggers submit outside state updater)
   useEffect(() => {
-    if (isExamCompleted || loading || !attempt) return;
+    if (isExamCompleted || loading || !attempt || attempt.status !== 'in_progress') return;
 
-    const timer = setInterval(() => {
-      setTimeRemainingSeconds(prev => {
-        if (prev <= 1) {
-          clearInterval(timer);
-          handleFinalSubmit(true);
-          return 0;
+    const attemptId = attempt.id;
+    const tick = () => {
+      const remaining = Math.max(0, Math.ceil((deadlineMsRef.current - Date.now()) / 1000));
+      setTimeRemainingSeconds(remaining);
+      if (remaining <= 0) {
+        clearInterval(timer);
+        if (autoSubmittedAttemptIdRef.current !== attemptId) {
+          autoSubmittedAttemptIdRef.current = attemptId;
+          void handleFinalSubmitRef.current(true);
         }
-        return prev - 1;
-      });
-    }, 1000);
+      }
+    };
+
+    const timer = setInterval(tick, 1000);
+    // Immediate check in case a resumed attempt is already at or past deadline
+    if (deadlineMsRef.current > 0 && deadlineMsRef.current <= Date.now()) {
+      tick();
+    }
 
     return () => clearInterval(timer);
   }, [isExamCompleted, loading, attempt]);
@@ -725,7 +769,9 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
 
   // Final submit handler
   const handleFinalSubmit = async (isTimeout = false) => {
-    if (!attempt || isSubmitting) return;
+    const activeAttempt = attemptRef.current || attempt;
+    if (!activeAttempt || isSubmittingRef.current) return;
+    isSubmittingRef.current = true;
     setIsSubmitting(true);
     setSubmitErrorMsg(null);
     try {
@@ -749,16 +795,17 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
       pendingAnswersRef.current = mergedAnswers;
 
       // Best-effort flush latest answers to Firestore before authoritative grading
-      if (attempt.status === 'in_progress') {
-        await autosaveExamAnswers(attempt.id, mergedAnswers).catch(() => {});
+      if (activeAttempt.status === 'in_progress') {
+        await autosaveExamAnswers(activeAttempt.id, mergedAnswers).catch(() => {});
       }
 
       const finalAttempt = await submitExamAttempt(
-        attempt.id,
+        activeAttempt.id,
         exam,
         mergedAnswers,
         isTimeout
       );
+      if (!isMountedRef.current) return;
       setAttempt(finalAttempt);
       setCompletedAttempt(finalAttempt);
       upsertStudentAttemptHistory(finalAttempt);
@@ -767,13 +814,18 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
       onFinishExam(finalAttempt);
     } catch (error: any) {
       console.error('Error submitting exam:', error);
+      if (!isMountedRef.current) return;
       setSubmitErrorMsg(
         error?.message || 'Có lỗi khi nộp bài. Vui lòng kiểm tra lại kết nối mạng và thử lại!'
       );
     } finally {
-      setIsSubmitting(false);
+      isSubmittingRef.current = false;
+      if (isMountedRef.current) {
+        setIsSubmitting(false);
+      }
     }
   };
+  handleFinalSubmitRef.current = handleFinalSubmit;
 
   const formatTime = (seconds: number) => {
     const mins = Math.floor(seconds / 60);
@@ -1676,60 +1728,75 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
                     <p className="text-xs text-slate-500 font-medium mb-1">
                       Chọn 1 đáp án đúng nhất
                     </p>
-                    {currentOptions.map((opt, oIdx) => {
-                      const letter = String.fromCharCode(65 + oIdx);
+                    {(() => {
                       const normalizedCurrent = normalizeSingleChoiceAnswer(currentAnswerValue);
-                      const isSelected = Boolean(
-                        normalizedCurrent &&
-                          (normalizedCurrent === opt.id ||
-                            normalizedCurrent.toUpperCase() === letter ||
-                            (opt.text && normalizedCurrent === opt.text))
+                      const hasDirectIdMatch = Boolean(
+                        normalizedCurrent && currentOptions.some(o => o.id === normalizedCurrent)
+                      );
+                      const isOptionsShuffled = Boolean(
+                        attempt?.randomizedOptionsMap?.[currentQuestion.id]
                       );
                       const radioName = `exam_q_${currentQuestion.id}`;
-                      return (
-                        <label
-                          key={opt.id}
-                          className={`p-3.5 rounded-xl border flex items-start gap-3 cursor-pointer transition-all focus-within:ring-2 focus-within:ring-indigo-500 focus-within:ring-offset-1 ${
-                            isSelected
-                              ? 'bg-indigo-50/80 border-indigo-500 text-indigo-950 font-medium shadow-xs'
-                              : 'bg-white border-slate-200 hover:bg-slate-50 text-slate-800'
-                          }`}
-                        >
-                          <input
-                            type="radio"
-                            name={radioName}
-                            value={opt.id}
-                            checked={isSelected}
-                            onChange={() => {
-                              const nextVal = selectSingleChoiceOption(currentAnswerValue, opt.id, false);
-                              handleAnswerChange(currentQuestion.id, nextVal);
-                            }}
-                            className="mt-1.5 h-4 w-4 text-indigo-600 border-slate-300 focus:ring-indigo-500 shrink-0 cursor-pointer"
-                          />
-                          <div
-                            className={`w-7 h-7 rounded-lg flex items-center justify-center font-bold text-xs shrink-0 ${
+                      return currentOptions.map((opt, oIdx) => {
+                        const letter = String.fromCharCode(65 + oIdx);
+                        const canonicalLabel = opt.label ? opt.label.toUpperCase() : '';
+                        const optText = opt.text || opt.content || '';
+                        const isSelected = Boolean(
+                          normalizedCurrent &&
+                            (hasDirectIdMatch
+                              ? normalizedCurrent === opt.id
+                              : (canonicalLabel &&
+                                  normalizedCurrent.toUpperCase() === canonicalLabel) ||
+                                (!isOptionsShuffled &&
+                                  !canonicalLabel &&
+                                  normalizedCurrent.toUpperCase() === letter) ||
+                                (optText && normalizedCurrent === optText))
+                        );
+                        return (
+                          <label
+                            key={opt.id}
+                            className={`p-3.5 rounded-xl border flex items-start gap-3 cursor-pointer transition-all focus-within:ring-2 focus-within:ring-indigo-500 focus-within:ring-offset-1 ${
                               isSelected
-                                ? 'bg-indigo-600 text-white'
-                                : 'bg-slate-100 text-slate-600'
+                                ? 'bg-indigo-50/80 border-indigo-500 text-indigo-950 font-medium shadow-xs'
+                                : 'bg-white border-slate-200 hover:bg-slate-50 text-slate-800'
                             }`}
                           >
-                            {letter}
-                          </div>
-                          <div className="text-sm flex-1 min-w-0 space-y-2 pt-0.5">
-                            {(opt.text || opt.content) && (
-                              <MathRenderer content={opt.text || opt.content || ''} />
-                            )}
-                            {opt.diagrams && opt.diagrams.length > 0 && (
-                              <DiagramRenderer
-                                diagrams={opt.diagrams}
-                                compact
-                                variant="option"
-                              />
-                            )}
-                          </div>
-                        </label>
-                      );
-                    })}
+                            <input
+                              type="radio"
+                              name={radioName}
+                              value={opt.id}
+                              checked={isSelected}
+                              onChange={() => {
+                                const nextVal = selectSingleChoiceOption(currentAnswerValue, opt.id, false);
+                                handleAnswerChange(currentQuestion.id, nextVal);
+                              }}
+                              className="mt-1.5 h-4 w-4 text-indigo-600 border-slate-300 focus:ring-indigo-500 shrink-0 cursor-pointer"
+                            />
+                            <div
+                              className={`w-7 h-7 rounded-lg flex items-center justify-center font-bold text-xs shrink-0 ${
+                                isSelected
+                                  ? 'bg-indigo-600 text-white'
+                                  : 'bg-slate-100 text-slate-600'
+                              }`}
+                            >
+                              {letter}
+                            </div>
+                            <div className="text-sm flex-1 min-w-0 space-y-2 pt-0.5">
+                              {(opt.text || opt.content) && (
+                                <MathRenderer content={opt.text || opt.content || ''} />
+                              )}
+                              {opt.diagrams && opt.diagrams.length > 0 && (
+                                <DiagramRenderer
+                                  diagrams={opt.diagrams}
+                                  compact
+                                  variant="option"
+                                />
+                              )}
+                            </div>
+                          </label>
+                        );
+                      });
+                    })()}
                   </div>
                 )}
 

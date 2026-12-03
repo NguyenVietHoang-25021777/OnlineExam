@@ -64,7 +64,7 @@ export const FloatingClassChatWidget: React.FC<FloatingClassChatWidgetProps> = (
 
   const effectiveUid = currentUser?.uid || currentStudent?.id || '';
   const effectiveRole: UserRole =
-    userProfile?.role || authEffectiveRole || (currentStudent ? 'student' : 'teacher');
+    authEffectiveRole || userProfile?.role || (currentStudent ? 'student' : 'teacher');
 
   // Read initial open/selected state from sessionStorage (never storing message content)
   const [isOpen, setIsOpen] = useState<boolean>(() => {

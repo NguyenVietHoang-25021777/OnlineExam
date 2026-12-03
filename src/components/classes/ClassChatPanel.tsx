@@ -71,6 +71,7 @@ export const ClassChatPanel: React.FC<ClassChatPanelProps> = ({
   const [isDeleting, setIsDeleting] = useState<boolean>(false);
   const [unreadCount, setUnreadCount] = useState<number>(0);
   const [isNearBottom, setIsNearBottom] = useState<boolean>(true);
+  const [reconnectNonce, setReconnectNonce] = useState<number>(0);
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const prevLastMsgIdRef = useRef<string | null>(null);
@@ -79,7 +80,7 @@ export const ClassChatPanel: React.FC<ClassChatPanelProps> = ({
 
   const effectiveUid = currentUser?.uid || currentStudent?.id || '';
   const effectiveRole: UserRole =
-    userProfile?.role || authEffectiveRole || (currentStudent ? 'student' : 'teacher');
+    authEffectiveRole || userProfile?.role || (currentStudent ? 'student' : 'teacher');
   const effectiveName = useMemo(() => {
     if (effectiveRole === 'student' && currentStudent?.fullName) {
       return currentStudent.fullName;
@@ -173,7 +174,7 @@ export const ClassChatPanel: React.FC<ClassChatPanelProps> = ({
     );
 
     return () => unsub();
-  }, [classRoom.id, pageSize, accessCheck.allowed, effectiveUid]);
+  }, [classRoom.id, pageSize, accessCheck.allowed, effectiveUid, reconnectNonce]);
 
   const scrollToBottom = (behavior: ScrollBehavior = 'smooth') => {
     const el = scrollContainerRef.current;
@@ -418,7 +419,10 @@ export const ClassChatPanel: React.FC<ClassChatPanelProps> = ({
           </div>
           <button
             type="button"
-            onClick={() => setPageSize(p => p)}
+            onClick={() => {
+              setConnectionError(null);
+              setReconnectNonce(n => n + 1);
+            }}
             className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold text-[11px] cursor-pointer"
           >
             Kết nối lại

@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   UploadCloud,
   Sparkles,
@@ -67,6 +67,14 @@ export const ExamDocumentUploadModal: React.FC<ExamDocumentUploadModalProps> = (
   const [uploadedMeta, setUploadedMeta] = useState<{ fileUrl: string; storagePath: string; fileId?: string } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const isMountedRef = useRef<boolean>(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   if (!isOpen) return null;
 
@@ -163,19 +171,23 @@ export const ExamDocumentUploadModal: React.FC<ExamDocumentUploadModalProps> = (
 
   const pollJobUntilDone = async (initialJob: ExtractionJob, fileUrl?: string) => {
     let job = initialJob;
+    if (!isMountedRef.current) return;
     setActiveJob(job);
 
-    while (job.status === 'queued' || job.status === 'processing') {
+    while ((job.status === 'queued' || job.status === 'processing') && isMountedRef.current) {
       const chunkProgress = Math.round((job.progressPercent || 10) * 0.65);
       setUploadProgress(Math.min(98, 35 + chunkProgress));
       setProcessingStep(
         `AI (${job.mode === 'fast' ? 'Tốc độ nhanh' : 'Chất lượng cao'}) đang xử lý phần ${job.processedChunks}/${job.totalChunks} • Đã thu được ${job.extractedQuestionsCount} câu hỏi...`
       );
       await new Promise(r => setTimeout(r, 1400));
+      if (!isMountedRef.current) return;
       job = await pollExtractionJob(job.id);
+      if (!isMountedRef.current) return;
       setActiveJob(job);
     }
 
+    if (!isMountedRef.current) return;
     if (job.status === 'completed' || (job.status === 'partial' && job.questions.length > 0)) {
       setUploadProgress(100);
       finishWithJobResult(job, fileUrl);

@@ -311,21 +311,23 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
   const filteredAssignments = useMemo(() => {
     const now = Date.now();
     return assignments.filter(a => {
-      if (filterClass !== 'all' && !a.classIds.includes(filterClass)) return false;
+      const itemClassIds = a.classIds || (a.classId ? [a.classId] : []);
+      if (filterClass !== 'all' && !itemClassIds.includes(filterClass)) return false;
       if (filterSubject !== 'all' && a.subjectId !== filterSubject) return false;
       const cat = resolvePracticeCategory(a);
       if (filterCategory !== 'all' && cat !== filterCategory) return false;
       if (filterChapter !== 'all' && a.curriculumChapterId !== filterChapter) return false;
       if (filterStatus !== 'all') {
         const isDraft = a.status === 'draft';
-        const isOverdue = !isDraft && new Date(a.deadline).getTime() < now;
+        const deadlineMs = a.deadline ? new Date(a.deadline).getTime() : NaN;
+        const isOverdue = !isDraft && Number.isFinite(deadlineMs) && deadlineMs < now;
         if (filterStatus === 'draft' && !isDraft) return false;
         if (filterStatus === 'overdue' && !isOverdue) return false;
         if (filterStatus === 'active' && (isDraft || isOverdue || a.status === 'closed')) return false;
       }
       if (searchTerm) {
         const chapterLabel = resolveChapterName(a, topics) || '';
-        const text = (a.title + ' ' + (a.description || '') + ' ' + chapterLabel).toLowerCase();
+        const text = ((a.title || '') + ' ' + (a.description || '') + ' ' + chapterLabel).toLowerCase();
         if (!text.includes(searchTerm.toLowerCase())) return false;
       }
       return true;
@@ -457,9 +459,14 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
       setAssignTargetType('all');
       setSelectedStudentIds([]);
     }
-    const d = new Date(asg.deadline);
-    d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
-    setDeadline(d.toISOString().slice(0, 16));
+    const rawDeadline = asg.deadline || asg.dueDate;
+    const d = rawDeadline ? new Date(rawDeadline) : null;
+    if (d && !Number.isNaN(d.getTime())) {
+      const local = new Date(d.getTime() - d.getTimezoneOffset() * 60000);
+      setDeadline(local.toISOString().slice(0, 16));
+    } else {
+      setDeadline('');
+    }
     setTotalPoints(asg.totalPoints || 10);
     setRequirements(asg.submissionRequirements || '');
     setAttachments(asg.attachments || []);
@@ -645,6 +652,11 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
       const targetStudentIds = assignTargetType === 'custom' ? selectedStudentIds : [];
 
       if (editingAssignment) {
+        const parsedDeadline =
+          deadline && !Number.isNaN(new Date(deadline).getTime())
+            ? new Date(deadline).toISOString()
+            : editingAssignment.deadline || new Date(Date.now() + 7 * 86400000).toISOString();
+
         await updateAssignment(editingAssignment.id, {
           title: title.trim(),
           description: description.trim(),
@@ -654,34 +666,47 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
           classIds: selectedClassIds,
           classNames,
           studentIds: targetStudentIds,
-          deadline: deadline ? new Date(deadline).toISOString() : new Date(Date.now() + 7 * 86400000).toISOString(),
+          deadline: parsedDeadline,
           totalPoints,
           submissionRequirements: requirements.trim(),
           attachments,
           status
         });
 
+        let updatedAt = new Date().toISOString();
+        const classificationPatch: ClassificationPatch = {
+          ...classificationCheck.payload,
+          subjectId,
+          subjectName: sub?.name || 'Môn học'
+        };
+        if (classificationCheck.clearedFields.length > 0) {
+          updatedAt = await updateAssignmentClassification(
+            editingAssignment.id,
+            classificationPatch,
+            classificationCheck.clearedFields
+          );
+        }
+
         setAssignments(prev =>
-          prev.map(a =>
-            a.id === editingAssignment.id
-              ? {
-                  ...a,
-                  title: title.trim(),
-                  description: description.trim(),
-                  subjectId,
-                  subjectName: sub?.name || 'Môn học',
-                  ...classificationCheck.payload,
-                  classIds: selectedClassIds,
-                  classNames,
-                  studentIds: targetStudentIds,
-                  deadline: deadline ? new Date(deadline).toISOString() : a.deadline,
-                  totalPoints,
-                  submissionRequirements: requirements.trim(),
-                  attachments,
-                  status
-                }
-              : a
-          )
+          prev.map(a => {
+            if (a.id !== editingAssignment.id) return a;
+            const merged: Assignment = {
+              ...a,
+              title: title.trim(),
+              description: description.trim(),
+              subjectId,
+              subjectName: sub?.name || 'Môn học',
+              classIds: selectedClassIds,
+              classNames,
+              studentIds: targetStudentIds,
+              deadline: parsedDeadline,
+              totalPoints,
+              submissionRequirements: requirements.trim(),
+              attachments,
+              status
+            };
+            return applyClassificationPatchToRecord(merged, classificationPatch, updatedAt);
+          })
         );
         showToast(`Đã cập nhật bài tập "${title.trim()}"!`);
       } else {
@@ -1150,7 +1175,9 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
           {filterType !== 'online_quiz' && filteredAssignments.map(asg => {
             const isClosed = asg.status === 'closed';
             const isDraft = asg.status === 'draft';
-            const isOverdue = new Date(asg.deadline).getTime() < Date.now();
+            const deadlineDate = asg.deadline ? new Date(asg.deadline) : null;
+            const hasValidDeadline = Boolean(deadlineDate && !Number.isNaN(deadlineDate.getTime()));
+            const isOverdue = !isDraft && hasValidDeadline && deadlineDate!.getTime() < Date.now();
 
             return (
               <div
@@ -1270,13 +1297,15 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
                         Hạn nộp:
                       </span>
                       <strong className="text-slate-700">
-                        {new Date(asg.deadline).toLocaleString('vi-VN', {
-                          hour: '2-digit',
-                          minute: '2-digit',
-                          day: '2-digit',
-                          month: '2-digit',
-                          year: 'numeric'
-                        })}
+                        {hasValidDeadline
+                          ? deadlineDate!.toLocaleString('vi-VN', {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                              day: '2-digit',
+                              month: '2-digit',
+                              year: 'numeric'
+                            })
+                          : 'Không giới hạn'}
                       </strong>
                     </div>
 

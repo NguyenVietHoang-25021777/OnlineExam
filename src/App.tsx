@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { Navbar } from './components/layout/Navbar';
 import { Sidebar, NavTab } from './components/layout/Sidebar';
@@ -211,11 +211,22 @@ const MainApp: React.FC = () => {
   const [isExtracting, setIsExtracting] = useState(false);
   const [joinRequests, setJoinRequests] = useState<ClassJoinRequest[]>([]);
   const [toastMessage, setToastMessage] = useState<{ text: string; type: 'success' | 'error' | 'info' } | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const showToast = (text: string, type: 'success' | 'error' | 'info' = 'success') => {
+  const showToast = useCallback((text: string, type: 'success' | 'error' | 'info' = 'success') => {
     setToastMessage({ text, type });
-    setTimeout(() => setToastMessage(null), 4000);
-  };
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => {
+      toastTimerRef.current = null;
+      setToastMessage(null);
+    }, 4000);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, []);
 
   const teacherId = currentUser?.uid || profile?.uid || 'user_guest';
 
@@ -225,6 +236,7 @@ const MainApp: React.FC = () => {
     if (!currentUser) {
       setStudents([]);
       setClasses([]);
+      setTeacherProfiles({});
       setSubjects([]);
       setTopics([]);
       setSkills([]);
@@ -238,6 +250,14 @@ const MainApp: React.FC = () => {
       setWeaknesses([]);
       setPracticeSets([]);
       setJoinRequests([]);
+      setTakingExam(null);
+      setExamSessionOptions({});
+      setActiveExtraction(null);
+      setExtractionJobs({});
+      setActivePracticeModal(null);
+      setActivePracticeSession(null);
+      setActiveGeminiAnalysis(null);
+      setActiveEssayGradingAttempt(null);
       setDataError(null);
       setLoadingData(false);
       return;
@@ -570,10 +590,12 @@ const MainApp: React.FC = () => {
   // If role changes, ensure currentTab matches the role
   useEffect(() => {
     const teacherOnlyTabs: NavTab[] = [
+      'admin_management',
       'dashboard',
       'students',
       'classes',
       'subjects',
+      'assignments_exams',
       'homework',
       'examinations',
       'questions',
@@ -584,6 +606,7 @@ const MainApp: React.FC = () => {
       'weakness_analysis',
       'personalized_practice',
       'documents',
+      'extraction_review',
       'settings',
       'permissions'
     ];
@@ -1005,6 +1028,47 @@ const MainApp: React.FC = () => {
 
   const handleUpdateExam = async (id: string, updates: any) => {
     await updateExamination(id, updates);
+    const clearedFields: ClassificationClearableField[] = [];
+    if (updates?.practiceCategory === 'thptqg') {
+      clearedFields.push(
+        'curriculumChapterId',
+        'curriculumChapterName',
+        'curriculumLessonId',
+        'curriculumLessonName'
+      );
+      if (!updates.gradeLevel) clearedFields.push('gradeLevel');
+    } else if (updates?.practiceCategory === 'classroom_topic') {
+      if (!updates.curriculumChapterId) {
+        clearedFields.push('curriculumChapterId', 'curriculumChapterName');
+      }
+      if (!updates.curriculumLessonId) {
+        clearedFields.push('curriculumLessonId', 'curriculumLessonName');
+      }
+      if (!updates.gradeLevel) {
+        clearedFields.push('gradeLevel');
+      }
+    }
+    if (updates?.practiceCategory && clearedFields.length > 0 && updates?.subjectId) {
+      const patch: ClassificationPatch = {
+        practiceCategory: updates.practiceCategory,
+        subjectId: updates.subjectId,
+        subjectName: updates.subjectName,
+        gradeLevel: updates.gradeLevel,
+        curriculumChapterId: updates.curriculumChapterId,
+        curriculumChapterName: updates.curriculumChapterName,
+        curriculumLessonId: updates.curriculumLessonId,
+        curriculumLessonName: updates.curriculumLessonName,
+      };
+      const updatedAt = await updateExaminationClassification(id, patch, clearedFields);
+      setExaminations(prev =>
+        prev.map(e =>
+          e.id === id
+            ? applyClassificationPatchToRecord({ ...e, ...updates }, patch, updatedAt)
+            : e
+        )
+      );
+      return;
+    }
     setExaminations(prev => prev.map(e => e.id === id ? { ...e, ...updates } : e));
   };
 
@@ -1880,12 +1944,21 @@ const MainApp: React.FC = () => {
                   </div>
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    {practiceSets.filter(p => p.studentId === currentStudent.id || p.status === 'assigned' || p.status === 'completed').length === 0 ? (
-                      <div className="col-span-2 text-center py-16 bg-white rounded-2xl border border-slate-200 text-slate-400 text-xs">
-                        Chưa có bộ đề luyện tập cá nhân hóa nào được giao cho bạn.
-                      </div>
-                    ) : (
-                      practiceSets.filter(p => p.studentId === currentStudent.id || p.status === 'assigned' || p.status === 'completed').map((prac) => (
+                    {(() => {
+                      const myPracticeSets = practiceSets.filter(
+                        p =>
+                          (p.studentId === currentStudent.id ||
+                            (currentStudent.userId && p.studentId === currentStudent.userId)) &&
+                          (p.status === 'assigned' || p.status === 'completed')
+                      );
+                      if (myPracticeSets.length === 0) {
+                        return (
+                          <div className="col-span-2 text-center py-16 bg-white rounded-2xl border border-slate-200 text-slate-400 text-xs">
+                            Chưa có bộ đề luyện tập cá nhân hóa nào được giao cho bạn.
+                          </div>
+                        );
+                      }
+                      return myPracticeSets.map((prac) => (
                         <div key={prac.id} className="p-5 rounded-2xl bg-white border border-slate-200 shadow-sm flex flex-col justify-between space-y-4">
                           <div>
                             <div className="flex items-center justify-between mb-2">
@@ -1918,8 +1991,8 @@ const MainApp: React.FC = () => {
                             </button>
                           )}
                         </div>
-                      ))
-                    )}
+                      ));
+                    })()}
                   </div>
                 </div>
               )}

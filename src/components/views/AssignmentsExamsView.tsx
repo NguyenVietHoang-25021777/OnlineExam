@@ -170,6 +170,10 @@ const AssignmentsExamsView: React.FC<AssignmentsExamsViewProps> = ({
   const [storageStatus, setStorageStatus] = useState<StorageConfigStatus | null>(null);
 
   useEffect(() => {
+    setSubTab(initialSubTab);
+  }, [initialSubTab]);
+
+  useEffect(() => {
     if (initialClassFilter && initialClassFilter !== 'all') {
       setClassFilter(initialClassFilter);
     }
@@ -241,9 +245,9 @@ const AssignmentsExamsView: React.FC<AssignmentsExamsViewProps> = ({
         if (searchQuery.trim()) {
           const q = searchQuery.toLowerCase().trim();
           if (
-            !item.title.toLowerCase().includes(q) &&
-            !item.description.toLowerCase().includes(q) &&
-            !item.subjectName.toLowerCase().includes(q)
+            !(item.title || '').toLowerCase().includes(q) &&
+            !(item.description || '').toLowerCase().includes(q) &&
+            !(item.subjectName || '').toLowerCase().includes(q)
           ) {
             return false;
           }

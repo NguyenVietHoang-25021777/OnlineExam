@@ -92,7 +92,7 @@ export const ExamLeaderboardView: React.FC<ExamLeaderboardViewProps> = ({
 
   const effectiveUid = currentUserId || currentUser?.uid || currentStudent?.id || '';
   const effectiveRole: UserRole =
-    currentUserRole || userProfile?.role || authEffectiveRole || (currentStudent ? 'student' : 'teacher');
+    currentUserRole || authEffectiveRole || userProfile?.role || (currentStudent ? 'student' : 'teacher');
   const isTeacherOrAdmin = effectiveRole === 'teacher' || effectiveRole === 'admin';
   const mergedEnrolledClassIds = useMemo(
     () => Array.from(new Set([...enrolledClassIds, ...approvedClassIds])),
@@ -199,9 +199,9 @@ export const ExamLeaderboardView: React.FC<ExamLeaderboardViewProps> = ({
     const list = officialEntries.filter(entry => {
       if (classFilter !== 'all' && entry.classId !== classFilter) return false;
       if (q) {
-        const matchName = entry.studentName.toLowerCase().includes(q);
-        const matchCode = entry.studentCode.toLowerCase().includes(q);
-        const matchClass = entry.className.toLowerCase().includes(q);
+        const matchName = (entry.studentName || '').toLowerCase().includes(q);
+        const matchCode = (entry.studentCode || '').toLowerCase().includes(q);
+        const matchClass = (entry.className || '').toLowerCase().includes(q);
         if (!matchName && !matchCode && !matchClass) return false;
       }
       return true;

@@ -78,7 +78,11 @@ export const SecurityPermissionsView: React.FC = () => {
             <div>
               <span className="text-slate-400">Vai trò thực thi:</span>
               <p className="font-bold text-indigo-700 uppercase mt-0.5">
-                {effectiveRole === 'teacher' ? 'Giáo viên Quản lý (Admin)' : 'Học sinh (Student)'}
+                {effectiveRole === 'admin'
+                  ? 'Quản trị viên (Admin)'
+                  : effectiveRole === 'teacher'
+                  ? 'Giáo viên (Teacher)'
+                  : 'Học sinh (Student)'}
               </p>
             </div>
             <div>

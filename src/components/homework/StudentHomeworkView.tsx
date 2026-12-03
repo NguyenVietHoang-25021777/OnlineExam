@@ -136,8 +136,9 @@ const StudentHomeworkView: React.FC<StudentHomeworkViewProps> = ({
     const set = new Set<string>(approvedClassIds);
     (student.classIds || []).forEach(cid => set.add(cid));
     if (student.classId) set.add(student.classId);
+    const stuIds = new Set<string>([student.id, ...(student.userId ? [student.userId] : [])].filter(Boolean));
     classes.forEach(c => {
-      if (c.studentIds?.includes(student.id)) set.add(c.id);
+      if (c.studentIds?.some(id => stuIds.has(id))) set.add(c.id);
     });
     return set;
   }, [approvedClassIds, student, classes]);
