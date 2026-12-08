@@ -5,10 +5,15 @@ import path from 'node:path';
 import test from 'node:test';
 
 import {
+  ADC_GCLOUD_ARGS,
+  ADC_TOKEN_CACHE_TTL_MS,
+  ADC_TOKEN_TIMEOUT_MS,
+  ADC_WINDOWS_CMD_ARGS,
   assertLockedExecuteIdentities,
   buildCommitBatches,
   buildDocumentsPrefix,
   computeCanonicalFieldsHash,
+  createAdcTokenProvider,
   EXPECTED_COLLECTIONS_MAP,
   EXPECTED_DEST_DATABASE,
   EXPECTED_DEST_PROJECT,
@@ -1208,4 +1213,198 @@ test('13. Phase 5.4B: Confirmation matching an incorrect overridden destination 
     fixture.cleanup();
   }
 });
+
+// ============================================================================
+// PHASE 5.4D-FIX — WINDOWS & CROSS-PLATFORM ADC TOKEN PROVIDER TESTS (OFFLINE)
+// ============================================================================
+
+test('14. Phase 5.4D-FIX: Windows uses ComSpec or cmd.exe with exact fixed gcloud.cmd ADC args and shell disabled', async () => {
+  const calls = [];
+  const fakeExecFile = async (file, args, opts) => {
+    calls.push({ file, args, opts });
+    return { stdout: 'ya29.mock-windows-adc-token-001\r\n', stderr: '' };
+  };
+
+  // 14a. Uses process.env.ComSpec when present
+  const winProviderWithComSpec = createAdcTokenProvider({
+    platform: 'win32',
+    env: { ComSpec: 'C:\\Windows\\System32\\cmd.exe' },
+    execFileImpl: fakeExecFile,
+  });
+  const token1 = await winProviderWithComSpec();
+  assert.equal(token1, 'ya29.mock-windows-adc-token-001');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].file, 'C:\\Windows\\System32\\cmd.exe');
+  assert.deepEqual(calls[0].args, [
+    '/d',
+    '/s',
+    '/c',
+    'gcloud.cmd',
+    'auth',
+    'application-default',
+    'print-access-token',
+    '--quiet',
+  ]);
+  assert.deepEqual(calls[0].args, [...ADC_WINDOWS_CMD_ARGS]);
+  assert.equal(calls[0].opts.timeout, ADC_TOKEN_TIMEOUT_MS);
+  assert.equal(calls[0].opts.windowsHide, true);
+  assert.equal(calls[0].opts.shell, undefined);
+
+  // 14b. Falls back to cmd.exe when ComSpec is absent or empty
+  const winProviderFallback = createAdcTokenProvider({
+    platform: 'win32',
+    env: {},
+    execFileImpl: fakeExecFile,
+  });
+  const token2 = await winProviderFallback();
+  assert.equal(token2, 'ya29.mock-windows-adc-token-001');
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].file, 'cmd.exe');
+  assert.deepEqual(calls[1].args, [...ADC_WINDOWS_CMD_ARGS]);
+  assert.equal(calls[1].opts.shell, undefined);
+});
+
+test('15. Phase 5.4D-FIX: Linux and macOS invoke gcloud directly without cmd.exe or shell', async () => {
+  for (const plat of ['linux', 'darwin']) {
+    const calls = [];
+    const provider = createAdcTokenProvider({
+      platform: plat,
+      env: { ComSpec: 'C:\\Windows\\System32\\cmd.exe' },
+      execFileImpl: async (file, args, opts) => {
+        calls.push({ file, args, opts });
+        return { stdout: `ya29.mock-${plat}-token\n`, stderr: '' };
+      },
+    });
+
+    const token = await provider();
+    assert.equal(token, `ya29.mock-${plat}-token`);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].file, 'gcloud');
+    assert.deepEqual(calls[0].args, [
+      'auth',
+      'application-default',
+      'print-access-token',
+      '--quiet',
+    ]);
+    assert.deepEqual(calls[0].args, [...ADC_GCLOUD_ARGS]);
+    assert.equal(calls[0].opts.timeout, 15_000);
+    assert.equal(calls[0].opts.windowsHide, true);
+    assert.equal(calls[0].opts.shell, undefined);
+  }
+});
+
+test('16. Phase 5.4D-FIX: Valid token is cached until TTL expires and refreshed afterward', async () => {
+  let fakeNow = 1_700_000_000_000;
+  let execCount = 0;
+
+  const provider = createAdcTokenProvider({
+    platform: 'win32',
+    env: { ComSpec: 'C:\\Windows\\System32\\cmd.exe' },
+    nowImpl: () => fakeNow,
+    execFileImpl: async () => {
+      execCount += 1;
+      return { stdout: `ya29.cached-token-v${execCount}\r\n`, stderr: '' };
+    },
+  });
+
+  const t1 = await provider();
+  const t2 = await provider();
+  fakeNow += ADC_TOKEN_CACHE_TTL_MS - 1;
+  const t3 = await provider();
+
+  assert.equal(t1, 'ya29.cached-token-v1');
+  assert.equal(t2, 'ya29.cached-token-v1');
+  assert.equal(t3, 'ya29.cached-token-v1');
+  assert.equal(execCount, 1);
+
+  // Advance past TTL -> must refresh
+  fakeNow += 1;
+  const t4 = await provider();
+  assert.equal(t4, 'ya29.cached-token-v2');
+  assert.equal(execCount, 2);
+});
+
+test('17. Phase 5.4D-FIX: Timeout, missing gcloud, and empty/malformed token hard-stop without leaking sensitive stdout', async () => {
+  // 17a. Timeout hard-stops
+  const timeoutProvider = createAdcTokenProvider({
+    platform: 'win32',
+    env: { ComSpec: 'C:\\Windows\\System32\\cmd.exe' },
+    execFileImpl: async () => {
+      const err = new Error('Command timed out');
+      err.killed = true;
+      err.signal = 'SIGTERM';
+      throw err;
+    },
+  });
+  await assert.rejects(
+    () => timeoutProvider(),
+    (err) =>
+      err instanceof MigrationHardStopError &&
+      err.code === 'ADC_TOKEN_ACQUISITION_FAILED' &&
+      /timed out/i.test(err.message)
+  );
+
+  // 17b. Missing gcloud / ENOENT hard-stops (Linux & Windows)
+  const enoentLinuxProvider = createAdcTokenProvider({
+    platform: 'linux',
+    execFileImpl: async () => {
+      const err = new Error('spawn gcloud ENOENT');
+      err.code = 'ENOENT';
+      throw err;
+    },
+  });
+  await assert.rejects(
+    () => enoentLinuxProvider(),
+    (err) =>
+      err instanceof MigrationHardStopError &&
+      err.code === 'ADC_TOKEN_ACQUISITION_FAILED' &&
+      /ENOENT/.test(err.message)
+  );
+
+  const missingWinProvider = createAdcTokenProvider({
+    platform: 'win32',
+    env: {},
+    execFileImpl: async () => {
+      const err = new Error('Command failed');
+      err.code = 1;
+      err.stderr = "'gcloud.cmd' is not recognized as an internal or external command";
+      throw err;
+    },
+  });
+  await assert.rejects(
+    () => missingWinProvider(),
+    (err) =>
+      err instanceof MigrationHardStopError &&
+      err.code === 'ADC_TOKEN_ACQUISITION_FAILED' &&
+      /exit code 1/.test(err.message)
+  );
+
+  // 17c. Empty, whitespace, multiline, or malformed stdout hard-stops AND never leaks stdout
+  const secretSentinel = 'SECRET_MALFORMED_TOKEN_DO_NOT_LEAK_998877';
+  const badOutputs = [
+    '',
+    '   \r\n  ',
+    `${secretSentinel} extra-word`,
+    `${secretSentinel}\nsecond-line`,
+    `${secretSentinel}\x00nullbyte`,
+  ];
+
+  for (const badOut of badOutputs) {
+    const malformedProvider = createAdcTokenProvider({
+      platform: 'win32',
+      env: { ComSpec: 'C:\\Windows\\System32\\cmd.exe' },
+      execFileImpl: async () => ({ stdout: badOut, stderr: '' }),
+    });
+
+    await assert.rejects(
+      () => malformedProvider(),
+      (err) =>
+        err instanceof MigrationHardStopError &&
+        err.code === 'ADC_TOKEN_ACQUISITION_FAILED' &&
+        !err.message.includes(secretSentinel) &&
+        !(err.stack && err.stack.includes(secretSentinel))
+    );
+  }
+});
+
 

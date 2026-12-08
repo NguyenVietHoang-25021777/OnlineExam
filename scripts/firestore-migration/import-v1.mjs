@@ -1084,47 +1084,101 @@ export function saveCheckpointAtomic(checkpointPath, checkpoint) {
   fs.renameSync(tmpPath, checkpointPath);
 }
 
+export const ADC_TOKEN_TIMEOUT_MS = 15_000;
+export const ADC_TOKEN_CACHE_TTL_MS = 40 * 60 * 1000;
+export const ADC_GCLOUD_ARGS = Object.freeze([
+  'auth',
+  'application-default',
+  'print-access-token',
+  '--quiet',
+]);
+export const ADC_WINDOWS_CMD_ARGS = Object.freeze([
+  '/d',
+  '/s',
+  '/c',
+  'gcloud.cmd',
+  ...ADC_GCLOUD_ARGS,
+]);
+
 /**
  * Acquires a short-lived OAuth2 access token via Google Application Default Credentials
- * (`gcloud auth application-default print-access-token`).
- * Never logs or returns tokens into error stacks.
+ * (`gcloud auth application-default print-access-token --quiet`).
+ *
+ * Cross-platform invocation:
+ * - Windows (`win32`): executes `gcloud.cmd` via `process.env.ComSpec` (fallback `cmd.exe`)
+ *   using fixed, hardcoded arguments with `shell` disabled (no string interpolation).
+ * - Linux/macOS: executes `gcloud` directly with fixed arguments.
+ *
+ * Never logs, persists, or leaks access tokens into error messages or stack traces.
  */
-export function createAdcTokenProvider() {
+export function createAdcTokenProvider(options = {}) {
+  const {
+    platform = process.platform,
+    env = process.env,
+    execFileImpl = execFileAsync,
+    nowImpl = () => Date.now(),
+    timeoutMs = ADC_TOKEN_TIMEOUT_MS,
+    cacheTtlMs = ADC_TOKEN_CACHE_TTL_MS,
+  } = options;
+
   let cachedToken = null;
   let cachedExpiresAtMs = 0;
 
   return async function getAccessToken() {
-    const now = Date.now();
+    const now = nowImpl();
     if (cachedToken && now < cachedExpiresAtMs) {
       return cachedToken;
     }
 
-    const candidates = process.platform === 'win32' ? ['gcloud.cmd', 'gcloud'] : ['gcloud'];
-    let lastError = null;
-    for (const cmd of candidates) {
-      try {
-        const { stdout } = await execFileAsync(
-          cmd,
-          ['auth', 'application-default', 'print-access-token', '--quiet'],
-          { timeout: 15_000, windowsHide: true }
-        );
-        const token = String(stdout || '').trim();
-        if (!token || /\s/.test(token)) {
-          throw new Error('ADC returned an empty or malformed token.');
-        }
-        cachedToken = token;
-        // Refresh proactively after 40 minutes (typical expiry is 60 minutes)
-        cachedExpiresAtMs = Date.now() + 40 * 60 * 1000;
-        return cachedToken;
-      } catch (err) {
-        lastError = err;
+    const isWindows = platform === 'win32';
+    const comSpec =
+      (typeof env?.ComSpec === 'string' && env.ComSpec.trim()) ||
+      (typeof env?.COMSPEC === 'string' && env.COMSPEC.trim()) ||
+      '';
+    const executable = isWindows ? comSpec || 'cmd.exe' : 'gcloud';
+    const args = isWindows ? [...ADC_WINDOWS_CMD_ARGS] : [...ADC_GCLOUD_ARGS];
+
+    let stdout;
+    try {
+      const result = await execFileImpl(executable, args, {
+        timeout: timeoutMs,
+        windowsHide: true,
+      });
+      stdout = result?.stdout;
+    } catch (err) {
+      let reason = 'execution failed';
+      if (
+        err &&
+        typeof err === 'object' &&
+        (err.killed === true || err.signal === 'SIGTERM' || err.code === 'ETIMEDOUT')
+      ) {
+        reason = `command timed out after ${timeoutMs}ms`;
+      } else if (err && typeof err === 'object' && err.code === 'ENOENT') {
+        reason = `executable "${executable}" not found (ENOENT)`;
+      } else if (err && typeof err === 'object' && typeof err.code === 'number') {
+        reason = `exit code ${err.code}`;
+      } else if (err && typeof err === 'object' && typeof err.code === 'string') {
+        reason = `error code ${err.code}`;
       }
+
+      throw new MigrationHardStopError(
+        'ADC_TOKEN_ACQUISITION_FAILED',
+        `Failed to acquire Google ADC access token via gcloud (${reason}). Run "gcloud auth application-default login" first.`
+      );
     }
 
-    throw new MigrationHardStopError(
-      'ADC_TOKEN_ACQUISITION_FAILED',
-      `Failed to acquire Google ADC access token via gcloud (${lastError instanceof Error ? lastError.message : 'unknown error'}). Run "gcloud auth application-default login" first.`
-    );
+    const token = String(stdout ?? '').trim();
+    if (!token || /\s/.test(token) || /[^\x21-\x7E]/.test(token)) {
+      throw new MigrationHardStopError(
+        'ADC_TOKEN_ACQUISITION_FAILED',
+        'Google ADC returned an empty or malformed access token. Run "gcloud auth application-default login" first.'
+      );
+    }
+
+    cachedToken = token;
+    // Refresh proactively after 40 minutes (typical expiry is 60 minutes)
+    cachedExpiresAtMs = nowImpl() + cacheTtlMs;
+    return cachedToken;
   };
 }
 

@@ -34,7 +34,7 @@ Wave-based, zero-overwrite Firestore REST API v1 importer using **Google Applica
   - `200 OK` + **different canonical SHA-256** → **immediate HARD STOP** (no overwrite).
 - **Data fidelity:** Never alters document IDs, field names, typed values, or `stringValue` (preserves legacy `firebasestorage.googleapis.com` URL in `uploaded_files/file_verify_1793518776553`). Never injects `createTime`, `updateTime`, or `name` into `fields`; stores original snapshot metadata separately in the external checkpoint for reconciliation.
 - **Reference guard:** Rewrites `referenceValue` only when matching the exact source prefix; hard-stops if any `referenceValue` lies outside the allowed prefix.
-- **Zero credential leaks:** Acquires short-lived ADC access tokens via `gcloud auth application-default print-access-token` and never prints or writes tokens to logs or checkpoints.
+- **Zero credential leaks:** Acquires short-lived ADC access tokens via `gcloud.cmd auth application-default print-access-token --quiet` through `cmd.exe` (`ComSpec`) with fixed arguments on Windows, or directly via `gcloud` on Linux/macOS (15s timeout, 40-minute in-memory cache, `shell` disabled). Never prints or writes tokens to logs, errors, or checkpoints.
 
 ---
 
