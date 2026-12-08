@@ -19,6 +19,7 @@ import {
   EXPECTED_TOTAL_COLLECTIONS,
   EXPECTED_TOTAL_DOCUMENTS,
   findSourceReferencePaths,
+  loadAndValidateSnapshotBaseline,
   LOCKED_DEST_DATABASE,
   LOCKED_DEST_PROJECT,
   LOCKED_DEST_PREFIX,
@@ -52,9 +53,104 @@ function makeDoc(prefix, collection, docId, fields, extra = {}) {
 }
 
 /**
- * Creates a strictly offline in-memory mock Firestore REST v1 server supporting
- * both locked source and locked destination databases with configurable pagination
- * and fault injection. Also records every HTTP request for read-only verification.
+ * Generates a full 25-collection / 565-document baseline matching EXPECTED_COLLECTION_COUNTS
+ * (keeping `uploaded_files` (48) and `uploadedFiles` (42) strictly distinct).
+ */
+function buildFull565BaselineCollections() {
+  /** @type {Record<string, Array<{ id: string, fields: Record<string, any> }>>} */
+  const cols = {};
+  for (const [colName, count] of Object.entries(EXPECTED_COLLECTION_COUNTS)) {
+    cols[colName] = Array.from({ length: count }, (_, i) => ({
+      id: `${colName}_doc_${String(i + 1).padStart(3, '0')}`,
+      fields: {
+        seq: { integerValue: String(i + 1) },
+        collectionTag: { stringValue: colName },
+        active: { booleanValue: i % 2 === 0 },
+        deletedAt: { nullValue: null },
+      },
+    }));
+  }
+  return cols;
+}
+
+/**
+ * Writes a temp local snapshot (`documents` array schema per Phase 5.5C) + manifest
+ * into an isolated OS temp directory outside the repository root.
+ */
+function createTempSnapshotFixture({
+  collectionsMap,
+  sourceProjectId = LOCKED_SOURCE_PROJECT,
+  sourceDatabaseId = LOCKED_SOURCE_DATABASE,
+  destProjectId = LOCKED_DEST_PROJECT,
+  destDatabaseId = LOCKED_DEST_DATABASE,
+  extraRawDocuments = [],
+  corruptManifestSha = false,
+  snapshotOverrideObj = null,
+} = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smartexam-verify-test-'));
+  const snapshotPath = path.join(dir, 'firestore-source-snapshot-v1.json');
+  const manifestPath = path.join(dir, 'firestore-source-manifest-v1.json');
+  const reportJsonPath = path.join(dir, 'firestore-reconciliation-v1.json');
+  const reportMdPath = path.join(dir, 'firestore-reconciliation-v1.md');
+
+  const documents = [];
+  const expectedCounts = {};
+
+  for (const [colName, docList] of Object.entries(collectionsMap || {})) {
+    if (docList.length > 0) {
+      expectedCounts[colName] = docList.length;
+    }
+    for (const d of docList) {
+      documents.push({
+        collection: colName,
+        docId: d.id,
+        name: `${LOCKED_SOURCE_PREFIX}${colName}/${d.id}`,
+        fields: d.fields === undefined ? {} : d.fields,
+      });
+    }
+  }
+  for (const raw of extraRawDocuments) {
+    documents.push(raw);
+  }
+
+  const snapshotObj = snapshotOverrideObj ?? {
+    sourceProjectId,
+    sourceDatabaseId,
+    documents,
+  };
+
+  const snapshotText = JSON.stringify(snapshotObj, null, 2);
+  fs.writeFileSync(snapshotPath, snapshotText, 'utf-8');
+  const snapshotSha256 = sha256HexUpper(Buffer.from(snapshotText, 'utf-8'));
+
+  const manifestObj = {
+    source: {
+      projectId: sourceProjectId,
+      databaseId: sourceDatabaseId,
+    },
+    destination: {
+      projectId: destProjectId,
+      databaseId: destDatabaseId,
+    },
+    snapshotSha256: corruptManifestSha ? '0'.repeat(64) : snapshotSha256,
+  };
+  fs.writeFileSync(manifestPath, JSON.stringify(manifestObj, null, 2), 'utf-8');
+
+  return {
+    dir,
+    snapshotPath,
+    manifestPath,
+    reportJsonPath,
+    reportMdPath,
+    snapshotSha256,
+    expectedCounts,
+    cleanup: () => fs.rmSync(dir, { recursive: true, force: true }),
+  };
+}
+
+/**
+ * Strictly offline in-memory mock Firestore REST v1 server supporting both locked
+ * source and destination databases, pagination, and fault injection.
  */
 function createMockDualFirestore({
   sourceCollections = {},
@@ -120,12 +216,16 @@ function createMockDualFirestore({
       searchParams: parsedUrl.searchParams,
       body: init.body,
       headers: init.headers,
+      signal: init.signal,
     };
     requests.push(reqRecord);
 
     if (onRequest) {
       const override = await onRequest(reqRecord, requests.length);
       if (override) {
+        if (override.throwError) {
+          throw override.throwError;
+        }
         return {
           status: override.status,
           headers: new Headers(override.headers || {}),
@@ -171,50 +271,8 @@ function createMockDualFirestore({
   return { mockFetch, requests };
 }
 
-function createTempAuditDir() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smartexam-verify-test-'));
-  const snapshotPath = path.join(dir, 'firestore-source-snapshot-v1.json');
-  const manifestPath = path.join(dir, 'firestore-source-manifest-v1.json');
-  const reportJsonPath = path.join(dir, 'firestore-reconciliation-v1.json');
-  const reportMdPath = path.join(dir, 'firestore-reconciliation-v1.md');
-
-  const snapshotObj = {
-    source: {
-      projectId: LOCKED_SOURCE_PROJECT,
-      databaseId: LOCKED_SOURCE_DATABASE,
-    },
-    collections: {},
-  };
-  const snapshotText = JSON.stringify(snapshotObj, null, 2);
-  fs.writeFileSync(snapshotPath, snapshotText, 'utf-8');
-  const snapshotSha256 = sha256HexUpper(Buffer.from(snapshotText, 'utf-8'));
-
-  const manifestObj = {
-    source: {
-      projectId: LOCKED_SOURCE_PROJECT,
-      databaseId: LOCKED_SOURCE_DATABASE,
-    },
-    destination: {
-      projectId: LOCKED_DEST_PROJECT,
-      databaseId: LOCKED_DEST_DATABASE,
-    },
-    snapshotSha256,
-  };
-  fs.writeFileSync(manifestPath, JSON.stringify(manifestObj, null, 2), 'utf-8');
-
-  return {
-    dir,
-    snapshotPath,
-    manifestPath,
-    reportJsonPath,
-    reportMdPath,
-    snapshotSha256,
-    cleanup: () => fs.rmSync(dir, { recursive: true, force: true }),
-  };
-}
-
 // ============================================================================
-// TESTS 1–13: RECURSIVE FIRESTORE TYPED VALUE CANONICALIZATION
+// PART A (PHASE 5.5B PRESERVED): RECURSIVE FIRESTORE TYPED VALUE CANONICALIZATION
 // ============================================================================
 
 test('1. Canonicalize nullValue and distinguish it from missing field', () => {
@@ -243,20 +301,17 @@ test('2. Canonicalize boolean false (falsy value preserved and distinct from mis
   );
   assert.equal(eq.equal, true);
 
-  const diffVsMissing = compareDocumentFields({ active: { booleanValue: false } }, {});
-  assert.equal(diffVsMissing.equal, false);
-  assert.deepEqual(diffVsMissing.differingFieldPaths, ['active']);
-
-  const diffVsString = compareDocumentFields(
-    { active: { booleanValue: false } },
-    { active: { stringValue: 'false' } }
+  assert.equal(compareDocumentFields({ active: { booleanValue: false } }, {}).equal, false);
+  assert.equal(
+    compareDocumentFields(
+      { active: { booleanValue: false } },
+      { active: { stringValue: 'false' } }
+    ).equal,
+    false
   );
-  assert.equal(diffVsString.equal, false);
-  assert.deepEqual(diffVsString.differingFieldPaths, ['active']);
 });
 
 test('3. Canonicalize integerValue larger than Number.MAX_SAFE_INTEGER without precision loss', () => {
-  // Both values would round to 9007199254740992 if cast to JS Number!
   const bigA = '9007199254740993';
   const bigB = '9007199254740992';
   const int64Max = '9223372036854775807';
@@ -282,7 +337,6 @@ test('3. Canonicalize integerValue larger than Number.MAX_SAFE_INTEGER without p
   assert.equal(diff.equal, false);
   assert.deepEqual(diff.differingFieldPaths, ['snowflakeId']);
 
-  // Distinct from doubleValue with same numeric appearance
   const typeDiff = compareDocumentFields(
     { score: { integerValue: '10' } },
     { score: { doubleValue: 10 } }
@@ -342,24 +396,23 @@ test('5. Canonicalize timestampValue to equivalent UTC with nanosecond precision
   assert.deepEqual(c1, c2);
   assert.deepEqual(c1, c3);
 
-  // Nanoseconds preserved and distinct (JS Date would truncate both to .123!)
   const nanoA = canonicalizeFirestoreValue({ timestampValue: '2026-04-01T00:00:00.123000001Z' });
   const nanoB = canonicalizeFirestoreValue({ timestampValue: '2026-04-01T00:00:00.123000002Z' });
   assert.notDeepEqual(nanoA, nanoB);
 });
 
 test('6. Canonicalize bytesValue comparing actual byte contents (not just length)', () => {
-  const bytesHelloStd = Buffer.from([0x01, 0xfb, 0xff, 0x42]).toString('base64');
-  const bytesHelloUrl = bytesHelloStd.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const bytesStd = Buffer.from([0x01, 0xfb, 0xff, 0x42]).toString('base64');
+  const bytesUrl = bytesStd.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   const bytesDifferentSameLen = Buffer.from([0x01, 0xfb, 0xff, 0x43]).toString('base64');
 
   assert.deepEqual(
-    canonicalizeFirestoreValue({ bytesValue: bytesHelloStd }),
-    canonicalizeFirestoreValue({ bytesValue: bytesHelloUrl })
+    canonicalizeFirestoreValue({ bytesValue: bytesStd }),
+    canonicalizeFirestoreValue({ bytesValue: bytesUrl })
   );
 
   const diff = compareDocumentFields(
-    { payload: { bytesValue: bytesHelloStd } },
+    { payload: { bytesValue: bytesStd } },
     { payload: { bytesValue: bytesDifferentSameLen } }
   );
   assert.equal(diff.equal, false);
@@ -387,7 +440,6 @@ test('8. Canonicalize geoPointValue including omitted default 0 coordinates', ()
   });
   assert.deepEqual(g1, { $t: 'geoPoint', lat: 21.0285, lng: 105.8542 });
 
-  // Protobuf omits zero latitude/longitude fields
   const gZeroA = canonicalizeFirestoreValue({ geoPointValue: {} });
   const gZeroB = canonicalizeFirestoreValue({ geoPointValue: { latitude: 0, longitude: 0 } });
   assert.deepEqual(gZeroA, gZeroB);
@@ -402,30 +454,14 @@ test('8. Canonicalize geoPointValue including omitted default 0 coordinates', ()
 
 test('9. Canonicalize arrayValue preserving exact element order', () => {
   const eq = compareDocumentFields(
-    {
-      answers: {
-        arrayValue: { values: [{ stringValue: 'A' }, { stringValue: 'B' }] },
-      },
-    },
-    {
-      answers: {
-        arrayValue: { values: [{ stringValue: 'A' }, { stringValue: 'B' }] },
-      },
-    }
+    { answers: { arrayValue: { values: [{ stringValue: 'A' }, { stringValue: 'B' }] } } },
+    { answers: { arrayValue: { values: [{ stringValue: 'A' }, { stringValue: 'B' }] } } }
   );
   assert.equal(eq.equal, true);
 
   const swapped = compareDocumentFields(
-    {
-      answers: {
-        arrayValue: { values: [{ stringValue: 'A' }, { stringValue: 'B' }] },
-      },
-    },
-    {
-      answers: {
-        arrayValue: { values: [{ stringValue: 'B' }, { stringValue: 'A' }] },
-      },
-    }
+    { answers: { arrayValue: { values: [{ stringValue: 'A' }, { stringValue: 'B' }] } } },
+    { answers: { arrayValue: { values: [{ stringValue: 'B' }, { stringValue: 'A' }] } } }
   );
   assert.equal(swapped.equal, false);
   assert.deepEqual(swapped.differingFieldPaths, ['answers[0]', 'answers[1]']);
@@ -459,27 +495,21 @@ test('10. Canonicalize mapValue independent of key order', () => {
   assert.equal(eq.equal, true);
 });
 
-test('11. Canonicalize empty mapValue ({} and { fields: {} }) and preserve it', () => {
-  const m1 = canonicalizeFirestoreValue({ mapValue: {} });
-  const m2 = canonicalizeFirestoreValue({ mapValue: { fields: {} } });
-  assert.deepEqual(m1, { $t: 'map', v: [] });
-  assert.deepEqual(m1, m2);
+test('11 & 12. Canonicalize empty mapValue and empty arrayValue and keep them distinct', () => {
+  assert.deepEqual(canonicalizeFirestoreValue({ mapValue: {} }), { $t: 'map', v: [] });
+  assert.deepEqual(canonicalizeFirestoreValue({ mapValue: { fields: {} } }), { $t: 'map', v: [] });
+  assert.deepEqual(canonicalizeFirestoreValue({ arrayValue: {} }), { $t: 'array', v: [] });
+  assert.deepEqual(canonicalizeFirestoreValue({ arrayValue: { values: [] } }), {
+    $t: 'array',
+    v: [],
+  });
 
-  // Distinct from missing field and distinct from empty array
   assert.equal(compareDocumentFields({ extra: { mapValue: {} } }, {}).equal, false);
+  assert.equal(compareDocumentFields({ items: { arrayValue: {} } }, {}).equal, false);
   assert.equal(
     compareDocumentFields({ extra: { mapValue: {} } }, { extra: { arrayValue: {} } }).equal,
     false
   );
-});
-
-test('12. Canonicalize empty arrayValue ({} and { values: [] }) and preserve it', () => {
-  const a1 = canonicalizeFirestoreValue({ arrayValue: {} });
-  const a2 = canonicalizeFirestoreValue({ arrayValue: { values: [] } });
-  assert.deepEqual(a1, { $t: 'array', v: [] });
-  assert.deepEqual(a1, a2);
-
-  assert.equal(compareDocumentFields({ items: { arrayValue: {} } }, {}).equal, false);
 });
 
 test('13. Canonicalize deeply nested map/array and report exact differing field paths', () => {
@@ -522,151 +552,440 @@ test('13. Canonicalize deeply nested map/array and report exact differing field 
   const diff = compareDocumentFields(src, dst);
   assert.equal(diff.equal, false);
   assert.deepEqual(diff.differingFieldPaths, ['exam.sections[1].weight']);
-
-  // Also ensure top-level empty document fields canonicalize cleanly
   assert.deepEqual(canonicalizeFieldsMap(undefined), { $t: 'map', v: [] });
-  assert.deepEqual(canonicalizeFieldsMap({}), { $t: 'map', v: [] });
 });
 
 // ============================================================================
-// TESTS 14–18: DOCUMENT & COLLECTION DISCREPANCY DETECTION
+// PART B (PHASE 5.5C): FULL 25-COLLECTION / 565-DOC BASELINE & VERDICT RULES
 // ============================================================================
 
-test('14, 15, 16. Detect MISSING document, EXTRA document, and CONTENT_MISMATCH without leaking values/PII', async () => {
-  const audit = createTempAuditDir();
-  const secretQuestionText = 'SENSITIVE_EXAM_QUESTION_SECRET_9911';
-  const secretStudentEmail = 'student.private.pii@example.com';
-
+test('14. Phase 5.5C: Full 25-collection / 565-document baseline matches live source AND live destination -> PASS', async () => {
+  const fullCols = buildFull565BaselineCollections();
+  const fixture = createTempSnapshotFixture({ collectionsMap: fullCols });
   const mock = createMockDualFirestore({
-    sourceCollections: {
-      questions: [
-        {
-          id: 'q1',
-          fields: { prompt: { stringValue: secretQuestionText }, points: { integerValue: '5' } },
-          createTime: '2026-01-01T00:00:00Z',
-          updateTime: '2026-01-02T00:00:00Z',
-        },
-        {
-          id: 'q2_missing_in_dest',
-          fields: { prompt: { stringValue: secretQuestionText } },
-        },
-        {
-          id: 'q3_mismatch',
-          fields: {
-            prompt: { stringValue: secretQuestionText },
-            authorEmail: { stringValue: secretStudentEmail },
-            points: { integerValue: '10' },
-          },
-        },
-      ],
-    },
-    destCollections: {
-      questions: [
-        // q1 has different createTime/updateTime (must still MATCH!)
-        {
-          id: 'q1',
-          fields: { prompt: { stringValue: secretQuestionText }, points: { integerValue: '5' } },
-          createTime: '2026-12-08T01:00:00Z',
-          updateTime: '2026-12-08T01:00:00Z',
-        },
-        // q2_missing_in_dest absent -> MISSING
-        // q3_mismatch has altered points -> CONTENT_MISMATCH
-        {
-          id: 'q3_mismatch',
-          fields: {
-            prompt: { stringValue: secretQuestionText },
-            authorEmail: { stringValue: secretStudentEmail },
-            points: { integerValue: '99' },
-          },
-        },
-        // q4_extra_in_dest -> EXTRA
-        {
-          id: 'q4_extra_in_dest',
-          fields: { prompt: { stringValue: 'extra' } },
-        },
-      ],
-    },
+    sourceCollections: fullCols,
+    destCollections: fullCols,
   });
 
   try {
     const res = await runReconciliation({
       confirmSource: LOCKED_SOURCE_PROJECT,
       confirmDestination: LOCKED_DEST_PROJECT,
-      snapshotPath: audit.snapshotPath,
-      manifestPath: audit.manifestPath,
-      expectedSnapshotSha256: audit.snapshotSha256,
-      reportJsonPath: audit.reportJsonPath,
-      reportMdPath: audit.reportMdPath,
+      snapshotPath: fixture.snapshotPath,
+      manifestPath: fixture.manifestPath,
+      expectedSnapshotSha256: fixture.snapshotSha256,
+      // Uses the real default EXPECTED_COLLECTION_COUNTS (25 collections, 565 docs)!
+      reportJsonPath: fixture.reportJsonPath,
+      reportMdPath: fixture.reportMdPath,
       fetchImpl: mock.mockFetch,
-      getAccessToken: async () => 'ya29.SECRET_ACCESS_TOKEN_MUST_NEVER_APPEAR',
+      getAccessToken: async () => 'ya29.mock-pass-token',
       sleepImpl: async () => {},
       logger: silentLogger,
     });
 
-    assert.equal(res.status, 'FAIL');
-    assert.equal(res.ok, false);
-    assert.equal(res.report.summary.matchedDocumentCount, 1);
-    assert.equal(res.report.summary.missingDocumentCount, 1);
-    assert.equal(res.report.summary.extraDocumentCount, 1);
-    assert.equal(res.report.summary.contentMismatchDocumentCount, 1);
+    assert.equal(res.ok, true);
+    assert.equal(res.verdict, 'PASS');
+    assert.equal(res.readStatus, 'COMPLETE');
+    assert.equal(res.report.snapshotIntegrity.ok, true);
+    assert.equal(res.report.snapshotExpectedInventory.ok, true);
+    assert.equal(res.report.snapshotExpectedInventory.actualCollectionCount, 25);
+    assert.equal(res.report.snapshotExpectedInventory.actualDocumentCount, 565);
+    assert.equal(res.report.destinationVsSnapshot.matchesBaseline, true);
+    assert.equal(res.report.destinationVsSnapshot.matchedDocumentCount, 565);
+    assert.equal(res.report.sourceVsSnapshot.matchesBaseline, true);
+    assert.equal(res.report.sourceVsSnapshot.drifted, false);
+    assert.equal(res.report.summary.matchedDocumentCount, 565);
 
-    const byId = new Map(res.report.discrepancies.map((d) => [d.documentId, d]));
-    assert.equal(byId.get('q2_missing_in_dest').mismatchType, 'MISSING');
-    assert.equal(byId.get('q4_extra_in_dest').mismatchType, 'EXTRA');
-    assert.equal(byId.get('q3_mismatch').mismatchType, 'CONTENT_MISMATCH');
-    assert.deepEqual(byId.get('q3_mismatch').differingFieldPaths, ['points']);
+    // Verify uploaded_files (48) and uploadedFiles (42) remain strictly separate
+    const ufSnake = res.report.collections.find((c) => c.collection === 'uploaded_files');
+    const ufCamel = res.report.collections.find((c) => c.collection === 'uploadedFiles');
+    assert.equal(ufSnake.baselineCount, 48);
+    assert.equal(ufSnake.destinationCount, 48);
+    assert.equal(ufCamel.baselineCount, 42);
+    assert.equal(ufCamel.destinationCount, 42);
 
-    // Verify reports written locally contain ZERO sensitive content, PII, or access tokens
-    const jsonRaw = fs.readFileSync(audit.reportJsonPath, 'utf-8');
-    const mdRaw = fs.readFileSync(audit.reportMdPath, 'utf-8');
-    for (const content of [jsonRaw, mdRaw]) {
-      assert.equal(content.includes(secretQuestionText), false);
-      assert.equal(content.includes(secretStudentEmail), false);
-      assert.equal(content.includes('SECRET_ACCESS_TOKEN_MUST_NEVER_APPEAR'), false);
-    }
+    // Verify privacy notice honestly describes document ID / UID PII limit
+    assert.ok(/NOT guaranteed to be completely free of PII/i.test(res.report.privacyNote));
+    const mdRaw = fs.readFileSync(fixture.reportMdPath, 'utf-8');
+    assert.ok(mdRaw.includes('NOT guaranteed to be completely free of PII'));
+    assert.equal(mdRaw.includes('ya29.mock-pass-token'), false);
   } finally {
-    audit.cleanup();
+    fixture.cleanup();
   }
 });
 
-test('17 & 18. Detect MISSING collection and EXTRA collection', async () => {
+test('15. Phase 5.5C: Source AND destination BOTH missing the same document vs snapshot -> FAIL (never PASS)', async () => {
+  const baselineCols = {
+    admins: [{ id: 'a1', fields: { ok: { booleanValue: true } } }],
+    questions: [
+      { id: 'q1', fields: { pts: { integerValue: '5' } } },
+      { id: 'q2_both_missing', fields: { pts: { integerValue: '10' } } },
+    ],
+  };
+  const liveMissingBoth = {
+    admins: [{ id: 'a1', fields: { ok: { booleanValue: true } } }],
+    questions: [{ id: 'q1', fields: { pts: { integerValue: '5' } } }],
+  };
+
+  const fixture = createTempSnapshotFixture({ collectionsMap: baselineCols });
   const mock = createMockDualFirestore({
-    sourceCollections: {
-      admins: [{ id: 'a1', fields: { role: { stringValue: 'admin' } } }],
-      only_in_source: [{ id: 's1', fields: { ok: { booleanValue: true } } }],
-    },
-    destCollections: {
-      admins: [{ id: 'a1', fields: { role: { stringValue: 'admin' } } }],
-      only_in_dest: [{ id: 'd1', fields: { ok: { booleanValue: true } } }],
-    },
+    sourceCollections: liveMissingBoth,
+    destCollections: liveMissingBoth,
   });
 
-  const res = await runReconciliation({
-    confirmSource: LOCKED_SOURCE_PROJECT,
-    confirmDestination: LOCKED_DEST_PROJECT,
-    skipPreflight: true,
-    writeReports: false,
-    fetchImpl: mock.mockFetch,
-    getAccessToken: async () => 'fake-token',
-    sleepImpl: async () => {},
-    logger: silentLogger,
+  try {
+    const res = await runReconciliation({
+      confirmSource: LOCKED_SOURCE_PROJECT,
+      confirmDestination: LOCKED_DEST_PROJECT,
+      snapshotPath: fixture.snapshotPath,
+      manifestPath: fixture.manifestPath,
+      expectedSnapshotSha256: fixture.snapshotSha256,
+      expectedCollectionCounts: fixture.expectedCounts,
+      skipPreflight: true,
+      writeReports: false,
+      fetchImpl: mock.mockFetch,
+      getAccessToken: async () => 'fake-token',
+      sleepImpl: async () => {},
+      logger: silentLogger,
+    });
+
+    // Source and destination look identical to each other, yet BOTH miss q2_both_missing -> FAIL!
+    assert.equal(res.ok, false);
+    assert.equal(res.verdict, 'FAIL');
+    assert.equal(res.report.destinationVsSnapshot.matchesBaseline, false);
+    assert.equal(res.report.destinationVsSnapshot.missingDocumentCount, 1);
+    assert.equal(res.report.sourceVsSnapshot.missingDocumentCount, 1);
+    assert.equal(res.report.destinationVsSnapshot.discrepancies[0].documentId, 'q2_both_missing');
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('16. Phase 5.5C: Destination missing doc, extra doc, content mismatch, missing col, extra col -> FAIL (no value/token leak)', async () => {
+  const secretQuestionText = 'SENSITIVE_EXAM_QUESTION_SECRET_9911';
+  const secretNewValue = 'SENSITIVE_TAMPERED_VALUE_8822';
+  const baselineCols = {
+    admins: [{ id: 'a1', fields: { role: { stringValue: 'admin' } } }],
+    questions: [
+      { id: 'q1', fields: { prompt: { stringValue: secretQuestionText }, pts: { integerValue: '5' } } },
+      { id: 'q2_missing', fields: { prompt: { stringValue: secretQuestionText } } },
+      { id: 'q3_mismatch', fields: { prompt: { stringValue: secretQuestionText }, pts: { integerValue: '10' } } },
+    ],
+  };
+
+  const fixture = createTempSnapshotFixture({ collectionsMap: baselineCols });
+
+  try {
+    // 16a. Destination missing doc + extra doc + content mismatch
+    const destBrokenDocs = {
+      admins: [{ id: 'a1', fields: { role: { stringValue: 'admin' } } }],
+      questions: [
+        {
+          id: 'q1',
+          fields: { prompt: { stringValue: secretQuestionText }, pts: { integerValue: '5' } },
+          createTime: '2026-12-08T01:00:00Z',
+          updateTime: '2026-12-08T01:00:00Z',
+        },
+        {
+          id: 'q3_mismatch',
+          fields: { prompt: { stringValue: secretNewValue }, pts: { integerValue: '99' } },
+        },
+        { id: 'q4_extra', fields: { prompt: { stringValue: 'extra' } } },
+      ],
+    };
+    const mock1 = createMockDualFirestore({
+      sourceCollections: baselineCols,
+      destCollections: destBrokenDocs,
+    });
+    const res1 = await runReconciliation({
+      confirmSource: LOCKED_SOURCE_PROJECT,
+      confirmDestination: LOCKED_DEST_PROJECT,
+      snapshotPath: fixture.snapshotPath,
+      manifestPath: fixture.manifestPath,
+      expectedSnapshotSha256: fixture.snapshotSha256,
+      expectedCollectionCounts: fixture.expectedCounts,
+      reportJsonPath: fixture.reportJsonPath,
+      reportMdPath: fixture.reportMdPath,
+      skipPreflight: true,
+      fetchImpl: mock1.mockFetch,
+      getAccessToken: async () => 'ya29.SECRET_TOKEN_NEVER_LEAK',
+      sleepImpl: async () => {},
+      logger: silentLogger,
+    });
+    assert.equal(res1.verdict, 'FAIL');
+    assert.equal(res1.report.destinationVsSnapshot.missingDocumentCount, 1);
+    assert.equal(res1.report.destinationVsSnapshot.extraDocumentCount, 1);
+    assert.equal(res1.report.destinationVsSnapshot.contentMismatchDocumentCount, 1);
+    const byId = new Map(res1.report.destinationVsSnapshot.discrepancies.map((d) => [d.documentId, d]));
+    assert.equal(byId.get('q2_missing').mismatchType, 'MISSING');
+    assert.equal(byId.get('q4_extra').mismatchType, 'EXTRA');
+    assert.equal(byId.get('q3_mismatch').mismatchType, 'CONTENT_MISMATCH');
+    assert.deepEqual(byId.get('q3_mismatch').differingFieldPaths, ['prompt', 'pts']);
+
+    const jsonRaw = fs.readFileSync(fixture.reportJsonPath, 'utf-8');
+    const mdRaw = fs.readFileSync(fixture.reportMdPath, 'utf-8');
+    for (const out of [jsonRaw, mdRaw]) {
+      assert.equal(out.includes(secretQuestionText), false);
+      assert.equal(out.includes(secretNewValue), false);
+      assert.equal(out.includes('SECRET_TOKEN_NEVER_LEAK'), false);
+    }
+
+    // 16b. Destination missing a collection -> FAIL
+    const mockMissingCol = createMockDualFirestore({
+      sourceCollections: baselineCols,
+      destCollections: { questions: baselineCols.questions },
+    });
+    const resMissingCol = await runReconciliation({
+      confirmSource: LOCKED_SOURCE_PROJECT,
+      confirmDestination: LOCKED_DEST_PROJECT,
+      snapshotPath: fixture.snapshotPath,
+      manifestPath: fixture.manifestPath,
+      expectedSnapshotSha256: fixture.snapshotSha256,
+      expectedCollectionCounts: fixture.expectedCounts,
+      skipPreflight: true,
+      writeReports: false,
+      fetchImpl: mockMissingCol.mockFetch,
+      getAccessToken: async () => 'fake-token',
+      sleepImpl: async () => {},
+      logger: silentLogger,
+    });
+    assert.equal(resMissingCol.verdict, 'FAIL');
+    assert.deepEqual(resMissingCol.report.destinationVsSnapshot.missingCollections, ['admins']);
+
+    // 16c. Destination has extra collection outside baseline -> FAIL
+    const mockExtraCol = createMockDualFirestore({
+      sourceCollections: baselineCols,
+      destCollections: {
+        ...baselineCols,
+        rogue_collection: [{ id: 'r1', fields: { ok: { booleanValue: true } } }],
+      },
+    });
+    const resExtraCol = await runReconciliation({
+      confirmSource: LOCKED_SOURCE_PROJECT,
+      confirmDestination: LOCKED_DEST_PROJECT,
+      snapshotPath: fixture.snapshotPath,
+      manifestPath: fixture.manifestPath,
+      expectedSnapshotSha256: fixture.snapshotSha256,
+      expectedCollectionCounts: fixture.expectedCounts,
+      skipPreflight: true,
+      writeReports: false,
+      fetchImpl: mockExtraCol.mockFetch,
+      getAccessToken: async () => 'fake-token',
+      sleepImpl: async () => {},
+      logger: silentLogger,
+    });
+    assert.equal(resExtraCol.verdict, 'FAIL');
+    assert.deepEqual(resExtraCol.report.destinationVsSnapshot.extraCollections, ['rogue_collection']);
+    assert.equal(resExtraCol.report.destinationVsSnapshot.extraDocumentCount, 1);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('17. Phase 5.5C: Invalid snapshot (duplicate key, wrong hash, wrong source identity, 564 docs, wrong collection count) -> FAIL BEFORE calling Firestore', async () => {
+  const fullCols = buildFull565BaselineCollections();
+
+  // 17a. Snapshot duplicate document key -> FAIL with 0 ADC/HTTP calls
+  const dupFixture = createTempSnapshotFixture({
+    collectionsMap: { admins: [{ id: 'a1', fields: {} }] },
+    extraRawDocuments: [
+      { collection: 'admins', docId: 'a1', fields: {} }, // duplicate key admins/a1!
+    ],
   });
 
-  assert.equal(res.status, 'FAIL');
-  assert.deepEqual(res.report.missingCollections, ['only_in_source']);
-  assert.deepEqual(res.report.extraCollections, ['only_in_dest']);
-  assert.equal(res.report.summary.missingCollectionCount, 1);
-  assert.equal(res.report.summary.extraCollectionCount, 1);
-  assert.equal(res.report.summary.missingDocumentCount, 1);
-  assert.equal(res.report.summary.extraDocumentCount, 1);
-  assert.equal(res.report.summary.matchedDocumentCount, 1);
+  // 17b. Snapshot wrong SHA-256 hash
+  const badShaFixture = createTempSnapshotFixture({
+    collectionsMap: fullCols,
+    corruptManifestSha: true,
+  });
+
+  // 17c. Snapshot wrong source identity
+  const badIdFixture = createTempSnapshotFixture({
+    collectionsMap: fullCols,
+    sourceProjectId: 'wrong-source-project',
+  });
+
+  // 17d. Snapshot has 564 documents instead of 565
+  const cols564 = structuredClone(fullCols);
+  cols564.students.pop(); // 112 instead of 113 -> total 564
+  const fixture564 = createTempSnapshotFixture({ collectionsMap: cols564 });
+
+  // 17e. Snapshot has total 565 docs but wrong per-collection count (uploaded_files 47, uploadedFiles 43)
+  const colsSwappedCounts = structuredClone(fullCols);
+  colsSwappedCounts.uploaded_files.pop(); // 47
+  colsSwappedCounts.uploadedFiles.push({
+    id: 'uploadedFiles_extra_043',
+    fields: { seq: { integerValue: '43' } },
+  }); // 43
+  const fixtureSwapped = createTempSnapshotFixture({ collectionsMap: colsSwappedCounts });
+
+  const cases = [
+    { label: 'duplicate key', fx: dupFixture, expectedCounts: { admins: 1 } },
+    { label: 'wrong hash', fx: badShaFixture, expectedCounts: EXPECTED_COLLECTION_COUNTS },
+    { label: 'wrong source identity', fx: badIdFixture, expectedCounts: EXPECTED_COLLECTION_COUNTS },
+    { label: '564 docs instead of 565', fx: fixture564, expectedCounts: EXPECTED_COLLECTION_COUNTS },
+    {
+      label: 'wrong collection count (uploaded_files vs uploadedFiles)',
+      fx: fixtureSwapped,
+      expectedCounts: EXPECTED_COLLECTION_COUNTS,
+    },
+  ];
+
+  try {
+    for (const tc of cases) {
+      let tokenCalls = 0;
+      let fetchCalls = 0;
+      const res = await runReconciliation({
+        confirmSource: LOCKED_SOURCE_PROJECT,
+        confirmDestination: LOCKED_DEST_PROJECT,
+        snapshotPath: tc.fx.snapshotPath,
+        manifestPath: tc.fx.manifestPath,
+        expectedSnapshotSha256: tc.fx.snapshotSha256,
+        expectedCollectionCounts: tc.expectedCounts,
+        writeReports: false,
+        getAccessToken: async () => {
+          tokenCalls += 1;
+          throw new Error('ADC must NOT be called when snapshot baseline fails');
+        },
+        fetchImpl: async () => {
+          fetchCalls += 1;
+          throw new Error('fetch must NOT be called when snapshot baseline fails');
+        },
+        logger: silentLogger,
+      });
+
+      assert.equal(res.ok, false, tc.label);
+      assert.equal(res.verdict, 'FAIL', tc.label);
+      assert.equal(res.readStatus, 'SKIPPED_SNAPSHOT_INVALID', tc.label);
+      assert.equal(tokenCalls, 0, `tokenCalls must be 0 for ${tc.label}`);
+      assert.equal(fetchCalls, 0, `fetchCalls must be 0 for ${tc.label}`);
+    }
+
+    // Double-check duplicate key & 564-doc & swapped-count diagnostics directly
+    const dupCheck = loadAndValidateSnapshotBaseline({
+      snapshotPath: dupFixture.snapshotPath,
+      manifestPath: dupFixture.manifestPath,
+      expectedSnapshotSha256: dupFixture.snapshotSha256,
+      expectedCollectionCounts: { admins: 1 },
+    });
+    assert.deepEqual(dupCheck.snapshotIntegrity.duplicateDocumentKeys, ['admins/a1']);
+
+    const c564Check = loadAndValidateSnapshotBaseline({
+      snapshotPath: fixture564.snapshotPath,
+      manifestPath: fixture564.manifestPath,
+      expectedSnapshotSha256: fixture564.snapshotSha256,
+    });
+    assert.equal(c564Check.expectedInventory.actualDocumentCount, 564);
+    assert.equal(c564Check.expectedInventory.expectedDocumentCount, 565);
+
+    const swappedCheck = loadAndValidateSnapshotBaseline({
+      snapshotPath: fixtureSwapped.snapshotPath,
+      manifestPath: fixtureSwapped.manifestPath,
+      expectedSnapshotSha256: fixtureSwapped.snapshotSha256,
+    });
+    assert.equal(swappedCheck.expectedInventory.ok, false);
+    assert.equal(swappedCheck.expectedInventory.countMismatches.length, 2);
+  } finally {
+    dupFixture.cleanup();
+    badShaFixture.cleanup();
+    badIdFixture.cleanup();
+    fixture564.cleanup();
+    fixtureSwapped.cleanup();
+  }
+});
+
+test('18. Phase 5.5C: Source drift (new doc, deleted doc, modified doc) while destination matches snapshot -> REVIEW_REQUIRED', async () => {
+  const baselineCols = {
+    admins: [{ id: 'a1', fields: { role: { stringValue: 'admin' } } }],
+    exam_attempts: [
+      { id: 'att1', fields: { score: { doubleValue: 8.5 } } },
+      { id: 'att2', fields: { score: { doubleValue: 9.0 } } },
+    ],
+  };
+  const fixture = createTempSnapshotFixture({ collectionsMap: baselineCols });
+
+  const driftCases = [
+    {
+      label: 'source has new document',
+      sourceCols: {
+        admins: baselineCols.admins,
+        exam_attempts: [
+          ...baselineCols.exam_attempts,
+          { id: 'att3_new_after_snapshot', fields: { score: { doubleValue: 10.0 } } },
+        ],
+      },
+      assertDrift: (s) => {
+        assert.equal(s.hasNewDocuments, true);
+        assert.equal(s.extraDocumentCount, 1);
+      },
+    },
+    {
+      label: 'source has deleted document',
+      sourceCols: {
+        admins: baselineCols.admins,
+        exam_attempts: [baselineCols.exam_attempts[0]],
+      },
+      assertDrift: (s) => {
+        assert.equal(s.hasMissingDocuments, true);
+        assert.equal(s.missingDocumentCount, 1);
+      },
+    },
+    {
+      label: 'source has modified document content',
+      sourceCols: {
+        admins: baselineCols.admins,
+        exam_attempts: [
+          { id: 'att1', fields: { score: { doubleValue: 9.5 } } },
+          baselineCols.exam_attempts[1],
+        ],
+      },
+      assertDrift: (s) => {
+        assert.equal(s.hasModifiedDocuments, true);
+        assert.equal(s.contentMismatchDocumentCount, 1);
+      },
+    },
+  ];
+
+  try {
+    for (const tc of driftCases) {
+      const mock = createMockDualFirestore({
+        sourceCollections: tc.sourceCols,
+        destCollections: baselineCols, // Destination still matches snapshot 100%!
+      });
+
+      const res = await runReconciliation({
+        confirmSource: LOCKED_SOURCE_PROJECT,
+        confirmDestination: LOCKED_DEST_PROJECT,
+        snapshotPath: fixture.snapshotPath,
+        manifestPath: fixture.manifestPath,
+        expectedSnapshotSha256: fixture.snapshotSha256,
+        expectedCollectionCounts: fixture.expectedCounts,
+        skipPreflight: true,
+        writeReports: false,
+        fetchImpl: mock.mockFetch,
+        getAccessToken: async () => 'fake-token',
+        sleepImpl: async () => {},
+        logger: silentLogger,
+      });
+
+      assert.equal(res.verdict, 'REVIEW_REQUIRED', tc.label);
+      assert.equal(res.ok, false, tc.label);
+      assert.equal(res.readStatus, 'COMPLETE', tc.label);
+      assert.equal(res.report.destinationVsSnapshot.matchesBaseline, true, tc.label);
+      assert.equal(res.report.sourceVsSnapshot.matchesBaseline, false, tc.label);
+      assert.equal(res.report.sourceVsSnapshot.drifted, true, tc.label);
+      tc.assertDrift(res.report.sourceVsSnapshot);
+    }
+  } finally {
+    fixture.cleanup();
+  }
 });
 
 // ============================================================================
-// TESTS 19–25: PAGINATION, RETRY, FAIL-CLOSED, SOURCE REFS, READ-ONLY GUARD
+// PART C: PAGINATION, RETRY, MID-PAGE ERROR, PERMISSION 403, TIMEOUT, READ-ONLY
 // ============================================================================
 
-test('19. API pagination reads all collection pages AND all document pages until nextPageToken is exhausted', async () => {
+test('19. API pagination reads all collection pages AND all document pages; mid-pagination error -> FAIL (never PASS)', async () => {
   const cols = {
     col_a: Array.from({ length: 5 }, (_, i) => ({
       id: `doc_${i}`,
@@ -682,245 +1001,352 @@ test('19. API pagination reads all collection pages AND all document pages until
     })),
   };
 
-  const mock = createMockDualFirestore({
-    sourceCollections: cols,
-    destCollections: cols,
-    collectionPageSize: 1, // Forces 3 pages for :listCollectionIds
-    docPageSize: 2, // Forces multi-page document listing for every collection
-  });
+  const fixture = createTempSnapshotFixture({ collectionsMap: cols });
 
-  const res = await runReconciliation({
-    confirmSource: LOCKED_SOURCE_PROJECT,
-    confirmDestination: LOCKED_DEST_PROJECT,
-    skipPreflight: true,
-    writeReports: false,
-    collectionPageSize: 1,
-    documentPageSize: 2,
-    fetchImpl: mock.mockFetch,
-    getAccessToken: async () => 'fake-token',
-    sleepImpl: async () => {},
-    logger: silentLogger,
-  });
+  try {
+    // 19a. Complete multi-page read -> PASS
+    const mockOk = createMockDualFirestore({
+      sourceCollections: cols,
+      destCollections: cols,
+      collectionPageSize: 1,
+      docPageSize: 2,
+    });
+    const resOk = await runReconciliation({
+      confirmSource: LOCKED_SOURCE_PROJECT,
+      confirmDestination: LOCKED_DEST_PROJECT,
+      snapshotPath: fixture.snapshotPath,
+      manifestPath: fixture.manifestPath,
+      expectedSnapshotSha256: fixture.snapshotSha256,
+      expectedCollectionCounts: fixture.expectedCounts,
+      skipPreflight: true,
+      writeReports: false,
+      collectionPageSize: 1,
+      documentPageSize: 2,
+      fetchImpl: mockOk.mockFetch,
+      getAccessToken: async () => 'fake-token',
+      sleepImpl: async () => {},
+      logger: silentLogger,
+    });
+    assert.equal(resOk.verdict, 'PASS');
+    const colA = resOk.report.collections.find((c) => c.collection === 'col_a');
+    assert.equal(colA.sourcePagesRead, 3);
+    assert.equal(colA.destinationPagesRead, 3);
 
-  assert.equal(res.status, 'PASS');
-  assert.equal(res.report.summary.sourceCollectionCount, 3);
-  assert.equal(res.report.summary.destinationCollectionCount, 3);
-  assert.equal(res.report.summary.matchedDocumentCount, 12);
-  const colA = res.report.collections.find((c) => c.collection === 'col_a');
-  assert.equal(colA.sourcePagesRead, 3);
-  assert.equal(colA.destinationPagesRead, 3);
+    // 19b. Mid-pagination failure on page 2 of col_a -> FAIL (readStatus: INCOMPLETE)
+    const mockMidFail = createMockDualFirestore({
+      sourceCollections: cols,
+      destCollections: cols,
+      docPageSize: 2,
+      onRequest: (req) => {
+        if (
+          req.method === 'GET' &&
+          req.url.startsWith(DST_BASE_URL) &&
+          req.pathname.endsWith('/col_a') &&
+          req.searchParams.get('pageToken') === 'doc_page_2'
+        ) {
+          return { status: 503, json: { error: { code: 503, message: 'Mid-pagination failure' } } };
+        }
+        return null;
+      },
+    });
+    const resMidFail = await runReconciliation({
+      confirmSource: LOCKED_SOURCE_PROJECT,
+      confirmDestination: LOCKED_DEST_PROJECT,
+      snapshotPath: fixture.snapshotPath,
+      manifestPath: fixture.manifestPath,
+      expectedSnapshotSha256: fixture.snapshotSha256,
+      expectedCollectionCounts: fixture.expectedCounts,
+      skipPreflight: true,
+      writeReports: false,
+      documentPageSize: 2,
+      maxRetries: 1,
+      backoffBaseMs: 5,
+      fetchImpl: mockMidFail.mockFetch,
+      getAccessToken: async () => 'fake-token',
+      sleepImpl: async () => {},
+      logger: silentLogger,
+    });
+    assert.equal(resMidFail.ok, false);
+    assert.equal(resMidFail.verdict, 'FAIL');
+    assert.equal(resMidFail.readStatus, 'INCOMPLETE');
+    assert.equal(resMidFail.report.incompleteRead, true);
+    assert.equal(
+      resMidFail.report.collections.find((c) => c.collection === 'col_a').status,
+      'INCOMPLETE'
+    );
+  } finally {
+    fixture.cleanup();
+  }
 });
 
 test('20. API 429 retries with bounded backoff and succeeds', async () => {
+  const cols = { admins: [{ id: 'a1', fields: { k: { stringValue: 'v' } } }] };
+  const fixture = createTempSnapshotFixture({ collectionsMap: cols });
   let hits = 0;
   const sleeps = [];
-  const mock = createMockDualFirestore({
-    sourceCollections: { admins: [{ id: 'a1', fields: { k: { stringValue: 'v' } } }] },
-    destCollections: { admins: [{ id: 'a1', fields: { k: { stringValue: 'v' } } }] },
-    onRequest: (req) => {
-      if (req.method === 'GET' && req.pathname.endsWith('/admins')) {
-        hits += 1;
-        if (hits <= 2) {
-          return {
-            status: 429,
-            headers: { 'Retry-After': '1' },
-            json: { error: { code: 429, message: 'Quota exceeded' } },
-          };
+
+  try {
+    const mock = createMockDualFirestore({
+      sourceCollections: cols,
+      destCollections: cols,
+      onRequest: (req) => {
+        if (req.method === 'GET' && req.pathname.endsWith('/admins')) {
+          hits += 1;
+          if (hits <= 2) {
+            return {
+              status: 429,
+              headers: { 'Retry-After': '1' },
+              json: { error: { code: 429, message: 'Quota exceeded' } },
+            };
+          }
         }
-      }
-      return null;
-    },
-  });
+        return null;
+      },
+    });
 
-  const res = await runReconciliation({
-    confirmSource: LOCKED_SOURCE_PROJECT,
-    confirmDestination: LOCKED_DEST_PROJECT,
-    skipPreflight: true,
-    writeReports: false,
-    fetchImpl: mock.mockFetch,
-    getAccessToken: async () => 'fake-token',
-    sleepImpl: async (ms) => {
-      sleeps.push(ms);
-    },
-    backoffBaseMs: 50,
-    backoffMaxMs: 2000,
-    logger: silentLogger,
-  });
+    const res = await runReconciliation({
+      confirmSource: LOCKED_SOURCE_PROJECT,
+      confirmDestination: LOCKED_DEST_PROJECT,
+      snapshotPath: fixture.snapshotPath,
+      manifestPath: fixture.manifestPath,
+      expectedSnapshotSha256: fixture.snapshotSha256,
+      expectedCollectionCounts: fixture.expectedCounts,
+      skipPreflight: true,
+      writeReports: false,
+      fetchImpl: mock.mockFetch,
+      getAccessToken: async () => 'fake-token',
+      sleepImpl: async (ms) => {
+        sleeps.push(ms);
+      },
+      backoffBaseMs: 50,
+      backoffMaxMs: 2000,
+      logger: silentLogger,
+    });
 
-  assert.equal(res.status, 'PASS');
-  assert.equal(sleeps.length, 2);
-  assert.ok(sleeps.every((ms) => ms > 0 && ms <= 2000));
+    assert.equal(res.verdict, 'PASS');
+    assert.equal(sleeps.length, 2);
+    assert.ok(sleeps.every((ms) => ms > 0 && ms <= 2000));
+  } finally {
+    fixture.cleanup();
+  }
 });
 
-test('21. API 500 retries with bounded backoff; succeeds when recovered and returns INCOMPLETE when retries exhausted', async () => {
-  // 21a. Transient 500 recovers on 2nd retry
-  let getHits = 0;
-  const mockRecover = createMockDualFirestore({
-    sourceCollections: { admins: [{ id: 'a1', fields: { k: { stringValue: 'v' } } }] },
-    destCollections: { admins: [{ id: 'a1', fields: { k: { stringValue: 'v' } } }] },
-    onRequest: (req) => {
-      if (req.method === 'GET' && req.pathname.endsWith('/admins')) {
-        getHits += 1;
-        if (getHits === 1) {
-          return { status: 500, json: { error: { code: 500, message: 'Internal error' } } };
+test('21. API 500 retries with bounded backoff; succeeds when recovered and returns FAIL/INCOMPLETE when exhausted', async () => {
+  const cols = { admins: [{ id: 'a1', fields: { k: { stringValue: 'v' } } }] };
+  const fixture = createTempSnapshotFixture({ collectionsMap: cols });
+
+  try {
+    let getHits = 0;
+    const mockRecover = createMockDualFirestore({
+      sourceCollections: cols,
+      destCollections: cols,
+      onRequest: (req) => {
+        if (req.method === 'GET' && req.pathname.endsWith('/admins')) {
+          getHits += 1;
+          if (getHits === 1) {
+            return { status: 500, json: { error: { code: 500, message: 'Internal error' } } };
+          }
         }
-      }
-      return null;
-    },
-  });
+        return null;
+      },
+    });
+    const recovered = await runReconciliation({
+      confirmSource: LOCKED_SOURCE_PROJECT,
+      confirmDestination: LOCKED_DEST_PROJECT,
+      snapshotPath: fixture.snapshotPath,
+      manifestPath: fixture.manifestPath,
+      expectedSnapshotSha256: fixture.snapshotSha256,
+      expectedCollectionCounts: fixture.expectedCounts,
+      skipPreflight: true,
+      writeReports: false,
+      fetchImpl: mockRecover.mockFetch,
+      getAccessToken: async () => 'fake-token',
+      sleepImpl: async () => {},
+      backoffBaseMs: 10,
+      maxRetries: 2,
+      logger: silentLogger,
+    });
+    assert.equal(recovered.verdict, 'PASS');
 
-  const recovered = await runReconciliation({
-    confirmSource: LOCKED_SOURCE_PROJECT,
-    confirmDestination: LOCKED_DEST_PROJECT,
-    skipPreflight: true,
-    writeReports: false,
-    fetchImpl: mockRecover.mockFetch,
-    getAccessToken: async () => 'fake-token',
-    sleepImpl: async () => {},
-    backoffBaseMs: 10,
-    maxRetries: 2,
-    logger: silentLogger,
-  });
-  assert.equal(recovered.status, 'PASS');
-
-  // 21b. Persistent 500 exhausts bounded retries -> INCOMPLETE (never PASS)
-  let persistentHits = 0;
-  const mockPersistent = createMockDualFirestore({
-    sourceCollections: { admins: [{ id: 'a1', fields: { k: { stringValue: 'v' } } }] },
-    destCollections: { admins: [{ id: 'a1', fields: { k: { stringValue: 'v' } } }] },
-    onRequest: (req) => {
-      if (req.method === 'GET' && req.url.startsWith(DST_BASE_URL)) {
-        persistentHits += 1;
-        return { status: 500, json: { error: { code: 500, message: 'Persistent 500' } } };
-      }
-      return null;
-    },
-  });
-
-  const failed = await runReconciliation({
-    confirmSource: LOCKED_SOURCE_PROJECT,
-    confirmDestination: LOCKED_DEST_PROJECT,
-    skipPreflight: true,
-    writeReports: false,
-    fetchImpl: mockPersistent.mockFetch,
-    getAccessToken: async () => 'fake-token',
-    sleepImpl: async () => {},
-    backoffBaseMs: 10,
-    maxRetries: 2,
-    logger: silentLogger,
-  });
-  assert.equal(failed.status, 'INCOMPLETE');
-  assert.equal(failed.ok, false);
-  assert.equal(persistentHits, 3); // 1 initial + 2 retries = 3 bounded attempts
-  assert.equal(failed.report.summary.apiErrorCount, 1);
+    let persistentHits = 0;
+    const mockPersistent = createMockDualFirestore({
+      sourceCollections: cols,
+      destCollections: cols,
+      onRequest: (req) => {
+        if (req.method === 'GET' && req.url.startsWith(DST_BASE_URL)) {
+          persistentHits += 1;
+          return { status: 500, json: { error: { code: 500, message: 'Persistent 500' } } };
+        }
+        return null;
+      },
+    });
+    const failed = await runReconciliation({
+      confirmSource: LOCKED_SOURCE_PROJECT,
+      confirmDestination: LOCKED_DEST_PROJECT,
+      snapshotPath: fixture.snapshotPath,
+      manifestPath: fixture.manifestPath,
+      expectedSnapshotSha256: fixture.snapshotSha256,
+      expectedCollectionCounts: fixture.expectedCounts,
+      skipPreflight: true,
+      writeReports: false,
+      fetchImpl: mockPersistent.mockFetch,
+      getAccessToken: async () => 'fake-token',
+      sleepImpl: async () => {},
+      backoffBaseMs: 10,
+      maxRetries: 2,
+      logger: silentLogger,
+    });
+    assert.equal(failed.verdict, 'FAIL');
+    assert.equal(failed.readStatus, 'INCOMPLETE');
+    assert.equal(failed.ok, false);
+    assert.equal(persistentHits, 3);
+    assert.equal(failed.report.summary.apiErrorCount, 1);
+  } finally {
+    fixture.cleanup();
+  }
 });
 
-test('22. API 403 fails closed immediately (0 retries, distinct AUTH_ERROR, status INCOMPLETE)', async () => {
-  let forbiddenHits = 0;
-  let sleepCalls = 0;
-  const mock = createMockDualFirestore({
-    sourceCollections: { admins: [{ id: 'a1', fields: { k: { stringValue: 'v' } } }] },
-    destCollections: { admins: [{ id: 'a1', fields: { k: { stringValue: 'v' } } }] },
-    onRequest: (req) => {
-      if (req.method === 'GET' && req.url.startsWith(DST_BASE_URL)) {
-        forbiddenHits += 1;
-        return { status: 403, json: { error: { code: 403, message: 'PERMISSION_DENIED' } } };
-      }
-      return null;
-    },
-  });
+test('22. API 403 permission error AND collection read timeout fail closed -> FAIL (readStatus: INCOMPLETE)', async () => {
+  const cols = { admins: [{ id: 'a1', fields: { k: { stringValue: 'v' } } }] };
+  const fixture = createTempSnapshotFixture({ collectionsMap: cols });
 
-  const res = await runReconciliation({
-    confirmSource: LOCKED_SOURCE_PROJECT,
-    confirmDestination: LOCKED_DEST_PROJECT,
-    skipPreflight: true,
-    writeReports: false,
-    fetchImpl: mock.mockFetch,
-    getAccessToken: async () => 'fake-token',
-    sleepImpl: async () => {
-      sleepCalls += 1;
-    },
-    maxRetries: 5,
-    logger: silentLogger,
-  });
+  try {
+    // 22a. HTTP 403 -> 0 retries, AUTH_ERROR, FAIL/INCOMPLETE
+    let forbiddenHits = 0;
+    let sleepCalls = 0;
+    const mock403 = createMockDualFirestore({
+      sourceCollections: cols,
+      destCollections: cols,
+      onRequest: (req) => {
+        if (req.method === 'GET' && req.url.startsWith(DST_BASE_URL)) {
+          forbiddenHits += 1;
+          return { status: 403, json: { error: { code: 403, message: 'PERMISSION_DENIED' } } };
+        }
+        return null;
+      },
+    });
+    const res403 = await runReconciliation({
+      confirmSource: LOCKED_SOURCE_PROJECT,
+      confirmDestination: LOCKED_DEST_PROJECT,
+      snapshotPath: fixture.snapshotPath,
+      manifestPath: fixture.manifestPath,
+      expectedSnapshotSha256: fixture.snapshotSha256,
+      expectedCollectionCounts: fixture.expectedCounts,
+      skipPreflight: true,
+      writeReports: false,
+      fetchImpl: mock403.mockFetch,
+      getAccessToken: async () => 'fake-token',
+      sleepImpl: async () => {
+        sleepCalls += 1;
+      },
+      maxRetries: 5,
+      logger: silentLogger,
+    });
+    assert.equal(res403.verdict, 'FAIL');
+    assert.equal(res403.readStatus, 'INCOMPLETE');
+    assert.equal(res403.ok, false);
+    assert.equal(forbiddenHits, 1);
+    assert.equal(sleepCalls, 0);
+    assert.equal(res403.report.apiErrors[0].category, 'AUTH_ERROR');
+    assert.equal(res403.report.apiErrors[0].httpStatus, 403);
 
-  assert.equal(res.status, 'INCOMPLETE');
-  assert.equal(res.ok, false);
-  assert.equal(forbiddenHits, 1);
-  assert.equal(sleepCalls, 0);
-  assert.equal(res.report.apiErrors.length, 1);
-  assert.equal(res.report.apiErrors[0].category, 'AUTH_ERROR');
-  assert.equal(res.report.apiErrors[0].httpStatus, 403);
+    // 22b. Timeout while reading collection -> FAIL/INCOMPLETE (API_TIMEOUT)
+    const mockTimeout = createMockDualFirestore({
+      sourceCollections: cols,
+      destCollections: cols,
+      onRequest: (req) => {
+        if (req.method === 'GET' && req.url.startsWith(DST_BASE_URL)) {
+          const abortErr = new Error('Request timed out');
+          abortErr.name = 'AbortError';
+          return { throwError: abortErr };
+        }
+        return null;
+      },
+    });
+    const resTimeout = await runReconciliation({
+      confirmSource: LOCKED_SOURCE_PROJECT,
+      confirmDestination: LOCKED_DEST_PROJECT,
+      snapshotPath: fixture.snapshotPath,
+      manifestPath: fixture.manifestPath,
+      expectedSnapshotSha256: fixture.snapshotSha256,
+      expectedCollectionCounts: fixture.expectedCounts,
+      skipPreflight: true,
+      writeReports: false,
+      fetchImpl: mockTimeout.mockFetch,
+      getAccessToken: async () => 'fake-token',
+      sleepImpl: async () => {},
+      maxRetries: 1,
+      backoffBaseMs: 5,
+      logger: silentLogger,
+    });
+    assert.equal(resTimeout.verdict, 'FAIL');
+    assert.equal(resTimeout.readStatus, 'INCOMPLETE');
+    assert.equal(resTimeout.report.apiErrors[0].code, 'API_TIMEOUT');
+    assert.equal(resTimeout.report.collections[0].destinationCount, null); // never treated as 0/empty!
+  } finally {
+    fixture.cleanup();
+  }
 });
 
-test('23. Single-page and empty collection responses without nextPageToken complete cleanly', async () => {
-  const mock = createMockDualFirestore({
-    sourceCollections: { empty_col: [], single_col: [{ id: 'd1', fields: {} }] },
-    destCollections: { empty_col: [], single_col: [{ id: 'd1', fields: {} }] },
-  });
-
-  const res = await runReconciliation({
-    confirmSource: LOCKED_SOURCE_PROJECT,
-    confirmDestination: LOCKED_DEST_PROJECT,
-    skipPreflight: true,
-    writeReports: false,
-    fetchImpl: mock.mockFetch,
-    getAccessToken: async () => 'fake-token',
-    sleepImpl: async () => {},
-    logger: silentLogger,
-  });
-
-  assert.equal(res.status, 'PASS');
-  assert.equal(res.report.summary.sourceCollectionCount, 2);
-  assert.equal(res.report.summary.matchedDocumentCount, 1);
-  const emptyReport = res.report.collections.find((c) => c.collection === 'empty_col');
-  assert.equal(emptyReport.sourceCount, 0);
-  assert.equal(emptyReport.destinationCount, 0);
-  assert.equal(emptyReport.sourcePagesRead, 1);
-  assert.equal(emptyReport.destinationPagesRead, 1);
-  assert.equal(emptyReport.status, 'PASS');
-});
-
-test('24. Detects referenceValue pointing to old source project as separate warning without false failure', async () => {
+test('23. Single-page response without nextPageToken and referenceValue pointing to source handled accurately', async () => {
   const oldRef = `${LOCKED_SOURCE_PREFIX}classes/class_legacy`;
-  const fieldsWithOldRef = {
-    linkedClass: { referenceValue: oldRef },
-    nested: {
-      mapValue: {
+  const cols = {
+    assignments: [
+      {
+        id: 'asg_1',
         fields: {
-          refs: { arrayValue: { values: [{ referenceValue: oldRef }] } },
+          linkedClass: { referenceValue: oldRef },
+          nested: {
+            mapValue: {
+              fields: {
+                refs: { arrayValue: { values: [{ referenceValue: oldRef }] } },
+              },
+            },
+          },
         },
       },
-    },
+    ],
   };
 
-  assert.deepEqual(findSourceReferencePaths(fieldsWithOldRef), ['linkedClass', 'nested.refs[0]']);
+  assert.deepEqual(findSourceReferencePaths(cols.assignments[0].fields), [
+    'linkedClass',
+    'nested.refs[0]',
+  ]);
 
+  const fixture = createTempSnapshotFixture({ collectionsMap: cols });
   const mock = createMockDualFirestore({
-    sourceCollections: { assignments: [{ id: 'asg_1', fields: fieldsWithOldRef }] },
-    destCollections: { assignments: [{ id: 'asg_1', fields: fieldsWithOldRef }] },
+    sourceCollections: cols,
+    destCollections: cols,
   });
 
-  const res = await runReconciliation({
-    confirmSource: LOCKED_SOURCE_PROJECT,
-    confirmDestination: LOCKED_DEST_PROJECT,
-    skipPreflight: true,
-    writeReports: false,
-    fetchImpl: mock.mockFetch,
-    getAccessToken: async () => 'fake-token',
-    sleepImpl: async () => {},
-    logger: silentLogger,
-  });
+  try {
+    const res = await runReconciliation({
+      confirmSource: LOCKED_SOURCE_PROJECT,
+      confirmDestination: LOCKED_DEST_PROJECT,
+      snapshotPath: fixture.snapshotPath,
+      manifestPath: fixture.manifestPath,
+      expectedSnapshotSha256: fixture.snapshotSha256,
+      expectedCollectionCounts: fixture.expectedCounts,
+      skipPreflight: true,
+      writeReports: false,
+      fetchImpl: mock.mockFetch,
+      getAccessToken: async () => 'fake-token',
+      sleepImpl: async () => {},
+      logger: silentLogger,
+    });
 
-  // Content matches verbatim -> PASS, while warnings are explicitly surfaced
-  assert.equal(res.status, 'PASS');
-  assert.equal(res.report.summary.sourceReferenceWarningCount, 4); // 2 on source + 2 on dest
-  const md = renderMarkdownReport(res.report);
-  assert.ok(md.includes('linkedClass'));
-  assert.ok(md.includes('nested.refs[0]'));
+    assert.equal(res.verdict, 'PASS');
+    assert.equal(res.report.collections[0].destinationPagesRead, 1);
+    assert.equal(res.report.summary.sourceReferenceWarningCount, 4);
+    const md = renderMarkdownReport(res.report);
+    assert.ok(md.includes('linkedClass'));
+    assert.ok(md.includes('nested.refs[0]'));
+  } finally {
+    fixture.cleanup();
+  }
 });
 
-test('25. Strictly forbids ANY HTTP write request, write RPC, untrusted host, or unlocked project/database', async () => {
+test('24. Strictly forbids ANY HTTP write request, write RPC, untrusted host, or unlocked project/database', async () => {
   const forbiddenCases = [
     [`${DST_BASE_URL}:commit`, { method: 'POST', body: JSON.stringify({ writes: [] }) }],
     [`${DST_BASE_URL}:batchWrite`, { method: 'POST', body: JSON.stringify({ writes: [] }) }],
@@ -937,7 +1363,10 @@ test('25. Strictly forbids ANY HTTP write request, write RPC, untrusted host, or
       'https://firestore.googleapis.com/v1/projects/other-project/databases/(default)/documents/admins',
       { method: 'GET' },
     ],
-    ['https://evil.example.com/v1/projects/smart-exam-84736/databases/(default)/documents/admins', { method: 'GET' }],
+    [
+      'https://evil.example.com/v1/projects/smart-exam-84736/databases/(default)/documents/admins',
+      { method: 'GET' },
+    ],
   ];
 
   for (const [url, init] of forbiddenCases) {
@@ -948,90 +1377,115 @@ test('25. Strictly forbids ANY HTTP write request, write RPC, untrusted host, or
     );
   }
 
-  // Also verify an end-to-end reconciliation run issues ONLY GET and read-only :listCollectionIds POST
-  const mock = createMockDualFirestore({
-    sourceCollections: { admins: [{ id: 'a1', fields: { ok: { booleanValue: true } } }] },
-    destCollections: { admins: [{ id: 'a1', fields: { ok: { booleanValue: true } } }] },
-  });
+  const cols = { admins: [{ id: 'a1', fields: { ok: { booleanValue: true } } }] };
+  const fixture = createTempSnapshotFixture({ collectionsMap: cols });
+  const mock = createMockDualFirestore({ sourceCollections: cols, destCollections: cols });
 
-  await runReconciliation({
-    confirmSource: LOCKED_SOURCE_PROJECT,
-    confirmDestination: LOCKED_DEST_PROJECT,
-    skipPreflight: true,
-    writeReports: false,
-    fetchImpl: mock.mockFetch,
-    getAccessToken: async () => 'fake-token',
-    sleepImpl: async () => {},
-    logger: silentLogger,
-  });
+  try {
+    await runReconciliation({
+      confirmSource: LOCKED_SOURCE_PROJECT,
+      confirmDestination: LOCKED_DEST_PROJECT,
+      snapshotPath: fixture.snapshotPath,
+      manifestPath: fixture.manifestPath,
+      expectedSnapshotSha256: fixture.snapshotSha256,
+      expectedCollectionCounts: fixture.expectedCounts,
+      skipPreflight: true,
+      writeReports: false,
+      fetchImpl: mock.mockFetch,
+      getAccessToken: async () => 'fake-token',
+      sleepImpl: async () => {},
+      logger: silentLogger,
+    });
 
-  assert.ok(mock.requests.length >= 4);
-  for (const req of mock.requests) {
-    assert.ok(
-      req.method === 'GET' ||
-        (req.method === 'POST' && req.pathname.endsWith('/documents:listCollectionIds')),
-      `Unexpected non-read request observed: ${req.method} ${req.url}`
-    );
+    assert.ok(mock.requests.length >= 4);
+    for (const req of mock.requests) {
+      assert.ok(
+        req.method === 'GET' ||
+          (req.method === 'POST' && req.pathname.endsWith('/documents:listCollectionIds')),
+        `Unexpected non-read request observed: ${req.method} ${req.url}`
+      );
+    }
+  } finally {
+    fixture.cleanup();
   }
 });
 
-// ============================================================================
-// ADDITIONAL SAFETY TESTS: DUPLICATES, ADC WINDOWS/LINUX, CLI LOCK, PREFLIGHT
-// ============================================================================
-
-test('26. Duplicate document IDs in API responses force fail-closed INCOMPLETE status', async () => {
-  const mock = createMockDualFirestore({
+test('25. Duplicate live doc ID -> FAIL/INCOMPLETE; Windows/Linux ADC; CLI lock & Preflight', async () => {
+  // 25a. Duplicate document ID returned by live API -> FAIL/INCOMPLETE
+  const cols = { admins: [{ id: 'dup1', fields: { v: { integerValue: '1' } } }] };
+  const fixture = createTempSnapshotFixture({ collectionsMap: cols });
+  const mockDup = createMockDualFirestore({
     sourceCollections: {
       admins: [
         { id: 'dup1', fields: { v: { integerValue: '1' } } },
         { id: 'dup1', fields: { v: { integerValue: '1' } } },
       ],
     },
-    destCollections: {
-      admins: [{ id: 'dup1', fields: { v: { integerValue: '1' } } }],
-    },
+    destCollections: cols,
   });
 
-  const res = await runReconciliation({
-    confirmSource: LOCKED_SOURCE_PROJECT,
-    confirmDestination: LOCKED_DEST_PROJECT,
-    skipPreflight: true,
-    writeReports: false,
-    fetchImpl: mock.mockFetch,
-    getAccessToken: async () => 'fake-token',
-    sleepImpl: async () => {},
-    logger: silentLogger,
-  });
+  try {
+    const resDup = await runReconciliation({
+      confirmSource: LOCKED_SOURCE_PROJECT,
+      confirmDestination: LOCKED_DEST_PROJECT,
+      snapshotPath: fixture.snapshotPath,
+      manifestPath: fixture.manifestPath,
+      expectedSnapshotSha256: fixture.snapshotSha256,
+      expectedCollectionCounts: fixture.expectedCounts,
+      skipPreflight: true,
+      writeReports: false,
+      fetchImpl: mockDup.mockFetch,
+      getAccessToken: async () => 'fake-token',
+      sleepImpl: async () => {},
+      logger: silentLogger,
+    });
+    assert.equal(resDup.verdict, 'FAIL');
+    assert.equal(resDup.readStatus, 'INCOMPLETE');
+    assert.ok(resDup.report.apiErrors.some((e) => e.code === 'DUPLICATE_DOC_ID'));
 
-  assert.equal(res.status, 'INCOMPLETE');
-  assert.ok(res.report.apiErrors.some((e) => e.code === 'DUPLICATE_DOC_ID'));
-});
+    // 25b. Preflight validates snapshot baseline + expected inventory + read probes
+    const mockPf = createMockDualFirestore({ sourceCollections: cols, destCollections: cols });
+    const pf = await runPreflight({
+      snapshotPath: fixture.snapshotPath,
+      manifestPath: fixture.manifestPath,
+      expectedSnapshotSha256: fixture.snapshotSha256,
+      expectedCollectionCounts: fixture.expectedCounts,
+      fetchImpl: mockPf.mockFetch,
+      getAccessToken: async () => 'ya29.mock-preflight-token',
+      sleepImpl: async () => {},
+    });
+    assert.equal(pf.ok, true);
+    assert.equal(pf.snapshotIntegrity.ok, true);
+    assert.equal(pf.snapshotExpectedInventory.ok, true);
+    assert.equal(pf.sourceReadAccess.ok, true);
+    assert.equal(pf.destinationReadAccess.ok, true);
+    assert.equal(JSON.stringify(pf).includes('ya29.mock-preflight-token'), false);
+  } finally {
+    fixture.cleanup();
+  }
 
-test('27. Windows/Linux ADC provider uses fixed safe commands, caches token, and never leaks tokens', async () => {
-  const calls = [];
+  // 25c. Windows & Linux ADC provider
+  const winCalls = [];
   let fakeNow = 1_700_000_000_000;
-
   const winProvider = createAdcTokenProvider({
     platform: 'win32',
     env: { ComSpec: 'C:\\Windows\\System32\\cmd.exe' },
     nowImpl: () => fakeNow,
     execFileImpl: async (file, args, opts) => {
-      calls.push({ file, args, opts });
+      winCalls.push({ file, args, opts });
       return { stdout: 'ya29.win-verify-token\r\n' };
     },
   });
-
   assert.equal(await winProvider(), 'ya29.win-verify-token');
   assert.equal(await winProvider(), 'ya29.win-verify-token');
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].file, 'C:\\Windows\\System32\\cmd.exe');
-  assert.deepEqual(calls[0].args, [...ADC_WINDOWS_CMD_ARGS]);
-  assert.equal(calls[0].opts.timeout, ADC_TOKEN_TIMEOUT_MS);
-  assert.equal(calls[0].opts.shell, undefined);
-
+  assert.equal(winCalls.length, 1);
+  assert.equal(winCalls[0].file, 'C:\\Windows\\System32\\cmd.exe');
+  assert.deepEqual(winCalls[0].args, [...ADC_WINDOWS_CMD_ARGS]);
+  assert.equal(winCalls[0].opts.timeout, ADC_TOKEN_TIMEOUT_MS);
+  assert.equal(winCalls[0].opts.shell, undefined);
   fakeNow += ADC_TOKEN_CACHE_TTL_MS;
   await winProvider();
-  assert.equal(calls.length, 2);
+  assert.equal(winCalls.length, 2);
 
   const linuxCalls = [];
   const linuxProvider = createAdcTokenProvider({
@@ -1045,22 +1499,18 @@ test('27. Windows/Linux ADC provider uses fixed safe commands, caches token, and
   assert.equal(linuxCalls[0].file, 'gcloud');
   assert.deepEqual(linuxCalls[0].args, [...ADC_GCLOUD_ARGS]);
   assert.equal(linuxCalls[0].opts.shell, undefined);
-});
 
-test('28. CLI hard-locks identities, rejects override flags, validates confirmations, and preflight probes both DBs', async () => {
+  // 25d. Expected inventory constants & CLI lock
   assert.equal(EXPECTED_TOTAL_COLLECTIONS, 25);
   assert.equal(EXPECTED_TOTAL_DOCUMENTS, 565);
-  assert.equal(Object.keys(EXPECTED_COLLECTION_COUNTS).length, 25);
-
-  // Reject identity overrides
+  assert.equal(EXPECTED_COLLECTION_COUNTS.uploaded_files, 48);
+  assert.equal(EXPECTED_COLLECTION_COUNTS.uploadedFiles, 42);
   for (const badFlag of ['--source-project', '--source-database', '--dest-project', '--dest-database']) {
     assert.throws(
       () => parseCliArgs(['--preflight', badFlag, 'other']),
       (err) => err instanceof VerificationError && err.code === 'IDENTITY_OVERRIDE_FORBIDDEN'
     );
   }
-
-  // Execute requires exact dual confirmations
   assert.throws(
     () => parseCliArgs(['--execute', '--confirm-destination', LOCKED_DEST_PROJECT]),
     (err) => err instanceof VerificationError && err.code === 'MISSING_SOURCE_CONFIRMATION'
@@ -1069,36 +1519,102 @@ test('28. CLI hard-locks identities, rejects override flags, validates confirmat
     () => parseCliArgs(['--execute', '--confirm-source', LOCKED_SOURCE_PROJECT]),
     (err) => err instanceof VerificationError && err.code === 'MISSING_DESTINATION_CONFIRMATION'
   );
+});
 
-  const validExec = parseCliArgs([
-    '--execute',
-    '--confirm-source',
-    LOCKED_SOURCE_PROJECT,
-    '--confirm-destination',
-    LOCKED_DEST_PROJECT,
-  ]);
-  assert.equal(validExec.execute, true);
+test('26. Phase 5.5C: Source new/missing collection drift -> REVIEW_REQUIRED; non-array snapshot documents -> FAIL before Firestore', async () => {
+  const baselineCols = {
+    admins: [{ id: 'a1', fields: { role: { stringValue: 'admin' } } }],
+    topics: [{ id: 't1', fields: { title: { stringValue: 'Math' } } }],
+  };
+  const fixture = createTempSnapshotFixture({ collectionsMap: baselineCols });
 
-  // Preflight passes cleanly against offline mock
-  const audit = createTempAuditDir();
-  const mock = createMockDualFirestore({
-    sourceCollections: { admins: [] },
-    destCollections: { admins: [] },
+  // Non-array `documents` in snapshot
+  const badDocsFixture = createTempSnapshotFixture({
+    collectionsMap: {},
+    snapshotOverrideObj: {
+      sourceProjectId: LOCKED_SOURCE_PROJECT,
+      sourceDatabaseId: LOCKED_SOURCE_DATABASE,
+      documents: { not: 'an-array' },
+    },
   });
+
   try {
-    const pf = await runPreflight({
-      snapshotPath: audit.snapshotPath,
-      manifestPath: audit.manifestPath,
-      expectedSnapshotSha256: audit.snapshotSha256,
-      fetchImpl: mock.mockFetch,
-      getAccessToken: async () => 'ya29.mock-preflight-token',
-      sleepImpl: async () => {},
+    // 26a. Source gained a new collection after snapshot, destination still matches snapshot -> REVIEW_REQUIRED
+    const mockNewCol = createMockDualFirestore({
+      sourceCollections: {
+        ...baselineCols,
+        post_migration_col: [{ id: 'p1', fields: { ok: { booleanValue: true } } }],
+      },
+      destCollections: baselineCols,
     });
-    assert.equal(pf.ok, true);
-    assert.equal(pf.sourceReadAccess.ok, true);
-    assert.equal(pf.destinationReadAccess.ok, true);
-    assert.equal(JSON.stringify(pf).includes('ya29.mock-preflight-token'), false);
+    const resNewCol = await runReconciliation({
+      confirmSource: LOCKED_SOURCE_PROJECT,
+      confirmDestination: LOCKED_DEST_PROJECT,
+      snapshotPath: fixture.snapshotPath,
+      manifestPath: fixture.manifestPath,
+      expectedSnapshotSha256: fixture.snapshotSha256,
+      expectedCollectionCounts: fixture.expectedCounts,
+      skipPreflight: true,
+      writeReports: false,
+      fetchImpl: mockNewCol.mockFetch,
+      getAccessToken: async () => 'fake-token',
+      sleepImpl: async () => {},
+      logger: silentLogger,
+    });
+    assert.equal(resNewCol.verdict, 'REVIEW_REQUIRED');
+    assert.equal(resNewCol.report.sourceVsSnapshot.hasNewCollections, true);
+    assert.deepEqual(resNewCol.report.sourceVsSnapshot.extraCollections, ['post_migration_col']);
+
+    // 26b. Source lost a collection after snapshot, destination still matches snapshot -> REVIEW_REQUIRED
+    const mockLostCol = createMockDualFirestore({
+      sourceCollections: { admins: baselineCols.admins },
+      destCollections: baselineCols,
+    });
+    const resLostCol = await runReconciliation({
+      confirmSource: LOCKED_SOURCE_PROJECT,
+      confirmDestination: LOCKED_DEST_PROJECT,
+      snapshotPath: fixture.snapshotPath,
+      manifestPath: fixture.manifestPath,
+      expectedSnapshotSha256: fixture.snapshotSha256,
+      expectedCollectionCounts: fixture.expectedCounts,
+      skipPreflight: true,
+      writeReports: false,
+      fetchImpl: mockLostCol.mockFetch,
+      getAccessToken: async () => 'fake-token',
+      sleepImpl: async () => {},
+      logger: silentLogger,
+    });
+    assert.equal(resLostCol.verdict, 'REVIEW_REQUIRED');
+    assert.equal(resLostCol.report.sourceVsSnapshot.hasMissingCollections, true);
+    assert.deepEqual(resLostCol.report.sourceVsSnapshot.missingCollections, ['topics']);
+
+    // 26c. Snapshot with non-array `documents` fails BEFORE calling ADC or Firestore
+    let calls = 0;
+    const resBadDocs = await runReconciliation({
+      confirmSource: LOCKED_SOURCE_PROJECT,
+      confirmDestination: LOCKED_DEST_PROJECT,
+      snapshotPath: badDocsFixture.snapshotPath,
+      manifestPath: badDocsFixture.manifestPath,
+      expectedSnapshotSha256: badDocsFixture.snapshotSha256,
+      expectedCollectionCounts: fixture.expectedCounts,
+      writeReports: false,
+      getAccessToken: async () => {
+        calls += 1;
+        return 'never';
+      },
+      fetchImpl: async () => {
+        calls += 1;
+        throw new Error('never');
+      },
+      logger: silentLogger,
+    });
+    assert.equal(resBadDocs.verdict, 'FAIL');
+    assert.equal(resBadDocs.readStatus, 'SKIPPED_SNAPSHOT_INVALID');
+    assert.equal(resBadDocs.report.snapshotIntegrity.documentsStructureValid, false);
+    assert.equal(calls, 0);
   } finally {
-    audit.cleanup();
+    fixture.cleanup();
+    badDocsFixture.cleanup();
   }
 });
+

@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 /**
- * SmartExam — Independent Read-Only Firestore Post-Migration Reconciliation Tool (Phase 5.5B)
+ * SmartExam — Independent Read-Only Firestore Post-Migration Reconciliation Tool (Phase 5.5B + 5.5C)
  *
- * Directly compares LIVE Firestore source and LIVE Firestore destination via
- * Firestore REST API v1 using Google Application Default Credentials (ADC).
+ * Directly compares LIVE Firestore source and LIVE Firestore destination against the verified
+ * migration snapshot baseline via Firestore REST API v1 using Google Application Default Credentials (ADC).
  *
  * STRICT READ-ONLY & SAFETY INVARIANTS:
  * - Source and destination project/database IDs are hard-locked and non-overridable.
@@ -14,10 +14,14 @@
  * - Never performs PATCH, PUT, DELETE, :commit, :batchWrite, :write, or any write RPC.
  *   Only allows GET on locked document collection URLs and read-only POST on `:listCollectionIds`.
  * - Never trusts migration checkpoints or manifests as proof of destination correctness.
- * - Fails closed: any 401/403, timeout, exhausted retry, duplicate ID, or partial read
- *   produces overall status `INCOMPLETE` (never `PASS`).
- * - Privacy-safe reports: writes ONLY field paths of discrepancies—never document values,
- *   question/answer contents, personal info, or access tokens.
+ * - Validates snapshot baseline (SHA-256, manifest, source identity, document schema, duplicate keys,
+ *   and exact 25-collection / 565-document expected inventory) BEFORE calling Firestore.
+ * - Fails closed (`verdict: FAIL`, `readStatus: INCOMPLETE`): any 401/403, timeout, pagination failure,
+ *   exhausted retry, duplicate ID, or partial read never yields `PASS` and never treats unread collections as empty.
+ * - Report scope & privacy limit: writes only collection names, document IDs, mismatch categories, and
+ *   differing field paths (never document contents, old/new field values, or access tokens). Document IDs
+ *   may still contain UIDs or identifying strings, so reports are NOT claimed to be 100% PII-free and must
+ *   remain local outside Git.
  */
 
 import crypto from 'node:crypto';
@@ -131,6 +135,9 @@ export const CONSISTENCY_LIMITATION_NOTE =
 
 export const READ_ONLY_API_NOTE =
   'Firestore REST API v1 requires HTTP POST solely for the read-only AIP-136 RPC endpoint `documents:listCollectionIds`. All document reads use HTTP GET. All write methods (PATCH, PUT, DELETE) and all write endpoints (:commit, :batchWrite, :write, or any non-listCollectionIds POST) are strictly blocked before fetch.';
+
+export const PRIVACY_SECURITY_NOTE =
+  'Reports record only collection names, document IDs, mismatch types, and differing field paths—never document contents, old/new field values, question/answer text, or access tokens. However, this report is NOT guaranteed to be completely free of PII because Firestore document IDs themselves (for example in users, teachers, admins, students, or teacher_applications) may contain Firebase Auth UIDs or identifying strings; keep reports strictly local outside Git.';
 
 export class VerificationError extends Error {
   /**
@@ -1270,51 +1277,95 @@ async function mapWithConcurrency(items, concurrency, workerFn) {
 }
 
 // ============================================================================
-// SNAPSHOT / MANIFEST CHECK (PREFLIGHT INTEGRITY ONLY — NOT PROOF OF DEST)
+// SNAPSHOT BASELINE LOADING, INTEGRITY & EXPECTED INVENTORY VALIDATION
 // ============================================================================
 
-export function verifyLocalSnapshotAndManifest({
+/**
+ * Reads and strictly validates the local migration snapshot + manifest against the
+ * confirmed expected inventory BEFORE any Firestore API call is allowed.
+ *
+ * Never mutates the snapshot or manifest on disk.
+ */
+export function loadAndValidateSnapshotBaseline({
   snapshotPath = DEFAULT_SNAPSHOT_PATH,
   manifestPath = DEFAULT_MANIFEST_PATH,
   expectedSnapshotSha256 = EXPECTED_SNAPSHOT_SHA256,
-}) {
-  const checks = {
+  expectedCollectionCounts = EXPECTED_COLLECTION_COUNTS,
+} = {}) {
+  const normalizedExpectedCounts = { ...expectedCollectionCounts };
+  const expectedCollectionNames = Object.keys(normalizedExpectedCounts).sort(compareStableStrings);
+  const expectedTotalCollections = expectedCollectionNames.length;
+  const expectedTotalDocuments = Object.values(normalizedExpectedCounts).reduce((s, n) => s + n, 0);
+
+  const snapshotIntegrity = {
+    ok: false,
     snapshotExists: false,
     manifestExists: false,
     snapshotSha256: null,
-    expectedSnapshotSha256: String(expectedSnapshotSha256).trim().toUpperCase(),
+    expectedSnapshotSha256: String(expectedSnapshotSha256 || '').trim().toUpperCase(),
     snapshotShaMatchesExpected: false,
     manifestShaMatchesSnapshot: false,
-    identitiesMatchLocked: false,
+    sourceIdentityMatchesLocked: false,
+    manifestIdentitiesMatchLocked: false,
+    documentsStructureValid: false,
+    duplicateDocumentKeys: [],
+    invalidDocumentEntries: 0,
     errors: [],
   };
 
+  const expectedInventory = {
+    ok: false,
+    expectedCollectionCount: expectedTotalCollections,
+    actualCollectionCount: 0,
+    expectedDocumentCount: expectedTotalDocuments,
+    actualDocumentCount: 0,
+    missingCollections: [],
+    unexpectedCollections: [],
+    countMismatches: [],
+    errors: [],
+  };
+
+  const failReturn = () => ({
+    ok: false,
+    snapshotIntegrity,
+    expectedInventory,
+    baseline: null,
+    errors: [...snapshotIntegrity.errors, ...expectedInventory.errors],
+  });
+
   if (!fs.existsSync(snapshotPath)) {
-    checks.errors.push(`Snapshot file not found: ${snapshotPath}`);
-    return { ok: false, checks };
+    snapshotIntegrity.errors.push(`Snapshot file not found: ${snapshotPath}`);
+    return failReturn();
   }
-  checks.snapshotExists = true;
+  snapshotIntegrity.snapshotExists = true;
 
   if (!fs.existsSync(manifestPath)) {
-    checks.errors.push(`Manifest file not found: ${manifestPath}`);
-    return { ok: false, checks };
+    snapshotIntegrity.errors.push(`Manifest file not found: ${manifestPath}`);
+    return failReturn();
   }
-  checks.manifestExists = true;
+  snapshotIntegrity.manifestExists = true;
 
   let snapshotBuf;
   try {
     snapshotBuf = fs.readFileSync(snapshotPath);
-    checks.snapshotSha256 = sha256HexUpper(snapshotBuf);
+    snapshotIntegrity.snapshotSha256 = sha256HexUpper(snapshotBuf);
   } catch (err) {
-    checks.errors.push(`Failed reading snapshot file: ${err instanceof Error ? err.message : 'read error'}`);
-    return { ok: false, checks };
+    snapshotIntegrity.errors.push(
+      `Failed reading snapshot file: ${err instanceof Error ? err.message : 'read error'}`
+    );
+    return failReturn();
   }
 
-  checks.snapshotShaMatchesExpected = checks.snapshotSha256 === checks.expectedSnapshotSha256;
-  if (!checks.snapshotShaMatchesExpected) {
-    checks.errors.push(
-      `Snapshot SHA-256 mismatch: expected ${checks.expectedSnapshotSha256}, got ${checks.snapshotSha256}.`
-    );
+  if (snapshotIntegrity.expectedSnapshotSha256) {
+    snapshotIntegrity.snapshotShaMatchesExpected =
+      snapshotIntegrity.snapshotSha256 === snapshotIntegrity.expectedSnapshotSha256;
+    if (!snapshotIntegrity.snapshotShaMatchesExpected) {
+      snapshotIntegrity.errors.push(
+        `Snapshot SHA-256 mismatch: expected ${snapshotIntegrity.expectedSnapshotSha256}, got ${snapshotIntegrity.snapshotSha256}.`
+      );
+    }
+  } else {
+    snapshotIntegrity.snapshotShaMatchesExpected = true;
   }
 
   let snapshotJson;
@@ -1322,17 +1373,26 @@ export function verifyLocalSnapshotAndManifest({
   try {
     snapshotJson = JSON.parse(snapshotBuf.toString('utf-8'));
   } catch {
-    checks.errors.push('Snapshot JSON is invalid.');
-    return { ok: false, checks };
+    snapshotIntegrity.errors.push('Snapshot JSON is invalid.');
+    return failReturn();
+  }
+  if (!snapshotJson || typeof snapshotJson !== 'object' || Array.isArray(snapshotJson)) {
+    snapshotIntegrity.errors.push('Snapshot root JSON must be a plain object.');
+    return failReturn();
   }
 
   try {
     manifestJson = JSON.parse(fs.readFileSync(manifestPath, 'utf-8'));
   } catch {
-    checks.errors.push('Manifest JSON is invalid.');
-    return { ok: false, checks };
+    snapshotIntegrity.errors.push('Manifest JSON is invalid.');
+    return failReturn();
+  }
+  if (!manifestJson || typeof manifestJson !== 'object' || Array.isArray(manifestJson)) {
+    snapshotIntegrity.errors.push('Manifest root JSON must be a plain object.');
+    return failReturn();
   }
 
+  // Verify manifest SHA-256 matches actual snapshot SHA-256
   const manifestShaCandidates = [
     manifestJson?.snapshotSha256,
     manifestJson?.sha256,
@@ -1343,70 +1403,428 @@ export function verifyLocalSnapshotAndManifest({
   ].filter((v) => typeof v === 'string' && v.trim().length > 0);
 
   if (manifestShaCandidates.length === 0) {
-    checks.errors.push('Manifest does not record a snapshot SHA-256 checksum.');
+    snapshotIntegrity.errors.push('Manifest does not record a snapshot SHA-256 checksum.');
   } else {
     const allMatch = manifestShaCandidates.every(
-      (s) => s.trim().toUpperCase() === checks.snapshotSha256
+      (s) => s.trim().toUpperCase() === snapshotIntegrity.snapshotSha256
     );
-    checks.manifestShaMatchesSnapshot = allMatch;
+    snapshotIntegrity.manifestShaMatchesSnapshot = allMatch;
     if (!allMatch) {
-      checks.errors.push('Manifest SHA-256 does not match actual snapshot SHA-256.');
+      snapshotIntegrity.errors.push(
+        'Manifest SHA-256 does not match actual snapshot file SHA-256.'
+      );
     }
   }
 
-  const identityErrors = [];
-  const checkField = (label, actual, expected) => {
+  // Verify snapshot source project & database identities (REQUIRED in snapshot)
+  const snapSourceProject =
+    snapshotJson?.sourceProjectId ?? snapshotJson?.source?.projectId ?? snapshotJson?.projectId;
+  const snapSourceDatabase =
+    snapshotJson?.sourceDatabaseId ?? snapshotJson?.source?.databaseId ?? snapshotJson?.databaseId;
+
+  const sourceIdentityErrors = [];
+  if (typeof snapSourceProject !== 'string' || snapSourceProject.trim() !== LOCKED_SOURCE_PROJECT) {
+    sourceIdentityErrors.push(
+      `Snapshot sourceProjectId mismatch: expected "${LOCKED_SOURCE_PROJECT}", found "${String(snapSourceProject ?? '')}".`
+    );
+  }
+  if (
+    typeof snapSourceDatabase !== 'string' ||
+    snapSourceDatabase.trim() !== LOCKED_SOURCE_DATABASE
+  ) {
+    sourceIdentityErrors.push(
+      `Snapshot sourceDatabaseId mismatch: expected "${LOCKED_SOURCE_DATABASE}", found "${String(snapSourceDatabase ?? '')}".`
+    );
+  }
+  if (sourceIdentityErrors.length === 0) {
+    snapshotIntegrity.sourceIdentityMatchesLocked = true;
+  } else {
+    snapshotIntegrity.errors.push(...sourceIdentityErrors);
+  }
+
+  // Verify manifest identities if present
+  const manifestIdentityErrors = [];
+  const checkOptionalField = (label, actual, expected) => {
     if (actual !== undefined && actual !== null && String(actual).trim() !== '') {
       if (String(actual).trim() !== expected) {
-        identityErrors.push(`${label} mismatch: expected "${expected}", found "${String(actual).trim()}".`);
+        manifestIdentityErrors.push(
+          `${label} mismatch: expected "${expected}", found "${String(actual).trim()}".`
+        );
       }
     }
   };
-
-  checkField(
-    'snapshot.source.projectId',
-    snapshotJson?.source?.projectId ?? snapshotJson?.sourceProjectId ?? snapshotJson?.projectId,
-    LOCKED_SOURCE_PROJECT
-  );
-  checkField(
-    'snapshot.source.databaseId',
-    snapshotJson?.source?.databaseId ??
-      snapshotJson?.sourceDatabaseId ??
-      snapshotJson?.databaseId,
-    LOCKED_SOURCE_DATABASE
-  );
-  checkField(
+  checkOptionalField(
     'manifest.source.projectId',
     manifestJson?.source?.projectId ?? manifestJson?.sourceProjectId ?? manifestJson?.projectId,
     LOCKED_SOURCE_PROJECT
   );
-  checkField(
+  checkOptionalField(
     'manifest.source.databaseId',
     manifestJson?.source?.databaseId ??
       manifestJson?.sourceDatabaseId ??
       manifestJson?.databaseId,
     LOCKED_SOURCE_DATABASE
   );
-  checkField(
+  checkOptionalField(
     'manifest.destination.projectId',
     manifestJson?.destination?.projectId ?? manifestJson?.destProjectId,
     LOCKED_DEST_PROJECT
   );
-  checkField(
+  checkOptionalField(
     'manifest.destination.databaseId',
     manifestJson?.destination?.databaseId ?? manifestJson?.destDatabaseId,
     LOCKED_DEST_DATABASE
   );
-
-  if (identityErrors.length === 0) {
-    checks.identitiesMatchLocked = true;
+  if (manifestIdentityErrors.length === 0) {
+    snapshotIntegrity.manifestIdentitiesMatchLocked = true;
   } else {
-    checks.errors.push(...identityErrors);
+    snapshotIntegrity.errors.push(...manifestIdentityErrors);
   }
 
+  // Extract raw document entries — primary schema: `documents` array; also supports `collections` map/array
+  /** @type {Array<{ containerCollection: string, rawDoc: any, index: number }>} */
+  const rawEntries = [];
+  let structureValid = true;
+
+  if (Object.prototype.hasOwnProperty.call(snapshotJson, 'documents')) {
+    if (!Array.isArray(snapshotJson.documents)) {
+      structureValid = false;
+      snapshotIntegrity.errors.push('Snapshot `documents` property must be a valid array.');
+    } else {
+      snapshotJson.documents.forEach((rawDoc, idx) => {
+        rawEntries.push({ containerCollection: '', rawDoc, index: idx });
+      });
+    }
+  } else if (
+    snapshotJson?.collections &&
+    typeof snapshotJson.collections === 'object' &&
+    !Array.isArray(snapshotJson.collections)
+  ) {
+    let idx = 0;
+    for (const [colName, colVal] of Object.entries(snapshotJson.collections)) {
+      const docsArr = Array.isArray(colVal)
+        ? colVal
+        : Array.isArray(colVal?.documents)
+        ? colVal.documents
+        : null;
+      if (!docsArr) {
+        structureValid = false;
+        snapshotIntegrity.errors.push(
+          `Snapshot collection "${colName}" must be an array or { documents: [...] }.`
+        );
+        continue;
+      }
+      for (const rawDoc of docsArr) {
+        rawEntries.push({ containerCollection: colName, rawDoc, index: idx++ });
+      }
+    }
+  } else if (Array.isArray(snapshotJson?.collections)) {
+    let idx = 0;
+    for (const colEntry of snapshotJson.collections) {
+      const colName = String(
+        colEntry?.collection ?? colEntry?.collectionId ?? colEntry?.name ?? colEntry?.id ?? ''
+      ).trim();
+      const docsArr = Array.isArray(colEntry?.documents) ? colEntry.documents : null;
+      if (!colName || !docsArr) {
+        structureValid = false;
+        snapshotIntegrity.errors.push(
+          'Snapshot `collections` array contains an entry without valid collection name or documents array.'
+        );
+        continue;
+      }
+      for (const rawDoc of docsArr) {
+        rawEntries.push({ containerCollection: colName, rawDoc, index: idx++ });
+      }
+    }
+  } else {
+    structureValid = false;
+    snapshotIntegrity.errors.push(
+      'Snapshot JSON must contain a valid `documents` array (or `collections` map/array).'
+    );
+  }
+
+  /** @type {Map<string, Map<string, { docId: string, fields: Record<string, any>, canonical: any, canonicalSha256: string }>>} */
+  const docsByCollection = new Map();
+  const seenKeys = new Set();
+  const duplicateKeys = new Set();
+  let invalidDocCount = 0;
+
+  if (structureValid) {
+    for (const { containerCollection, rawDoc, index } of rawEntries) {
+      if (!rawDoc || typeof rawDoc !== 'object' || Array.isArray(rawDoc)) {
+        invalidDocCount += 1;
+        snapshotIntegrity.errors.push(`Snapshot document at index ${index} is not a valid object.`);
+        continue;
+      }
+
+      const explicitCol =
+        typeof rawDoc.collection === 'string'
+          ? rawDoc.collection.trim()
+          : typeof rawDoc.collectionId === 'string'
+          ? rawDoc.collectionId.trim()
+          : containerCollection.trim();
+
+      const explicitDocId =
+        typeof rawDoc.docId === 'string'
+          ? rawDoc.docId.trim()
+          : typeof rawDoc.documentId === 'string'
+          ? rawDoc.documentId.trim()
+          : typeof rawDoc.id === 'string'
+          ? rawDoc.id.trim()
+          : '';
+
+      let resolvedCol = explicitCol;
+      let resolvedDocId = explicitDocId;
+
+      if (typeof rawDoc.name === 'string' && rawDoc.name.trim()) {
+        const trimmedName = rawDoc.name.trim();
+        if (!trimmedName.startsWith(LOCKED_SOURCE_PREFIX)) {
+          invalidDocCount += 1;
+          snapshotIntegrity.errors.push(
+            `Snapshot document at index ${index} has name outside locked source prefix.`
+          );
+          continue;
+        }
+        const rel = trimmedName.slice(LOCKED_SOURCE_PREFIX.length);
+        const parts = rel.split('/');
+        if (parts.length !== 2 || !parts[0] || !parts[1]) {
+          invalidDocCount += 1;
+          snapshotIntegrity.errors.push(
+            `Snapshot document at index ${index} is not a valid root collection/doc path.`
+          );
+          continue;
+        }
+        if (resolvedCol && resolvedCol !== parts[0]) {
+          invalidDocCount += 1;
+          snapshotIntegrity.errors.push(
+            `Snapshot document at index ${index} collection "${resolvedCol}" disagrees with name collection "${parts[0]}".`
+          );
+          continue;
+        }
+        if (resolvedDocId && resolvedDocId !== parts[1]) {
+          invalidDocCount += 1;
+          snapshotIntegrity.errors.push(
+            `Snapshot document at index ${index} docId "${resolvedDocId}" disagrees with name docId "${parts[1]}".`
+          );
+          continue;
+        }
+        resolvedCol = parts[0];
+        resolvedDocId = parts[1];
+      }
+
+      if (
+        !resolvedCol ||
+        !resolvedDocId ||
+        resolvedCol.includes('/') ||
+        resolvedDocId.includes('/')
+      ) {
+        invalidDocCount += 1;
+        snapshotIntegrity.errors.push(
+          `Snapshot document at index ${index} is missing valid collection or docId.`
+        );
+        continue;
+      }
+
+      if (
+        rawDoc.fields !== undefined &&
+        (rawDoc.fields === null || typeof rawDoc.fields !== 'object' || Array.isArray(rawDoc.fields))
+      ) {
+        invalidDocCount += 1;
+        snapshotIntegrity.errors.push(
+          `Snapshot document "${resolvedCol}/${resolvedDocId}" has invalid fields property.`
+        );
+        continue;
+      }
+
+      const docKey = `${resolvedCol}/${resolvedDocId}`;
+      if (seenKeys.has(docKey)) {
+        duplicateKeys.add(docKey);
+        continue;
+      }
+      seenKeys.add(docKey);
+
+      const fieldsObj = rawDoc.fields === undefined ? {} : rawDoc.fields;
+      let canonical;
+      let canonicalSha256;
+      try {
+        canonical = canonicalizeFieldsMap(fieldsObj);
+        canonicalSha256 = hashCanonicalFields(canonical);
+      } catch (err) {
+        invalidDocCount += 1;
+        snapshotIntegrity.errors.push(
+          `Snapshot document "${docKey}" failed Firestore typed-value canonicalization: ${err instanceof Error ? err.message : 'invalid value'}`
+        );
+        continue;
+      }
+
+      if (!docsByCollection.has(resolvedCol)) {
+        docsByCollection.set(resolvedCol, new Map());
+      }
+      docsByCollection.get(resolvedCol).set(resolvedDocId, {
+        docId: resolvedDocId,
+        fields: fieldsObj,
+        canonical,
+        canonicalSha256,
+      });
+    }
+  }
+
+  snapshotIntegrity.duplicateDocumentKeys = Array.from(duplicateKeys).sort(compareStableStrings);
+  snapshotIntegrity.invalidDocumentEntries = invalidDocCount;
+  if (snapshotIntegrity.duplicateDocumentKeys.length > 0) {
+    snapshotIntegrity.errors.push(
+      `Snapshot contains ${snapshotIntegrity.duplicateDocumentKeys.length} duplicate document key(s): ${snapshotIntegrity.duplicateDocumentKeys.slice(0, 10).join(', ')}.`
+    );
+  }
+  snapshotIntegrity.documentsStructureValid =
+    structureValid &&
+    invalidDocCount === 0 &&
+    snapshotIntegrity.duplicateDocumentKeys.length === 0;
+
+  snapshotIntegrity.ok =
+    snapshotIntegrity.snapshotExists &&
+    snapshotIntegrity.manifestExists &&
+    snapshotIntegrity.snapshotShaMatchesExpected &&
+    snapshotIntegrity.manifestShaMatchesSnapshot &&
+    snapshotIntegrity.sourceIdentityMatchesLocked &&
+    snapshotIntegrity.manifestIdentitiesMatchLocked &&
+    snapshotIntegrity.documentsStructureValid &&
+    snapshotIntegrity.errors.length === 0;
+
+  // Validate snapshot document counts against expected inventory (case-sensitive: uploaded_files != uploadedFiles)
+  const actualCollectionNames = Array.from(docsByCollection.keys()).sort(compareStableStrings);
+  const actualCollectionSet = new Set(actualCollectionNames);
+  const expectedCollectionSet = new Set(expectedCollectionNames);
+
+  const actualTotalDocuments = Array.from(docsByCollection.values()).reduce(
+    (sum, docMap) => sum + docMap.size,
+    0
+  );
+
+  expectedInventory.actualCollectionCount = actualCollectionNames.length;
+  expectedInventory.actualDocumentCount = actualTotalDocuments;
+
+  for (const expectedCol of expectedCollectionNames) {
+    const expCount = normalizedExpectedCounts[expectedCol];
+    if (!actualCollectionSet.has(expectedCol)) {
+      if (expCount > 0) {
+        expectedInventory.missingCollections.push(expectedCol);
+        expectedInventory.countMismatches.push({
+          collection: expectedCol,
+          expectedCount: expCount,
+          actualCount: 0,
+        });
+      }
+    } else {
+      const actCount = docsByCollection.get(expectedCol).size;
+      if (actCount !== expCount) {
+        expectedInventory.countMismatches.push({
+          collection: expectedCol,
+          expectedCount: expCount,
+          actualCount: actCount,
+        });
+      }
+    }
+  }
+
+  for (const actualCol of actualCollectionNames) {
+    if (!expectedCollectionSet.has(actualCol)) {
+      expectedInventory.unexpectedCollections.push(actualCol);
+    }
+  }
+
+  if (expectedInventory.missingCollections.length > 0) {
+    expectedInventory.errors.push(
+      `Snapshot is missing expected collection(s): ${expectedInventory.missingCollections.join(', ')}.`
+    );
+  }
+  if (expectedInventory.unexpectedCollections.length > 0) {
+    expectedInventory.errors.push(
+      `Snapshot contains unexpected collection(s) outside baseline: ${expectedInventory.unexpectedCollections.join(', ')}.`
+    );
+  }
+  if (expectedInventory.countMismatches.length > 0) {
+    expectedInventory.errors.push(
+      `Snapshot collection count mismatch(es): ${expectedInventory.countMismatches
+        .map((m) => `${m.collection} (expected ${m.expectedCount}, got ${m.actualCount})`)
+        .join(', ')}.`
+    );
+  }
+  if (expectedInventory.actualCollectionCount !== expectedInventory.expectedCollectionCount) {
+    expectedInventory.errors.push(
+      `Snapshot collection total mismatch: expected ${expectedInventory.expectedCollectionCount}, got ${expectedInventory.actualCollectionCount}.`
+    );
+  }
+  if (expectedInventory.actualDocumentCount !== expectedInventory.expectedDocumentCount) {
+    expectedInventory.errors.push(
+      `Snapshot document total mismatch: expected ${expectedInventory.expectedDocumentCount}, got ${expectedInventory.actualDocumentCount}.`
+    );
+  }
+
+  // Also check manifest totalDocuments/totalCollections if recorded
+  const manifestTotalDocs =
+    manifestJson?.totalDocuments ?? manifestJson?.totals?.documents ?? manifestJson?.documentCount;
+  if (typeof manifestTotalDocs === 'number' && manifestTotalDocs !== actualTotalDocuments) {
+    expectedInventory.errors.push(
+      `Manifest totalDocuments (${manifestTotalDocs}) disagrees with snapshot (${actualTotalDocuments}).`
+    );
+  }
+  const manifestTotalCols =
+    manifestJson?.totalCollections ??
+    manifestJson?.totals?.collections ??
+    manifestJson?.collectionCount;
+  if (
+    typeof manifestTotalCols === 'number' &&
+    manifestTotalCols !== actualCollectionNames.length
+  ) {
+    expectedInventory.errors.push(
+      `Manifest totalCollections (${manifestTotalCols}) disagrees with snapshot (${actualCollectionNames.length}).`
+    );
+  }
+
+  expectedInventory.ok =
+    expectedInventory.missingCollections.length === 0 &&
+    expectedInventory.unexpectedCollections.length === 0 &&
+    expectedInventory.countMismatches.length === 0 &&
+    expectedInventory.actualCollectionCount === expectedInventory.expectedCollectionCount &&
+    expectedInventory.actualDocumentCount === expectedInventory.expectedDocumentCount &&
+    expectedInventory.errors.length === 0;
+
+  const ok = snapshotIntegrity.ok && expectedInventory.ok;
+
   return {
-    ok: checks.errors.length === 0,
-    checks,
+    ok,
+    snapshotIntegrity,
+    expectedInventory,
+    baseline: ok
+      ? {
+          snapshotSha256: snapshotIntegrity.snapshotSha256,
+          collections: expectedCollectionNames,
+          docsByCollection,
+          totalCollections: actualCollectionNames.length,
+          totalDocuments: actualTotalDocuments,
+        }
+      : null,
+    errors: [...snapshotIntegrity.errors, ...expectedInventory.errors],
+  };
+}
+
+/**
+ * Backwards-compatible wrapper used by preflight and tests.
+ */
+export function verifyLocalSnapshotAndManifest(options = {}) {
+  const res = loadAndValidateSnapshotBaseline(options);
+  return {
+    ok: res.ok,
+    checks: {
+      ...res.snapshotIntegrity,
+      identitiesMatchLocked:
+        res.snapshotIntegrity.sourceIdentityMatchesLocked &&
+        res.snapshotIntegrity.manifestIdentitiesMatchLocked,
+      expectedInventory: res.expectedInventory,
+      errors: res.errors,
+    },
+    baselineResult: res,
   };
 }
 
@@ -1419,6 +1837,7 @@ export async function runPreflight(options = {}) {
     snapshotPath = DEFAULT_SNAPSHOT_PATH,
     manifestPath = DEFAULT_MANIFEST_PATH,
     expectedSnapshotSha256 = EXPECTED_SNAPSHOT_SHA256,
+    expectedCollectionCounts = EXPECTED_COLLECTION_COUNTS,
     quotaProject = '',
     fetchImpl = fetch,
     getAccessToken = createAdcTokenProvider(),
@@ -1451,6 +1870,8 @@ export async function runPreflight(options = {}) {
       version: nodeVersion,
       ok: nodeOk,
     },
+    snapshotIntegrity: null,
+    snapshotExpectedInventory: null,
     snapshotAndManifest: null,
     adc: {
       ok: false,
@@ -1475,7 +1896,10 @@ export async function runPreflight(options = {}) {
     snapshotPath,
     manifestPath,
     expectedSnapshotSha256,
+    expectedCollectionCounts,
   });
+  result.snapshotIntegrity = localCheck.baselineResult.snapshotIntegrity;
+  result.snapshotExpectedInventory = localCheck.baselineResult.expectedInventory;
   result.snapshotAndManifest = localCheck.checks;
   if (!localCheck.ok) {
     result.errors.push(...localCheck.checks.errors);
@@ -1551,7 +1975,7 @@ export async function runPreflight(options = {}) {
 }
 
 // ============================================================================
-// LIVE RECONCILIATION ENGINE (STRICTLY READ-ONLY)
+// BASELINE COMPARISON ENGINE (DESTINATION VS SNAPSHOT & SOURCE VS SNAPSHOT)
 // ============================================================================
 
 export function assertExecuteConfirmations({ confirmSource, confirmDestination }) {
@@ -1570,83 +1994,319 @@ export function assertExecuteConfirmations({ confirmSource, confirmDestination }
 }
 
 /**
- * Formats the reconciliation report into clean, privacy-safe Markdown.
- * Never includes document contents, question/answer text, PII, or access tokens.
+ * Compares a single live database (`source` or `destination`) against the validated
+ * snapshot baseline. Fails closed if root listing or any collection read was incomplete.
+ */
+export function reconcileSideAgainstBaseline({
+  side,
+  baseline,
+  rootListSucceeded,
+  liveCollectionIds,
+  liveCollectionReads,
+}) {
+  if (!baseline || !rootListSucceeded) {
+    return {
+      side,
+      readComplete: false,
+      matchesBaseline: false,
+      drifted: false,
+      collectionCount: liveCollectionIds.length,
+      documentCount: 0,
+      matchedDocumentCount: 0,
+      missingDocumentCount: 0,
+      extraDocumentCount: 0,
+      contentMismatchDocumentCount: 0,
+      missingCollections: [],
+      extraCollections: [],
+      hasNewCollections: false,
+      hasMissingCollections: false,
+      hasNewDocuments: false,
+      hasMissingDocuments: false,
+      hasModifiedDocuments: false,
+      collections: [],
+      discrepancies: [],
+      sourceReferenceWarnings: [],
+      errors: [],
+    };
+  }
+
+  const baselineColSet = new Set(baseline.collections);
+  const liveColSet = new Set(liveCollectionIds);
+
+  const missingCollections = baseline.collections
+    .filter((c) => !liveColSet.has(c))
+    .sort(compareStableStrings);
+  const extraCollections = liveCollectionIds
+    .filter((c) => !baselineColSet.has(c))
+    .sort(compareStableStrings);
+
+  const allCollections = Array.from(
+    new Set([...baseline.collections, ...liveCollectionIds])
+  ).sort(compareStableStrings);
+
+  const collections = [];
+  const discrepancies = [];
+  const sourceReferenceWarnings = [];
+  const errors = [];
+
+  let readComplete = true;
+  let totalLiveDocs = 0;
+  let totalMatched = 0;
+  let totalMissing = 0;
+  let totalExtra = 0;
+  let totalContentMismatch = 0;
+
+  for (const collectionId of allCollections) {
+    const baselineDocMap = baseline.docsByCollection.get(collectionId) || new Map();
+    const readEntry = liveCollectionReads.get(collectionId) || {
+      readOk: !liveColSet.has(collectionId), // only legitimately unread if collection doesn't exist in live list
+      docsById: new Map(),
+      pagesRead: 0,
+      errors: [],
+    };
+
+    if (!readEntry.readOk || readEntry.errors.length > 0) {
+      readComplete = false;
+      errors.push(...readEntry.errors);
+      collections.push({
+        collection: collectionId,
+        baselineCount: baselineDocMap.size,
+        liveCount: null,
+        matchedCount: 0,
+        missingCount: 0,
+        extraCount: 0,
+        contentMismatchCount: 0,
+        pagesRead: readEntry.pagesRead,
+        status: 'INCOMPLETE',
+      });
+      continue;
+    }
+
+    const liveDocMap = readEntry.docsById;
+    totalLiveDocs += liveDocMap.size;
+
+    let matchedCount = 0;
+    let missingCount = 0;
+    let extraCount = 0;
+    let contentMismatchCount = 0;
+    let compareFailed = false;
+
+    const allDocIds = Array.from(
+      new Set([...baselineDocMap.keys(), ...liveDocMap.keys()])
+    ).sort(compareStableStrings);
+
+    for (const docId of allDocIds) {
+      const baseDoc = baselineDocMap.get(docId);
+      const liveDoc = liveDocMap.get(docId);
+
+      if (liveDoc) {
+        for (const refPath of findSourceReferencePaths(liveDoc.fields)) {
+          sourceReferenceWarnings.push({
+            side,
+            collection: collectionId,
+            documentId: docId,
+            fieldPath: refPath,
+          });
+        }
+      }
+
+      if (baseDoc && !liveDoc) {
+        missingCount += 1;
+        discrepancies.push({
+          collection: collectionId,
+          documentId: docId,
+          mismatchType: 'MISSING',
+          differingFieldPaths: [],
+        });
+      } else if (!baseDoc && liveDoc) {
+        extraCount += 1;
+        discrepancies.push({
+          collection: collectionId,
+          documentId: docId,
+          mismatchType: 'EXTRA',
+          differingFieldPaths: [],
+        });
+      } else if (baseDoc && liveDoc) {
+        try {
+          const cmp = compareDocumentFields(baseDoc.fields, liveDoc.fields);
+          if (cmp.equal) {
+            matchedCount += 1;
+          } else {
+            contentMismatchCount += 1;
+            discrepancies.push({
+              collection: collectionId,
+              documentId: docId,
+              mismatchType: 'CONTENT_MISMATCH',
+              differingFieldPaths: cmp.differingFieldPaths,
+            });
+          }
+        } catch (err) {
+          compareFailed = true;
+          readComplete = false;
+          errors.push({
+            scope: `${side}:compare:${collectionId}/${docId}`,
+            category: 'CANONICALIZATION_ERROR',
+            code: err instanceof VerificationError ? err.code : 'COMPARE_FAILED',
+            httpStatus: null,
+            message: err instanceof Error ? err.message : 'Canonical comparison failed.',
+          });
+        }
+      }
+    }
+
+    totalMatched += matchedCount;
+    totalMissing += missingCount;
+    totalExtra += extraCount;
+    totalContentMismatch += contentMismatchCount;
+
+    const presenceMismatch = !baselineColSet.has(collectionId) || !liveColSet.has(collectionId);
+    const countMismatch = baselineDocMap.size !== liveDocMap.size;
+    let colStatus = 'PASS';
+    if (compareFailed) {
+      colStatus = 'INCOMPLETE';
+    } else if (
+      presenceMismatch ||
+      countMismatch ||
+      missingCount > 0 ||
+      extraCount > 0 ||
+      contentMismatchCount > 0
+    ) {
+      colStatus = 'FAIL';
+    }
+
+    collections.push({
+      collection: collectionId,
+      baselineCount: baselineDocMap.size,
+      liveCount: liveDocMap.size,
+      matchedCount,
+      missingCount,
+      extraCount,
+      contentMismatchCount,
+      pagesRead: readEntry.pagesRead,
+      status: colStatus,
+    });
+  }
+
+  const matchesBaseline =
+    readComplete &&
+    missingCollections.length === 0 &&
+    extraCollections.length === 0 &&
+    totalMissing === 0 &&
+    totalExtra === 0 &&
+    totalContentMismatch === 0 &&
+    totalMatched === baseline.totalDocuments &&
+    totalLiveDocs === baseline.totalDocuments;
+
+  return {
+    side,
+    readComplete,
+    matchesBaseline,
+    drifted: readComplete && !matchesBaseline,
+    collectionCount: liveCollectionIds.length,
+    documentCount: totalLiveDocs,
+    matchedDocumentCount: totalMatched,
+    missingDocumentCount: totalMissing,
+    extraDocumentCount: totalExtra,
+    contentMismatchDocumentCount: totalContentMismatch,
+    missingCollections,
+    extraCollections,
+    hasNewCollections: extraCollections.length > 0,
+    hasMissingCollections: missingCollections.length > 0,
+    hasNewDocuments: totalExtra > 0,
+    hasMissingDocuments: totalMissing > 0,
+    hasModifiedDocuments: totalContentMismatch > 0,
+    collections,
+    discrepancies,
+    sourceReferenceWarnings,
+    errors,
+  };
+}
+
+/**
+ * Formats the reconciliation report into clean Markdown highlighting snapshot baseline,
+ * destination vs snapshot, source vs snapshot (drift), and final verdict.
+ * Never includes document contents, old/new field values, or access tokens.
  */
 export function renderMarkdownReport(report) {
   const lines = [];
   lines.push('# SmartExam — Firestore Post-Migration Reconciliation Report (v1)');
   lines.push('');
-  lines.push(`**Overall Status:** \`${report.status}\``);
+  lines.push(`**Final Verdict:** \`${report.verdict}\`  `);
+  lines.push(`**Read Status:** \`${report.readStatus}\``);
   lines.push('');
-  lines.push('## 1. Overview');
+  lines.push('## 1. Overview & Snapshot Baseline');
   lines.push('');
   lines.push('| Metric | Value |');
   lines.push('|---|---|');
-  lines.push(`| Source Project / Database | \`${report.source.projectId}\` / \`${report.source.databaseId}\` |`);
-  lines.push(`| Destination Project / Database | \`${report.destination.projectId}\` / \`${report.destination.databaseId}\` |`);
+  lines.push(
+    `| Source Project / Database | \`${report.source.projectId}\` / \`${report.source.databaseId}\` |`
+  );
+  lines.push(
+    `| Destination Project / Database | \`${report.destination.projectId}\` / \`${report.destination.databaseId}\` |`
+  );
   lines.push(`| Started At (UTC) | \`${report.startedAt}\` |`);
   lines.push(`| Finished At (UTC) | \`${report.finishedAt}\` |`);
   lines.push(`| Snapshot SHA-256 | \`${report.snapshotSha256 || 'N/A'}\` |`);
-  lines.push(`| Source Collections | ${report.summary.sourceCollectionCount} |`);
-  lines.push(`| Destination Collections | ${report.summary.destinationCollectionCount} |`);
-  lines.push(`| Source Documents | ${report.summary.sourceDocumentCount} |`);
-  lines.push(`| Destination Documents | ${report.summary.destinationDocumentCount} |`);
-  lines.push(`| MATCH Documents | ${report.summary.matchedDocumentCount} |`);
-  lines.push(`| MISSING Documents | ${report.summary.missingDocumentCount} |`);
-  lines.push(`| EXTRA Documents | ${report.summary.extraDocumentCount} |`);
-  lines.push(`| CONTENT_MISMATCH Documents | ${report.summary.contentMismatchDocumentCount} |`);
-  lines.push(`| MISSING Collections | ${report.summary.missingCollectionCount} |`);
-  lines.push(`| EXTRA Collections | ${report.summary.extraCollectionCount} |`);
-  lines.push(`| API / Integrity Errors | ${report.summary.apiErrorCount} |`);
-  lines.push(`| \`referenceValue\` Pointing to Source (Warnings) | ${report.summary.sourceReferenceWarningCount} |`);
+  lines.push(`| Snapshot Integrity | \`${report.snapshotIntegrity.ok ? 'PASS' : 'FAIL'}\` |`);
+  lines.push(
+    `| Snapshot Expected Inventory | \`${report.snapshotExpectedInventory.ok ? 'PASS' : 'FAIL'}\` (${report.snapshotExpectedInventory.actualCollectionCount}/${report.snapshotExpectedInventory.expectedCollectionCount} collections, ${report.snapshotExpectedInventory.actualDocumentCount}/${report.snapshotExpectedInventory.expectedDocumentCount} docs) |`
+  );
+  lines.push(
+    `| Destination vs Snapshot | \`${report.destinationVsSnapshot.matchesBaseline ? 'MATCH' : report.destinationVsSnapshot.readComplete ? 'MISMATCH' : 'INCOMPLETE'}\` (Match: ${report.destinationVsSnapshot.matchedDocumentCount}, Missing: ${report.destinationVsSnapshot.missingDocumentCount}, Extra: ${report.destinationVsSnapshot.extraDocumentCount}, Content Mismatch: ${report.destinationVsSnapshot.contentMismatchDocumentCount}) |`
+  );
+  lines.push(
+    `| Source vs Snapshot | \`${report.sourceVsSnapshot.matchesBaseline ? 'MATCH' : report.sourceVsSnapshot.readComplete ? 'DRIFTED' : 'INCOMPLETE'}\` (Match: ${report.sourceVsSnapshot.matchedDocumentCount}, Missing: ${report.sourceVsSnapshot.missingDocumentCount}, Extra: ${report.sourceVsSnapshot.extraDocumentCount}, Content Mismatch: ${report.sourceVsSnapshot.contentMismatchDocumentCount}) |`
+  );
+  lines.push(`| API / Read / Integrity Errors | ${report.summary.apiErrorCount} |`);
+  lines.push(
+    `| \`referenceValue\` Pointing to Source (Warnings) | ${report.summary.sourceReferenceWarningCount} |`
+  );
   lines.push('');
   lines.push(`> **Consistency Limitation:** ${report.consistencyNote}`);
   lines.push('');
   lines.push(`> **Read-Only API Note:** ${report.readOnlyApiNote}`);
   lines.push('');
+  lines.push(`> **Report Privacy & Security Scope:** ${report.privacyNote}`);
+  lines.push('');
 
-  if (report.missingCollections.length > 0 || report.extraCollections.length > 0) {
-    lines.push('## 2. Collection-Level Presence Differences');
-    lines.push('');
-    lines.push(
-      `- **Missing in Destination (${report.missingCollections.length}):** ${
-        report.missingCollections.length > 0
-          ? report.missingCollections.map((c) => `\`${c}\``).join(', ')
-          : 'None'
-      }`
-    );
-    lines.push(
-      `- **Extra in Destination (${report.extraCollections.length}):** ${
-        report.extraCollections.length > 0
-          ? report.extraCollections.map((c) => `\`${c}\``).join(', ')
-          : 'None'
-      }`
-    );
-    lines.push('');
-  }
-
-  lines.push('## 3. Per-Collection Breakdown');
+  lines.push('## 2. Per-Collection Breakdown (Baseline vs Source vs Destination)');
   lines.push('');
   lines.push(
-    '| Collection | Source | Destination | Match | Missing | Extra | Content Mismatch | Status |'
+    '| Collection | Snapshot Baseline | Live Source | Live Dest | Dest Match | Dest Missing | Dest Extra | Dest Mismatch | Source Drift | Status |'
   );
-  lines.push('|---|---:|---:|---:|---:|---:|---:|---|');
+  lines.push('|---|---:|---:|---:|---:|---:|---:|---:|---|---|');
   for (const col of report.collections) {
     lines.push(
-      `| \`${col.collection}\` | ${col.sourceCount} | ${col.destinationCount} | ${col.matchedCount} | ${col.missingCount} | ${col.extraCount} | ${col.contentMismatchCount} | **${col.status}** |`
+      `| \`${col.collection}\` | ${col.baselineCount} | ${col.sourceCount ?? 'INCOMPLETE'} | ${col.destinationCount ?? 'INCOMPLETE'} | ${col.matchedCount} | ${col.missingCount} | ${col.extraCount} | ${col.contentMismatchCount} | \`${col.sourceDriftStatus}\` | **${col.status}** |`
     );
   }
   lines.push('');
 
-  lines.push('## 4. Document Discrepancies (Field Paths Only — Zero Content/PII)');
+  lines.push('## 3. Destination vs Snapshot Discrepancies (Field Paths Only)');
   lines.push('');
-  if (report.discrepancies.length === 0) {
-    lines.push('No document discrepancies detected.');
+  if (report.destinationVsSnapshot.discrepancies.length === 0) {
+    lines.push('No destination discrepancies against snapshot.');
   } else {
     lines.push('| Collection | Document ID | Mismatch Type | Differing Field Paths |');
     lines.push('|---|---|---|---|');
-    for (const d of report.discrepancies) {
+    for (const d of report.destinationVsSnapshot.discrepancies) {
+      const pathsStr =
+        d.differingFieldPaths.length > 0
+          ? d.differingFieldPaths.map((p) => `\`${p}\``).join(', ')
+          : '—';
+      lines.push(`| \`${d.collection}\` | \`${d.documentId}\` | \`${d.mismatchType}\` | ${pathsStr} |`);
+    }
+  }
+  lines.push('');
+
+  lines.push('## 4. Source vs Snapshot Drift (Field Paths Only)');
+  lines.push('');
+  if (report.sourceVsSnapshot.discrepancies.length === 0) {
+    lines.push('Live source matches snapshot with zero drift.');
+  } else {
+    lines.push('| Collection | Document ID | Drift Type | Differing Field Paths |');
+    lines.push('|---|---|---|---|');
+    for (const d of report.sourceVsSnapshot.discrepancies) {
       const pathsStr =
         d.differingFieldPaths.length > 0
           ? d.differingFieldPaths.map((p) => `\`${p}\``).join(', ')
@@ -1670,7 +2330,7 @@ export function renderMarkdownReport(report) {
   lines.push('');
 
   if (report.apiErrors.length > 0) {
-    lines.push('## 6. API & Integrity Errors (Fail-Closed)');
+    lines.push('## 6. Snapshot, API & Read Integrity Errors (Fail-Closed)');
     lines.push('');
     lines.push('| Scope | Category | Code | HTTP Status | Message |');
     lines.push('|---|---|---|---:|---|');
@@ -1686,7 +2346,12 @@ export function renderMarkdownReport(report) {
 }
 
 /**
- * Orchestrates full live read-only reconciliation between locked source and locked destination.
+ * Orchestrates full live read-only reconciliation against the verified snapshot baseline.
+ *
+ * Verdict Rules:
+ * - `FAIL`: Snapshot invalid OR expected inventory mismatch OR any API/read/pagination/permission/timeout/duplicate error OR destination does not match snapshot.
+ * - `REVIEW_REQUIRED`: Snapshot valid, reads 100% complete, destination matches snapshot 100%, but live source has drifted from snapshot.
+ * - `PASS`: Snapshot valid, reads 100% complete, destination matches snapshot 100%, and live source matches snapshot 100%.
  */
 export async function runReconciliation(options = {}) {
   const {
@@ -1695,6 +2360,7 @@ export async function runReconciliation(options = {}) {
     snapshotPath = DEFAULT_SNAPSHOT_PATH,
     manifestPath = DEFAULT_MANIFEST_PATH,
     expectedSnapshotSha256 = EXPECTED_SNAPSHOT_SHA256,
+    expectedCollectionCounts = EXPECTED_COLLECTION_COUNTS,
     reportJsonPath = DEFAULT_REPORT_JSON_PATH,
     reportMdPath = DEFAULT_REPORT_MD_PATH,
     writeReports = true,
@@ -1725,13 +2391,117 @@ export async function runReconciliation(options = {}) {
     assertPathOutsideRepo(reportMdPath, repoRoot, allowReportInsideRepo);
   }
 
-  // 3. Enforce preflight PASS before full reconciliation unless explicitly bypassed in isolated unit tests
-  let verifiedSnapshotSha256 = expectedSnapshotSha256;
+  const startedAt = new Date().toISOString();
+  const startedMs = Date.now();
+
+  // 3. Load and strictly validate snapshot baseline + expected inventory BEFORE touching ADC or Firestore!
+  const baselineResult = loadAndValidateSnapshotBaseline({
+    snapshotPath,
+    manifestPath,
+    expectedSnapshotSha256,
+    expectedCollectionCounts,
+  });
+
+  if (!baselineResult.ok) {
+    const finishedAt = new Date().toISOString();
+    const apiErrors = baselineResult.errors.map((msg) => ({
+      scope: 'snapshot:baseline',
+      category: 'SNAPSHOT_BASELINE_ERROR',
+      code: 'SNAPSHOT_VALIDATION_FAILED',
+      httpStatus: null,
+      message: msg,
+    }));
+    const emptyDest = reconcileSideAgainstBaseline({
+      side: 'destination',
+      baseline: null,
+      rootListSucceeded: false,
+      liveCollectionIds: [],
+      liveCollectionReads: new Map(),
+    });
+    const emptySrc = reconcileSideAgainstBaseline({
+      side: 'source',
+      baseline: null,
+      rootListSucceeded: false,
+      liveCollectionIds: [],
+      liveCollectionReads: new Map(),
+    });
+
+    const report = {
+      schemaVersion: 'firestore-reconciliation-v1',
+      verdict: 'FAIL',
+      status: 'FAIL',
+      readStatus: 'SKIPPED_SNAPSHOT_INVALID',
+      incompleteRead: true,
+      startedAt,
+      finishedAt,
+      durationMs: Date.now() - startedMs,
+      source: {
+        projectId: LOCKED_SOURCE_PROJECT,
+        databaseId: LOCKED_SOURCE_DATABASE,
+      },
+      destination: {
+        projectId: LOCKED_DEST_PROJECT,
+        databaseId: LOCKED_DEST_DATABASE,
+      },
+      snapshotSha256: baselineResult.snapshotIntegrity.snapshotSha256,
+      snapshotIntegrity: baselineResult.snapshotIntegrity,
+      snapshotExpectedInventory: baselineResult.expectedInventory,
+      destinationVsSnapshot: emptyDest,
+      sourceVsSnapshot: emptySrc,
+      summary: {
+        baselineCollectionCount: baselineResult.expectedInventory.expectedCollectionCount,
+        baselineDocumentCount: baselineResult.expectedInventory.expectedDocumentCount,
+        sourceCollectionCount: 0,
+        destinationCollectionCount: 0,
+        sourceDocumentCount: 0,
+        destinationDocumentCount: 0,
+        matchedDocumentCount: 0,
+        missingDocumentCount: 0,
+        extraDocumentCount: 0,
+        contentMismatchDocumentCount: 0,
+        missingCollectionCount: 0,
+        extraCollectionCount: 0,
+        sourceDriftDocumentCount: 0,
+        sourceDriftCollectionCount: 0,
+        apiErrorCount: apiErrors.length,
+        sourceReferenceWarningCount: 0,
+      },
+      missingCollections: [],
+      extraCollections: [],
+      collections: [],
+      discrepancies: [],
+      sourceReferenceWarnings: [],
+      apiErrors,
+      consistencyNote: CONSISTENCY_LIMITATION_NOTE,
+      readOnlyApiNote: READ_ONLY_API_NOTE,
+      privacyNote: PRIVACY_SECURITY_NOTE,
+    };
+
+    if (writeReports) {
+      writeFileAtomic(reportJsonPath, JSON.stringify(report, null, 2) + '\n');
+      writeFileAtomic(reportMdPath, renderMarkdownReport(report));
+    }
+
+    return {
+      ok: false,
+      verdict: 'FAIL',
+      status: 'FAIL',
+      readStatus: 'SKIPPED_SNAPSHOT_INVALID',
+      report,
+      reportJsonPath: writeReports ? reportJsonPath : null,
+      reportMdPath: writeReports ? reportMdPath : null,
+    };
+  }
+
+  const baseline = baselineResult.baseline;
+
+  // 4. Enforce preflight PASS before full reconciliation unless bypassed in isolated unit tests
   if (!skipPreflight) {
     const preflight = await runPreflight({
       snapshotPath,
       manifestPath,
       expectedSnapshotSha256,
+      expectedCollectionCounts,
       quotaProject,
       fetchImpl,
       getAccessToken,
@@ -1748,20 +2518,10 @@ export async function runReconciliation(options = {}) {
         `Preflight check failed; refusing to execute reconciliation. Errors: ${preflight.errors.join(' | ')}`
       );
     }
-    verifiedSnapshotSha256 = preflight.snapshotAndManifest?.snapshotSha256 || expectedSnapshotSha256;
   }
-
-  const startedAt = new Date().toISOString();
-  const startedMs = Date.now();
 
   /** @type {Array<{ scope: string, category: string, code: string, httpStatus: number | null, message: string }>} */
   const apiErrors = [];
-  /** @type {Array<{ side: 'source' | 'destination', collection: string, documentId: string, fieldPath: string }>} */
-  const sourceReferenceWarnings = [];
-  /** @type {Array<{ collection: string, documentId: string, mismatchType: 'MISSING' | 'EXTRA' | 'CONTENT_MISMATCH', differingFieldPaths: string[] }>} */
-  const discrepancies = [];
-  /** @type {Array<any>} */
-  const collectionReports = [];
 
   const recordError = (scope, err) => {
     if (err instanceof VerificationError) {
@@ -1785,9 +2545,10 @@ export async function runReconciliation(options = {}) {
 
   let sourceCollections = [];
   let destCollections = [];
-  let rootListSucceeded = true;
+  let sourceRootListOk = true;
+  let destRootListOk = true;
 
-  // 4. List all root collections on BOTH live databases independently
+  // 5. List all root collections on BOTH live databases independently
   try {
     const srcList = await listAllCollectionIds({
       projectId: LOCKED_SOURCE_PROJECT,
@@ -1804,7 +2565,7 @@ export async function runReconciliation(options = {}) {
     });
     sourceCollections = srcList.collectionIds;
   } catch (err) {
-    rootListSucceeded = false;
+    sourceRootListOk = false;
     recordError('source:listCollectionIds', err);
   }
 
@@ -1824,283 +2585,206 @@ export async function runReconciliation(options = {}) {
     });
     destCollections = dstList.collectionIds;
   } catch (err) {
-    rootListSucceeded = false;
+    destRootListOk = false;
     recordError('destination:listCollectionIds', err);
   }
 
-  const srcColSet = new Set(sourceCollections);
-  const dstColSet = new Set(destCollections);
-  const missingCollections = sourceCollections.filter((c) => !dstColSet.has(c)).sort(compareStableStrings);
-  const extraCollections = destCollections.filter((c) => !srcColSet.has(c)).sort(compareStableStrings);
-  const allCollections = Array.from(new Set([...sourceCollections, ...destCollections])).sort(
-    compareStableStrings
-  );
-
-  // 5. Read & reconcile every discovered collection with bounded concurrency
-  if (rootListSucceeded) {
-    const perCollectionOutputs = await mapWithConcurrency(
-      allCollections,
-      concurrency,
-      async (collectionId) => {
-        logger.info(`[Verify] Reconciling collection "${collectionId}"...`);
-        const colErrors = [];
-        const colDiscrepancies = [];
-        const colRefWarnings = [];
-
-        let srcResult = { docsById: new Map(), duplicateDocIds: [], pagesRead: 0 };
-        let dstResult = { docsById: new Map(), duplicateDocIds: [], pagesRead: 0 };
-        let readOk = true;
-
-        if (srcColSet.has(collectionId)) {
-          try {
-            srcResult = await listAllDocumentsInCollection({
-              projectId: LOCKED_SOURCE_PROJECT,
-              databaseId: LOCKED_SOURCE_DATABASE,
-              collectionId,
-              pageSize: documentPageSize,
-              getAccessToken,
-              quotaProject,
-              fetchImpl,
-              sleepImpl,
-              timeoutMs,
-              maxRetries,
-              backoffBaseMs,
-              backoffMaxMs,
-            });
-            if (srcResult.duplicateDocIds.length > 0) {
-              readOk = false;
-              colErrors.push({
-                scope: `source:${collectionId}`,
-                category: 'DATA_INTEGRITY_ERROR',
-                code: 'DUPLICATE_DOC_ID',
-                httpStatus: null,
-                message: `Duplicate document ID(s) detected in source "${collectionId}": ${srcResult.duplicateDocIds.join(', ')}.`,
-              });
-            }
-          } catch (err) {
-            readOk = false;
-            colErrors.push(
-              err instanceof VerificationError
-                ? {
-                    scope: `source:${collectionId}`,
-                    category: err.category,
-                    code: err.code,
-                    httpStatus: err.httpStatus,
-                    message: err.message,
-                  }
-                : {
-                    scope: `source:${collectionId}`,
-                    category: 'API_ERROR',
-                    code: 'READ_FAILED',
-                    httpStatus: null,
-                    message: err instanceof Error ? err.message : 'Source collection read failed.',
-                  }
-            );
-          }
+  const readCollectionList = async (side, projectId, databaseId, collectionIds) => {
+    /** @type {Map<string, { readOk: boolean, docsById: Map<string, any>, pagesRead: number, errors: any[] }>} */
+    const readsMap = new Map();
+    const outputs = await mapWithConcurrency(collectionIds, concurrency, async (collectionId) => {
+      logger.info(`[Verify][${side}] Reading collection "${collectionId}"...`);
+      const colErrors = [];
+      try {
+        const res = await listAllDocumentsInCollection({
+          projectId,
+          databaseId,
+          collectionId,
+          pageSize: documentPageSize,
+          getAccessToken,
+          quotaProject,
+          fetchImpl,
+          sleepImpl,
+          timeoutMs,
+          maxRetries,
+          backoffBaseMs,
+          backoffMaxMs,
+        });
+        if (res.duplicateDocIds.length > 0) {
+          colErrors.push({
+            scope: `${side}:${collectionId}`,
+            category: 'DATA_INTEGRITY_ERROR',
+            code: 'DUPLICATE_DOC_ID',
+            httpStatus: null,
+            message: `Duplicate document ID(s) detected in ${side} "${collectionId}": ${res.duplicateDocIds.join(', ')}.`,
+          });
+          return {
+            collectionId,
+            readOk: false,
+            docsById: res.docsById,
+            pagesRead: res.pagesRead,
+            errors: colErrors,
+          };
         }
-
-        if (dstColSet.has(collectionId)) {
-          try {
-            dstResult = await listAllDocumentsInCollection({
-              projectId: LOCKED_DEST_PROJECT,
-              databaseId: LOCKED_DEST_DATABASE,
-              collectionId,
-              pageSize: documentPageSize,
-              getAccessToken,
-              quotaProject,
-              fetchImpl,
-              sleepImpl,
-              timeoutMs,
-              maxRetries,
-              backoffBaseMs,
-              backoffMaxMs,
-            });
-            if (dstResult.duplicateDocIds.length > 0) {
-              readOk = false;
-              colErrors.push({
-                scope: `destination:${collectionId}`,
-                category: 'DATA_INTEGRITY_ERROR',
-                code: 'DUPLICATE_DOC_ID',
-                httpStatus: null,
-                message: `Duplicate document ID(s) detected in destination "${collectionId}": ${dstResult.duplicateDocIds.join(', ')}.`,
-              });
-            }
-          } catch (err) {
-            readOk = false;
-            colErrors.push(
-              err instanceof VerificationError
-                ? {
-                    scope: `destination:${collectionId}`,
-                    category: err.category,
-                    code: err.code,
-                    httpStatus: err.httpStatus,
-                    message: err.message,
-                  }
-                : {
-                    scope: `destination:${collectionId}`,
-                    category: 'API_ERROR',
-                    code: 'READ_FAILED',
-                    httpStatus: null,
-                    message:
-                      err instanceof Error ? err.message : 'Destination collection read failed.',
-                  }
-            );
-          }
-        }
-
-        let matchedCount = 0;
-        let missingCount = 0;
-        let extraCount = 0;
-        let contentMismatchCount = 0;
-
-        if (readOk) {
-          const allDocIds = Array.from(
-            new Set([...srcResult.docsById.keys(), ...dstResult.docsById.keys()])
-          ).sort(compareStableStrings);
-
-          for (const docId of allDocIds) {
-            const srcDoc = srcResult.docsById.get(docId);
-            const dstDoc = dstResult.docsById.get(docId);
-
-            if (srcDoc) {
-              for (const refPath of findSourceReferencePaths(srcDoc.fields)) {
-                colRefWarnings.push({
-                  side: 'source',
-                  collection: collectionId,
-                  documentId: docId,
-                  fieldPath: refPath,
-                });
-              }
-            }
-            if (dstDoc) {
-              for (const refPath of findSourceReferencePaths(dstDoc.fields)) {
-                colRefWarnings.push({
-                  side: 'destination',
-                  collection: collectionId,
-                  documentId: docId,
-                  fieldPath: refPath,
-                });
-              }
-            }
-
-            if (srcDoc && !dstDoc) {
-              missingCount += 1;
-              colDiscrepancies.push({
-                collection: collectionId,
-                documentId: docId,
-                mismatchType: 'MISSING',
-                differingFieldPaths: [],
-              });
-            } else if (!srcDoc && dstDoc) {
-              extraCount += 1;
-              colDiscrepancies.push({
-                collection: collectionId,
-                documentId: docId,
-                mismatchType: 'EXTRA',
-                differingFieldPaths: [],
-              });
-            } else if (srcDoc && dstDoc) {
-              try {
-                const cmp = compareDocumentFields(srcDoc.fields, dstDoc.fields);
-                if (cmp.equal) {
-                  matchedCount += 1;
-                } else {
-                  contentMismatchCount += 1;
-                  colDiscrepancies.push({
-                    collection: collectionId,
-                    documentId: docId,
-                    mismatchType: 'CONTENT_MISMATCH',
-                    differingFieldPaths: cmp.differingFieldPaths,
-                  });
-                }
-              } catch (err) {
-                readOk = false;
-                colErrors.push({
-                  scope: `compare:${collectionId}/${docId}`,
-                  category: 'CANONICALIZATION_ERROR',
-                  code: err instanceof VerificationError ? err.code : 'COMPARE_FAILED',
-                  httpStatus: null,
-                  message: err instanceof Error ? err.message : 'Canonical comparison failed.',
-                });
-              }
-            }
-          }
-        }
-
-        const isCollectionPresenceMismatch =
-          !srcColSet.has(collectionId) || !dstColSet.has(collectionId);
-        let colStatus = 'PASS';
-        if (!readOk || colErrors.length > 0) {
-          colStatus = 'INCOMPLETE';
-        } else if (
-          isCollectionPresenceMismatch ||
-          missingCount > 0 ||
-          extraCount > 0 ||
-          contentMismatchCount > 0
-        ) {
-          colStatus = 'FAIL';
-        }
-
         return {
-          report: {
-            collection: collectionId,
-            sourceCount: srcResult.docsById.size,
-            destinationCount: dstResult.docsById.size,
-            matchedCount,
-            missingCount,
-            extraCount,
-            contentMismatchCount,
-            sourcePagesRead: srcResult.pagesRead,
-            destinationPagesRead: dstResult.pagesRead,
-            status: colStatus,
-          },
-          colErrors,
-          colDiscrepancies,
-          colRefWarnings,
+          collectionId,
+          readOk: true,
+          docsById: res.docsById,
+          pagesRead: res.pagesRead,
+          errors: [],
+        };
+      } catch (err) {
+        colErrors.push(
+          err instanceof VerificationError
+            ? {
+                scope: `${side}:${collectionId}`,
+                category: err.category,
+                code: err.code,
+                httpStatus: err.httpStatus,
+                message: err.message,
+              }
+            : {
+                scope: `${side}:${collectionId}`,
+                category: 'API_ERROR',
+                code: 'READ_FAILED',
+                httpStatus: null,
+                message: err instanceof Error ? err.message : `${side} collection read failed.`,
+              }
+        );
+        return {
+          collectionId,
+          readOk: false,
+          docsById: new Map(),
+          pagesRead: 0,
+          errors: colErrors,
         };
       }
-    );
+    });
 
-    for (const item of perCollectionOutputs) {
-      collectionReports.push(item.report);
-      apiErrors.push(...item.colErrors);
-      discrepancies.push(...item.colDiscrepancies);
-      sourceReferenceWarnings.push(...item.colRefWarnings);
+    for (const out of outputs) {
+      readsMap.set(out.collectionId, out);
+      apiErrors.push(...out.errors);
     }
+    return readsMap;
+  };
+
+  // 6. Read every discovered collection on source & destination (bounded concurrency)
+  const sourceReads = sourceRootListOk
+    ? await readCollectionList(
+        'source',
+        LOCKED_SOURCE_PROJECT,
+        LOCKED_SOURCE_DATABASE,
+        sourceCollections
+      )
+    : new Map();
+
+  const destReads = destRootListOk
+    ? await readCollectionList(
+        'destination',
+        LOCKED_DEST_PROJECT,
+        LOCKED_DEST_DATABASE,
+        destCollections
+      )
+    : new Map();
+
+  // 7. Reconcile BOTH destination vs snapshot AND source vs snapshot independently
+  const destinationVsSnapshot = reconcileSideAgainstBaseline({
+    side: 'destination',
+    baseline,
+    rootListSucceeded: destRootListOk,
+    liveCollectionIds: destCollections,
+    liveCollectionReads: destReads,
+  });
+
+  const sourceVsSnapshot = reconcileSideAgainstBaseline({
+    side: 'source',
+    baseline,
+    rootListSucceeded: sourceRootListOk,
+    liveCollectionIds: sourceCollections,
+    liveCollectionReads: sourceReads,
+  });
+
+  for (const err of [...destinationVsSnapshot.errors, ...sourceVsSnapshot.errors]) {
+    if (!apiErrors.includes(err)) {
+      apiErrors.push(err);
+    }
+  }
+
+  const allCollections = Array.from(
+    new Set([...baseline.collections, ...sourceCollections, ...destCollections])
+  ).sort(compareStableStrings);
+
+  const destColMap = new Map(destinationVsSnapshot.collections.map((c) => [c.collection, c]));
+  const srcColMap = new Map(sourceVsSnapshot.collections.map((c) => [c.collection, c]));
+
+  const unifiedCollections = allCollections.map((colId) => {
+    const baseCount = baseline.docsByCollection.get(colId)?.size ?? 0;
+    const dst = destColMap.get(colId);
+    const src = srcColMap.get(colId);
+
+    let sourceDriftStatus = 'INCOMPLETE';
+    if (src && src.status !== 'INCOMPLETE') {
+      sourceDriftStatus = src.status === 'PASS' ? 'MATCH' : 'DRIFT';
+    }
+
+    let colStatus = 'PASS';
+    if (!dst || !src || dst.status === 'INCOMPLETE' || src.status === 'INCOMPLETE') {
+      colStatus = 'INCOMPLETE';
+    } else if (dst.status === 'FAIL') {
+      colStatus = 'FAIL';
+    } else if (src.status === 'FAIL') {
+      colStatus = 'REVIEW_REQUIRED';
+    }
+
+    return {
+      collection: colId,
+      baselineCount: baseCount,
+      sourceCount: src ? src.liveCount : null,
+      destinationCount: dst ? dst.liveCount : null,
+      matchedCount: dst ? dst.matchedCount : 0,
+      missingCount: dst ? dst.missingCount : 0,
+      extraCount: dst ? dst.extraCount : 0,
+      contentMismatchCount: dst ? dst.contentMismatchCount : 0,
+      sourcePagesRead: src ? src.pagesRead : 0,
+      destinationPagesRead: dst ? dst.pagesRead : 0,
+      sourceDriftStatus,
+      status: colStatus,
+    };
+  });
+
+  const sourceReferenceWarnings = [
+    ...sourceVsSnapshot.sourceReferenceWarnings,
+    ...destinationVsSnapshot.sourceReferenceWarnings,
+  ];
+
+  // 8. Final Verdict Rules (strict fail-closed)
+  const incompleteRead =
+    !sourceRootListOk ||
+    !destRootListOk ||
+    !sourceVsSnapshot.readComplete ||
+    !destinationVsSnapshot.readComplete ||
+    apiErrors.length > 0;
+
+  const readStatus = incompleteRead ? 'INCOMPLETE' : 'COMPLETE';
+
+  let verdict = 'PASS';
+  if (incompleteRead) {
+    verdict = 'FAIL';
+  } else if (!destinationVsSnapshot.matchesBaseline) {
+    verdict = 'FAIL';
+  } else if (!sourceVsSnapshot.matchesBaseline) {
+    verdict = 'REVIEW_REQUIRED';
   }
 
   const finishedAt = new Date().toISOString();
   const durationMs = Date.now() - startedMs;
 
-  const sourceDocumentCount = collectionReports.reduce((s, c) => s + c.sourceCount, 0);
-  const destinationDocumentCount = collectionReports.reduce((s, c) => s + c.destinationCount, 0);
-  const matchedDocumentCount = collectionReports.reduce((s, c) => s + c.matchedCount, 0);
-  const missingDocumentCount = collectionReports.reduce((s, c) => s + c.missingCount, 0);
-  const extraDocumentCount = collectionReports.reduce((s, c) => s + c.extraCount, 0);
-  const contentMismatchDocumentCount = collectionReports.reduce(
-    (s, c) => s + c.contentMismatchCount,
-    0
-  );
-
-  // Strict fail-closed verdict logic
-  let overallStatus = 'PASS';
-  if (!rootListSucceeded || apiErrors.length > 0 || collectionReports.some((c) => c.status === 'INCOMPLETE')) {
-    overallStatus = 'INCOMPLETE';
-  } else if (
-    missingCollections.length > 0 ||
-    extraCollections.length > 0 ||
-    missingDocumentCount > 0 ||
-    extraDocumentCount > 0 ||
-    contentMismatchDocumentCount > 0 ||
-    matchedDocumentCount !== sourceDocumentCount ||
-    sourceDocumentCount !== destinationDocumentCount
-  ) {
-    overallStatus = 'FAIL';
-  }
-
   const report = {
     schemaVersion: 'firestore-reconciliation-v1',
-    status: overallStatus,
+    verdict,
+    status: verdict,
+    readStatus,
+    incompleteRead,
     startedAt,
     finishedAt,
     durationMs,
@@ -2112,29 +2796,42 @@ export async function runReconciliation(options = {}) {
       projectId: LOCKED_DEST_PROJECT,
       databaseId: LOCKED_DEST_DATABASE,
     },
-    snapshotSha256: verifiedSnapshotSha256,
+    snapshotSha256: baseline.snapshotSha256,
+    snapshotIntegrity: baselineResult.snapshotIntegrity,
+    snapshotExpectedInventory: baselineResult.expectedInventory,
+    destinationVsSnapshot,
+    sourceVsSnapshot,
     summary: {
+      baselineCollectionCount: baseline.totalCollections,
+      baselineDocumentCount: baseline.totalDocuments,
       sourceCollectionCount: sourceCollections.length,
       destinationCollectionCount: destCollections.length,
-      sourceDocumentCount,
-      destinationDocumentCount,
-      matchedDocumentCount,
-      missingDocumentCount,
-      extraDocumentCount,
-      contentMismatchDocumentCount,
-      missingCollectionCount: missingCollections.length,
-      extraCollectionCount: extraCollections.length,
+      sourceDocumentCount: sourceVsSnapshot.documentCount,
+      destinationDocumentCount: destinationVsSnapshot.documentCount,
+      matchedDocumentCount: destinationVsSnapshot.matchedDocumentCount,
+      missingDocumentCount: destinationVsSnapshot.missingDocumentCount,
+      extraDocumentCount: destinationVsSnapshot.extraDocumentCount,
+      contentMismatchDocumentCount: destinationVsSnapshot.contentMismatchDocumentCount,
+      missingCollectionCount: destinationVsSnapshot.missingCollections.length,
+      extraCollectionCount: destinationVsSnapshot.extraCollections.length,
+      sourceDriftDocumentCount:
+        sourceVsSnapshot.missingDocumentCount +
+        sourceVsSnapshot.extraDocumentCount +
+        sourceVsSnapshot.contentMismatchDocumentCount,
+      sourceDriftCollectionCount:
+        sourceVsSnapshot.missingCollections.length + sourceVsSnapshot.extraCollections.length,
       apiErrorCount: apiErrors.length,
       sourceReferenceWarningCount: sourceReferenceWarnings.length,
     },
-    missingCollections,
-    extraCollections,
-    collections: collectionReports,
-    discrepancies,
+    missingCollections: destinationVsSnapshot.missingCollections,
+    extraCollections: destinationVsSnapshot.extraCollections,
+    collections: unifiedCollections,
+    discrepancies: destinationVsSnapshot.discrepancies,
     sourceReferenceWarnings,
     apiErrors,
     consistencyNote: CONSISTENCY_LIMITATION_NOTE,
     readOnlyApiNote: READ_ONLY_API_NOTE,
+    privacyNote: PRIVACY_SECURITY_NOTE,
   };
 
   if (writeReports) {
@@ -2143,8 +2840,10 @@ export async function runReconciliation(options = {}) {
   }
 
   return {
-    ok: overallStatus === 'PASS',
-    status: overallStatus,
+    ok: verdict === 'PASS',
+    verdict,
+    status: verdict,
+    readStatus,
     report,
     reportJsonPath: writeReports ? reportJsonPath : null,
     reportMdPath: writeReports ? reportMdPath : null,
@@ -2289,17 +2988,18 @@ export function parseCliArgs(argv) {
 }
 
 function printUsage() {
-  console.log(`SmartExam — Independent Read-Only Firestore Reconciliation Tool (Phase 5.5B)
+  console.log(`SmartExam — Independent Read-Only Firestore Reconciliation Tool (Phase 5.5B + 5.5C)
 
 Hard-Locked Identities (immutable; override flags are forbidden):
   Source:      ${LOCKED_SOURCE_PROJECT} / ${LOCKED_SOURCE_DATABASE}
   Destination: ${LOCKED_DEST_PROJECT} / ${LOCKED_DEST_DATABASE}
+  Baseline:    ${EXPECTED_TOTAL_COLLECTIONS} root collections, ${EXPECTED_TOTAL_DOCUMENTS} documents
 
 Usage:
-  # 1. Preflight check (Node.js, ADC, read probes on both DBs, snapshot/manifest SHA-256):
+  # 1. Preflight check (Node.js, ADC, read probes on both DBs, snapshot baseline & expected inventory):
   node scripts/firestore-migration/verify-v1.mjs --preflight
 
-  # 2. Live read-only reconciliation (runs preflight first, writes JSON + MD reports locally):
+  # 2. Live read-only reconciliation (validates snapshot baseline first, compares dest & source vs snapshot):
   node scripts/firestore-migration/verify-v1.mjs --execute --confirm-source ${LOCKED_SOURCE_PROJECT} --confirm-destination ${LOCKED_DEST_PROJECT}
 
 Options:
@@ -2365,7 +3065,12 @@ async function main() {
   console.log(
     JSON.stringify(
       {
-        status: res.status,
+        verdict: res.verdict,
+        readStatus: res.readStatus,
+        snapshotIntegrityOk: res.report.snapshotIntegrity.ok,
+        snapshotExpectedInventoryOk: res.report.snapshotExpectedInventory.ok,
+        destinationMatchesSnapshot: res.report.destinationVsSnapshot.matchesBaseline,
+        sourceMatchesSnapshot: res.report.sourceVsSnapshot.matchesBaseline,
         summary: res.report.summary,
         reportJsonPath: res.reportJsonPath,
         reportMdPath: res.reportMdPath,
@@ -2374,7 +3079,9 @@ async function main() {
       2
     )
   );
-  if (!res.ok) {
+  if (res.verdict === 'REVIEW_REQUIRED') {
+    process.exitCode = 2;
+  } else if (res.verdict !== 'PASS') {
     process.exitCode = 1;
   }
 }
