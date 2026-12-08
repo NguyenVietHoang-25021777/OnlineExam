@@ -5,6 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 
 import {
+  assertLockedExecuteIdentities,
   buildCommitBatches,
   buildDocumentsPrefix,
   computeCanonicalFieldsHash,
@@ -18,6 +19,7 @@ import {
   MAX_BATCH_BYTES,
   MAX_BATCH_DOCS,
   MigrationHardStopError,
+  parseCliArgs,
   runMigration,
   sha256HexUpper,
   WAVES,
@@ -740,3 +742,470 @@ test('7. Pre-flight safety gates: dry-run makes 0 network calls, non-empty desti
     fixture.cleanup();
   }
 });
+
+// ============================================================================
+// PHASE 5.4B — HARD-LOCKED EXECUTE TARGET IDENTITY TESTS
+// ============================================================================
+
+test('8. Phase 5.4B: Normal execution with exact four locked identities passes identity validation', async () => {
+  // 8a. Direct guard passes with exact 4 locked identities + locked confirmation
+  assert.doesNotThrow(() =>
+    assertLockedExecuteIdentities({
+      sourceProject: 'noted-coast-bv4kj',
+      sourceDatabase: 'ai-studio-18d5f1de-e52a-45d8-901b-74666407ad8e',
+      destProject: 'smart-exam-84736',
+      destDatabase: '(default)',
+      confirmDestination: 'smart-exam-84736',
+    })
+  );
+
+  // 8b. CLI parser accepts --execute with --confirm-destination smart-exam-84736 and NO identity override flags
+  const parsed = parseCliArgs([
+    '--execute',
+    '--confirm-destination',
+    'smart-exam-84736',
+    '--wave',
+    '1',
+  ]);
+  assert.equal(parsed.execute, true);
+  assert.equal(parsed.sourceProject, 'noted-coast-bv4kj');
+  assert.equal(parsed.sourceDatabase, 'ai-studio-18d5f1de-e52a-45d8-901b-74666407ad8e');
+  assert.equal(parsed.destProject, 'smart-exam-84736');
+  assert.equal(parsed.destDatabase, '(default)');
+  assert.equal(parsed.confirmDestination, 'smart-exam-84736');
+
+  // 8c. Full offline mock runMigration passes with exact locked identities
+  const wavesOverride = [{ wave: 1, collections: [{ name: 'admins', expectedCount: 1 }] }];
+  const fixture = createTempFixture({
+    wavesOverride,
+    collectionsData: {
+      admins: [makeSourceDoc('admins', 'a1', { uid: { stringValue: 'a1' } })],
+    },
+  });
+
+  try {
+    const server = createMockFirestoreServer();
+    let tokenCalls = 0;
+    const res = await runMigration({
+      snapshotPath: fixture.snapshotPath,
+      manifestPath: fixture.manifestPath,
+      checkpointPath: fixture.checkpointPath,
+      expectedSnapshotSha256: fixture.snapshotSha256,
+      sourceProject: EXPECTED_SOURCE_PROJECT,
+      sourceDatabase: EXPECTED_SOURCE_DATABASE,
+      destProject: EXPECTED_DEST_PROJECT,
+      destDatabase: EXPECTED_DEST_DATABASE,
+      waves: wavesOverride,
+      execute: true,
+      confirmDestination: EXPECTED_DEST_PROJECT,
+      fetchImpl: server.mockFetch,
+      getAccessToken: async () => {
+        tokenCalls += 1;
+        return 'fake-test-token';
+      },
+      sleepImpl: async () => {},
+      logger: silentLogger,
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.dryRun, false);
+    assert.ok(tokenCalls > 0);
+    assert.equal(server.store.size, 1);
+    assert.equal(fs.existsSync(fixture.checkpointPath), true);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('9. Phase 5.4B: Changing destination project to noted-coast-bv4kj hard-stops (API & CLI)', async () => {
+  // 9a. CLI rejects --dest-project noted-coast-bv4kj in --execute mode (and even rejects matching value)
+  assert.throws(
+    () =>
+      parseCliArgs([
+        '--execute',
+        '--dest-project',
+        'noted-coast-bv4kj',
+        '--confirm-destination',
+        'smart-exam-84736',
+      ]),
+    (err) =>
+      err instanceof MigrationHardStopError &&
+      err.code === 'IDENTITY_OVERRIDE_FORBIDDEN_IN_EXECUTE_MODE'
+  );
+  assert.throws(
+    () =>
+      parseCliArgs([
+        '--dest-project',
+        'smart-exam-84736',
+        '--execute',
+        '--confirm-destination',
+        'smart-exam-84736',
+      ]),
+    (err) =>
+      err instanceof MigrationHardStopError &&
+      err.code === 'IDENTITY_OVERRIDE_FORBIDDEN_IN_EXECUTE_MODE'
+  );
+
+  // 9b. Programmatic runMigration rejects destProject = noted-coast-bv4kj
+  const wavesOverride = [{ wave: 1, collections: [{ name: 'admins', expectedCount: 1 }] }];
+  const fixture = createTempFixture({
+    wavesOverride,
+    collectionsData: {
+      admins: [makeSourceDoc('admins', 'a1', { uid: { stringValue: 'a1' } })],
+    },
+  });
+
+  try {
+    await assert.rejects(
+      () =>
+        runMigration({
+          snapshotPath: fixture.snapshotPath,
+          manifestPath: fixture.manifestPath,
+          checkpointPath: fixture.checkpointPath,
+          expectedSnapshotSha256: fixture.snapshotSha256,
+          destProject: 'noted-coast-bv4kj',
+          waves: wavesOverride,
+          execute: true,
+          confirmDestination: EXPECTED_DEST_PROJECT,
+          fetchImpl: async () => {
+            throw new Error('fetch must not be called');
+          },
+          getAccessToken: async () => {
+            throw new Error('token must not be called');
+          },
+          logger: silentLogger,
+        }),
+      (err) => err instanceof MigrationHardStopError && err.code === 'LOCKED_DEST_PROJECT_MISMATCH'
+    );
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('10. Phase 5.4B: Changing destination database hard-stops (API & CLI)', async () => {
+  // 10a. CLI rejects --dest-database in --execute mode
+  assert.throws(
+    () =>
+      parseCliArgs([
+        '--execute',
+        '--dest-database',
+        'ai-studio-18d5f1de-e52a-45d8-901b-74666407ad8e',
+        '--confirm-destination',
+        'smart-exam-84736',
+      ]),
+    (err) =>
+      err instanceof MigrationHardStopError &&
+      err.code === 'IDENTITY_OVERRIDE_FORBIDDEN_IN_EXECUTE_MODE'
+  );
+
+  // 10b. Programmatic runMigration rejects destDatabase override
+  const wavesOverride = [{ wave: 1, collections: [{ name: 'admins', expectedCount: 1 }] }];
+  const fixture = createTempFixture({
+    wavesOverride,
+    collectionsData: {
+      admins: [makeSourceDoc('admins', 'a1', { uid: { stringValue: 'a1' } })],
+    },
+  });
+
+  try {
+    for (const badDestDb of ['ai-studio-18d5f1de-e52a-45d8-901b-74666407ad8e', 'staging-db', '']) {
+      await assert.rejects(
+        () =>
+          runMigration({
+            snapshotPath: fixture.snapshotPath,
+            manifestPath: fixture.manifestPath,
+            checkpointPath: fixture.checkpointPath,
+            expectedSnapshotSha256: fixture.snapshotSha256,
+            destDatabase: badDestDb,
+            waves: wavesOverride,
+            execute: true,
+            confirmDestination: EXPECTED_DEST_PROJECT,
+            fetchImpl: async () => {
+              throw new Error('fetch must not be called');
+            },
+            getAccessToken: async () => {
+              throw new Error('token must not be called');
+            },
+            logger: silentLogger,
+          }),
+        (err) =>
+          err instanceof MigrationHardStopError && err.code === 'LOCKED_DEST_DATABASE_MISMATCH'
+      );
+    }
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('11. Phase 5.4B: Changing source project or source database hard-stops (API & CLI)', async () => {
+  // 11a. CLI rejects --source-project and --source-database in --execute mode
+  assert.throws(
+    () =>
+      parseCliArgs([
+        '--execute',
+        '--source-project',
+        'wrong-source-project',
+        '--confirm-destination',
+        'smart-exam-84736',
+      ]),
+    (err) =>
+      err instanceof MigrationHardStopError &&
+      err.code === 'IDENTITY_OVERRIDE_FORBIDDEN_IN_EXECUTE_MODE'
+  );
+  assert.throws(
+    () =>
+      parseCliArgs([
+        '--execute',
+        '--source-database',
+        '(default)',
+        '--confirm-destination',
+        'smart-exam-84736',
+      ]),
+    (err) =>
+      err instanceof MigrationHardStopError &&
+      err.code === 'IDENTITY_OVERRIDE_FORBIDDEN_IN_EXECUTE_MODE'
+  );
+
+  // 11b. Programmatic runMigration rejects sourceProject and sourceDatabase mismatches
+  const wavesOverride = [{ wave: 1, collections: [{ name: 'admins', expectedCount: 1 }] }];
+  const fixture = createTempFixture({
+    wavesOverride,
+    collectionsData: {
+      admins: [makeSourceDoc('admins', 'a1', { uid: { stringValue: 'a1' } })],
+    },
+  });
+
+  try {
+    await assert.rejects(
+      () =>
+        runMigration({
+          snapshotPath: fixture.snapshotPath,
+          manifestPath: fixture.manifestPath,
+          checkpointPath: fixture.checkpointPath,
+          expectedSnapshotSha256: fixture.snapshotSha256,
+          sourceProject: 'smart-exam-84736',
+          waves: wavesOverride,
+          execute: true,
+          confirmDestination: EXPECTED_DEST_PROJECT,
+          fetchImpl: async () => {
+            throw new Error('fetch must not be called');
+          },
+          getAccessToken: async () => {
+            throw new Error('token must not be called');
+          },
+          logger: silentLogger,
+        }),
+      (err) =>
+        err instanceof MigrationHardStopError && err.code === 'LOCKED_SOURCE_PROJECT_MISMATCH'
+    );
+
+    await assert.rejects(
+      () =>
+        runMigration({
+          snapshotPath: fixture.snapshotPath,
+          manifestPath: fixture.manifestPath,
+          checkpointPath: fixture.checkpointPath,
+          expectedSnapshotSha256: fixture.snapshotSha256,
+          sourceDatabase: '(default)',
+          waves: wavesOverride,
+          execute: true,
+          confirmDestination: EXPECTED_DEST_PROJECT,
+          fetchImpl: async () => {
+            throw new Error('fetch must not be called');
+          },
+          getAccessToken: async () => {
+            throw new Error('token must not be called');
+          },
+          logger: silentLogger,
+        }),
+      (err) =>
+        err instanceof MigrationHardStopError && err.code === 'LOCKED_SOURCE_DATABASE_MISMATCH'
+    );
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('12. Phase 5.4B: Hard-stop occurs BEFORE token acquisition, BEFORE any HTTP request, and BEFORE any checkpoint creation/modification', async () => {
+  const wavesOverride = [{ wave: 1, collections: [{ name: 'admins', expectedCount: 1 }] }];
+  const fixture = createTempFixture({
+    wavesOverride,
+    collectionsData: {
+      admins: [makeSourceDoc('admins', 'a1', { uid: { stringValue: 'a1' } })],
+    },
+  });
+
+  const mismatchCases = [
+    {
+      label: 'wrong sourceProject',
+      overrides: { sourceProject: 'other-source' },
+      expectedCode: 'LOCKED_SOURCE_PROJECT_MISMATCH',
+    },
+    {
+      label: 'wrong sourceDatabase',
+      overrides: { sourceDatabase: 'other-source-db' },
+      expectedCode: 'LOCKED_SOURCE_DATABASE_MISMATCH',
+    },
+    {
+      label: 'wrong destProject',
+      overrides: { destProject: 'noted-coast-bv4kj' },
+      expectedCode: 'LOCKED_DEST_PROJECT_MISMATCH',
+    },
+    {
+      label: 'wrong destDatabase',
+      overrides: { destDatabase: 'ai-studio-18d5f1de-e52a-45d8-901b-74666407ad8e' },
+      expectedCode: 'LOCKED_DEST_DATABASE_MISMATCH',
+    },
+    {
+      label: 'wrong confirmDestination',
+      overrides: { confirmDestination: 'wrong-confirm' },
+      expectedCode: 'MISSING_DESTINATION_CONFIRMATION',
+    },
+  ];
+
+  try {
+    // 12a. When checkpoint does not exist yet: must NOT be created
+    for (const tc of mismatchCases) {
+      let tokenCalls = 0;
+      let fetchCalls = 0;
+
+      assert.equal(fs.existsSync(fixture.checkpointPath), false, `pre-check failed for ${tc.label}`);
+
+      await assert.rejects(
+        () =>
+          runMigration({
+            snapshotPath: fixture.snapshotPath,
+            manifestPath: fixture.manifestPath,
+            checkpointPath: fixture.checkpointPath,
+            expectedSnapshotSha256: fixture.snapshotSha256,
+            waves: wavesOverride,
+            execute: true,
+            confirmDestination: EXPECTED_DEST_PROJECT,
+            ...tc.overrides,
+            getAccessToken: async () => {
+              tokenCalls += 1;
+              return 'should-never-be-called';
+            },
+            fetchImpl: async () => {
+              fetchCalls += 1;
+              throw new Error('fetch must never be called');
+            },
+            logger: silentLogger,
+          }),
+        (err) => err instanceof MigrationHardStopError && err.code === tc.expectedCode,
+        `expected ${tc.expectedCode} for ${tc.label}`
+      );
+
+      assert.equal(tokenCalls, 0, `tokenCalls must be 0 for ${tc.label}`);
+      assert.equal(fetchCalls, 0, `fetchCalls must be 0 for ${tc.label}`);
+      assert.equal(
+        fs.existsSync(fixture.checkpointPath),
+        false,
+        `checkpoint must not be created for ${tc.label}`
+      );
+    }
+
+    // 12b. When a pre-existing checkpoint exists: its exact contents must remain untouched
+    const sentinelCheckpoint = JSON.stringify({ sentinel: 'untouched-v1', verifiedDocuments: {} });
+    fs.writeFileSync(fixture.checkpointPath, sentinelCheckpoint, 'utf-8');
+
+    for (const tc of mismatchCases) {
+      let tokenCalls = 0;
+      let fetchCalls = 0;
+
+      await assert.rejects(
+        () =>
+          runMigration({
+            snapshotPath: fixture.snapshotPath,
+            manifestPath: fixture.manifestPath,
+            checkpointPath: fixture.checkpointPath,
+            expectedSnapshotSha256: fixture.snapshotSha256,
+            waves: wavesOverride,
+            execute: true,
+            resume: true,
+            confirmDestination: EXPECTED_DEST_PROJECT,
+            ...tc.overrides,
+            getAccessToken: async () => {
+              tokenCalls += 1;
+              return 'should-never-be-called';
+            },
+            fetchImpl: async () => {
+              fetchCalls += 1;
+              throw new Error('fetch must never be called');
+            },
+            logger: silentLogger,
+          }),
+        (err) => err instanceof MigrationHardStopError && err.code === tc.expectedCode
+      );
+
+      assert.equal(tokenCalls, 0);
+      assert.equal(fetchCalls, 0);
+      assert.equal(fs.readFileSync(fixture.checkpointPath, 'utf-8'), sentinelCheckpoint);
+    }
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('13. Phase 5.4B: Confirmation matching an incorrect overridden destination still hard-stops', async () => {
+  // 13a. CLI attempt: --execute --dest-project noted-coast-bv4kj --confirm-destination noted-coast-bv4kj
+  assert.throws(
+    () =>
+      parseCliArgs([
+        '--execute',
+        '--dest-project',
+        'noted-coast-bv4kj',
+        '--confirm-destination',
+        'noted-coast-bv4kj',
+        '--wave',
+        '1',
+      ]),
+    (err) =>
+      err instanceof MigrationHardStopError &&
+      err.code === 'IDENTITY_OVERRIDE_FORBIDDEN_IN_EXECUTE_MODE'
+  );
+
+  // 13b. Programmatic attempt: destProject === confirmDestination === 'noted-coast-bv4kj'
+  const wavesOverride = [{ wave: 1, collections: [{ name: 'admins', expectedCount: 1 }] }];
+  const fixture = createTempFixture({
+    wavesOverride,
+    collectionsData: {
+      admins: [makeSourceDoc('admins', 'a1', { uid: { stringValue: 'a1' } })],
+    },
+  });
+
+  try {
+    let tokenCalls = 0;
+    let fetchCalls = 0;
+
+    await assert.rejects(
+      () =>
+        runMigration({
+          snapshotPath: fixture.snapshotPath,
+          manifestPath: fixture.manifestPath,
+          checkpointPath: fixture.checkpointPath,
+          expectedSnapshotSha256: fixture.snapshotSha256,
+          destProject: 'noted-coast-bv4kj',
+          confirmDestination: 'noted-coast-bv4kj',
+          waves: wavesOverride,
+          execute: true,
+          getAccessToken: async () => {
+            tokenCalls += 1;
+            return 'should-never-be-called';
+          },
+          fetchImpl: async () => {
+            fetchCalls += 1;
+            throw new Error('fetch must never be called');
+          },
+          logger: silentLogger,
+        }),
+      (err) => err instanceof MigrationHardStopError && err.code === 'LOCKED_DEST_PROJECT_MISMATCH'
+    );
+
+    assert.equal(tokenCalls, 0);
+    assert.equal(fetchCalls, 0);
+    assert.equal(fs.existsSync(fixture.checkpointPath), false);
+  } finally {
+    fixture.cleanup();
+  }
+});
+

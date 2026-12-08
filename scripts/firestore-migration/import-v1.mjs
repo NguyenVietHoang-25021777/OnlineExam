@@ -1528,6 +1528,64 @@ async function commitBatchWithReconciliation({
   return { committedCount: 0, reconciledExistingCount: totalReconciledExisting };
 }
 
+export const LOCKED_EXECUTE_IDENTITIES = Object.freeze({
+  sourceProject: EXPECTED_SOURCE_PROJECT,
+  sourceDatabase: EXPECTED_SOURCE_DATABASE,
+  destProject: EXPECTED_DEST_PROJECT,
+  destDatabase: EXPECTED_DEST_DATABASE,
+});
+
+export const IDENTITY_OVERRIDE_CLI_FLAGS = Object.freeze([
+  '--source-project',
+  '--source-database',
+  '--dest-project',
+  '--dest-database',
+]);
+
+/**
+ * Hard-locks all four migration identities and destination confirmation in EXECUTE mode.
+ * Must run BEFORE ADC token acquisition, ANY Firestore REST HTTP request,
+ * ANY checkpoint creation/modification, or ANY write operation.
+ */
+export function assertLockedExecuteIdentities({
+  sourceProject,
+  sourceDatabase,
+  destProject,
+  destDatabase,
+  confirmDestination,
+}) {
+  if (sourceProject !== EXPECTED_SOURCE_PROJECT) {
+    throw new MigrationHardStopError(
+      'LOCKED_SOURCE_PROJECT_MISMATCH',
+      `EXECUTE mode source project is hard-locked to "${EXPECTED_SOURCE_PROJECT}"; received "${sourceProject}".`
+    );
+  }
+  if (sourceDatabase !== EXPECTED_SOURCE_DATABASE) {
+    throw new MigrationHardStopError(
+      'LOCKED_SOURCE_DATABASE_MISMATCH',
+      `EXECUTE mode source database is hard-locked to "${EXPECTED_SOURCE_DATABASE}"; received "${sourceDatabase}".`
+    );
+  }
+  if (destProject !== EXPECTED_DEST_PROJECT) {
+    throw new MigrationHardStopError(
+      'LOCKED_DEST_PROJECT_MISMATCH',
+      `EXECUTE mode destination project is hard-locked to "${EXPECTED_DEST_PROJECT}"; received "${destProject}".`
+    );
+  }
+  if (destDatabase !== EXPECTED_DEST_DATABASE) {
+    throw new MigrationHardStopError(
+      'LOCKED_DEST_DATABASE_MISMATCH',
+      `EXECUTE mode destination database is hard-locked to "${EXPECTED_DEST_DATABASE}"; received "${destDatabase}".`
+    );
+  }
+  if (confirmDestination !== EXPECTED_DEST_PROJECT) {
+    throw new MigrationHardStopError(
+      'MISSING_DESTINATION_CONFIRMATION',
+      `EXECUTE mode requires --confirm-destination ${EXPECTED_DEST_PROJECT}; received "${confirmDestination}".`
+    );
+  }
+}
+
 /**
  * Main orchestrated migration engine (supports both offline `--dry-run` and live `--execute`,
  * and full dependency injection for offline automated tests).
@@ -1563,6 +1621,23 @@ export async function runMigration(options) {
     logger = console,
   } = options;
 
+  // 0. In EXECUTE mode, hard-lock all 4 identities + confirmation BEFORE any token,
+  //    network, snapshot, or checkpoint operation can occur.
+  if (execute) {
+    assertLockedExecuteIdentities({
+      sourceProject,
+      sourceDatabase,
+      destProject,
+      destDatabase,
+      confirmDestination,
+    });
+  }
+
+  const effectiveSourceProject = execute ? EXPECTED_SOURCE_PROJECT : sourceProject;
+  const effectiveSourceDatabase = execute ? EXPECTED_SOURCE_DATABASE : sourceDatabase;
+  const effectiveDestProject = execute ? EXPECTED_DEST_PROJECT : destProject;
+  const effectiveDestDatabase = execute ? EXPECTED_DEST_DATABASE : destDatabase;
+
   // 1. Validate checkpoint path is strictly outside Git repo
   assertCheckpointOutsideRepo(checkpointPath, repoRoot, allowCheckpointInsideRepo);
 
@@ -1571,10 +1646,10 @@ export async function runMigration(options) {
     snapshotPath,
     manifestPath,
     expectedSnapshotSha256,
-    sourceProject,
-    sourceDatabase,
-    destProject,
-    destDatabase,
+    sourceProject: effectiveSourceProject,
+    sourceDatabase: effectiveSourceDatabase,
+    destProject: effectiveDestProject,
+    destDatabase: effectiveDestDatabase,
     waves,
     strictExpectedCounts,
   });
@@ -1647,13 +1722,14 @@ export async function runMigration(options) {
     return { ok: true, dryRun: true, summary: planSummary, checkpoint };
   }
 
-  // Execute mode safety gates
-  if (confirmDestination !== destProject) {
-    throw new MigrationHardStopError(
-      'MISSING_DESTINATION_CONFIRMATION',
-      `Execute mode requires --confirm-destination ${destProject}.`
-    );
-  }
+  // Defense-in-depth re-assertion of locked identities before any network call
+  assertLockedExecuteIdentities({
+    sourceProject: validated.sourceProject,
+    sourceDatabase: validated.sourceDatabase,
+    destProject: validated.destProject,
+    destDatabase: validated.destDatabase,
+    confirmDestination,
+  });
 
   if (checkpointExisted && previouslyVerifiedCount > 0 && !resume) {
     throw new MigrationHardStopError(
@@ -1662,12 +1738,12 @@ export async function runMigration(options) {
     );
   }
 
-  const urls = buildFirestoreRestUrls(destProject, destDatabase);
+  const urls = buildFirestoreRestUrls(EXPECTED_DEST_PROJECT, EXPECTED_DEST_DATABASE);
 
   // 5. Before the very first write (no prior verified docs), verify destination root is 100% empty
   if (previouslyVerifiedCount === 0) {
     logger.info(
-      `[Preflight] Checking destination ${destProject}/${destDatabase} root via :listCollectionIds...`
+      `[Preflight] Checking destination ${EXPECTED_DEST_PROJECT}/${EXPECTED_DEST_DATABASE} root via :listCollectionIds...`
     );
     await assertDestinationRootEmpty({
       urls,
@@ -1788,6 +1864,9 @@ export function parseCliArgs(argv) {
     help: false,
   };
 
+  /** @type {string[]} */
+  const identityOverrideFlagsUsed = [];
+
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const next = () => {
@@ -1815,15 +1894,19 @@ export function parseCliArgs(argv) {
         args.expectedSnapshotSha256 = next();
         break;
       case '--source-project':
+        identityOverrideFlagsUsed.push(a);
         args.sourceProject = next();
         break;
       case '--source-database':
+        identityOverrideFlagsUsed.push(a);
         args.sourceDatabase = next();
         break;
       case '--dest-project':
+        identityOverrideFlagsUsed.push(a);
         args.destProject = next();
         break;
       case '--dest-database':
+        identityOverrideFlagsUsed.push(a);
         args.destDatabase = next();
         break;
       case '--wave': {
@@ -1865,17 +1948,38 @@ export function parseCliArgs(argv) {
     }
   }
 
+  // Hard-reject any identity override flag in EXECUTE mode (regardless of argument order or value)
+  if (args.execute && !args.help) {
+    if (identityOverrideFlagsUsed.length > 0) {
+      throw new MigrationHardStopError(
+        'IDENTITY_OVERRIDE_FORBIDDEN_IN_EXECUTE_MODE',
+        `Identity override flag(s) [${identityOverrideFlagsUsed.join(', ')}] are forbidden in --execute mode. Source (${EXPECTED_SOURCE_PROJECT}/${EXPECTED_SOURCE_DATABASE}) and destination (${EXPECTED_DEST_PROJECT}/${EXPECTED_DEST_DATABASE}) are hard-locked.`
+      );
+    }
+    assertLockedExecuteIdentities({
+      sourceProject: args.sourceProject,
+      sourceDatabase: args.sourceDatabase,
+      destProject: args.destProject,
+      destDatabase: args.destDatabase,
+      confirmDestination: args.confirmDestination,
+    });
+  }
+
   return args;
 }
 
 function printUsage() {
   console.log(`SmartExam Firestore Migration Importer v1 (REST documents:commit + Google ADC)
 
+Locked EXECUTE Identities (immutable; override flags are forbidden with --execute):
+  Source:      ${EXPECTED_SOURCE_PROJECT} / ${EXPECTED_SOURCE_DATABASE}
+  Destination: ${EXPECTED_DEST_PROJECT} / ${EXPECTED_DEST_DATABASE}
+
 Usage:
   # Offline validation & batch planning (DEFAULT — ZERO network/write calls):
   node scripts/firestore-migration/import-v1.mjs --dry-run --wave 1
 
-  # Live wave execution (requires BOTH --execute AND --confirm-destination):
+  # Live wave execution (requires BOTH --execute AND --confirm-destination ${EXPECTED_DEST_PROJECT}):
   node scripts/firestore-migration/import-v1.mjs --execute --confirm-destination ${EXPECTED_DEST_PROJECT} --wave 1
 
   # Resume subsequent wave or interrupted wave:
@@ -1888,8 +1992,8 @@ Options:
   --expected-sha256 <hex>        Expected snapshot SHA-256 (default: ${EXPECTED_SNAPSHOT_SHA256})
   --wave <1..8|1,2|all>          Wave number(s) to run (default: all)
   --dry-run                      Offline validation and batch plan only (default)
-  --execute                      Perform Firestore REST writes (requires --confirm-destination)
-  --confirm-destination <proj>   Must match destination project ID (${EXPECTED_DEST_PROJECT})
+  --execute                      Perform Firestore REST writes (hard-locked identities; requires --confirm-destination ${EXPECTED_DEST_PROJECT})
+  --confirm-destination <proj>   Must exactly equal locked destination project ID (${EXPECTED_DEST_PROJECT})
   --resume                       Resume from existing verified external checkpoint
   --quota-project <proj>         Optional x-goog-user-project header
   --timeout-ms <ms>              Per-request HTTP timeout (default: ${DEFAULT_TIMEOUT_MS})

@@ -23,6 +23,7 @@ Wave-based, zero-overwrite Firestore REST API v1 importer using **Google Applica
 ## 2. Built-In Safety Guarantees
 
 - **Dry-run by default:** Running without `--execute --confirm-destination smart-exam-84736` performs offline validation and batch planning only (zero network/write calls).
+- **Hard-locked EXECUTE identities (Phase 5.4B):** In `--execute` mode, all four identities are immutably locked (`noted-coast-bv4kj` / `ai-studio-18d5f1de-e52a-45d8-901b-74666407ad8e` → `smart-exam-84736` / `(default)`). Passing `--source-project`, `--source-database`, `--dest-project`, or `--dest-database` with `--execute` — or any identity/confirmation mismatch — triggers an immediate hard-stop before ADC token acquisition, HTTP requests, or checkpoint creation/modification.
 - **Pre-flight integrity checks:** Verifies snapshot SHA-256 against both expected SHA-256 and manifest, verifies source/destination project & database IDs, rejects unexpected/missing collections, duplicate keys, subcollections, or mismatched collection counts.
 - **Empty destination check:** Before Wave 1 (when checkpoint has 0 verified docs), calls `:listCollectionIds` and hard-stops if any root collection exists.
 - **Create-only writes:** Every write in every `documents:commit` batch includes `currentDocument: { exists: false }`. Existing documents are never overwritten.
