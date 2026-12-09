@@ -130,7 +130,16 @@ service cloud.firestore {
     }
 
     function isValidId(id) {
-      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+      return id is string && id.matches('^[a-zA-Z0-9_\\-]{1,128}$');
+    }
+
+    function isBoundedStr(v, maxLen) {
+      return v is string && v.size() > 0 && v.size() <= maxLen;
+    }
+
+    function isOptStr(m, key, maxLen) {
+      let v = m.get(key, '');
+      return v == null || (v is string && v.size() <= maxLen);
     }
 
     function isNonEmptyString(data, field, maxLen) {
@@ -167,42 +176,43 @@ service cloud.firestore {
       return isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
     }
 
-    // Teacher role check: admin, active approved teacher in /users, or verified active record in /teachers.
+    // Active non-suspended teacher check (excluding admin check so callers can avoid double isAdmin()).
     // Explicitly blocks suspended /users/{uid} accounts even if a legacy /teachers/{uid} doc still exists.
-    function isTeacher() {
-      return isAdmin() || (
-        isSignedIn() && (
-          (
-            exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-            (
-              get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('role', '') == 'teacher' ||
-              get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('teacherApprovalStatus', 'none') == 'approved'
-            ) &&
-            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('status', 'active') != 'suspended'
-          ) || (
-            exists(/databases/$(database)/documents/teachers/$(request.auth.uid)) &&
-            (
-              !exists(/databases/$(database)/documents/users/$(request.auth.uid)) ||
-              get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('status', 'active') != 'suspended'
-            )
-          )
-        )
+    function isActiveTeacher() {
+      let uid = request.auth.uid;
+      let userPath = /databases/$(database)/documents/users/$(uid);
+      let hasUser = exists(userPath);
+      let u = hasUser ? get(userPath).data : {};
+      return (!hasUser || u.get('status', 'active') != 'suspended') && (
+        (hasUser && (u.get('role', '') == 'teacher' || u.get('teacherApprovalStatus', 'none') == 'approved')) ||
+        exists(/databases/$(database)/documents/teachers/$(uid))
       );
+    }
+
+    // Teacher role check: admin, active approved teacher in /users, or verified active record in /teachers.
+    function isTeacher() {
+      return isAdmin() || (isSignedIn() && isActiveTeacher());
+    }
+
+    // Check examination ownership without re-evaluating isTeacher().
+    function isOwnedExam(examId) {
+      let examPath = /databases/$(database)/documents/examinations/$(examId);
+      return exists(examPath) && get(examPath).data.teacherId == request.auth.uid;
     }
 
     // Verify ownership of an examination document
     function isExamOwner(examId) {
-      return isTeacher() &&
-        exists(/databases/$(database)/documents/examinations/$(examId)) &&
-        get(/databases/$(database)/documents/examinations/$(examId)).data.teacherId == request.auth.uid;
+      return isTeacher() && isOwnedExam(examId);
     }
 
-    // Verify ownership of a teacher-private correction workspace document
+    // Verify ownership of a teacher-private correction workspace document (excludes isAdmin() to avoid duplicate checks).
     function isCorrectionWorkspaceOwner(workspaceId) {
-      return isTeacher() &&
+      let wsPath = /databases/$(database)/documents/exam_correction_workspaces/$(workspaceId);
+      return isSignedIn() &&
         isValidId(workspaceId) &&
-        exists(/databases/$(database)/documents/exam_correction_workspaces/$(workspaceId)) &&
-        get(/databases/$(database)/documents/exam_correction_workspaces/$(workspaceId)).data.teacherId == request.auth.uid;
+        exists(wsPath) &&
+        get(wsPath).data.teacherId == request.auth.uid &&
+        isActiveTeacher();
     }
 
     // Verify ownership of a class document
@@ -612,46 +622,40 @@ service cloud.firestore {
         isValidOptionalString(data, 'createdAt', 64);
     }
 
-    function isValidCorrectionWorkspace(data) {
-      return data.keys().hasAll([
-          'id', 'teacherId', 'examId', 'sessionKey', 'examTitleSnapshot',
-          'subjectId', 'subjectName', 'sourceQuestionCount', 'sourceQuestionKeys',
-          'viewMode', 'defaultPaperStyle', 'autoExpandEnabled', 'palmRejectionEnabled',
-          'zoomLevel', 'questionSummaries', 'schemaVersion', 'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
+    function isValidCorrectionWorkspace(d) {
+      let sqc = d.sourceQuestionCount;
+      let sqk = d.sourceQuestionKeys;
+      let zl = d.zoomLevel;
+      let qs = d.questionSummaries;
+      return d.keys().hasOnly([
           'id', 'teacherId', 'examId', 'sessionKey', 'sessionLabel', 'examTitleSnapshot',
           'subjectId', 'subjectName', 'sourceExamUpdatedAt', 'sourceQuestionCount',
           'sourceQuestionKeys', 'viewMode', 'defaultPaperStyle', 'autoExpandEnabled',
           'palmRejectionEnabled', 'zoomLevel', 'activeQuestionKey', 'questionSummaries',
           'lastUpdatedQuestionDocId', 'schemaVersion', 'createdAt', 'updatedAt'
         ]) &&
-        isNonEmptyString(data, 'id', 128) &&
-        isNonEmptyString(data, 'teacherId', 128) &&
-        isNonEmptyString(data, 'examId', 128) &&
-        isNonEmptyString(data, 'sessionKey', 64) &&
-        isValidOptionalString(data, 'sessionLabel', 200) &&
-        isNonEmptyString(data, 'examTitleSnapshot', 500) &&
-        isNonEmptyString(data, 'subjectId', 128) &&
-        isNonEmptyString(data, 'subjectName', 200) &&
-        isValidOptionalString(data, 'sourceExamUpdatedAt', 64) &&
-        (data.sourceQuestionCount is int && data.sourceQuestionCount >= 0 && data.sourceQuestionCount <= 300) &&
-        (
-          data.sourceQuestionKeys is list &&
-          data.sourceQuestionKeys.size() <= 300 &&
-          (data.sourceQuestionKeys.size() == 0 || data.sourceQuestionKeys[0] is string)
-        ) &&
-        (data.viewMode in ['focus', 'notebook']) &&
-        (data.defaultPaperStyle in ['blank', 'lined', 'grid', 'dot']) &&
-        (data.autoExpandEnabled is bool) &&
-        (data.palmRejectionEnabled is bool) &&
-        (data.zoomLevel is number && data.zoomLevel >= 0.25 && data.zoomLevel <= 4) &&
-        isValidOptionalString(data, 'activeQuestionKey', 200) &&
-        (!('lastUpdatedQuestionDocId' in data) || isValidId(data.lastUpdatedQuestionDocId)) &&
-        (data.questionSummaries is map && data.questionSummaries.keys().size() <= 300) &&
-        (data.schemaVersion == 1) &&
-        isNonEmptyString(data, 'createdAt', 64) &&
-        isNonEmptyString(data, 'updatedAt', 64);
+        isBoundedStr(d.id, 128) &&
+        isBoundedStr(d.teacherId, 128) &&
+        isBoundedStr(d.examId, 128) &&
+        isBoundedStr(d.sessionKey, 64) &&
+        isOptStr(d, 'sessionLabel', 200) &&
+        isBoundedStr(d.examTitleSnapshot, 500) &&
+        isBoundedStr(d.subjectId, 128) &&
+        isBoundedStr(d.subjectName, 200) &&
+        isOptStr(d, 'sourceExamUpdatedAt', 64) &&
+        sqc is int && sqc >= 0 && sqc <= 300 &&
+        sqk is list && sqk.size() <= 300 && (sqk.size() == 0 || sqk[0] is string) &&
+        (d.viewMode == 'focus' || d.viewMode == 'notebook') &&
+        d.defaultPaperStyle.matches('^(blank|lined|grid|dot)$') &&
+        d.autoExpandEnabled is bool &&
+        d.palmRejectionEnabled is bool &&
+        zl is number && zl >= 0.25 && zl <= 4 &&
+        isOptStr(d, 'activeQuestionKey', 200) &&
+        (!('lastUpdatedQuestionDocId' in d) || isValidId(d.lastUpdatedQuestionDocId)) &&
+        qs is map && qs.size() <= 300 &&
+        d.schemaVersion == 1 &&
+        isBoundedStr(d.createdAt, 64) &&
+        isBoundedStr(d.updatedAt, 64);
     }
 
     // Zero-padded 4-digit chunk index formatter for bounded indices 0..31 (no loops in CEL).
@@ -663,154 +667,146 @@ service cloud.firestore {
       return gen is string && gen.matches('^g_[a-zA-Z0-9_-]{3,46}$');
     }
 
+    function isValidStrokeBbox(b) {
+      let x1 = b.minX;
+      let y1 = b.minY;
+      let x2 = b.maxX;
+      let y2 = b.maxY;
+      return b.keys().hasOnly(['minX', 'minY', 'maxX', 'maxY']) &&
+        x1 >= -2000 && x1 <= x2 && x2 <= 20000 &&
+        y1 >= -2000 && y1 <= y2 && y2 <= 14000;
+    }
+
+    function isValidStrokePoints(pts) {
+      let n = pts.size();
+      return pts is list && n >= 3 && n <= 12000 && n % 3 == 0 &&
+        pts[0] is number && pts[1] is number && pts[2] is number;
+    }
+
     // Sample-only structural check for head/tail elements of `strokes`.
     // LIMITATION (NOT PROVEN): Firestore Rules CEL lacks loops, so elements strokes[1..N-2]
     // and interior point coordinates cannot be exhaustively verified at the Rules layer.
     function isValidInkStrokeSample(s) {
-      return s is map &&
-        s.keys().hasAll(['id', 'tool', 'color', 'width', 'opacity', 'points', 'bbox', 'createdAtMs']) &&
-        s.keys().hasOnly([
+      let w = s.width;
+      let op = s.opacity;
+      let ca = s.createdAtMs;
+      return s.keys().hasOnly([
           'id', 'tool', 'color', 'width', 'opacity', 'points', 'bbox',
           'createdAtMs', 'updatedAtMs', 'text', 'fontSize', 'blendMode'
         ]) &&
-        isValidId(s.id) &&
-        (s.tool in ['pen', 'highlighter', 'line', 'arrow', 'rect', 'ellipse', 'text']) &&
-        (s.color is string && s.color.matches('^#[0-9a-fA-F]{6}$')) &&
-        (s.width is number && s.width >= 0.5 && s.width <= 64) &&
-        (s.opacity is number && s.opacity >= 0.05 && s.opacity <= 1) &&
-        (
-          s.points is list &&
-          s.points.size() >= 3 &&
-          s.points.size() <= 12000 &&
-          (s.points.size() % 3 == 0) &&
-          s.points[0] is number &&
-          s.points[1] is number &&
-          s.points[2] is number
-        ) &&
-        (
-          s.bbox is map &&
-          s.bbox.keys().hasAll(['minX', 'minY', 'maxX', 'maxY']) &&
-          s.bbox.keys().hasOnly(['minX', 'minY', 'maxX', 'maxY']) &&
-          s.bbox.minX is number && s.bbox.minY is number &&
-          s.bbox.maxX is number && s.bbox.maxY is number &&
-          s.bbox.minX <= s.bbox.maxX &&
-          s.bbox.minY <= s.bbox.maxY &&
-          s.bbox.minX >= -2000 && s.bbox.maxX <= 20000 &&
-          s.bbox.minY >= -2000 && s.bbox.maxY <= 14000
-        ) &&
-        (s.createdAtMs is number && s.createdAtMs >= 0 && s.createdAtMs <= 9999999999999) &&
-        (!('updatedAtMs' in s) || (s.updatedAtMs is number && s.updatedAtMs >= 0 && s.updatedAtMs <= 9999999999999)) &&
+        s.id.matches('^[a-zA-Z0-9_\\-]{1,128}$') &&
+        s.tool.matches('^(pen|highlighter|line|arrow|rect|ellipse|text)$') &&
+        s.color.matches('^#[0-9a-fA-F]{6}$') &&
+        w >= 0.5 && w <= 64 &&
+        op >= 0.05 && op <= 1 &&
+        isValidStrokePoints(s.points) &&
+        isValidStrokeBbox(s.bbox) &&
+        ca >= 0 && ca <= 9999999999999 &&
+        (!('updatedAtMs' in s) || (s.updatedAtMs >= 0 && s.updatedAtMs <= 9999999999999)) &&
         (!('text' in s) || (s.text is string && s.text.size() <= 2000)) &&
-        (!('fontSize' in s) || (s.fontSize is number && s.fontSize >= 10 && s.fontSize <= 72)) &&
-        (!('blendMode' in s) || (s.blendMode in ['source-over', 'multiply']));
+        (!('fontSize' in s) || (s.fontSize >= 10 && s.fontSize <= 72)) &&
+        (!('blendMode' in s) || (s.blendMode == 'source-over' || s.blendMode == 'multiply'));
     }
 
     function isValidQuestionSummaryEntry(entry) {
-      return entry is map &&
-        entry.keys().hasAll(['strokeCount', 'areaHeightPx', 'revision', 'updatedAt']) &&
-        entry.keys().hasOnly(['strokeCount', 'areaHeightPx', 'revision', 'updatedAt']) &&
-        (entry.strokeCount is int && entry.strokeCount >= 0 && entry.strokeCount <= 40000) &&
-        (entry.areaHeightPx is int && entry.areaHeightPx >= 220 && entry.areaHeightPx <= 12000) &&
-        (entry.revision is int && entry.revision >= 1) &&
-        isNonEmptyString(entry, 'updatedAt', 64);
+      let sc = entry.strokeCount;
+      let ah = entry.areaHeightPx;
+      let rev = entry.revision;
+      return entry.keys().hasOnly(['strokeCount', 'areaHeightPx', 'revision', 'updatedAt']) &&
+        sc is int && sc >= 0 && sc <= 40000 &&
+        ah is int && ah >= 220 && ah <= 12000 &&
+        rev is int && rev >= 1 &&
+        isBoundedStr(entry.updatedAt, 64);
     }
 
     // Verifies that workspace questionSummaries[qId] was updated atomically in the exact same
     // transaction that created (revision == 1) or incremented (post == pre + 1) question_annotations/{qId}.
-    function isConsistentSummaryWithPostAnnotation(workspaceId, qId, summary, postAnn) {
-      return (
-          (
-            !exists(/databases/$(database)/documents/exam_correction_workspaces/$(workspaceId)/question_annotations/$(qId)) &&
-            postAnn.revision is int &&
-            postAnn.revision == 1
-          ) || (
-            exists(/databases/$(database)/documents/exam_correction_workspaces/$(workspaceId)/question_annotations/$(qId)) &&
-            postAnn.revision is int &&
-            postAnn.revision == get(/databases/$(database)/documents/exam_correction_workspaces/$(workspaceId)/question_annotations/$(qId)).data.get('revision', 0) + 1
-          )
-        ) &&
-        summary.revision == postAnn.revision &&
+    function isConsistentSummaryWithPostAnnotation(annPath, summary, postAnn) {
+      let existed = exists(annPath);
+      let postRev = postAnn.revision;
+      return postRev is int &&
+        (existed ? postRev == get(annPath).data.get('revision', 0) + 1 : postRev == 1) &&
+        summary.revision == postRev &&
         summary.strokeCount == postAnn.strokeCount &&
         summary.areaHeightPx == postAnn.areaHeightPx &&
         summary.updatedAt == postAnn.updatedAt;
     }
 
-    function isAtomicCorrectionSummarySync(workspaceId) {
-      return request.resource.data.diff(resource.data).affectedKeys()
-          .hasOnly(['questionSummaries', 'lastUpdatedQuestionDocId', 'updatedAt']) &&
-        'lastUpdatedQuestionDocId' in request.resource.data &&
-        isValidId(request.resource.data.lastUpdatedQuestionDocId) &&
-        (request.resource.data.lastUpdatedQuestionDocId in request.resource.data.questionSummaries) &&
-        request.resource.data.questionSummaries.diff(resource.data.questionSummaries).affectedKeys()
-          .hasOnly([request.resource.data.lastUpdatedQuestionDocId]) &&
-        isValidQuestionSummaryEntry(
-          request.resource.data.questionSummaries[request.resource.data.lastUpdatedQuestionDocId]
-        ) &&
-        existsAfter(/databases/$(database)/documents/exam_correction_workspaces/$(workspaceId)/question_annotations/$(request.resource.data.lastUpdatedQuestionDocId)) &&
-        isConsistentSummaryWithPostAnnotation(
-          workspaceId,
-          request.resource.data.lastUpdatedQuestionDocId,
-          request.resource.data.questionSummaries[request.resource.data.lastUpdatedQuestionDocId],
-          getAfter(/databases/$(database)/documents/exam_correction_workspaces/$(workspaceId)/question_annotations/$(request.resource.data.lastUpdatedQuestionDocId)).data
-        );
+    function isCorrectionWorkspaceUiUpdate() {
+      let d = request.resource.data;
+      return d.diff(resource.data).affectedKeys().hasOnly([
+          'sessionLabel', 'examTitleSnapshot', 'subjectId', 'subjectName',
+          'sourceExamUpdatedAt', 'sourceQuestionCount', 'sourceQuestionKeys',
+          'viewMode', 'defaultPaperStyle', 'autoExpandEnabled',
+          'palmRejectionEnabled', 'zoomLevel', 'activeQuestionKey', 'updatedAt'
+        ]) &&
+        isValidCorrectionWorkspace(d);
     }
 
-    function isValidQuestionAnnotation(data, workspaceId, questionDocId, wsData) {
-      return data.keys().hasAll([
-          'id', 'workspaceId', 'teacherId', 'examId', 'questionKey', 'sourceQuestionId',
-          'areaHeightPx', 'minHeightPx', 'strokes', 'overflowChunkCount', 'chunkGeneration',
-          'strokeCount', 'inlineByteSizeEstimate', 'totalByteSizeEstimate',
-          'contentMaxY', 'revision', 'schemaVersion', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
+    function isValidAtomicSummaryPayload(workspaceId, d) {
+      let qId = d.lastUpdatedQuestionDocId;
+      let summaries = d.questionSummaries;
+      let entry = summaries[qId];
+      let annPath = /databases/$(database)/documents/exam_correction_workspaces/$(workspaceId)/question_annotations/$(qId);
+      return isValidId(qId) &&
+        summaries is map &&
+        summaries.size() <= 300 &&
+        summaries.diff(resource.data.questionSummaries).affectedKeys().hasOnly([qId]) &&
+        isValidQuestionSummaryEntry(entry) &&
+        isBoundedStr(d.updatedAt, 64) &&
+        existsAfter(annPath) &&
+        isConsistentSummaryWithPostAnnotation(annPath, entry, getAfter(annPath).data);
+    }
+
+    function isAtomicCorrectionSummarySync(workspaceId) {
+      let d = request.resource.data;
+      let changed = d.diff(resource.data).affectedKeys();
+      return changed.hasAny(['questionSummaries', 'lastUpdatedQuestionDocId']) &&
+        changed.hasOnly(['questionSummaries', 'lastUpdatedQuestionDocId', 'updatedAt']) &&
+        isValidAtomicSummaryPayload(workspaceId, d);
+    }
+
+    function isValidQuestionAnnotation(d, workspaceId, questionDocId, wsData) {
+      let ah = d.areaHeightPx;
+      let mh = d.minHeightPx;
+      let strokes = d.strokes;
+      let sLen = strokes.size();
+      let oc = d.overflowChunkCount;
+      let sc = d.strokeCount;
+      let ib = d.inlineByteSizeEstimate;
+      let tb = d.totalByteSizeEstimate;
+      return d.keys().hasOnly([
           'id', 'workspaceId', 'teacherId', 'examId', 'questionKey', 'sourceQuestionId',
           'questionStemFingerprint', 'areaHeightPx', 'minHeightPx', 'paperStyle', 'strokes',
           'overflowChunkCount', 'chunkGeneration', 'strokeCount',
           'inlineByteSizeEstimate', 'totalByteSizeEstimate',
           'contentMaxY', 'revision', 'schemaVersion', 'updatedAt'
         ]) &&
-        isValidId(questionDocId) &&
-        data.id == questionDocId &&
-        data.workspaceId == workspaceId &&
-        data.teacherId == wsData.teacherId &&
-        data.examId == wsData.examId &&
-        isNonEmptyString(data, 'questionKey', 200) &&
-        isNonEmptyString(data, 'sourceQuestionId', 200) &&
-        isValidOptionalString(data, 'questionStemFingerprint', 64) &&
-        (data.areaHeightPx is int && data.areaHeightPx >= 220 && data.areaHeightPx <= 12000) &&
-        (data.minHeightPx is int && data.minHeightPx >= 120 && data.minHeightPx <= 2000 && data.minHeightPx <= data.areaHeightPx) &&
-        (!('paperStyle' in data) || (data.paperStyle in ['blank', 'lined', 'grid', 'dot'])) &&
+        d.id == questionDocId &&
+        d.workspaceId == workspaceId &&
+        d.teacherId == wsData.teacherId &&
+        d.examId == wsData.examId &&
+        isBoundedStr(d.questionKey, 200) &&
+        isBoundedStr(d.sourceQuestionId, 200) &&
+        isOptStr(d, 'questionStemFingerprint', 64) &&
+        ah is int && ah >= 220 && ah <= 12000 &&
+        mh is int && mh >= 120 && mh <= 2000 && mh <= ah &&
+        (!('paperStyle' in d) || d.paperStyle.matches('^(blank|lined|grid|dot)$')) &&
+        strokes is list && sLen <= 1500 &&
+        (sLen == 0 || (isValidInkStrokeSample(strokes[0]) && (sLen == 1 || isValidInkStrokeSample(strokes[sLen - 1])))) &&
+        oc is int && oc >= 0 && oc <= 32 &&
+        sc is int && sc >= 0 && sc <= 40000 &&
         (
-          data.strokes is list &&
-          data.strokes.size() <= 1500 &&
-          (
-            data.strokes.size() == 0 ||
-            (
-              isValidInkStrokeSample(data.strokes[0]) &&
-              isValidInkStrokeSample(data.strokes[data.strokes.size() - 1])
-            )
-          )
-        ) &&
-        (data.overflowChunkCount is int && data.overflowChunkCount >= 0 && data.overflowChunkCount <= 32) &&
-        (data.strokeCount is int && data.strokeCount >= 0 && data.strokeCount <= 40000) &&
-        (
-          (
-            data.overflowChunkCount == 0 &&
-            data.strokeCount == data.strokes.size() &&
-            data.chunkGeneration == 'none'
-          ) || (
-            data.overflowChunkCount > 0 &&
-            data.strokeCount >= data.strokes.size() &&
-            isValidChunkGenerationId(data.chunkGeneration)
-          )
+          (oc == 0 && sc == sLen && d.chunkGeneration == 'none') ||
+          (oc > 0 && sc >= sLen && isValidChunkGenerationId(d.chunkGeneration))
         ) &&
         // Client-reported byte estimates (hard 1 MiB/doc cap is enforced by Firestore Engine)
-        (data.inlineByteSizeEstimate is int && data.inlineByteSizeEstimate > 0 && data.inlineByteSizeEstimate <= 650000) &&
-        (data.totalByteSizeEstimate is int && data.totalByteSizeEstimate >= data.inlineByteSizeEstimate && data.totalByteSizeEstimate <= 15000000) &&
-        (data.contentMaxY is number && data.contentMaxY >= 0 && data.contentMaxY <= 14000) &&
-        (data.revision is int && data.revision >= 1) &&
-        (data.schemaVersion == 1) &&
-        isNonEmptyString(data, 'updatedAt', 64);
+        ib is int && ib > 0 && ib <= 650000 &&
+        tb is int && tb >= ib && tb <= 15000000 &&
+        d.contentMaxY >= 0 && d.contentMaxY <= 14000 &&
+        d.revision is int && d.revision >= 1 &&
+        d.schemaVersion == 1 &&
+        isBoundedStr(d.updatedAt, 64);
     }
 
     // Verifies first (c0000) and last (c{count-1}) chunks exist when publishing overflow chunks.
@@ -825,39 +821,68 @@ service cloud.firestore {
       );
     }
 
-    function isValidStrokeChunk(data, workspaceId, questionDocId, chunkId, wsData) {
-      return data.keys().hasAll([
+    function canWriteQuestionAnnotation(workspaceId, questionDocId, isCreate) {
+      let wsPath = /databases/$(database)/documents/exam_correction_workspaces/$(workspaceId);
+      let d = request.resource.data;
+      let okPre = isSignedIn() && isValidId(workspaceId) && isValidId(questionDocId) && exists(wsPath);
+      let ws = okPre ? get(wsPath).data : {};
+      return okPre &&
+        (isAdmin() || (ws.teacherId == request.auth.uid && isActiveTeacher())) &&
+        (isCreate || (
+          d.questionKey == resource.data.questionKey &&
+          d.teacherId == resource.data.teacherId &&
+          d.examId == resource.data.examId
+        )) &&
+        isValidQuestionAnnotation(d, workspaceId, questionDocId, ws) &&
+        hasBoundaryStrokeChunks(workspaceId, questionDocId, d.chunkGeneration, d.overflowChunkCount);
+    }
+
+    function isValidStrokeChunk(d, workspaceId, questionDocId, chunkId, wsData) {
+      let strokes = d.strokes;
+      let sLen = strokes.size();
+      let ci = d.chunkIndex;
+      let gen = d.generation;
+      let bs = d.byteSizeEstimate;
+      return d.keys().hasOnly([
           'id', 'workspaceId', 'teacherId', 'examId', 'questionDocId',
           'generation', 'chunkIndex', 'strokes', 'strokeCount',
           'byteSizeEstimate', 'schemaVersion', 'updatedAt'
         ]) &&
-        data.keys().hasOnly([
-          'id', 'workspaceId', 'teacherId', 'examId', 'questionDocId',
-          'generation', 'chunkIndex', 'strokes', 'strokeCount',
-          'byteSizeEstimate', 'schemaVersion', 'updatedAt'
-        ]) &&
-        isValidId(chunkId) &&
-        isValidId(questionDocId) &&
-        data.id == chunkId &&
-        data.workspaceId == workspaceId &&
-        data.teacherId == wsData.teacherId &&
-        data.examId == wsData.examId &&
-        data.questionDocId == questionDocId &&
-        isValidChunkGenerationId(data.generation) &&
-        (data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex <= 31) &&
-        (chunkId == data.generation + '_c' + pad4ChunkIndex(data.chunkIndex)) &&
-        (
-          data.strokes is list &&
-          data.strokes.size() >= 1 &&
-          data.strokes.size() <= 1200 &&
-          isValidInkStrokeSample(data.strokes[0]) &&
-          isValidInkStrokeSample(data.strokes[data.strokes.size() - 1])
-        ) &&
-        (data.strokeCount is int && data.strokeCount == data.strokes.size()) &&
+        d.id == chunkId &&
+        d.workspaceId == workspaceId &&
+        d.teacherId == wsData.teacherId &&
+        d.examId == wsData.examId &&
+        d.questionDocId == questionDocId &&
+        isValidChunkGenerationId(gen) &&
+        ci is int && ci >= 0 && ci <= 31 &&
+        chunkId == gen + '_c' + pad4ChunkIndex(ci) &&
+        strokes is list && sLen >= 1 && sLen <= 1200 &&
+        isValidInkStrokeSample(strokes[0]) &&
+        (sLen == 1 || isValidInkStrokeSample(strokes[sLen - 1])) &&
+        d.strokeCount is int && d.strokeCount == sLen &&
         // Client-reported byte estimate (hard 1 MiB/doc cap is enforced by Firestore Engine)
-        (data.byteSizeEstimate is int && data.byteSizeEstimate > 0 && data.byteSizeEstimate <= 550000) &&
-        (data.schemaVersion == 1) &&
-        isNonEmptyString(data, 'updatedAt', 64);
+        bs is int && bs > 0 && bs <= 550000 &&
+        d.schemaVersion == 1 &&
+        isBoundedStr(d.updatedAt, 64);
+    }
+
+    function canCreateStrokeChunk(workspaceId, questionDocId, chunkId) {
+      let wsPath = /databases/$(database)/documents/exam_correction_workspaces/$(workspaceId);
+      let d = request.resource.data;
+      let okPre = isSignedIn() && isValidId(workspaceId) && isValidId(questionDocId) && isValidId(chunkId) && exists(wsPath);
+      let ws = okPre ? get(wsPath).data : {};
+      let annPath = /databases/$(database)/documents/exam_correction_workspaces/$(workspaceId)/question_annotations/$(questionDocId);
+      return okPre &&
+        (isAdmin() || (ws.teacherId == request.auth.uid && isActiveTeacher())) &&
+        isValidStrokeChunk(d, workspaceId, questionDocId, chunkId, ws) &&
+        (!exists(annPath) || get(annPath).data.chunkGeneration != d.generation);
+    }
+
+    function canDeleteStrokeChunk(workspaceId, questionDocId) {
+      let annPath = /databases/$(database)/documents/exam_correction_workspaces/$(workspaceId)/question_annotations/$(questionDocId);
+      let hasAnn = exists(annPath);
+      let ann = hasAnn ? get(annPath).data : {};
+      return !hasAnn || ann.overflowChunkCount == 0 || ann.chunkGeneration != resource.data.generation;
     }
 
     // ===============================================================
@@ -1582,35 +1607,32 @@ service cloud.firestore {
     }
 
     // 19. Exam Correction Workspaces ("Chữa đề"): strictly teacher-private or admin; zero student access.
-    // Phase E.3B: Hardened Firebase Client SDK persistence with OCC monotonic revisions,
+    // Phase E.3C: Expression-budget-optimized Client SDK persistence with OCC monotonic revisions,
     // atomic getAfter() summary verification, immutable copy-on-write chunks, and physical delete lock.
     match /exam_correction_workspaces/{workspaceId} {
-      allow get, list: if isAdmin() || (isTeacher() && resource.data.teacherId == request.auth.uid);
-      allow create: if isValidId(workspaceId) &&
+      allow get, list: if isAdmin() || (isSignedIn() && resource.data.teacherId == request.auth.uid && isActiveTeacher());
+      allow create: if isSignedIn() &&
+        isValidId(workspaceId) &&
         request.resource.data.id == workspaceId &&
-        isValidCorrectionWorkspace(request.resource.data) &&
-        request.resource.data.questionSummaries.keys().size() == 0 &&
+        request.resource.data.questionSummaries.size() == 0 &&
         !('lastUpdatedQuestionDocId' in request.resource.data) && (
           isAdmin() || (
-            isTeacher() &&
             request.resource.data.teacherId == request.auth.uid &&
-            isExamOwner(request.resource.data.examId)
+            isActiveTeacher() &&
+            isOwnedExam(request.resource.data.examId)
           )
-        );
-      allow update: if isValidId(workspaceId) &&
-        request.resource.data.id == workspaceId &&
-        isValidCorrectionWorkspace(request.resource.data) &&
-        areImmutableFieldsUnchanged(['id', 'teacherId', 'examId', 'sessionKey', 'createdAt', 'schemaVersion']) && (
-          isAdmin() || (
-            isTeacher() &&
-            resource.data.teacherId == request.auth.uid &&
-            request.resource.data.teacherId == request.auth.uid
-          )
-        ) && (
-          // Branch A: UI preference & source snapshot updates (0 getAfter reads)
-          areImmutableFieldsUnchanged(['questionSummaries', 'lastUpdatedQuestionDocId']) ||
+        ) &&
+        isValidCorrectionWorkspace(request.resource.data);
+      allow update: if isSignedIn() &&
+        isValidId(workspaceId) &&
+        resource.data.id == workspaceId &&
+        (isAdmin() || (resource.data.teacherId == request.auth.uid && isActiveTeacher())) && (
           // Branch B: Atomic summary sync co-committed with question_annotations/{qId}
-          isAtomicCorrectionSummarySync(workspaceId)
+          // Checked first via fast changed.hasAny(['questionSummaries','lastUpdatedQuestionDocId'])
+          // so atomic commits never pay for UI-branch diff()/schema checks, while UI updates skip getAfter().
+          isAtomicCorrectionSummarySync(workspaceId) ||
+          // Branch A: UI preference & source snapshot updates (0 getAfter reads)
+          isCorrectionWorkspaceUiUpdate()
         );
       // Physical workspace deletion remains denied from client to prevent orphaned subcollections.
       allow delete: if false;
@@ -1619,39 +1641,10 @@ service cloud.firestore {
       // Strictly owner-teacher or verified admin; monotonic OCC revision enforced on create/update.
       match /question_annotations/{questionDocId} {
         allow get, list: if isAdmin() || isCorrectionWorkspaceOwner(workspaceId);
-        allow create: if isValidId(questionDocId) &&
-          (isAdmin() || isCorrectionWorkspaceOwner(workspaceId)) &&
-          exists(/databases/$(database)/documents/exam_correction_workspaces/$(workspaceId)) &&
-          isValidQuestionAnnotation(
-            request.resource.data,
-            workspaceId,
-            questionDocId,
-            get(/databases/$(database)/documents/exam_correction_workspaces/$(workspaceId)).data
-          ) &&
-          request.resource.data.revision == 1 &&
-          hasBoundaryStrokeChunks(
-            workspaceId,
-            questionDocId,
-            request.resource.data.chunkGeneration,
-            request.resource.data.overflowChunkCount
-          );
-        allow update: if isValidId(questionDocId) &&
-          (isAdmin() || isCorrectionWorkspaceOwner(workspaceId)) &&
-          exists(/databases/$(database)/documents/exam_correction_workspaces/$(workspaceId)) &&
-          isValidQuestionAnnotation(
-            request.resource.data,
-            workspaceId,
-            questionDocId,
-            get(/databases/$(database)/documents/exam_correction_workspaces/$(workspaceId)).data
-          ) &&
-          areImmutableFieldsUnchanged(['id', 'workspaceId', 'examId', 'teacherId', 'questionKey', 'schemaVersion']) &&
-          request.resource.data.revision == resource.data.get('revision', 0) + 1 &&
-          hasBoundaryStrokeChunks(
-            workspaceId,
-            questionDocId,
-            request.resource.data.chunkGeneration,
-            request.resource.data.overflowChunkCount
-          );
+        allow create: if request.resource.data.revision == 1 &&
+          canWriteQuestionAnnotation(workspaceId, questionDocId, true);
+        allow update: if request.resource.data.revision == resource.data.get('revision', 0) + 1 &&
+          canWriteQuestionAnnotation(workspaceId, questionDocId, false);
         // Only allow deleting an annotation once it has zero active overflow chunks.
         allow delete: if isValidId(questionDocId) &&
           (isAdmin() || isCorrectionWorkspaceOwner(workspaceId)) &&
@@ -1660,28 +1653,13 @@ service cloud.firestore {
         // Immutable copy-on-write overflow stroke chunks for heavy single-question solutions.
         match /stroke_chunks/{chunkId} {
           allow get, list: if isAdmin() || isCorrectionWorkspaceOwner(workspaceId);
-          allow create: if isValidId(chunkId) &&
-            (isAdmin() || isCorrectionWorkspaceOwner(workspaceId)) &&
-            exists(/databases/$(database)/documents/exam_correction_workspaces/$(workspaceId)) &&
-            isValidStrokeChunk(
-              request.resource.data,
-              workspaceId,
-              questionDocId,
-              chunkId,
-              get(/databases/$(database)/documents/exam_correction_workspaces/$(workspaceId)).data
-            ) && (
-              !exists(/databases/$(database)/documents/exam_correction_workspaces/$(workspaceId)/question_annotations/$(questionDocId)) ||
-              get(/databases/$(database)/documents/exam_correction_workspaces/$(workspaceId)/question_annotations/$(questionDocId)).data.chunkGeneration != request.resource.data.generation
-            );
+          allow create: if canCreateStrokeChunk(workspaceId, questionDocId, chunkId);
           // Chunks are strictly immutable (write-once copy-on-write).
           allow update: if false;
           // Active-generation chunks can NEVER be deleted while published.
           allow delete: if isValidId(chunkId) &&
-            (isAdmin() || isCorrectionWorkspaceOwner(workspaceId)) && (
-              !exists(/databases/$(database)/documents/exam_correction_workspaces/$(workspaceId)/question_annotations/$(questionDocId)) ||
-              get(/databases/$(database)/documents/exam_correction_workspaces/$(workspaceId)/question_annotations/$(questionDocId)).data.overflowChunkCount == 0 ||
-              get(/databases/$(database)/documents/exam_correction_workspaces/$(workspaceId)/question_annotations/$(questionDocId)).data.chunkGeneration != resource.data.generation
-            );
+            (isAdmin() || isCorrectionWorkspaceOwner(workspaceId)) &&
+            canDeleteStrokeChunk(workspaceId, questionDocId);
         }
       }
     }

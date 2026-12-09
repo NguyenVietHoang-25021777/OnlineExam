@@ -1379,6 +1379,549 @@ async function main() {
     listCollection(`${validAnnPath}/stroke_chunks`, teacherBToken)
   );
 
+  // =========================================================================
+  // Phase E.3C — Adversarial Firestore Rules Tests (Groups A – G)
+  // Strict single-field mutation & validator isolation; zero fixture mutation.
+  // =========================================================================
+  console.log('\nSection 9 (Phase E.3C) — Adversarial Schema, Type & Missing-Field Tests:');
+
+  // Preserve the exact existing summary currently committed on validWorkspaceId (Matrix #13 rev 5)
+  // so atomic batches affect ONLY the new annotation's summary key in questionSummaries.
+  const existingWorkspaceSummaries = {
+    [validAnnId]: { strokeCount: 1, areaHeightPx: 500, revision: 5, updatedAt: nowV5 },
+  };
+  const wsPath = `exam_correction_workspaces/${validWorkspaceId}`;
+
+  const omitKey = (obj: Record<string, any>, key: string): Record<string, any> => {
+    const copy: Record<string, any> = { ...obj };
+    delete copy[key];
+    return copy;
+  };
+
+  const makeAdversarialAnn = (
+    annId: string,
+    overrides: Record<string, any>,
+    removeKey?: string
+  ): Record<string, any> => {
+    const base: Record<string, any> = {
+      ...validInlineAnnV1,
+      id: annId,
+      questionKey: `q_${annId}`,
+      sourceQuestionId: `q_${annId}`,
+      ...overrides,
+    };
+    return removeKey ? omitKey(base, removeKey) : base;
+  };
+
+  const commitAdversarialAnnBatch = (
+    annId: string,
+    annData: Record<string, any>,
+    summaryEntry: Record<string, any>,
+    summaryUpdatedAt: string = now
+  ) =>
+    commitAtomicBatch(
+      [
+        {
+          docPath: `${wsPath}/question_annotations/${annId}`,
+          data: annData,
+        },
+        {
+          docPath: wsPath,
+          data: {
+            questionSummaries: {
+              ...existingWorkspaceSummaries,
+              [annId]: summaryEntry,
+            },
+            lastUpdatedQuestionDocId: annId,
+            updatedAt: summaryUpdatedAt,
+          },
+          updateMask: ['questionSummaries', 'lastUpdatedQuestionDocId', 'updatedAt'],
+        },
+      ],
+      teacherAToken
+    );
+
+  // -------------------------------------------------------------------------
+  // Group A: Annotation — `strokes` field (4 tests)
+  // Valid matching summary ({ strokeCount: 2, areaHeightPx: 420, revision: 1, updatedAt: now })
+  // isolates rejection strictly to isValidQuestionAnnotation() `strokes` checks.
+  // -------------------------------------------------------------------------
+  const validGroupASummary = { strokeCount: 2, areaHeightPx: 420, revision: 1, updatedAt: now };
+  await expectDeny(
+    'Adv A1: Annotation strokes as string denied (annotation validator)',
+    commitAdversarialAnnBatch(
+      'qa_adv_a1_str',
+      makeAdversarialAnn('qa_adv_a1_str', { strokes: 'invalid-strokes' }),
+      validGroupASummary
+    )
+  );
+  await expectDeny(
+    'Adv A2: Annotation strokes as map denied (annotation validator)',
+    commitAdversarialAnnBatch(
+      'qa_adv_a2_map',
+      makeAdversarialAnn('qa_adv_a2_map', { strokes: { invalid: true } }),
+      validGroupASummary
+    )
+  );
+  await expectDeny(
+    'Adv A3: Annotation strokes as null denied (annotation validator)',
+    commitAdversarialAnnBatch(
+      'qa_adv_a3_null',
+      makeAdversarialAnn('qa_adv_a3_null', { strokes: null }),
+      validGroupASummary
+    )
+  );
+  await expectDeny(
+    'Adv A4: Annotation missing strokes field denied (annotation validator)',
+    commitAdversarialAnnBatch(
+      'qa_adv_a4_missing',
+      makeAdversarialAnn('qa_adv_a4_missing', {}, 'strokes'),
+      validGroupASummary
+    )
+  );
+
+  // -------------------------------------------------------------------------
+  // Group B: Stroke — `points` field (6 tests)
+  // Single-stroke annotation (strokeCount: 1) with valid matching summary isolates
+  // rejection strictly to isValidStrokePoints().
+  // -------------------------------------------------------------------------
+  const validSingleStrokeSummary = { strokeCount: 1, areaHeightPx: 420, revision: 1, updatedAt: now };
+  const makeSingleStrokeAnn = (annId: string, stroke: Record<string, any>) =>
+    makeAdversarialAnn(annId, { strokes: [stroke], strokeCount: 1 });
+
+  await expectDeny(
+    'Adv B1: Stroke points as string denied (stroke points validator)',
+    commitAdversarialAnnBatch(
+      'qa_adv_b1_str',
+      makeSingleStrokeAnn('qa_adv_b1_str', { ...validTextStroke, points: 'invalid-points' }),
+      validSingleStrokeSummary
+    )
+  );
+  await expectDeny(
+    'Adv B2: Stroke points as map denied (stroke points validator)',
+    commitAdversarialAnnBatch(
+      'qa_adv_b2_map',
+      makeSingleStrokeAnn('qa_adv_b2_map', { ...validTextStroke, points: { x: 40, y: 60 } }),
+      validSingleStrokeSummary
+    )
+  );
+  await expectDeny(
+    'Adv B3: Stroke points as null denied (stroke points validator)',
+    commitAdversarialAnnBatch(
+      'qa_adv_b3_null',
+      makeSingleStrokeAnn('qa_adv_b3_null', { ...validTextStroke, points: null }),
+      validSingleStrokeSummary
+    )
+  );
+  await expectDeny(
+    'Adv B4: Stroke points with fewer than 3 elements denied (stroke points validator)',
+    commitAdversarialAnnBatch(
+      'qa_adv_b4_short',
+      makeSingleStrokeAnn('qa_adv_b4_short', { ...validTextStroke, points: [40, 60] }),
+      validSingleStrokeSummary
+    )
+  );
+  await expectDeny(
+    'Adv B5: Stroke points length not divisible by 3 denied (stroke points validator)',
+    commitAdversarialAnnBatch(
+      'qa_adv_b5_mod3',
+      makeSingleStrokeAnn('qa_adv_b5_mod3', { ...validTextStroke, points: [40, 60, 0.5, 80] }),
+      validSingleStrokeSummary
+    )
+  );
+  await expectDeny(
+    'Adv B6: Stroke points with string first coordinate denied (stroke points validator)',
+    commitAdversarialAnnBatch(
+      'qa_adv_b6_coord_str',
+      makeSingleStrokeAnn('qa_adv_b6_coord_str', { ...validTextStroke, points: ['40', 60, 0.5] }),
+      validSingleStrokeSummary
+    )
+  );
+
+  // -------------------------------------------------------------------------
+  // Group C: Stroke — `bbox` field (7 tests)
+  // Single-stroke annotation with valid matching summary isolates rejection
+  // strictly to isValidStrokeBbox().
+  // -------------------------------------------------------------------------
+  await expectDeny(
+    'Adv C1: Stroke bbox missing minX denied (stroke bbox validator)',
+    commitAdversarialAnnBatch(
+      'qa_adv_c1_no_minx',
+      makeSingleStrokeAnn('qa_adv_c1_no_minx', {
+        ...validTextStroke,
+        bbox: omitKey(validTextStroke.bbox, 'minX'),
+      }),
+      validSingleStrokeSummary
+    )
+  );
+  await expectDeny(
+    'Adv C2: Stroke bbox missing maxY denied (stroke bbox validator)',
+    commitAdversarialAnnBatch(
+      'qa_adv_c2_no_maxy',
+      makeSingleStrokeAnn('qa_adv_c2_no_maxy', {
+        ...validTextStroke,
+        bbox: omitKey(validTextStroke.bbox, 'maxY'),
+      }),
+      validSingleStrokeSummary
+    )
+  );
+  await expectDeny(
+    'Adv C3: Stroke bbox minX as string denied (stroke bbox validator)',
+    commitAdversarialAnnBatch(
+      'qa_adv_c3_minx_str',
+      makeSingleStrokeAnn('qa_adv_c3_minx_str', {
+        ...validTextStroke,
+        bbox: { ...validTextStroke.bbox, minX: '40' },
+      }),
+      validSingleStrokeSummary
+    )
+  );
+  await expectDeny(
+    'Adv C4: Stroke bbox minY as null denied (stroke bbox validator)',
+    commitAdversarialAnnBatch(
+      'qa_adv_c4_miny_null',
+      makeSingleStrokeAnn('qa_adv_c4_miny_null', {
+        ...validTextStroke,
+        bbox: { ...validTextStroke.bbox, minY: null },
+      }),
+      validSingleStrokeSummary
+    )
+  );
+  await expectDeny(
+    'Adv C5: Stroke bbox maxX as boolean denied (stroke bbox validator)',
+    commitAdversarialAnnBatch(
+      'qa_adv_c5_maxx_bool',
+      makeSingleStrokeAnn('qa_adv_c5_maxx_bool', {
+        ...validTextStroke,
+        bbox: { ...validTextStroke.bbox, maxX: true },
+      }),
+      validSingleStrokeSummary
+    )
+  );
+  await expectDeny(
+    'Adv C6: Stroke bbox maxX < minX denied (stroke bbox validator)',
+    commitAdversarialAnnBatch(
+      'qa_adv_c6_inverted_x',
+      makeSingleStrokeAnn('qa_adv_c6_inverted_x', {
+        ...validTextStroke,
+        bbox: { ...validTextStroke.bbox, minX: 180, maxX: 40 },
+      }),
+      validSingleStrokeSummary
+    )
+  );
+  await expectDeny(
+    'Adv C7: Stroke bbox maxY > 14000 upper bound denied (stroke bbox validator)',
+    commitAdversarialAnnBatch(
+      'qa_adv_c7_maxy_oob',
+      makeSingleStrokeAnn('qa_adv_c7_maxy_oob', {
+        ...validTextStroke,
+        bbox: { ...validTextStroke.bbox, maxY: 14001 },
+      }),
+      validSingleStrokeSummary
+    )
+  );
+
+  // -------------------------------------------------------------------------
+  // Group D: Stroke — numeric fields (11 tests, strictly one field mutated per test)
+  // -------------------------------------------------------------------------
+  const strokeNumericCases: Array<{ id: string; field: string; value: any; label: string }> = [
+    { id: 'qa_adv_d1_w_str', field: 'width', value: '2', label: 'width as string' },
+    { id: 'qa_adv_d2_w_null', field: 'width', value: null, label: 'width as null' },
+    { id: 'qa_adv_d3_w_bool', field: 'width', value: true, label: 'width as boolean' },
+    { id: 'qa_adv_d4_op_str', field: 'opacity', value: '1', label: 'opacity as string' },
+    { id: 'qa_adv_d5_op_null', field: 'opacity', value: null, label: 'opacity as null' },
+    { id: 'qa_adv_d6_op_bool', field: 'opacity', value: false, label: 'opacity as boolean' },
+    { id: 'qa_adv_d7_ca_str', field: 'createdAtMs', value: '1700000000000', label: 'createdAtMs as string' },
+    { id: 'qa_adv_d8_ca_null', field: 'createdAtMs', value: null, label: 'createdAtMs as null' },
+    { id: 'qa_adv_d9_ca_bool', field: 'createdAtMs', value: true, label: 'createdAtMs as boolean' },
+    { id: 'qa_adv_d10_ua_str', field: 'updatedAtMs', value: '1700000001000', label: 'updatedAtMs as string' },
+    { id: 'qa_adv_d11_fs_str', field: 'fontSize', value: '18', label: 'fontSize as string' },
+  ];
+  for (const tc of strokeNumericCases) {
+    await expectDeny(
+      `Adv D (${tc.id}): Stroke ${tc.label} denied (stroke numeric validator)`,
+      commitAdversarialAnnBatch(
+        tc.id,
+        makeSingleStrokeAnn(tc.id, { ...validTextStroke, [tc.field]: tc.value }),
+        validSingleStrokeSummary
+      )
+    );
+  }
+
+  // -------------------------------------------------------------------------
+  // Group E: Annotation — required & numeric fields (12 annotation cases)
+  //          + explicit Summary validator (4 cases) & Atomic consistency (2 cases)
+  //
+  // Isolation strategy:
+  //   - E1..E7 mutate fields NOT coupled to questionSummaries -> sent via commitAtomicBatch
+  //     with a valid, matching workspace summary so rejection is strictly from isValidQuestionAnnotation().
+  //   - E8..E12 mutate fields coupled to questionSummaries (areaHeightPx, strokeCount, revision, updatedAt)
+  //     -> sent as direct single-document CREATE on question_annotations/{id} (zero workspace write)
+  //     so rejection is strictly from question_annotations rules (never confounded by summary/atomic rules).
+  //   - E13..E16 send a 100% valid annotation + mistyped summary field via commitAtomicBatch -> isolates
+  //     isValidQuestionSummaryEntry().
+  //   - E17..E18 send a 100% valid annotation + valid-typed mismatched summary field via commitAtomicBatch
+  //     -> isolates isConsistentSummaryWithPostAnnotation().
+  // -------------------------------------------------------------------------
+  await expectDeny(
+    'Adv E1: Annotation missing questionKey denied (annotation validator via atomic batch)',
+    commitAdversarialAnnBatch(
+      'qa_adv_e1_no_qkey',
+      makeAdversarialAnn('qa_adv_e1_no_qkey', {}, 'questionKey'),
+      validGroupASummary
+    )
+  );
+  await expectDeny(
+    'Adv E2: Annotation missing sourceQuestionId denied (annotation validator via atomic batch)',
+    commitAdversarialAnnBatch(
+      'qa_adv_e2_no_srcqid',
+      makeAdversarialAnn('qa_adv_e2_no_srcqid', {}, 'sourceQuestionId'),
+      validGroupASummary
+    )
+  );
+  await expectDeny(
+    'Adv E3: Annotation minHeightPx as null denied (annotation validator via atomic batch)',
+    commitAdversarialAnnBatch(
+      'qa_adv_e3_mh_null',
+      makeAdversarialAnn('qa_adv_e3_mh_null', { minHeightPx: null }),
+      validGroupASummary
+    )
+  );
+  await expectDeny(
+    'Adv E4: Annotation overflowChunkCount as string denied (annotation validator via atomic batch)',
+    commitAdversarialAnnBatch(
+      'qa_adv_e4_oc_str',
+      makeAdversarialAnn('qa_adv_e4_oc_str', { overflowChunkCount: '0' }),
+      validGroupASummary
+    )
+  );
+  await expectDeny(
+    'Adv E5: Annotation inlineByteSizeEstimate as string denied (annotation validator via atomic batch)',
+    commitAdversarialAnnBatch(
+      'qa_adv_e5_ib_str',
+      makeAdversarialAnn('qa_adv_e5_ib_str', { inlineByteSizeEstimate: '350' }),
+      validGroupASummary
+    )
+  );
+  await expectDeny(
+    'Adv E6: Annotation totalByteSizeEstimate as null denied (annotation validator via atomic batch)',
+    commitAdversarialAnnBatch(
+      'qa_adv_e6_tb_null',
+      makeAdversarialAnn('qa_adv_e6_tb_null', { totalByteSizeEstimate: null }),
+      validGroupASummary
+    )
+  );
+  await expectDeny(
+    'Adv E7: Annotation contentMaxY as string denied (annotation validator via atomic batch)',
+    commitAdversarialAnnBatch(
+      'qa_adv_e7_cy_str',
+      makeAdversarialAnn('qa_adv_e7_cy_str', { contentMaxY: '85' }),
+      validGroupASummary
+    )
+  );
+
+  // Summary-coupled annotation fields isolated via direct single-doc CREATE (no workspace write)
+  await expectDeny(
+    'Adv E8: Annotation missing areaHeightPx denied (annotation validator isolated, no workspace write)',
+    reqDoc(
+      'PATCH',
+      `${wsPath}/question_annotations/qa_adv_e8_no_ah`,
+      teacherAToken,
+      makeAdversarialAnn('qa_adv_e8_no_ah', {}, 'areaHeightPx')
+    )
+  );
+  await expectDeny(
+    'Adv E9: Annotation areaHeightPx as string denied (annotation validator isolated, no workspace write)',
+    reqDoc(
+      'PATCH',
+      `${wsPath}/question_annotations/qa_adv_e9_ah_str`,
+      teacherAToken,
+      makeAdversarialAnn('qa_adv_e9_ah_str', { areaHeightPx: '420' })
+    )
+  );
+  await expectDeny(
+    'Adv E10: Annotation strokeCount as string denied (annotation validator isolated, no workspace write)',
+    reqDoc(
+      'PATCH',
+      `${wsPath}/question_annotations/qa_adv_e10_sc_str`,
+      teacherAToken,
+      makeAdversarialAnn('qa_adv_e10_sc_str', { strokeCount: '2' })
+    )
+  );
+  // Note: On create, outer guard `request.resource.data.revision == 1` short-circuits `revision: true`
+  // before isValidQuestionAnnotation()'s `d.revision is int` is reached.
+  await expectDeny(
+    'Adv E11: Annotation revision as boolean denied (annotation create revision==1 guard isolated, no workspace write)',
+    reqDoc(
+      'PATCH',
+      `${wsPath}/question_annotations/qa_adv_e11_rev_bool`,
+      teacherAToken,
+      makeAdversarialAnn('qa_adv_e11_rev_bool', { revision: true })
+    )
+  );
+  await expectDeny(
+    'Adv E12: Annotation updatedAt as number denied (annotation validator isolated, no workspace write)',
+    reqDoc(
+      'PATCH',
+      `${wsPath}/question_annotations/qa_adv_e12_ua_num`,
+      teacherAToken,
+      makeAdversarialAnn('qa_adv_e12_ua_num', { updatedAt: 1700000000000 })
+    )
+  );
+
+  // Explicit Summary validator isolation (100% valid annotation + invalid-typed summary field)
+  await expectDeny(
+    'Adv E13: Summary areaHeightPx as string denied (summary validator isolated with valid annotation)',
+    commitAdversarialAnnBatch(
+      'qa_adv_e13_sum_ah_str',
+      makeAdversarialAnn('qa_adv_e13_sum_ah_str', {}),
+      { strokeCount: 2, areaHeightPx: '420', revision: 1, updatedAt: now }
+    )
+  );
+  await expectDeny(
+    'Adv E14: Summary strokeCount as string denied (summary validator isolated with valid annotation)',
+    commitAdversarialAnnBatch(
+      'qa_adv_e14_sum_sc_str',
+      makeAdversarialAnn('qa_adv_e14_sum_sc_str', {}),
+      { strokeCount: '2', areaHeightPx: 420, revision: 1, updatedAt: now }
+    )
+  );
+  await expectDeny(
+    'Adv E15: Summary revision as boolean denied (summary validator isolated with valid annotation)',
+    commitAdversarialAnnBatch(
+      'qa_adv_e15_sum_rev_bool',
+      makeAdversarialAnn('qa_adv_e15_sum_rev_bool', {}),
+      { strokeCount: 2, areaHeightPx: 420, revision: true, updatedAt: now }
+    )
+  );
+  await expectDeny(
+    'Adv E16: Summary updatedAt as number denied (summary validator isolated with valid annotation)',
+    commitAdversarialAnnBatch(
+      'qa_adv_e16_sum_ua_num',
+      makeAdversarialAnn('qa_adv_e16_sum_ua_num', {}),
+      { strokeCount: 2, areaHeightPx: 420, revision: 1, updatedAt: 1700000000000 }
+    )
+  );
+
+  // Explicit Atomic consistency isolation (100% valid annotation + valid-typed but mismatched summary)
+  await expectDeny(
+    'Adv E17: Atomic consistency areaHeightPx mismatch denied (consistency validator isolated)',
+    commitAdversarialAnnBatch(
+      'qa_adv_e17_con_ah',
+      makeAdversarialAnn('qa_adv_e17_con_ah', {}),
+      { strokeCount: 2, areaHeightPx: 600, revision: 1, updatedAt: now }
+    )
+  );
+  await expectDeny(
+    'Adv E18: Atomic consistency updatedAt mismatch denied (consistency validator isolated)',
+    commitAdversarialAnnBatch(
+      'qa_adv_e18_con_ua',
+      makeAdversarialAnn('qa_adv_e18_con_ua', {}),
+      { strokeCount: 2, areaHeightPx: 420, revision: 1, updatedAt: nowV5 }
+    )
+  );
+
+  // -------------------------------------------------------------------------
+  // Group F: Stroke chunk — mistyped & missing fields (8 tests)
+  // Fresh generation per test (`g_adv_f_*`, never matches active chunkGeneration `'none'`)
+  // isolates rejection strictly to isValidStrokeChunk().
+  // -------------------------------------------------------------------------
+  const makeAdversarialChunk = (
+    gen: string,
+    overrides: Record<string, any>,
+    removeKey?: string
+  ): { chunkPath: string; data: Record<string, any> } => {
+    const chunkId = `${gen}_c0000`;
+    const base: Record<string, any> = {
+      ...validChunk0Doc,
+      id: chunkId,
+      generation: gen,
+      chunkIndex: 0,
+      ...overrides,
+    };
+    return {
+      chunkPath: `${validAnnPath}/stroke_chunks/${chunkId}`,
+      data: removeKey ? omitKey(base, removeKey) : base,
+    };
+  };
+
+  const chunkF1 = makeAdversarialChunk('g_adv_f1_str', { strokes: 'invalid-strokes' });
+  await expectDeny(
+    'Adv F1: Stroke chunk strokes as string denied (chunk validator)',
+    reqDoc('PATCH', chunkF1.chunkPath, teacherAToken, chunkF1.data)
+  );
+  const chunkF2 = makeAdversarialChunk('g_adv_f2_map', { strokes: { invalid: true } });
+  await expectDeny(
+    'Adv F2: Stroke chunk strokes as map denied (chunk validator)',
+    reqDoc('PATCH', chunkF2.chunkPath, teacherAToken, chunkF2.data)
+  );
+  const chunkF3 = makeAdversarialChunk('g_adv_f3_null', { strokes: null });
+  await expectDeny(
+    'Adv F3: Stroke chunk strokes as null denied (chunk validator)',
+    reqDoc('PATCH', chunkF3.chunkPath, teacherAToken, chunkF3.data)
+  );
+  const chunkF4 = makeAdversarialChunk('g_adv_f4_missing', {}, 'strokes');
+  await expectDeny(
+    'Adv F4: Stroke chunk missing strokes field denied (chunk validator)',
+    reqDoc('PATCH', chunkF4.chunkPath, teacherAToken, chunkF4.data)
+  );
+  const chunkF5 = makeAdversarialChunk('g_adv_f5_sc_str', { strokeCount: '1' });
+  await expectDeny(
+    'Adv F5: Stroke chunk strokeCount as string denied (chunk validator)',
+    reqDoc('PATCH', chunkF5.chunkPath, teacherAToken, chunkF5.data)
+  );
+  const chunkF6 = makeAdversarialChunk('g_adv_f6_ci_str', { chunkIndex: '0' });
+  await expectDeny(
+    'Adv F6: Stroke chunk chunkIndex as string denied (chunk validator)',
+    reqDoc('PATCH', chunkF6.chunkPath, teacherAToken, chunkF6.data)
+  );
+  const chunkF7 = makeAdversarialChunk('g_adv_f7_bs_str', { byteSizeEstimate: '350' });
+  await expectDeny(
+    'Adv F7: Stroke chunk byteSizeEstimate as string denied (chunk validator)',
+    reqDoc('PATCH', chunkF7.chunkPath, teacherAToken, chunkF7.data)
+  );
+  const chunkF8 = makeAdversarialChunk('g_adv_f8_ua_num', { updatedAt: 1700000000000 });
+  await expectDeny(
+    'Adv F8: Stroke chunk updatedAt as number denied (chunk validator)',
+    reqDoc('PATCH', chunkF8.chunkPath, teacherAToken, chunkF8.data)
+  );
+
+  // -------------------------------------------------------------------------
+  // Group G: Workspace — mistyped fields on existing workspace update (7 tests)
+  // G1..G6 touch ONLY single fields in the UI update allowlist (zero immutable fields)
+  // so rejection is strictly isolated to isValidCorrectionWorkspace().
+  // G7 updates `questionSummaries` to a string (rejected by both atomic sync non-map/consistency
+  // checks AND exclusion from UI update allowlist).
+  // -------------------------------------------------------------------------
+  await expectDeny(
+    'Adv G1: Workspace UPDATE sourceQuestionCount as string denied (workspace UI validator)',
+    reqDoc('PATCH', wsPath, teacherAToken, { sourceQuestionCount: '2' }, ['sourceQuestionCount'])
+  );
+  await expectDeny(
+    'Adv G2: Workspace UPDATE sourceQuestionKeys as map denied (workspace UI validator)',
+    reqDoc('PATCH', wsPath, teacherAToken, { sourceQuestionKeys: { q_1: true } }, ['sourceQuestionKeys'])
+  );
+  await expectDeny(
+    'Adv G3: Workspace UPDATE zoomLevel as string denied (workspace UI validator)',
+    reqDoc('PATCH', wsPath, teacherAToken, { zoomLevel: '1.5' }, ['zoomLevel'])
+  );
+  await expectDeny(
+    'Adv G4: Workspace UPDATE autoExpandEnabled as string denied (workspace UI validator)',
+    reqDoc('PATCH', wsPath, teacherAToken, { autoExpandEnabled: 'true' }, ['autoExpandEnabled'])
+  );
+  await expectDeny(
+    'Adv G5: Workspace UPDATE palmRejectionEnabled as null denied (workspace UI validator)',
+    reqDoc('PATCH', wsPath, teacherAToken, { palmRejectionEnabled: null }, ['palmRejectionEnabled'])
+  );
+  await expectDeny(
+    'Adv G6: Workspace UPDATE defaultPaperStyle as number denied (workspace UI validator)',
+    reqDoc('PATCH', wsPath, teacherAToken, { defaultPaperStyle: 1 }, ['defaultPaperStyle'])
+  );
+  await expectDeny(
+    'Adv G7: Workspace UPDATE questionSummaries as string denied (atomic non-map + UI allowlist)',
+    reqDoc('PATCH', wsPath, teacherAToken, { questionSummaries: 'invalid-summaries' }, ['questionSummaries'])
+  );
+
   inSection9 = false;
 
   // 10. Phase E.1 — Ownership-Scoped Examination Queries, /admins/{uid} Verification & Legacy Teacher Status
