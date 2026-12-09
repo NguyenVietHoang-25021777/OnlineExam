@@ -1070,7 +1070,7 @@ async function main() {
       teacherAToken,
       {
         questionSummaries: {
-          [validAnnId]: { strokeCount: 2, areaHeightPx: 420, revision: 1, updatedAt: now },
+          [validAnnId]: { strokeCount: 3, areaHeightPx: 420, revision: 1, updatedAt: now },
         },
         lastUpdatedQuestionDocId: validAnnId,
         updatedAt: now,
@@ -2186,8 +2186,7 @@ async function main() {
 
   inSection10 = false;
   console.log(
-    `\nALL FIRESTORE RULES EMULATOR TESTS PASSED! (Total: ${totalAssertions} assertions | Sections 1-8: ${
-      totalAssertions - section9Assertions - section10Assertions
+    `\nALL FIRESTORE RULES EMULATOR TESTS PASSED! (Total: ${totalAssertions} assertions | Sections 1-8: ${totalAssertions - section9Assertions - section10Assertions
     } | Section 9 Chữa đề: ${section9Assertions} | Section 10 Phase E.1: ${section10Assertions})`
   );
 }
