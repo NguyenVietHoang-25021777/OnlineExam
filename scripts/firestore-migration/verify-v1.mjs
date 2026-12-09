@@ -1356,7 +1356,12 @@ export function loadAndValidateSnapshotBaseline({
     return failReturn();
   }
 
-  if (snapshotIntegrity.expectedSnapshotSha256) {
+  if (!snapshotIntegrity.expectedSnapshotSha256) {
+    snapshotIntegrity.snapshotShaMatchesExpected = false;
+    snapshotIntegrity.errors.push(
+      'Expected snapshot SHA-256 is required and cannot be empty.'
+    );
+  } else {
     snapshotIntegrity.snapshotShaMatchesExpected =
       snapshotIntegrity.snapshotSha256 === snapshotIntegrity.expectedSnapshotSha256;
     if (!snapshotIntegrity.snapshotShaMatchesExpected) {
@@ -1364,8 +1369,6 @@ export function loadAndValidateSnapshotBaseline({
         `Snapshot SHA-256 mismatch: expected ${snapshotIntegrity.expectedSnapshotSha256}, got ${snapshotIntegrity.snapshotSha256}.`
       );
     }
-  } else {
-    snapshotIntegrity.snapshotShaMatchesExpected = true;
   }
 
   let snapshotJson;
@@ -1903,6 +1906,8 @@ export async function runPreflight(options = {}) {
   result.snapshotAndManifest = localCheck.checks;
   if (!localCheck.ok) {
     result.errors.push(...localCheck.checks.errors);
+    result.ok = false;
+    return result;
   }
 
   // Verify ADC acquisition without ever printing/storing the token
@@ -2873,7 +2878,6 @@ export function parseCliArgs(argv) {
     confirmDestination: '',
     snapshotPath: DEFAULT_SNAPSHOT_PATH,
     manifestPath: DEFAULT_MANIFEST_PATH,
-    expectedSnapshotSha256: EXPECTED_SNAPSHOT_SHA256,
     reportJsonPath: DEFAULT_REPORT_JSON_PATH,
     reportMdPath: DEFAULT_REPORT_MD_PATH,
     quotaProject: '',
@@ -2922,9 +2926,6 @@ export function parseCliArgs(argv) {
         break;
       case '--manifest':
         args.manifestPath = next();
-        break;
-      case '--expected-sha256':
-        args.expectedSnapshotSha256 = next();
         break;
       case '--report-json':
         args.reportJsonPath = next();
@@ -3035,7 +3036,6 @@ async function main() {
     const preflight = await runPreflight({
       snapshotPath: args.snapshotPath,
       manifestPath: args.manifestPath,
-      expectedSnapshotSha256: args.expectedSnapshotSha256,
       quotaProject: args.quotaProject,
       timeoutMs: args.timeoutMs,
       maxRetries: args.maxRetries,
@@ -3052,7 +3052,6 @@ async function main() {
     confirmDestination: args.confirmDestination,
     snapshotPath: args.snapshotPath,
     manifestPath: args.manifestPath,
-    expectedSnapshotSha256: args.expectedSnapshotSha256,
     reportJsonPath: args.reportJsonPath,
     reportMdPath: args.reportMdPath,
     quotaProject: args.quotaProject,

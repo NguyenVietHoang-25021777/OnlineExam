@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 
 import {
   ADC_GCLOUD_ARGS,
@@ -16,6 +19,7 @@ import {
   compareDocumentFields,
   createAdcTokenProvider,
   EXPECTED_COLLECTION_COUNTS,
+  EXPECTED_SNAPSHOT_SHA256,
   EXPECTED_TOTAL_COLLECTIONS,
   EXPECTED_TOTAL_DOCUMENTS,
   findSourceReferencePaths,
@@ -33,6 +37,12 @@ import {
   sha256HexUpper,
   VerificationError,
 } from './verify-v1.mjs';
+
+const execFileAsync = promisify(execFile);
+const VERIFY_SCRIPT_PATH = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  'verify-v1.mjs'
+);
 
 const silentLogger = {
   info: () => {},
@@ -1617,4 +1627,376 @@ test('26. Phase 5.5C: Source new/missing collection drift -> REVIEW_REQUIRED; no
     badDocsFixture.cleanup();
   }
 });
+
+test('27. Phase 5.5D (FIX 1): runPreflight fails fast with 0 ADC calls and 0 fetch calls on ANY invalid local baseline', async () => {
+  const full565 = buildFull565BaselineCollections();
+  const validFixture = createTempSnapshotFixture({ collectionsMap: full565 });
+
+  // Duplicate document in snapshot
+  const dupFixture = createTempSnapshotFixture({
+    collectionsMap: full565,
+    extraRawDocuments: [
+      {
+        collection: 'admins',
+        docId: 'admins_doc_001',
+        name: `${LOCKED_SOURCE_PREFIX}admins/admins_doc_001`,
+        fields: { seq: { integerValue: '1' } },
+      },
+    ],
+  });
+
+  // Wrong source identity in snapshot
+  const badIdentityFixture = createTempSnapshotFixture({
+    collectionsMap: full565,
+    sourceProjectId: 'wrong-source-project',
+  });
+
+  // 564 instead of 565 documents (missing 1 doc from `users`)
+  const cols564 = structuredClone(full565);
+  cols564.users.pop();
+  const fixture564 = createTempSnapshotFixture({ collectionsMap: cols564 });
+
+  // Wrong collection count (swapped uploaded_files: 42 / uploadedFiles: 48, still 565 total)
+  const colsWrongCount = structuredClone(full565);
+  const movedDocs = colsWrongCount.uploaded_files.splice(42, 6);
+  for (let i = 0; i < movedDocs.length; i++) {
+    colsWrongCount.uploadedFiles.push({
+      id: `uploadedFiles_extra_${i + 1}`,
+      fields: movedDocs[i].fields,
+    });
+  }
+  const fixtureWrongCount = createTempSnapshotFixture({ collectionsMap: colsWrongCount });
+
+  // Corrupt manifest SHA-256
+  const badManifestFixture = createTempSnapshotFixture({
+    collectionsMap: full565,
+    corruptManifestSha: true,
+  });
+
+  try {
+    const cases = [
+      {
+        label: 'snapshot file missing',
+        opts: {
+          snapshotPath: path.join(validFixture.dir, 'does-not-exist-snapshot.json'),
+          manifestPath: validFixture.manifestPath,
+          expectedSnapshotSha256: validFixture.snapshotSha256,
+          expectedCollectionCounts: EXPECTED_COLLECTION_COUNTS,
+        },
+        assertDetails: (pf) => {
+          assert.equal(pf.snapshotIntegrity.snapshotExists, false);
+          assert.ok(pf.errors.some((e) => e.includes('Snapshot file not found')));
+        },
+      },
+      {
+        label: 'manifest file missing',
+        opts: {
+          snapshotPath: validFixture.snapshotPath,
+          manifestPath: path.join(validFixture.dir, 'does-not-exist-manifest.json'),
+          expectedSnapshotSha256: validFixture.snapshotSha256,
+          expectedCollectionCounts: EXPECTED_COLLECTION_COUNTS,
+        },
+        assertDetails: (pf) => {
+          assert.equal(pf.snapshotIntegrity.manifestExists, false);
+          assert.ok(pf.errors.some((e) => e.includes('Manifest file not found')));
+        },
+      },
+      {
+        label: 'snapshot SHA-256 mismatch',
+        opts: {
+          snapshotPath: validFixture.snapshotPath,
+          manifestPath: validFixture.manifestPath,
+          expectedSnapshotSha256: 'F'.repeat(64),
+          expectedCollectionCounts: EXPECTED_COLLECTION_COUNTS,
+        },
+        assertDetails: (pf) => {
+          assert.equal(pf.snapshotIntegrity.snapshotShaMatchesExpected, false);
+          assert.ok(pf.errors.some((e) => e.includes('Snapshot SHA-256 mismatch')));
+        },
+      },
+      {
+        label: 'manifest SHA-256 mismatch',
+        opts: {
+          snapshotPath: badManifestFixture.snapshotPath,
+          manifestPath: badManifestFixture.manifestPath,
+          expectedSnapshotSha256: badManifestFixture.snapshotSha256,
+          expectedCollectionCounts: EXPECTED_COLLECTION_COUNTS,
+        },
+        assertDetails: (pf) => {
+          assert.equal(pf.snapshotIntegrity.manifestShaMatchesSnapshot, false);
+          assert.ok(pf.errors.some((e) => e.includes('Manifest SHA-256')));
+        },
+      },
+      {
+        label: 'snapshot source identity mismatch',
+        opts: {
+          snapshotPath: badIdentityFixture.snapshotPath,
+          manifestPath: badIdentityFixture.manifestPath,
+          expectedSnapshotSha256: badIdentityFixture.snapshotSha256,
+          expectedCollectionCounts: EXPECTED_COLLECTION_COUNTS,
+        },
+        assertDetails: (pf) => {
+          assert.equal(pf.snapshotIntegrity.sourceIdentityMatchesLocked, false);
+          assert.ok(pf.errors.some((e) => e.includes('sourceProjectId mismatch')));
+        },
+      },
+      {
+        label: 'snapshot duplicate document',
+        opts: {
+          snapshotPath: dupFixture.snapshotPath,
+          manifestPath: dupFixture.manifestPath,
+          expectedSnapshotSha256: dupFixture.snapshotSha256,
+          expectedCollectionCounts: EXPECTED_COLLECTION_COUNTS,
+        },
+        assertDetails: (pf) => {
+          assert.ok(pf.snapshotIntegrity.duplicateDocumentKeys.includes('admins/admins_doc_001'));
+          assert.ok(pf.errors.some((e) => e.includes('duplicate document')));
+        },
+      },
+      {
+        label: 'snapshot has 564 instead of 565 documents',
+        opts: {
+          snapshotPath: fixture564.snapshotPath,
+          manifestPath: fixture564.manifestPath,
+          expectedSnapshotSha256: fixture564.snapshotSha256,
+          expectedCollectionCounts: EXPECTED_COLLECTION_COUNTS,
+        },
+        assertDetails: (pf) => {
+          assert.equal(pf.snapshotExpectedInventory.ok, false);
+          assert.equal(pf.snapshotExpectedInventory.actualDocumentCount, 564);
+          assert.equal(pf.snapshotExpectedInventory.expectedDocumentCount, 565);
+          assert.ok(pf.errors.some((e) => e.includes('565')));
+        },
+      },
+      {
+        label: 'snapshot has wrong collection count',
+        opts: {
+          snapshotPath: fixtureWrongCount.snapshotPath,
+          manifestPath: fixtureWrongCount.manifestPath,
+          expectedSnapshotSha256: fixtureWrongCount.snapshotSha256,
+          expectedCollectionCounts: EXPECTED_COLLECTION_COUNTS,
+        },
+        assertDetails: (pf) => {
+          assert.equal(pf.snapshotExpectedInventory.ok, false);
+          assert.ok(pf.snapshotExpectedInventory.countMismatches.length >= 2);
+          assert.ok(pf.errors.some((e) => e.includes('uploaded_files')));
+        },
+      },
+    ];
+
+    for (const tc of cases) {
+      let adcCalls = 0;
+      let fetchCalls = 0;
+
+      const pf = await runPreflight({
+        ...tc.opts,
+        getAccessToken: async () => {
+          adcCalls += 1;
+          return 'should-never-be-called';
+        },
+        fetchImpl: async () => {
+          fetchCalls += 1;
+          throw new Error('fetchImpl should never be called when local baseline is invalid');
+        },
+        sleepImpl: async () => {},
+      });
+
+      assert.equal(pf.ok, false, `[${tc.label}] expected preflight ok=false`);
+      assert.equal(adcCalls, 0, `[${tc.label}] expected 0 ADC calls, got ${adcCalls}`);
+      assert.equal(fetchCalls, 0, `[${tc.label}] expected 0 fetch calls, got ${fetchCalls}`);
+      assert.equal(pf.adc.ok, false, `[${tc.label}] expected adc.ok=false`);
+      assert.equal(pf.sourceReadAccess.ok, false, `[${tc.label}] expected sourceReadAccess.ok=false`);
+      assert.equal(
+        pf.destinationReadAccess.ok,
+        false,
+        `[${tc.label}] expected destinationReadAccess.ok=false`
+      );
+      assert.ok(pf.errors.length > 0, `[${tc.label}] expected populated errors`);
+      tc.assertDetails(pf);
+    }
+  } finally {
+    validFixture.cleanup();
+    dupFixture.cleanup();
+    badIdentityFixture.cleanup();
+    fixture564.cleanup();
+    fixtureWrongCount.cleanup();
+    badManifestFixture.cleanup();
+  }
+});
+
+test('28. Phase 5.5D (FIX 2): CLI hard-locks EXPECTED_SNAPSHOT_SHA256, rejects --expected-sha256, and fails if modified snapshot+manifest diverge from locked hash', async () => {
+  assert.equal(
+    EXPECTED_SNAPSHOT_SHA256,
+    '9F68CE9F6696EC7AA0E721462BDD11C1DC1071ABEE1C4C73DDC461F3069586EF'
+  );
+
+  // 28a. parseCliArgs exposes NO expectedSnapshotSha256 override field in either mode
+  const parsedPreflight = parseCliArgs(['--preflight', '--concurrency', '2', '--max-retries', '3']);
+  assert.equal('expectedSnapshotSha256' in parsedPreflight, false);
+  const parsedExecute = parseCliArgs([
+    '--execute',
+    '--confirm-source',
+    LOCKED_SOURCE_PROJECT,
+    '--confirm-destination',
+    LOCKED_DEST_PROJECT,
+    '--timeout-ms',
+    '5000',
+  ]);
+  assert.equal('expectedSnapshotSha256' in parsedExecute, false);
+
+  // 28b. --expected-sha256 and --expected-sha256=<hash> are strictly rejected
+  const fakeHash = 'A'.repeat(64);
+  for (const badArgv of [
+    ['--preflight', '--expected-sha256', fakeHash],
+    ['--preflight', `--expected-sha256=${fakeHash}`],
+    [
+      '--execute',
+      '--confirm-source',
+      LOCKED_SOURCE_PROJECT,
+      '--confirm-destination',
+      LOCKED_DEST_PROJECT,
+      '--expected-sha256',
+      fakeHash,
+    ],
+    [
+      '--execute',
+      '--confirm-source',
+      LOCKED_SOURCE_PROJECT,
+      '--confirm-destination',
+      LOCKED_DEST_PROJECT,
+      `--expected-sha256=${fakeHash}`,
+    ],
+  ]) {
+    assert.throws(
+      () => parseCliArgs(badArgv),
+      (err) => err instanceof VerificationError && err.code === 'CLI_UNKNOWN_FLAG',
+      `Expected CLI_UNKNOWN_FLAG for argv: ${badArgv.join(' ')}`
+    );
+  }
+
+  // 28c. Modified snapshot whose manifest was updated to match the modified hash MUST STILL FAIL against locked hash (0 ADC / 0 fetch calls)
+  const full565 = buildFull565BaselineCollections();
+  const modifiedFixture = createTempSnapshotFixture({ collectionsMap: full565 });
+  assert.notEqual(modifiedFixture.snapshotSha256, EXPECTED_SNAPSHOT_SHA256);
+
+  try {
+    // Also verify empty expectedSnapshotSha256 cannot bypass SHA-256 check
+    const emptyShaRes = loadAndValidateSnapshotBaseline({
+      snapshotPath: modifiedFixture.snapshotPath,
+      manifestPath: modifiedFixture.manifestPath,
+      expectedSnapshotSha256: '',
+      expectedCollectionCounts: EXPECTED_COLLECTION_COUNTS,
+    });
+    assert.equal(emptyShaRes.ok, false);
+    assert.equal(emptyShaRes.snapshotIntegrity.snapshotShaMatchesExpected, false);
+
+    // runPreflight with default (hard-locked) SHA-256 fails fast even when manifest matches snapshot
+    let pfAdcCalls = 0;
+    let pfFetchCalls = 0;
+    const pfDefault = await runPreflight({
+      snapshotPath: modifiedFixture.snapshotPath,
+      manifestPath: modifiedFixture.manifestPath,
+      getAccessToken: async () => {
+        pfAdcCalls += 1;
+        return 'never';
+      },
+      fetchImpl: async () => {
+        pfFetchCalls += 1;
+        throw new Error('never');
+      },
+      sleepImpl: async () => {},
+    });
+    assert.equal(pfDefault.ok, false);
+    assert.equal(pfAdcCalls, 0);
+    assert.equal(pfFetchCalls, 0);
+    assert.equal(pfDefault.snapshotIntegrity.expectedSnapshotSha256, EXPECTED_SNAPSHOT_SHA256);
+    assert.equal(pfDefault.snapshotIntegrity.manifestShaMatchesSnapshot, true);
+    assert.equal(pfDefault.snapshotIntegrity.snapshotShaMatchesExpected, false);
+    assert.ok(pfDefault.errors.some((e) => e.includes(EXPECTED_SNAPSHOT_SHA256)));
+
+    // runReconciliation with default (hard-locked) SHA-256 fails fast before ADC/Firestore
+    let recAdcCalls = 0;
+    let recFetchCalls = 0;
+    const recDefault = await runReconciliation({
+      confirmSource: LOCKED_SOURCE_PROJECT,
+      confirmDestination: LOCKED_DEST_PROJECT,
+      snapshotPath: modifiedFixture.snapshotPath,
+      manifestPath: modifiedFixture.manifestPath,
+      writeReports: false,
+      getAccessToken: async () => {
+        recAdcCalls += 1;
+        return 'never';
+      },
+      fetchImpl: async () => {
+        recFetchCalls += 1;
+        throw new Error('never');
+      },
+      sleepImpl: async () => {},
+      logger: silentLogger,
+    });
+    assert.equal(recDefault.verdict, 'FAIL');
+    assert.equal(recDefault.readStatus, 'SKIPPED_SNAPSHOT_INVALID');
+    assert.equal(recAdcCalls, 0);
+    assert.equal(recFetchCalls, 0);
+    assert.equal(
+      recDefault.report.snapshotIntegrity.expectedSnapshotSha256,
+      EXPECTED_SNAPSHOT_SHA256
+    );
+    assert.equal(recDefault.report.snapshotIntegrity.manifestShaMatchesSnapshot, true);
+    assert.equal(recDefault.report.snapshotIntegrity.snapshotShaMatchesExpected, false);
+
+    // 28d. End-to-end CLI process checks (offline, isolated empty PATH so gcloud cannot run):
+    // 1) --preflight uses hard-locked EXPECTED_SNAPSHOT_SHA256 and fails fast before ADC/network
+    let cliPreflightErr = null;
+    try {
+      await execFileAsync(
+        process.execPath,
+        [
+          VERIFY_SCRIPT_PATH,
+          '--preflight',
+          '--snapshot',
+          modifiedFixture.snapshotPath,
+          '--manifest',
+          modifiedFixture.manifestPath,
+        ],
+        { env: { PATH: '' } }
+      );
+    } catch (err) {
+      cliPreflightErr = err;
+    }
+    assert.ok(cliPreflightErr && cliPreflightErr.code === 1);
+    const cliPreflightOut = JSON.parse(cliPreflightErr.stdout);
+    assert.equal(cliPreflightOut.ok, false);
+    assert.equal(cliPreflightOut.adc.ok, false);
+    assert.equal(cliPreflightOut.adc.error, null);
+    assert.equal(cliPreflightOut.sourceReadAccess.ok, false);
+    assert.equal(cliPreflightOut.destinationReadAccess.ok, false);
+    assert.equal(
+      cliPreflightOut.snapshotIntegrity.expectedSnapshotSha256,
+      EXPECTED_SNAPSHOT_SHA256
+    );
+    assert.equal(cliPreflightOut.snapshotIntegrity.manifestShaMatchesSnapshot, true);
+    assert.equal(cliPreflightOut.snapshotIntegrity.snapshotShaMatchesExpected, false);
+
+    // 2) CLI rejects --expected-sha256 and --expected-sha256=<hash> with non-zero exit before ADC/network
+    for (const cliArgs of [
+      ['--preflight', '--expected-sha256', modifiedFixture.snapshotSha256],
+      ['--preflight', `--expected-sha256=${modifiedFixture.snapshotSha256}`],
+    ]) {
+      let flagErr = null;
+      try {
+        await execFileAsync(process.execPath, [VERIFY_SCRIPT_PATH, ...cliArgs], {
+          env: { PATH: '' },
+        });
+      } catch (err) {
+        flagErr = err;
+      }
+      assert.ok(flagErr && flagErr.code === 1);
+      assert.ok(String(flagErr.stderr).includes('Unknown CLI argument: --expected-sha256'));
+    }
+  } finally {
+    modifiedFixture.cleanup();
+  }
+});
+
 
