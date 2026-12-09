@@ -102,6 +102,8 @@ export interface InkStroke {
 export interface CorrectionQuestionSummary {
   strokeCount: number;
   areaHeightPx: number;
+  /** Monotonic annotation revision committed atomically with this summary (required on new writes) */
+  revision?: number;
   updatedAt: string;
 }
 
@@ -132,6 +134,8 @@ export interface ExamCorrectionWorkspace {
   zoomLevel: number;
   activeQuestionKey?: string;
   questionSummaries: Record<string, CorrectionQuestionSummary>;
+  /** Last questionDocId atomically synchronized in questionSummaries (enforced by Firestore Rules getAfter) */
+  lastUpdatedQuestionDocId?: string;
   schemaVersion: 1;
   createdAt: string;
   updatedAt: string;
@@ -172,6 +176,8 @@ export interface QuestionAnnotationDoc {
   totalByteSizeEstimate: number;
   /** Deepest Y coordinate across all strokes (including strokes hidden below areaHeightPx) */
   contentMaxY: number;
+  /** Strictly monotonic optimistic concurrency revision (1 on create, prev + 1 on update) */
+  revision?: number;
   schemaVersion: 1;
   updatedAt: string;
 }
@@ -185,12 +191,15 @@ export interface StrokeChunkDoc {
   id: string;
   workspaceId: string;
   teacherId: string;
+  /** Parent examination ID bound to workspace.examId and enforced by Firestore Rules */
+  examId?: string;
   questionDocId: string;
   /** Copy-on-write generation token linking this chunk strictly to one committed annotation revision */
   generation: string;
   chunkIndex: number;
   strokes: InkStroke[];
   strokeCount: number;
+  /** Client-reported UTF-8 byte estimate (NOT independently proven by Rules; 1 MiB hard cap enforced by Firestore Engine) */
   byteSizeEstimate: number;
   schemaVersion: 1;
   updatedAt: string;
@@ -217,7 +226,16 @@ export interface CorrectionSaveResult<T = void> {
   warnings?: string[];
   staleCleanupFailed?: boolean;
   retryable: boolean;
-  code?: 'validation_error' | 'payload_too_large' | 'permission_denied' | 'network_or_storage';
+  code?:
+    | 'validation_error'
+    | 'payload_too_large'
+    | 'permission_denied'
+    | 'revision_conflict'
+    | 'network_or_storage';
+  conflictInfo?: {
+    expectedRevision: number;
+    actualRevision: number;
+  };
 }
 
 /**

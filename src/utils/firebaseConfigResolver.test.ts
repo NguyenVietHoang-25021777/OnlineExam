@@ -407,7 +407,9 @@ const TARGET_PROD_ENV: Record<string, string> = {
   assert.ok(serverSource.includes('requireAdminCaller(req, res)'));
   assert.ok(serverSource.includes('authorizeAttemptFinalization('));
   assert.ok(serverSource.includes('persistFinalizedAttemptUnified('));
-  assert.ok(serverSource.includes('executeAuthoritativeAnnotationSave('));
+  assert.ok(serverSource.includes("app.post('/api/correction/workspaces/:workspaceId/annotations/:questionDocId'"));
+  assert.ok(serverSource.includes('return res.status(410).json('));
+  assert.equal(serverSource.includes('executeAuthoritativeAnnotationSave('), false);
 
   const clientCfgSource = fs.readFileSync(
     path.join(rootDir, 'src', 'firebase', 'config.ts'),

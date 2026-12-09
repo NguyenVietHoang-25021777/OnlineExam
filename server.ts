@@ -46,10 +46,6 @@ import {
   persistFinalizedAttemptUnified,
   type AuthoritativeAttemptRecord,
 } from './src/utils/authoritativeAttemptStore.js';
-import {
-  executeAuthoritativeAnnotationSave,
-  executeAuthoritativeWorkspaceDelete,
-} from './src/utils/correctionServerPolicy.js';
 import { parseLatexDeterministic } from './src/utils/latexParser.js';
 import crypto from 'crypto';
 import { extractAndRenderLatexDiagrams, svgToDataUrl } from './src/utils/tikzRenderer.js';
@@ -6899,61 +6895,33 @@ ${JSON.stringify(evidenceData, null, 2)}`;
 });
 
 // ============================================================================
-// SERVER-AUTHORITATIVE "CHỮA ĐỀ" HANDWRITING ANNOTATION PERSISTENCE ENDPOINTS
-// Validates EVERY stroke (0..N-1) and EVERY point (x, y, p) before persisting
-// via trusted Firebase server credentials; Firestore Rules block direct client
-// writes to question_annotations and stroke_chunks.
+// PHASE E.3B: "CHỮA ĐỀ" HANDWRITING PERSISTENCE MOVED TO CLIENT SDK + RULES
+// Backend Admin REST write endpoints are deprecated (HTTP 410 Gone, fail-closed)
+// so no stroke payloads route through Express or require Service Account / Blaze.
 // ============================================================================
 
 app.post('/api/correction/workspaces/:workspaceId/annotations/:questionDocId', async (req, res) => {
-  try {
-    const caller = await requireTeacherOrAdmin(req, res);
-    if (!caller) return;
-
-    const workspaceId = String(req.params.workspaceId || '').trim();
-    const questionDocId = String(req.params.questionDocId || '').trim();
-
-    const outcome = await executeAuthoritativeAnnotationSave({
-      caller,
-      workspaceId,
-      questionDocIdParam: questionDocId,
-      body: req.body,
-    });
-
-    return res.status(outcome.statusCode).json(outcome.body);
-  } catch (error: any) {
-    console.error('[Correction Save Error]', error?.message || 'Unexpected error');
-    return res.status(503).json({
-      ok: false,
-      code: 'network_or_storage',
-      retryable: true,
-      error: 'Không thể lưu dữ liệu bài chữa đề lúc này. Nét vẽ vẫn được giữ trên trình duyệt để thử lại.',
-    });
-  }
+  const caller = await requireTeacherOrAdmin(req, res);
+  if (!caller) return;
+  return res.status(410).json({
+    ok: false,
+    code: 'permission_denied',
+    retryable: false,
+    error:
+      'Tính năng lưu nét Chữa đề đã chuyển sang Firebase Client SDK trực tiếp và không còn sử dụng endpoint backend này.',
+  });
 });
 
 app.delete('/api/correction/workspaces/:workspaceId', async (req, res) => {
-  try {
-    const caller = await requireTeacherOrAdmin(req, res);
-    if (!caller) return;
-
-    const workspaceId = String(req.params.workspaceId || '').trim();
-
-    const outcome = await executeAuthoritativeWorkspaceDelete({
-      caller,
-      workspaceId,
-    });
-
-    return res.status(outcome.statusCode).json(outcome.body);
-  } catch (error: any) {
-    console.error('[Correction Workspace Delete Error]', error?.message || 'Unexpected error');
-    return res.status(503).json({
-      ok: false,
-      code: 'network_or_storage',
-      retryable: true,
-      error: 'Không thể xóa không gian chữa đề lúc này. Vui lòng thử lại.',
-    });
-  }
+  const caller = await requireTeacherOrAdmin(req, res);
+  if (!caller) return;
+  return res.status(410).json({
+    ok: false,
+    code: 'permission_denied',
+    retryable: false,
+    error:
+      'Xóa vật lý không gian chữa đề qua Backend Admin REST đã ngừng hỗ trợ trong kiến trúc Client SDK.',
+  });
 });
 
 // Guarantee JSON responses for any unmatched /api/* route or unhandled API error

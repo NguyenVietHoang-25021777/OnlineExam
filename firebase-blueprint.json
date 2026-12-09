@@ -439,6 +439,7 @@
         "zoomLevel": { "type": "number" },
         "activeQuestionKey": { "type": "string", "maxLength": 200 },
         "questionSummaries": { "type": "object" },
+        "lastUpdatedQuestionDocId": { "type": "string", "maxLength": 128 },
         "schemaVersion": { "type": "number" },
         "createdAt": { "type": "string", "maxLength": 64 },
         "updatedAt": { "type": "string", "maxLength": 64 }
@@ -452,7 +453,7 @@
     },
     "QuestionAnnotation": {
       "title": "QuestionAnnotation",
-      "description": "Independent per-question annotation document keyed by stable question ID; writes are strictly server-authoritative via /api/correction/* with full-array stroke and point validation (direct client writes denied in firestore.rules)",
+      "description": "Independent per-question annotation document keyed by stable question ID; persisted via Firebase Client SDK with OCC monotonic revision and hardened Firestore Rules",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128 },
@@ -467,7 +468,7 @@
         "paperStyle": { "type": "string", "enum": ["blank", "lined", "grid", "dot"] },
         "strokes": {
           "type": "array",
-          "description": "Server-validated InkStroke items (0..N-1, pen/highlighter/line/arrow/rect/ellipse/text) with full point/bbox/key allowlist validation"
+          "description": "Client-validated InkStroke items (0..N-1) with Firestore Rules head/tail sample validation"
         },
         "overflowChunkCount": { "type": "number" },
         "chunkGeneration": { "type": "string", "maxLength": 64 },
@@ -475,6 +476,7 @@
         "inlineByteSizeEstimate": { "type": "number" },
         "totalByteSizeEstimate": { "type": "number" },
         "contentMaxY": { "type": "number" },
+        "revision": { "type": "number" },
         "schemaVersion": { "type": "number" },
         "updatedAt": { "type": "string", "maxLength": 64 }
       },
@@ -482,23 +484,24 @@
         "id", "workspaceId", "teacherId", "examId", "questionKey", "sourceQuestionId",
         "areaHeightPx", "minHeightPx", "strokes", "overflowChunkCount", "chunkGeneration",
         "strokeCount", "inlineByteSizeEstimate", "totalByteSizeEstimate",
-        "contentMaxY", "schemaVersion", "updatedAt"
+        "contentMaxY", "revision", "schemaVersion", "updatedAt"
       ]
     },
     "StrokeChunk": {
       "title": "StrokeChunk",
-      "description": "Copy-on-write overflow stroke chunk document written exclusively by the server-authoritative validation endpoint (direct client writes denied in firestore.rules)",
+      "description": "Immutable copy-on-write overflow stroke chunk document persisted via Firebase Client SDK and protected by hardened Firestore Rules",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128 },
         "workspaceId": { "type": "string", "maxLength": 128 },
         "teacherId": { "type": "string", "maxLength": 128 },
+        "examId": { "type": "string", "maxLength": 128 },
         "questionDocId": { "type": "string", "maxLength": 128 },
         "generation": { "type": "string", "maxLength": 64 },
         "chunkIndex": { "type": "number" },
         "strokes": {
           "type": "array",
-          "description": "Server-validated InkStroke items (every index and every point validated before chunk persistence)"
+          "description": "Client-validated InkStroke items with Firestore Rules head/tail sample validation"
         },
         "strokeCount": { "type": "number" },
         "byteSizeEstimate": { "type": "number" },
@@ -506,7 +509,7 @@
         "updatedAt": { "type": "string", "maxLength": 64 }
       },
       "required": [
-        "id", "workspaceId", "teacherId", "questionDocId", "generation", "chunkIndex",
+        "id", "workspaceId", "teacherId", "examId", "questionDocId", "generation", "chunkIndex",
         "strokes", "strokeCount", "byteSizeEstimate", "schemaVersion", "updatedAt"
       ]
     }
@@ -608,15 +611,15 @@
     },
     "/exam_correction_workspaces/{workspaceId}": {
       "schema": "ExamCorrectionWorkspace",
-      "description": "Teacher-private Chữa đề workspace metadata records (questionSummaries and cascade delete are server-authoritative)"
+      "description": "Teacher-private Chữa đề workspace metadata records (atomic getAfter questionSummaries sync; physical delete denied)"
     },
     "/exam_correction_workspaces/{workspaceId}/question_annotations/{questionDocId}": {
       "schema": "QuestionAnnotation",
-      "description": "Independent per-question annotation documents keyed by stable question ID (owner/admin read-only in client SDK; writes strictly server-authoritative)"
+      "description": "Independent per-question annotation documents keyed by stable question ID (owner/admin Client SDK with OCC monotonic revision)"
     },
     "/exam_correction_workspaces/{workspaceId}/question_annotations/{questionDocId}/stroke_chunks/{chunkId}": {
       "schema": "StrokeChunk",
-      "description": "Overflow stroke chunks for single-question annotations exceeding inline byte budget (owner/admin read-only in client SDK; writes strictly server-authoritative)"
+      "description": "Immutable copy-on-write overflow stroke chunks for single-question annotations (owner/admin Client SDK; active chunks protected from delete)"
     }
   }
 }

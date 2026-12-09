@@ -9,10 +9,17 @@
  */
 import assert from 'node:assert/strict';
 
-const PROJECT_ID = process.env.FIREBASE_PROJECT_ID || 'noted-coast-bv4kj';
-const DATABASE_ID = process.env.FIRESTORE_DATABASE_ID || 'ai-studio-18d5f1de-e52a-45d8-901b-74666407ad8e';
-const EMULATOR_HOST = process.env.FIRESTORE_EMULATOR_HOST || '127.0.0.1:8080';
+const PROJECT_ID = process.env.FIREBASE_PROJECT_ID || 'smart-exam-84736';
+const DATABASE_ID = process.env.FIRESTORE_DATABASE_ID || '(default)';
+const EMULATOR_HOST = (process.env.FIRESTORE_EMULATOR_HOST || '127.0.0.1:8080').trim();
+const LOOPBACK_HOST_RE = /^(127\.0\.0\.1|localhost|\[::1\]):\d{2,5}$/i;
+if (!LOOPBACK_HOST_RE.test(EMULATOR_HOST)) {
+  throw new Error(
+    `Refusing to run rules tests against non-loopback host "${EMULATOR_HOST}". Only local Firestore Emulator (default 127.0.0.1:8080) is permitted.`
+  );
+}
 const BASE_URL = `http://${EMULATOR_HOST}/v1/projects/${PROJECT_ID}/databases/${DATABASE_ID}/documents`;
+const DOC_RESOURCE_PREFIX = `projects/${PROJECT_ID}/databases/${DATABASE_ID}/documents`;
 const CLEAR_URL = `http://${EMULATOR_HOST}/emulator/v1/projects/${PROJECT_ID}/databases/${DATABASE_ID}/documents`;
 
 function base64Url(obj: unknown): string {
@@ -121,6 +128,36 @@ async function runEqualityQuery(
         },
       },
     }),
+  });
+}
+
+async function commitAtomicBatch(
+  writes: Array<{
+    docPath: string;
+    data: Record<string, any>;
+    updateMask?: string[];
+  }>,
+  token: string | null
+): Promise<Response> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const formattedWrites = writes.map((w) => {
+    const cleanPath = w.docPath.replace(/^\/+/, '');
+    const writeObj: Record<string, any> = {
+      update: {
+        name: `${DOC_RESOURCE_PREFIX}/${cleanPath}`,
+        ...toFirestoreDoc(w.data),
+      },
+    };
+    if (w.updateMask && w.updateMask.length > 0) {
+      writeObj.updateMask = { fieldPaths: w.updateMask };
+    }
+    return writeObj;
+  });
+  return fetch(`${BASE_URL}:commit`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ writes: formattedWrites }),
   });
 }
 
@@ -827,7 +864,7 @@ async function main() {
     )
   );
 
-  // Per-question annotation subcollection: DIRECT CLIENT WRITES MUST BE 100% DENIED (server-authoritative only)
+  // Per-question annotation subcollection (Phase E.3B Client SDK + Hardened Rules + OCC + getAfter Atomicity)
   const validAnnId = 'qa_q_1_abcdef0123456789';
   const validAnnPath = `exam_correction_workspaces/${validWorkspaceId}/question_annotations/${validAnnId}`;
   const validTextStroke = {
@@ -854,7 +891,7 @@ async function main() {
     bbox: { minX: 10, minY: 20, maxX: 120, maxY: 22 },
     createdAtMs: 1700000000000,
   };
-  const validAnnDoc = {
+  const validInlineAnnV1 = {
     id: validAnnId,
     workspaceId: validWorkspaceId,
     teacherId: 'teacher_a',
@@ -866,47 +903,137 @@ async function main() {
     minHeightPx: 220,
     paperStyle: 'blank',
     strokes: [validTextStroke, validHighlighterStroke],
-    overflowChunkCount: 1,
-    chunkGeneration: 'g_rev1_abc',
-    strokeCount: 3,
+    overflowChunkCount: 0,
+    chunkGeneration: 'none',
+    strokeCount: 2,
     inlineByteSizeEstimate: 350,
-    totalByteSizeEstimate: 700,
+    totalByteSizeEstimate: 350,
     contentMaxY: 85,
+    revision: 1,
     schemaVersion: 1,
     updatedAt: now,
   };
 
-  // Adversarial direct Firestore bypass attempts MUST be denied (including valid strokes[0] + malformed strokes[1])
+  // Matrix #2, #3, #4: Unauthorized callers (Anonymous, Student, Other Teacher B) DENIED create
   await expectDeny(
-    'Owner Teacher A direct client CREATE annotation bypassing server validation',
-    reqDoc('PATCH', validAnnPath, teacherAToken, validAnnDoc)
+    'Matrix #4: Anonymous CREATE question_annotation denied',
+    reqDoc('PATCH', validAnnPath, null, validInlineAnnV1)
   );
   await expectDeny(
-    'Owner Teacher A direct client CREATE annotation with valid strokes[0] and malformed strokes[1] shadow field',
+    'Matrix #3: Student CREATE question_annotation denied',
+    reqDoc('PATCH', validAnnPath, studentAToken, validInlineAnnV1)
+  );
+  await expectDeny(
+    'Matrix #2: Other Teacher B CREATE question_annotation in Teacher A workspace denied',
+    reqDoc('PATCH', validAnnPath, teacherBToken, validInlineAnnV1)
+  );
+
+  // Matrix #5, #6, #7, #10: Forged teacherId, forged examId, invalid fields, bad initial revision DENIED
+  await expectDeny(
+    'Matrix #5: Owner Teacher A CREATE annotation with forged teacherId denied',
+    reqDoc('PATCH', validAnnPath, teacherAToken, { ...validInlineAnnV1, teacherId: 'teacher_b' })
+  );
+  await expectDeny(
+    'Matrix #6: Owner Teacher A CREATE annotation with forged examId denied',
+    reqDoc('PATCH', validAnnPath, teacherAToken, { ...validInlineAnnV1, examId: 'exam_forged' })
+  );
+  await expectDeny(
+    'Matrix #7: Owner Teacher A CREATE annotation with shadow field denied',
+    reqDoc('PATCH', validAnnPath, teacherAToken, { ...validInlineAnnV1, injectedFlag: true })
+  );
+  await expectDeny(
+    'Matrix #7: Owner Teacher A CREATE annotation with invalid areaHeightPx > 12000 denied',
+    reqDoc('PATCH', validAnnPath, teacherAToken, { ...validInlineAnnV1, areaHeightPx: 99999 })
+  );
+  await expectDeny(
+    'Matrix #7: Owner Teacher A CREATE annotation with minHeightPx > areaHeightPx denied',
+    reqDoc('PATCH', validAnnPath, teacherAToken, { ...validInlineAnnV1, areaHeightPx: 300, minHeightPx: 400 })
+  );
+  await expectDeny(
+    'Matrix #7: Owner Teacher A CREATE annotation with invalid paperStyle denied',
+    reqDoc('PATCH', validAnnPath, teacherAToken, { ...validInlineAnnV1, paperStyle: 'invalid_style' })
+  );
+  await expectDeny(
+    'Matrix #7: Owner Teacher A CREATE annotation with mismatched inline strokeCount denied',
+    reqDoc('PATCH', validAnnPath, teacherAToken, { ...validInlineAnnV1, strokeCount: 99 })
+  );
+  await expectDeny(
+    'Matrix #7: Owner Teacher A CREATE annotation with malformed tail stroke tool denied',
     reqDoc('PATCH', validAnnPath, teacherAToken, {
-      ...validAnnDoc,
-      strokes: [validTextStroke, { ...validHighlighterStroke, rogueShadowKey: 'bypass_attempt' }],
+      ...validInlineAnnV1,
+      strokes: [validTextStroke, { ...validHighlighterStroke, tool: 'script_inject' }],
     })
   );
   await expectDeny(
-    'Admin direct client CREATE annotation bypassing server validation',
-    reqDoc('PATCH', validAnnPath, adminToken, validAnnDoc)
-  );
-  await expectDeny(
-    'Student direct client CREATE annotation',
-    reqDoc('PATCH', validAnnPath, studentAToken, validAnnDoc)
-  );
-  await expectDeny(
-    'Other Teacher B direct client CREATE annotation in Teacher A workspace',
-    reqDoc('PATCH', validAnnPath, teacherBToken, validAnnDoc)
+    'Matrix #10: Owner Teacher A CREATE annotation with initial revision != 1 denied',
+    reqDoc('PATCH', validAnnPath, teacherAToken, { ...validInlineAnnV1, revision: 2 })
   );
 
-  // Seed server-validated annotation via Admin bypass (simulating authoritative /api/correction/* persistence)
-  await seedDoc(validAnnPath, validAnnDoc);
+  // Summary-only spoof BEFORE annotation exists MUST BE DENIED
+  await expectDeny(
+    'Summary-only spoof (non-existent annotation) denied',
+    reqDoc(
+      'PATCH',
+      `exam_correction_workspaces/${validWorkspaceId}`,
+      teacherAToken,
+      {
+        questionSummaries: {
+          [validAnnId]: { strokeCount: 2, areaHeightPx: 420, revision: 1, updatedAt: now },
+        },
+        lastUpdatedQuestionDocId: validAnnId,
+        updatedAt: now,
+      },
+      ['questionSummaries', 'lastUpdatedQuestionDocId', 'updatedAt']
+    )
+  );
 
-  // Verify strict read privacy and post-seed direct-write lockdown on question_annotations
+  // Atomic CREATE batch with mismatched summary fields MUST BE DENIED
+  await expectDeny(
+    'Atomic CREATE annotation + forged summary strokeCount mismatch denied',
+    commitAtomicBatch(
+      [
+        { docPath: validAnnPath, data: validInlineAnnV1 },
+        {
+          docPath: `exam_correction_workspaces/${validWorkspaceId}`,
+          data: {
+            questionSummaries: {
+              [validAnnId]: { strokeCount: 999, areaHeightPx: 420, revision: 1, updatedAt: now },
+            },
+            lastUpdatedQuestionDocId: validAnnId,
+            updatedAt: now,
+          },
+          updateMask: ['questionSummaries', 'lastUpdatedQuestionDocId', 'updatedAt'],
+        },
+      ],
+      teacherAToken
+    )
+  );
+
+  // Matrix #1 + Atomicity: Owner Teacher A atomic CREATE annotation (rev 1) + matching workspace summary ALLOWED
   await expectAllow(
-    'Owner Teacher A GET server-persisted question_annotation',
+    'Matrix #1: Owner Teacher A atomic CREATE annotation (rev 1) + workspace summary allowed',
+    commitAtomicBatch(
+      [
+        { docPath: validAnnPath, data: validInlineAnnV1 },
+        {
+          docPath: `exam_correction_workspaces/${validWorkspaceId}`,
+          data: {
+            questionSummaries: {
+              [validAnnId]: { strokeCount: 2, areaHeightPx: 420, revision: 1, updatedAt: now },
+            },
+            lastUpdatedQuestionDocId: validAnnId,
+            updatedAt: now,
+          },
+          updateMask: ['questionSummaries', 'lastUpdatedQuestionDocId', 'updatedAt'],
+        },
+      ],
+      teacherAToken
+    )
+  );
+
+  // Verify strict read privacy on question_annotations
+  await expectAllow(
+    'Owner Teacher A GET own question_annotation',
     reqDoc('GET', validAnnPath, teacherAToken)
   );
   await expectAllow(
@@ -914,168 +1041,342 @@ async function main() {
     listCollection(`exam_correction_workspaces/${validWorkspaceId}/question_annotations`, teacherAToken)
   );
   await expectAllow(
-    'Admin GET Teacher A question_annotation',
+    'Matrix #13: Verified Admin GET Teacher A question_annotation',
     reqDoc('GET', validAnnPath, adminToken)
   );
   await expectDeny(
-    'Unauthenticated GET Teacher A question_annotation',
+    'Matrix #4: Anonymous GET Teacher A question_annotation denied',
     reqDoc('GET', validAnnPath, null)
   );
   await expectDeny(
-    'Student GET Teacher A question_annotation',
+    'Matrix #3: Student GET Teacher A question_annotation denied',
     reqDoc('GET', validAnnPath, studentAToken)
   );
   await expectDeny(
-    'Student WRITE Teacher A question_annotation',
-    reqDoc('PATCH', validAnnPath, studentAToken, { areaHeightPx: 500, updatedAt: now }, [
-      'areaHeightPx',
-      'updatedAt',
-    ])
-  );
-  await expectDeny(
-    'Other Teacher B GET Teacher A question_annotation',
+    'Matrix #2: Other Teacher B GET Teacher A question_annotation denied',
     reqDoc('GET', validAnnPath, teacherBToken)
   );
   await expectDeny(
-    'Other Teacher B LIST Teacher A question_annotations',
+    'Matrix #2: Other Teacher B LIST Teacher A question_annotations denied',
     listCollection(`exam_correction_workspaces/${validWorkspaceId}/question_annotations`, teacherBToken)
   );
+
+  // Summary-only spoof AFTER annotation exists at rev 1 MUST BE DENIED (postAnn.revision != pre + 1)
   await expectDeny(
-    'Owner Teacher A direct client UPDATE annotation with valid strokes[0] and malformed strokes[1] invalid tool',
+    'Summary-only spoof (existing annotation at rev 1 without updating annotation) denied',
     reqDoc(
       'PATCH',
-      validAnnPath,
+      `exam_correction_workspaces/${validWorkspaceId}`,
       teacherAToken,
       {
-        strokes: [validTextStroke, { ...validHighlighterStroke, tool: 'script_inject' }],
-        strokeCount: 2,
+        questionSummaries: {
+          [validAnnId]: { strokeCount: 2, areaHeightPx: 420, revision: 1, updatedAt: now },
+        },
+        lastUpdatedQuestionDocId: validAnnId,
         updatedAt: now,
       },
-      ['strokes', 'strokeCount', 'updatedAt']
+      ['questionSummaries', 'lastUpdatedQuestionDocId', 'updatedAt']
     )
-  );
-  await expectDeny(
-    'Owner Teacher A direct client UPDATE annotation even with valid strokes (server-only writes)',
-    reqDoc(
-      'PATCH',
-      validAnnPath,
-      teacherAToken,
-      { strokes: [validTextStroke], strokeCount: 1, updatedAt: now },
-      ['strokes', 'strokeCount', 'updatedAt']
-    )
-  );
-  await expectDeny(
-    'Owner Teacher A direct client DELETE own question_annotation (server-only)',
-    reqDoc('DELETE', validAnnPath, teacherAToken)
-  );
-  await expectDeny(
-    'Admin direct client UPDATE question_annotation (server-only)',
-    reqDoc(
-      'PATCH',
-      validAnnPath,
-      adminToken,
-      { areaHeightPx: 500, updatedAt: now },
-      ['areaHeightPx', 'updatedAt']
-    )
-  );
-  await expectDeny(
-    'Admin direct client DELETE question_annotation (server-only)',
-    reqDoc('DELETE', validAnnPath, adminToken)
   );
 
-  // Overflow stroke chunk subcollection: DIRECT CLIENT WRITES MUST BE 100% DENIED (server-authoritative only)
-  const validChunkId = 'g_rev1_abc_c0000';
-  const validChunkPath = `${validAnnPath}/stroke_chunks/${validChunkId}`;
-  const validChunkDoc = {
-    id: validChunkId,
+  // Matrix #10: Stale or skipped revision updates MUST BE DENIED
+  await expectDeny(
+    'Matrix #10: Stale revision update (rev 1 -> rev 1) denied',
+    reqDoc('PATCH', validAnnPath, teacherAToken, { ...validInlineAnnV1, revision: 1 })
+  );
+  await expectDeny(
+    'Matrix #10: Skipped revision update (rev 1 -> rev 3) denied',
+    reqDoc('PATCH', validAnnPath, teacherAToken, { ...validInlineAnnV1, revision: 3 })
+  );
+  await expectDeny(
+    'Matrix #7: Mutating immutable questionKey on update denied',
+    reqDoc('PATCH', validAnnPath, teacherAToken, {
+      ...validInlineAnnV1,
+      questionKey: 'q_tampered',
+      revision: 2,
+    })
+  );
+
+  // Matrix #1 + Update Atomicity: Owner Teacher A atomic UPDATE annotation (rev 1 -> 2) + summary ALLOWED
+  const nowV2 = new Date(Date.now() + 1000).toISOString();
+  const validInlineAnnV2 = {
+    ...validInlineAnnV1,
+    strokes: [validTextStroke],
+    strokeCount: 1,
+    areaHeightPx: 500,
+    revision: 2,
+    updatedAt: nowV2,
+  };
+  await expectAllow(
+    'Matrix #1: Owner Teacher A atomic UPDATE annotation (rev 1 -> 2) + workspace summary allowed',
+    commitAtomicBatch(
+      [
+        { docPath: validAnnPath, data: validInlineAnnV2 },
+        {
+          docPath: `exam_correction_workspaces/${validWorkspaceId}`,
+          data: {
+            questionSummaries: {
+              [validAnnId]: { strokeCount: 1, areaHeightPx: 500, revision: 2, updatedAt: nowV2 },
+            },
+            lastUpdatedQuestionDocId: validAnnId,
+            updatedAt: nowV2,
+          },
+          updateMask: ['questionSummaries', 'lastUpdatedQuestionDocId', 'updatedAt'],
+        },
+      ],
+      teacherAToken
+    )
+  );
+
+  // Matrix #8 & #9: Immutable Copy-on-Write Stroke Chunks
+  const gen1 = 'g_rev3_abc123';
+  const validChunk0Id = `${gen1}_c0000`;
+  const validChunk1Id = `${gen1}_c0001`;
+  const validChunk0Path = `${validAnnPath}/stroke_chunks/${validChunk0Id}`;
+  const validChunk1Path = `${validAnnPath}/stroke_chunks/${validChunk1Id}`;
+  const validChunk0Doc = {
+    id: validChunk0Id,
     workspaceId: validWorkspaceId,
     teacherId: 'teacher_a',
+    examId: 'exam_1',
     questionDocId: validAnnId,
-    generation: 'g_rev1_abc',
+    generation: gen1,
     chunkIndex: 0,
     strokes: [validHighlighterStroke],
     strokeCount: 1,
     byteSizeEstimate: 350,
     schemaVersion: 1,
-    updatedAt: now,
+    updatedAt: nowV2,
+  };
+  const validChunk1Doc = {
+    ...validChunk0Doc,
+    id: validChunk1Id,
+    chunkIndex: 1,
   };
 
+  // Unauthorized chunk creates denied
   await expectDeny(
-    'Owner Teacher A direct client CREATE overflow stroke chunk bypassing server validation',
-    reqDoc('PATCH', validChunkPath, teacherAToken, validChunkDoc)
+    'Matrix #4: Anonymous CREATE stroke chunk denied',
+    reqDoc('PATCH', validChunk0Path, null, validChunk0Doc)
   );
   await expectDeny(
-    'Owner Teacher A direct client CREATE stroke chunk with valid strokes[0] and malformed strokes[1]',
-    reqDoc('PATCH', validChunkPath, teacherAToken, {
-      ...validChunkDoc,
-      strokes: [validHighlighterStroke, { ...validTextStroke, fontSize: 999, rogueField: true }],
-      strokeCount: 2,
+    'Matrix #3: Student CREATE stroke chunk denied',
+    reqDoc('PATCH', validChunk0Path, studentAToken, validChunk0Doc)
+  );
+  await expectDeny(
+    'Matrix #2: Other Teacher B CREATE stroke chunk denied',
+    reqDoc('PATCH', validChunk0Path, teacherBToken, validChunk0Doc)
+  );
+  await expectDeny(
+    'Matrix #5: Forged teacherId on stroke chunk denied',
+    reqDoc('PATCH', validChunk0Path, teacherAToken, { ...validChunk0Doc, teacherId: 'teacher_b' })
+  );
+  await expectDeny(
+    'Matrix #6: Forged examId on stroke chunk denied',
+    reqDoc('PATCH', validChunk0Path, teacherAToken, { ...validChunk0Doc, examId: 'exam_other' })
+  );
+
+  // Matrix #8: Oversized or empty chunks denied
+  await expectDeny(
+    'Matrix #8: Oversized chunk byteSizeEstimate > 550000 denied',
+    reqDoc('PATCH', validChunk0Path, teacherAToken, { ...validChunk0Doc, byteSizeEstimate: 600000 })
+  );
+  await expectDeny(
+    'Matrix #8: Empty chunk strokes.size() == 0 denied',
+    reqDoc('PATCH', validChunk0Path, teacherAToken, { ...validChunk0Doc, strokes: [], strokeCount: 0 })
+  );
+  await expectDeny(
+    'Matrix #8: Chunk index > 31 denied',
+    reqDoc('PATCH', `${validAnnPath}/stroke_chunks/${gen1}_c0032`, teacherAToken, {
+      ...validChunk0Doc,
+      id: `${gen1}_c0032`,
+      chunkIndex: 32,
+    })
+  );
+
+  // Matrix #9: Invalid generation ID or chunkId mismatch denied
+  await expectDeny(
+    'Matrix #9: Invalid generation format denied',
+    reqDoc('PATCH', `${validAnnPath}/stroke_chunks/badgen_c0000`, teacherAToken, {
+      ...validChunk0Doc,
+      id: 'badgen_c0000',
+      generation: 'badgen',
     })
   );
   await expectDeny(
-    'Admin direct client CREATE overflow stroke chunk bypassing server validation',
-    reqDoc('PATCH', validChunkPath, adminToken, validChunkDoc)
-  );
-  await expectDeny(
-    'Student direct client CREATE overflow stroke chunk',
-    reqDoc('PATCH', validChunkPath, studentAToken, validChunkDoc)
-  );
-  await expectDeny(
-    'Other Teacher B direct client CREATE overflow stroke chunk',
-    reqDoc('PATCH', validChunkPath, teacherBToken, validChunkDoc)
+    'Matrix #9: Mismatched chunkId vs generation+chunkIndex denied',
+    reqDoc('PATCH', `${validAnnPath}/stroke_chunks/${gen1}_c0009`, teacherAToken, {
+      ...validChunk0Doc,
+      id: `${gen1}_c0009`,
+      chunkIndex: 0,
+    })
   );
 
-  // Seed server-validated overflow chunk via Admin bypass
-  await seedDoc(validChunkPath, validChunkDoc);
+  // Publishing overflowChunkCount = 2 BEFORE boundary chunks exist MUST BE DENIED
+  const nowV3 = new Date(Date.now() + 2000).toISOString();
+  const overflowAnnV3 = {
+    ...validInlineAnnV2,
+    overflowChunkCount: 2,
+    chunkGeneration: gen1,
+    strokeCount: 3,
+    totalByteSizeEstimate: 1050,
+    revision: 3,
+    updatedAt: nowV3,
+  };
+  await expectDeny(
+    'Matrix #9: Publish overflowChunkCount=2 without boundary chunks denied',
+    reqDoc('PATCH', validAnnPath, teacherAToken, overflowAnnV3)
+  );
 
-  // Verify strict read privacy and post-seed direct-write lockdown on stroke_chunks
+  // Owner Teacher A creates boundary chunks c0000 and c0001
   await expectAllow(
-    'Owner Teacher A GET server-persisted overflow stroke chunk',
-    reqDoc('GET', validChunkPath, teacherAToken)
+    'Matrix #1: Owner Teacher A CREATE immutable stroke chunk c0000 allowed',
+    reqDoc('PATCH', validChunk0Path, teacherAToken, validChunk0Doc)
   );
   await expectAllow(
-    'Owner Teacher A LIST own overflow stroke chunks',
+    'Matrix #1: Owner Teacher A CREATE immutable stroke chunk c0001 allowed',
+    reqDoc('PATCH', validChunk1Path, teacherAToken, validChunk1Doc)
+  );
+
+  // Matrix #9: Chunks are strictly immutable (UPDATE denied even for owner/admin)
+  await expectDeny(
+    'Matrix #9: Owner Teacher A UPDATE existing stroke chunk denied (immutable)',
+    reqDoc('PATCH', validChunk0Path, teacherAToken, { ...validChunk0Doc, updatedAt: nowV3 })
+  );
+  await expectDeny(
+    'Matrix #9: Admin UPDATE existing stroke chunk denied (immutable)',
+    reqDoc('PATCH', validChunk0Path, adminToken, { ...validChunk0Doc, updatedAt: nowV3 })
+  );
+
+  // Publish rev 3 with overflowChunkCount = 2 now SUCCEEDS atomically with summary
+  await expectAllow(
+    'Matrix #1: Owner Teacher A atomic publish overflow rev 3 + workspace summary allowed',
+    commitAtomicBatch(
+      [
+        { docPath: validAnnPath, data: overflowAnnV3 },
+        {
+          docPath: `exam_correction_workspaces/${validWorkspaceId}`,
+          data: {
+            questionSummaries: {
+              [validAnnId]: { strokeCount: 3, areaHeightPx: 500, revision: 3, updatedAt: nowV3 },
+            },
+            lastUpdatedQuestionDocId: validAnnId,
+            updatedAt: nowV3,
+          },
+          updateMask: ['questionSummaries', 'lastUpdatedQuestionDocId', 'updatedAt'],
+        },
+      ],
+      teacherAToken
+    )
+  );
+
+  // Matrix #9: Cannot inject new chunk into already-active generation gen1
+  await expectDeny(
+    'Matrix #9: Owner Teacher A CREATE new chunk matching active chunkGeneration denied',
+    reqDoc('PATCH', `${validAnnPath}/stroke_chunks/${gen1}_c0002`, teacherAToken, {
+      ...validChunk0Doc,
+      id: `${gen1}_c0002`,
+      chunkIndex: 2,
+    })
+  );
+
+  // Matrix #11: Unauthorized deletes denied (active chunk, annotation with overflow > 0, workspace)
+  await expectDeny(
+    'Matrix #11: Owner Teacher A DELETE active-generation stroke chunk denied',
+    reqDoc('DELETE', validChunk0Path, teacherAToken)
+  );
+  await expectDeny(
+    'Matrix #11: Admin DELETE active-generation stroke chunk denied',
+    reqDoc('DELETE', validChunk0Path, adminToken)
+  );
+  await expectDeny(
+    'Matrix #11: Owner Teacher A DELETE annotation while overflowChunkCount > 0 denied',
+    reqDoc('DELETE', validAnnPath, teacherAToken)
+  );
+  await expectDeny(
+    'Matrix #11: Other Teacher B DELETE stroke chunk denied',
+    reqDoc('DELETE', validChunk0Path, teacherBToken)
+  );
+
+  // Transition to rev 4 (inline, overflowChunkCount = 0) -> NOW old gen1 chunks CAN be deleted cleanly!
+  const nowV4 = new Date(Date.now() + 3000).toISOString();
+  const inlineAnnV4 = {
+    ...validInlineAnnV2,
+    overflowChunkCount: 0,
+    chunkGeneration: 'none',
+    strokeCount: 1,
+    totalByteSizeEstimate: 350,
+    revision: 4,
+    updatedAt: nowV4,
+  };
+  await expectAllow(
+    'Matrix #1: Owner Teacher A transition overflow -> inline (rev 4) atomically allowed',
+    commitAtomicBatch(
+      [
+        { docPath: validAnnPath, data: inlineAnnV4 },
+        {
+          docPath: `exam_correction_workspaces/${validWorkspaceId}`,
+          data: {
+            questionSummaries: {
+              [validAnnId]: { strokeCount: 1, areaHeightPx: 500, revision: 4, updatedAt: nowV4 },
+            },
+            lastUpdatedQuestionDocId: validAnnId,
+            updatedAt: nowV4,
+          },
+          updateMask: ['questionSummaries', 'lastUpdatedQuestionDocId', 'updatedAt'],
+        },
+      ],
+      teacherAToken
+    )
+  );
+  await expectAllow(
+    'Matrix #1: Owner Teacher A DELETE superseded non-active chunk c0000 after publish allowed',
+    reqDoc('DELETE', validChunk0Path, teacherAToken)
+  );
+  await expectAllow(
+    'Matrix #1: Owner Teacher A DELETE superseded non-active chunk c0001 after publish allowed',
+    reqDoc('DELETE', validChunk1Path, teacherAToken)
+  );
+
+  // Matrix #13: Verified Admin retains operational update ability on Teacher A annotation while respecting OCC
+  const nowV5 = new Date(Date.now() + 4000).toISOString();
+  await expectAllow(
+    'Matrix #13: Verified Admin atomic UPDATE Teacher A annotation (rev 4 -> 5) preserving owner teacherId allowed',
+    commitAtomicBatch(
+      [
+        { docPath: validAnnPath, data: { ...inlineAnnV4, revision: 5, updatedAt: nowV5 } },
+        {
+          docPath: `exam_correction_workspaces/${validWorkspaceId}`,
+          data: {
+            questionSummaries: {
+              [validAnnId]: { strokeCount: 1, areaHeightPx: 500, revision: 5, updatedAt: nowV5 },
+            },
+            lastUpdatedQuestionDocId: validAnnId,
+            updatedAt: nowV5,
+          },
+          updateMask: ['questionSummaries', 'lastUpdatedQuestionDocId', 'updatedAt'],
+        },
+      ],
+      adminToken
+    )
+  );
+
+  // Read privacy checks on stroke_chunks
+  await expectAllow(
+    'Owner Teacher A LIST own stroke_chunks',
     listCollection(`${validAnnPath}/stroke_chunks`, teacherAToken)
   );
-  await expectAllow(
-    'Admin GET Teacher A overflow stroke chunk',
-    reqDoc('GET', validChunkPath, adminToken)
+  await expectDeny(
+    'Matrix #4: Anonymous LIST stroke_chunks denied',
+    listCollection(`${validAnnPath}/stroke_chunks`, null)
   );
   await expectDeny(
-    'Unauthenticated GET overflow stroke chunk',
-    reqDoc('GET', validChunkPath, null)
+    'Matrix #3: Student LIST stroke_chunks denied',
+    listCollection(`${validAnnPath}/stroke_chunks`, studentAToken)
   );
   await expectDeny(
-    'Student GET overflow stroke chunk',
-    reqDoc('GET', validChunkPath, studentAToken)
-  );
-  await expectDeny(
-    'Other Teacher B GET overflow stroke chunk',
-    reqDoc('GET', validChunkPath, teacherBToken)
-  );
-  await expectDeny(
-    'Other Teacher B LIST overflow stroke chunks',
+    'Matrix #2: Other Teacher B LIST stroke_chunks denied',
     listCollection(`${validAnnPath}/stroke_chunks`, teacherBToken)
-  );
-  await expectDeny(
-    'Owner Teacher A direct client UPDATE overflow stroke chunk',
-    reqDoc('PATCH', validChunkPath, teacherAToken, { strokes: [], strokeCount: 0, updatedAt: now }, [
-      'strokes',
-      'strokeCount',
-      'updatedAt',
-    ])
-  );
-  await expectDeny(
-    'Owner Teacher A direct client DELETE overflow stroke chunk',
-    reqDoc('DELETE', validChunkPath, teacherAToken)
-  );
-  await expectDeny(
-    'Other Teacher B direct client DELETE overflow stroke chunk',
-    reqDoc('DELETE', validChunkPath, teacherBToken)
-  );
-  await expectDeny(
-    'Admin direct client DELETE overflow stroke chunk',
-    reqDoc('DELETE', validChunkPath, adminToken)
   );
 
   inSection9 = false;
@@ -1297,6 +1598,25 @@ async function main() {
       'teacher_suspended',
       suspendedTeacherToken
     )
+  );
+  // Phase E.3B: Suspended teacher who STILL has a legacy /teachers/{uid} record must ALSO remain DENIED
+  await seedDoc('teachers/teacher_suspended', {
+    uid: 'teacher_suspended',
+    email: 'suspended@example.com',
+    createdAt: now,
+  });
+  await expectDeny(
+    'Case 21b: Suspended teacher WITH legacy /teachers/{uid} doc still DENIED correction workspace list',
+    runEqualityQuery(
+      'exam_correction_workspaces',
+      'teacherId',
+      'teacher_suspended',
+      suspendedTeacherToken
+    )
+  );
+  await expectDeny(
+    'Case 21b: Suspended teacher WITH legacy /teachers/{uid} doc still DENIED draft exam read',
+    reqDoc('GET', 'examinations/exam_draft_suspended', suspendedTeacherToken)
   );
   await expectDeny(
     'Case 21: Missing user doc (ghost_no_doc) cannot act as teacher on correction workspaces',

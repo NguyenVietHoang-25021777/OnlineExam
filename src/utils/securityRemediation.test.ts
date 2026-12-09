@@ -849,7 +849,7 @@ const studentA: AuthContext = { uid: 'student_a', email: 'sa@example.com', role:
   assert.equal(firebaseJson.firestore[0].database, '(default)');
   assert.equal(firebaseJson.firestore[0].rules, 'firestore.rules');
   const firebaserc = JSON.parse(fs.readFileSync(path.join(rootDir, '.firebaserc'), 'utf-8'));
-  assert.equal(firebaserc.projects.default, 'noted-coast-bv4kj');
+  assert.equal(firebaserc.projects.default, 'smart-exam-84736');
   assert.equal(fs.existsSync(path.join(rootDir, 'scripts', 'firestore-rules-emulator.test.ts')), true);
   assert.equal(fs.existsSync(path.join(rootDir, 'scripts', 'verify-production-security.ts')), true);
   const prodVerifySrc = fs.readFileSync(path.join(rootDir, 'scripts', 'verify-production-security.ts'), 'utf-8');

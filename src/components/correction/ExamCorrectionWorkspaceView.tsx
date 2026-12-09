@@ -52,6 +52,7 @@ import {
 import { InkHistoryManager } from '../../utils/inkHistory';
 import {
   CorrectionAutosaveManager,
+  DEFAULT_CORRECTION_AUTOSAVE_DEBOUNCE_MS,
   type QuestionAutosaveState,
 } from '../../utils/correctionAutosave';
 import { openCorrectionWorkspaceSafe } from '../../utils/correctionExamLoader';
@@ -286,7 +287,7 @@ export const ExamCorrectionWorkspaceView: React.FC<ExamCorrectionWorkspaceViewPr
   const createAutosaveController = useCallback((wsId: string, examId: string) => {
     autosaveRef.current?.dispose();
     const manager = new CorrectionAutosaveManager({
-      debounceMs: 900,
+      debounceMs: DEFAULT_CORRECTION_AUTOSAVE_DEBOUNCE_MS,
       executor: async (snapshot) => {
         const resolved = reconciledItemsByKeyRef.current.get(snapshot.questionKey);
         const existingAnn = annotationsByKeyRef.current[snapshot.questionKey];
@@ -311,6 +312,8 @@ export const ExamCorrectionWorkspaceView: React.FC<ExamCorrectionWorkspaceViewPr
           areaHeightPx,
           minHeightPx,
           paperStyle: snapshot.paperStyle ?? existingAnn?.paperStyle ?? paperStyleRef.current,
+          expectedBaseRevision: existingAnn ? (existingAnn.revision ?? 0) : 0,
+          hadPreviousChunks: Boolean(existingAnn && existingAnn.overflowChunkCount > 0),
         });
       },
       onStateChange: (qKey, state, agg) => {
@@ -319,6 +322,23 @@ export const ExamCorrectionWorkspaceView: React.FC<ExamCorrectionWorkspaceViewPr
       },
       onSaved: (qKey, savedDoc) => {
         setAnnotationsByKey((prev) => ({ ...prev, [qKey]: savedDoc }));
+        setWorkspace((prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            lastUpdatedQuestionDocId: savedDoc.id,
+            updatedAt: savedDoc.updatedAt,
+            questionSummaries: {
+              ...(prev.questionSummaries || {}),
+              [savedDoc.id]: {
+                strokeCount: savedDoc.strokeCount,
+                areaHeightPx: savedDoc.areaHeightPx,
+                revision: savedDoc.revision,
+                updatedAt: savedDoc.updatedAt,
+              },
+            },
+          };
+        });
       },
     });
     autosaveRef.current = manager;
@@ -390,7 +410,17 @@ export const ExamCorrectionWorkspaceView: React.FC<ExamCorrectionWorkspaceViewPr
 
         historyRef.current.clearAll();
         setHistoryTick((t) => t + 1);
-        createAutosaveController(loadedWorkspace.id, exam.id);
+        const manager = createAutosaveController(loadedWorkspace.id, exam.id);
+        for (const [qKey, ann] of Object.entries(loadedAnnotations)) {
+          const areaHeightPx = clampSolutionHeight(ann.areaHeightPx ?? DEFAULT_SOLUTION_HEIGHT_PX);
+          manager.seedSavedSnapshot({
+            questionKey: qKey,
+            strokes: Array.isArray(ann.strokes) ? ann.strokes.slice() : [],
+            areaHeightPx,
+            minHeightPx: computeSafeMinHeightPx(areaHeightPx, ann.minHeightPx),
+            paperStyle: ann.paperStyle ?? (loadedWorkspace.defaultPaperStyle || 'blank'),
+          });
+        }
         pendingSettingsRetryRef.current = null;
         pendingSettingsPatchRef.current = {};
 
@@ -1014,6 +1044,19 @@ export const ExamCorrectionWorkspaceView: React.FC<ExamCorrectionWorkspaceViewPr
     return settingsSaveError;
   }, [saveStatesByKey, settingsSaveError]);
 
+  const hasRevisionConflict = useMemo(
+    () =>
+      Object.values(saveStatesByKey).some(
+        (st) => st.status === 'error' && st.lastErrorCode === 'revision_conflict'
+      ),
+    [saveStatesByKey]
+  );
+
+  const handleReloadAfterConflict = useCallback(() => {
+    if (!selectedExamRef.current) return;
+    void handleOpenExam(selectedExamRef.current);
+  }, [handleOpenExam]);
+
   // Defense-in-depth teacher/admin role guard
   if (!isAuthorizedTeacher) {
     return (
@@ -1263,16 +1306,39 @@ export const ExamCorrectionWorkspaceView: React.FC<ExamCorrectionWorkspaceViewPr
           {effectiveSaveStatus === 'error' && (
             <button
               type="button"
-              onClick={handleGlobalRetry}
+              onClick={hasRevisionConflict ? handleReloadAfterConflict : handleGlobalRetry}
               title={firstAnnotationError || 'Lưu thất bại. Nhấn để thử lại.'}
               className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-red-50 border border-red-200 text-[11px] font-medium text-red-700 hover:bg-red-100 transition cursor-pointer whitespace-nowrap"
             >
               <RefreshCw className="w-3 h-3" />
-              <span>Lưu thất bại · Thử lại</span>
+              <span>
+                {hasRevisionConflict ? 'Xung đột phiên bản · Tải lại' : 'Lưu thất bại · Thử lại'}
+              </span>
             </button>
           )}
         </div>
       </header>
+
+      {hasRevisionConflict && (
+        <div
+          role="alert"
+          className="shrink-0 bg-amber-50 border-b border-amber-200 px-4 py-2 flex items-center justify-between gap-3 text-xs text-amber-900 z-20"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+            <span className="truncate">
+              Bài giải vừa được cập nhật ở tab hoặc thiết bị khác. Hệ thống đã dừng tự động lưu để tránh ghi đè nét vẽ.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={handleReloadAfterConflict}
+            className="px-2.5 py-1 rounded-md bg-white border border-amber-300 text-xs font-medium text-amber-900 hover:bg-amber-100 transition cursor-pointer shrink-0"
+          >
+            Tải lại phiên bản mới nhất
+          </button>
+        </div>
+      )}
 
       {/* Top-docked toolbar placement (when teacher toggles dock to top) */}
       {totalQuestions > 0 && dockPosition === 'top' && (

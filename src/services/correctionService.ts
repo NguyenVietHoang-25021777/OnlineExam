@@ -1,9 +1,12 @@
 import {
   collection,
+  deleteDoc,
   doc,
+  type Firestore,
   getDoc,
   getDocs,
   query,
+  runTransaction,
   setDoc,
   updateDoc,
   where,
@@ -11,6 +14,7 @@ import {
 import { auth, db } from '../firebase/config';
 import type { Examination, Question } from '../types';
 import type {
+  CorrectionQuestionSummary,
   CorrectionSaveResult,
   CorrectionViewMode,
   ExamCorrectionWorkspace,
@@ -22,15 +26,18 @@ import type {
 } from '../types/correction';
 import {
   buildCorrectionWorkspaceId,
-  computeQuestionStemFingerprint,
   hydrateQuestionAnnotation,
   isValidFirestoreDocId,
-  MAX_TOTAL_STROKES_PER_QUESTION,
   resolveStableQuestionKeysForExam,
-  toAnnotationDocId,
   VALID_PAPER_STYLES,
-  validateStrokesList,
 } from '../utils/correctionWorkspace';
+import {
+  type AtomicCommitResult,
+  classifyCorrectionPersistenceError,
+  type CorrectionPersistenceAdapter,
+  CorrectionRevisionConflictError,
+  persistQuestionAnnotationWithAdapter,
+} from '../utils/correctionPersistence';
 import {
   loadCorrectionSourceExaminationsWithAdapter,
   type RawFirestoreDocRecord,
@@ -432,23 +439,16 @@ export async function syncWorkspaceSourceSnapshot(
 }
 
 // ============================================================================
-// 3. PER-QUESTION ANNOTATION LOADING & SERVER-AUTHORITATIVE PERSISTENCE
+// 3. PER-QUESTION ANNOTATION LOADING & CLIENT SDK OCC PERSISTENCE (SPARK-SAFE)
 // ============================================================================
 
-async function requireAuthBearerToken(): Promise<string> {
-  const user = auth.currentUser;
-  if (!user || !user.uid) {
-    throw new Error('Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.');
-  }
-  return user.getIdToken();
-}
-
 async function listStrokeChunksClientRead(
+  firestoreDb: Firestore,
   workspaceId: string,
   questionDocId: string
 ): Promise<StrokeChunkDoc[]> {
   const chunksCol = collection(
-    db,
+    firestoreDb,
     CORRECTION_WORKSPACES_COLLECTION,
     workspaceId,
     QUESTION_ANNOTATIONS_SUBCOLLECTION,
@@ -460,6 +460,144 @@ async function listStrokeChunksClientRead(
     ...(cDoc.data() as StrokeChunkDoc),
     id: cDoc.id,
   }));
+}
+
+/**
+ * Builds a Firebase Client SDK persistence adapter backed directly by Firestore
+ * (`setDoc`, `runTransaction`, `getDocs`, `deleteDoc`) + hardened Firestore Security Rules.
+ *
+ * - Zero Firebase Service Account or Blaze requirement.
+ * - Zero stroke payloads sent through Express / Vercel Serverless Functions.
+ * - All transaction reads (`question_annotations/{qId}` & `exam_correction_workspaces/{wsId}`)
+ *   execute strictly BEFORE any transaction writes, enforcing OCC `revision` matching.
+ */
+export function createClientFirestoreCorrectionAdapter(
+  firestoreDb: Firestore = db
+): CorrectionPersistenceAdapter {
+  return {
+    writeStrokeChunk: async (workspaceId, questionDocId, chunkDoc) => {
+      const chunkRef = doc(
+        firestoreDb,
+        CORRECTION_WORKSPACES_COLLECTION,
+        workspaceId,
+        QUESTION_ANNOTATIONS_SUBCOLLECTION,
+        questionDocId,
+        STROKE_CHUNKS_SUBCOLLECTION,
+        chunkDoc.id
+      );
+      await setDoc(chunkRef, stripUndefinedDeep(chunkDoc));
+    },
+
+    commitAnnotationAndSummaryAtomic: async (
+      workspaceId,
+      annotationDoc,
+      summary,
+      options
+    ): Promise<AtomicCommitResult> => {
+      return runTransaction(firestoreDb, async (tx) => {
+        const wsRef = doc(firestoreDb, CORRECTION_WORKSPACES_COLLECTION, workspaceId);
+        const annRef = doc(
+          firestoreDb,
+          CORRECTION_WORKSPACES_COLLECTION,
+          workspaceId,
+          QUESTION_ANNOTATIONS_SUBCOLLECTION,
+          annotationDoc.id
+        );
+
+        // Firestore transaction requirement: read ALL documents before ANY writes.
+        const [annSnap, wsSnap] = await Promise.all([tx.get(annRef), tx.get(wsRef)]);
+
+        if (!wsSnap.exists()) {
+          const err = new Error('Không tìm thấy không gian chữa đề tương ứng.') as Error & {
+            code?: string;
+          };
+          err.code = 'not-found';
+          throw err;
+        }
+
+        const wsData = wsSnap.data() as Partial<ExamCorrectionWorkspace>;
+        const existingAnn = annSnap.exists()
+          ? (annSnap.data() as Partial<QuestionAnnotationDoc>)
+          : null;
+
+        const currentRevision =
+          existingAnn &&
+          typeof existingAnn.revision === 'number' &&
+          Number.isInteger(existingAnn.revision) &&
+          existingAnn.revision >= 0
+            ? existingAnn.revision
+            : 0;
+        const previousOverflowChunkCount =
+          existingAnn && typeof existingAnn.overflowChunkCount === 'number'
+            ? Math.max(0, Math.floor(existingAnn.overflowChunkCount))
+            : 0;
+
+        // Strict OCC check: NEVER silently overwrite a newer revision from another tab/device.
+        if (
+          options?.expectedBaseRevision !== undefined &&
+          currentRevision !== options.expectedBaseRevision
+        ) {
+          throw new CorrectionRevisionConflictError(options.expectedBaseRevision, currentRevision);
+        }
+
+        const nextRevision = currentRevision + 1;
+        // Bind teacherId/examId to the authoritative parent workspace doc so admin edits preserve ownership.
+        const authoritativeTeacherId =
+          typeof wsData.teacherId === 'string' && wsData.teacherId.trim()
+            ? wsData.teacherId.trim()
+            : annotationDoc.teacherId;
+        const authoritativeExamId =
+          typeof wsData.examId === 'string' && wsData.examId.trim()
+            ? wsData.examId.trim()
+            : annotationDoc.examId;
+
+        const finalAnnotation: QuestionAnnotationDoc = stripUndefinedDeep({
+          ...annotationDoc,
+          teacherId: authoritativeTeacherId,
+          examId: authoritativeExamId,
+          revision: nextRevision,
+        });
+
+        const finalSummary: CorrectionQuestionSummary = stripUndefinedDeep({
+          strokeCount: summary.strokeCount,
+          areaHeightPx: summary.areaHeightPx,
+          revision: nextRevision,
+          updatedAt: finalAnnotation.updatedAt,
+        });
+
+        tx.set(annRef, finalAnnotation);
+        tx.update(wsRef, {
+          [`questionSummaries.${finalAnnotation.id}`]: finalSummary,
+          lastUpdatedQuestionDocId: finalAnnotation.id,
+          updatedAt: finalAnnotation.updatedAt,
+        });
+
+        return {
+          committedRevision: nextRevision,
+          previousOverflowChunkCount,
+        };
+      });
+    },
+
+    listStrokeChunks: async (workspaceId, questionDocId) => {
+      return listStrokeChunksClientRead(firestoreDb, workspaceId, questionDocId);
+    },
+
+    deleteStrokeChunk: async (workspaceId, questionDocId, chunkId) => {
+      const chunkRef = doc(
+        firestoreDb,
+        CORRECTION_WORKSPACES_COLLECTION,
+        workspaceId,
+        QUESTION_ANNOTATIONS_SUBCOLLECTION,
+        questionDocId,
+        STROKE_CHUNKS_SUBCOLLECTION,
+        chunkId
+      );
+      await deleteDoc(chunkRef);
+    },
+
+    classifyError: classifyCorrectionPersistenceError,
+  };
 }
 
 /**
@@ -489,7 +627,7 @@ export async function loadWorkspaceQuestionAnnotations(
       };
       let chunks: StrokeChunkDoc[] = [];
       if (annDoc.overflowChunkCount > 0) {
-        chunks = await listStrokeChunksClientRead(workspaceId, docSnap.id);
+        chunks = await listStrokeChunksClientRead(db, workspaceId, docSnap.id);
       }
       return hydrateQuestionAnnotation(annDoc, chunks);
     })
@@ -514,24 +652,25 @@ export interface SaveQuestionAnnotationParams {
   areaHeightPx?: number;
   minHeightPx?: number;
   paperStyle?: PaperBackgroundStyle;
+  /** Expected persisted revision before this save (0 for brand-new/legacy annotation). */
+  expectedBaseRevision?: number;
+  /** Whether the previously loaded annotation had overflow chunks. */
+  hadPreviousChunks?: boolean;
 }
 
 /**
- * Persists a single question's independent annotation record through the server-authoritative
- * validation and persistence endpoint (`POST /api/correction/workspaces/:workspaceId/annotations/:questionDocId`).
+ * Persists a single question's independent annotation record directly via Firebase Client SDK
+ * (`createClientFirestoreCorrectionAdapter`) using copy-on-write immutable chunks + atomic
+ * OCC `runTransaction` verified by hardened Firestore Security Rules.
  *
- * Security guarantees:
- * - Fast client pre-flight validation avoids wasting bandwidth on malformed local state.
- * - Authoritative server validates EVERY stroke (0..N-1), EVERY point triple, ownership,
- *   and byte limits before executing copy-on-write chunk generation + atomic commit.
- * - Fail-closed: NEVER falls back to direct unvalidated client Firestore writes.
+ * Never sends stroke payloads through Express or requires Firebase Service Account / Blaze.
  */
 export async function saveQuestionAnnotationSafe(
   params: SaveQuestionAnnotationParams
 ): Promise<CorrectionSaveResult<HydratedQuestionAnnotation>> {
-  let token: string;
+  let uid: string;
   try {
-    token = await requireAuthBearerToken();
+    uid = requireSignedInUid();
   } catch (err) {
     const classified = classifyFirestoreError(err);
     return {
@@ -542,138 +681,27 @@ export async function saveQuestionAnnotationSafe(
     };
   }
 
-  if (!isValidFirestoreDocId(params.workspaceId) || !params.questionKey?.trim()) {
-    return {
-      ok: false,
-      error: 'Thiếu mã không gian chữa đề hoặc mã câu hỏi ổn định.',
-      retryable: false,
-      code: 'validation_error',
-    };
-  }
-
-  if (!Array.isArray(params.strokes) || params.strokes.length > MAX_TOTAL_STROKES_PER_QUESTION) {
-    return {
-      ok: false,
-      error: `Số lượng nét vẽ vượt giới hạn an toàn (${MAX_TOTAL_STROKES_PER_QUESTION} nét).`,
-      retryable: false,
-      code: 'payload_too_large',
-    };
-  }
-
-  const preflight = validateStrokesList(params.strokes);
-  if (!preflight.valid) {
-    return {
-      ok: false,
-      error: preflight.errors[0] || 'Dữ liệu nét vẽ không hợp lệ.',
-      retryable: false,
-      code: 'validation_error',
-    };
-  }
-
-  let questionDocId: string;
-  try {
-    questionDocId = toAnnotationDocId(params.questionKey);
-  } catch {
-    return {
-      ok: false,
-      error: 'Mã định danh ổn định của câu hỏi không hợp lệ.',
-      retryable: false,
-      code: 'validation_error',
-    };
-  }
-
-  const resolvedSourceQuestionId = (
-    params.sourceQuestionId ||
-    params.sourceQuestion?.id ||
-    params.sourceQuestion?.questionId ||
-    params.questionKey
-  )
-    .trim()
-    .slice(0, 200);
-
-  const stemFingerprint = params.sourceQuestion
-    ? computeQuestionStemFingerprint(params.sourceQuestion)
-    : undefined;
-
-  const requestBody: Record<string, unknown> = stripUndefinedDeep({
+  const adapter = createClientFirestoreCorrectionAdapter(db);
+  return persistQuestionAnnotationWithAdapter(adapter, {
+    teacherId: uid,
+    workspaceId: params.workspaceId,
     examId: params.examId,
-    questionKey: params.questionKey.trim(),
-    sourceQuestionId: resolvedSourceQuestionId,
-    ...(stemFingerprint ? { questionStemFingerprint: stemFingerprint } : {}),
+    questionKey: params.questionKey,
+    sourceQuestion: params.sourceQuestion,
+    sourceQuestionId: params.sourceQuestionId,
     strokes: params.strokes,
-    ...(params.areaHeightPx !== undefined ? { areaHeightPx: params.areaHeightPx } : {}),
-    ...(params.minHeightPx !== undefined ? { minHeightPx: params.minHeightPx } : {}),
-    ...(params.paperStyle && VALID_PAPER_STYLES.has(params.paperStyle)
-      ? { paperStyle: params.paperStyle }
-      : {}),
+    areaHeightPx: params.areaHeightPx,
+    minHeightPx: params.minHeightPx,
+    paperStyle: params.paperStyle,
+    expectedBaseRevision: params.expectedBaseRevision,
+    hadPreviousChunks: params.hadPreviousChunks,
   });
-
-  try {
-    const resp = await fetch(
-      `/api/correction/workspaces/${encodeURIComponent(params.workspaceId)}/annotations/${encodeURIComponent(questionDocId)}`,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify(requestBody),
-      }
-    );
-
-    const parsed = (await resp.json().catch(() => null)) as
-      | (CorrectionSaveResult<HydratedQuestionAnnotation> & { error?: string })
-      | null;
-
-    if (resp.ok && parsed?.ok) {
-      return {
-        ok: true,
-        data: parsed.data,
-        ...(parsed.warnings && parsed.warnings.length > 0 ? { warnings: parsed.warnings } : {}),
-        ...(parsed.staleCleanupFailed ? { staleCleanupFailed: true } : {}),
-        retryable: false,
-      };
-    }
-
-    const fallbackCode: CorrectionSaveResult['code'] =
-      resp.status === 413
-        ? 'payload_too_large'
-        : resp.status === 400
-        ? 'validation_error'
-        : resp.status === 401 || resp.status === 403
-        ? 'permission_denied'
-        : 'network_or_storage';
-
-    const retryable =
-      parsed?.retryable !== undefined
-        ? Boolean(parsed.retryable)
-        : resp.status >= 500 || resp.status === 429;
-
-    return {
-      ok: false,
-      error:
-        parsed?.error ||
-        (resp.status === 401 || resp.status === 403
-          ? 'Bạn không có quyền truy cập hoặc lưu vào không gian chữa đề này.'
-          : 'Không thể lưu dữ liệu bài chữa đề lúc này. Vui lòng thử lại.'),
-      code: parsed?.code || fallbackCode,
-      retryable,
-    };
-  } catch (err) {
-    const classified = classifyFirestoreError(err);
-    return {
-      ok: false,
-      error: classified.message,
-      retryable: true,
-      code: 'network_or_storage',
-    };
-  }
 }
 
 /**
- * Deletes a teacher-private correction workspace along with its per-question annotations
- * and any overflow stroke chunks through the server-authoritative cascade-delete endpoint.
- * Never touches the source examination.
+ * Physical workspace deletion is intentionally locked in Firestore Rules (`allow delete: if false`)
+ * under the Client SDK architecture so subcollections (`question_annotations`, `stroke_chunks`)
+ * can never be left orphaned without server-side recursive delete credentials.
  */
 export async function deleteCorrectionWorkspace(
   workspaceId: string
@@ -687,57 +715,11 @@ export async function deleteCorrectionWorkspace(
     };
   }
 
-  let token: string;
-  try {
-    token = await requireAuthBearerToken();
-  } catch (err) {
-    const classified = classifyFirestoreError(err);
-    return {
-      ok: false,
-      error: classified.message,
-      retryable: false,
-      code: 'permission_denied',
-    };
-  }
-
-  try {
-    const resp = await fetch(
-      `/api/correction/workspaces/${encodeURIComponent(workspaceId)}`,
-      {
-        method: 'DELETE',
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
-      }
-    );
-
-    const parsed = (await resp.json().catch(() => null)) as
-      | (CorrectionSaveResult & { error?: string })
-      | null;
-
-    if (resp.ok && parsed?.ok) {
-      return { ok: true, retryable: false };
-    }
-
-    return {
-      ok: false,
-      error:
-        parsed?.error ||
-        (resp.status === 401 || resp.status === 403
-          ? 'Bạn không có quyền xóa không gian chữa đề này.'
-          : 'Không thể xóa không gian chữa đề lúc này. Vui lòng thử lại.'),
-      code:
-        parsed?.code ||
-        (resp.status === 401 || resp.status === 403 ? 'permission_denied' : 'network_or_storage'),
-      retryable: resp.status >= 500 || resp.status === 429,
-    };
-  } catch (err) {
-    const classified = classifyFirestoreError(err);
-    return {
-      ok: false,
-      error: classified.message,
-      retryable: true,
-      code: 'network_or_storage',
-    };
-  }
+  return {
+    ok: false,
+    error:
+      'Xóa vật lý không gian chữa đề đang bị khóa ở chế độ lưu trực tiếp để tránh để lại dữ liệu mồ côi.',
+    code: 'permission_denied',
+    retryable: false,
+  };
 }

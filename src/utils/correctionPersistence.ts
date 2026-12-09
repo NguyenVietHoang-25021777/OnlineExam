@@ -29,6 +29,27 @@ import {
   validateStrokesList,
 } from './correctionWorkspace.js';
 
+export class CorrectionRevisionConflictError extends Error {
+  readonly code = 'revision_conflict' as const;
+  readonly expectedRevision: number;
+  readonly actualRevision: number;
+
+  constructor(expectedRevision: number, actualRevision: number, message?: string) {
+    super(
+      message ||
+        `Xung đột phiên bản bài giải (kỳ vọng rev ${expectedRevision}, hiện tại rev ${actualRevision}).`
+    );
+    this.name = 'CorrectionRevisionConflictError';
+    this.expectedRevision = expectedRevision;
+    this.actualRevision = actualRevision;
+  }
+}
+
+export interface AtomicCommitResult {
+  committedRevision: number;
+  previousOverflowChunkCount: number;
+}
+
 export interface CorrectionPersistenceAdapter {
   writeStrokeChunk(
     workspaceId: string,
@@ -37,13 +58,18 @@ export interface CorrectionPersistenceAdapter {
   ): Promise<void>;
   /**
    * Atomically commits BOTH the parent QuestionAnnotationDoc and the workspace's
-   * questionSummaries[questionDocId] entry (implemented via Firestore writeBatch).
+   * questionSummaries[questionDocId] entry (implemented via Firestore runTransaction).
+   * Must perform all reads before writes and throw CorrectionRevisionConflictError if
+   * `expectedBaseRevision` does not match the current persisted revision.
    */
   commitAnnotationAndSummaryAtomic(
     workspaceId: string,
     annotationDoc: QuestionAnnotationDoc,
-    summary: CorrectionQuestionSummary
-  ): Promise<void>;
+    summary: CorrectionQuestionSummary,
+    options?: {
+      expectedBaseRevision?: number;
+    }
+  ): Promise<AtomicCommitResult | void>;
   listStrokeChunks(workspaceId: string, questionDocId: string): Promise<StrokeChunkDoc[]>;
   deleteStrokeChunk(
     workspaceId: string,
@@ -54,6 +80,7 @@ export interface CorrectionPersistenceAdapter {
     message: string;
     code: CorrectionSaveResult['code'];
     retryable: boolean;
+    conflictInfo?: { expectedRevision: number; actualRevision: number };
   };
 }
 
@@ -69,6 +96,10 @@ export interface PersistQuestionAnnotationInput {
   areaHeightPx?: number;
   minHeightPx?: number;
   paperStyle?: PaperBackgroundStyle;
+  /** Expected persisted revision before this save (0 for brand-new/legacy annotation). Enables OCC. */
+  expectedBaseRevision?: number;
+  /** Hint from loaded annotation state whether overflow chunks existed prior to this save. */
+  hadPreviousChunks?: boolean;
   /** Optional explicit generation token (primarily for deterministic testing) */
   generationOverride?: string;
   /** Optional partition overrides (primarily for testing conservative limits) */
@@ -81,11 +112,25 @@ export interface PersistQuestionAnnotationInput {
   };
 }
 
-function defaultClassifyError(err: unknown): {
+export function classifyCorrectionPersistenceError(err: unknown): {
   message: string;
   code: CorrectionSaveResult['code'];
   retryable: boolean;
+  conflictInfo?: { expectedRevision: number; actualRevision: number };
 } {
+  if (err instanceof CorrectionRevisionConflictError) {
+    return {
+      message:
+        'Bài giải của câu hỏi này vừa được cập nhật ở tab hoặc thiết bị khác. Vui lòng tải lại phiên bản mới nhất để tránh ghi đè nét vẽ.',
+      code: 'revision_conflict',
+      retryable: false,
+      conflictInfo: {
+        expectedRevision: err.expectedRevision,
+        actualRevision: err.actualRevision,
+      },
+    };
+  }
+
   const rawCode =
     typeof err === 'object' && err !== null && 'code' in err
       ? String((err as { code?: unknown }).code || '')
@@ -93,7 +138,26 @@ function defaultClassifyError(err: unknown): {
   const rawMessage = err instanceof Error ? err.message : String(err || 'Unknown storage error');
 
   if (
+    rawCode === 'revision_conflict' &&
+    typeof err === 'object' &&
+    err !== null &&
+    'expectedRevision' in err &&
+    'actualRevision' in err
+  ) {
+    const expectedRevision = Number((err as { expectedRevision?: unknown }).expectedRevision ?? 0);
+    const actualRevision = Number((err as { actualRevision?: unknown }).actualRevision ?? 0);
+    return {
+      message:
+        'Bài giải của câu hỏi này vừa được cập nhật ở tab hoặc thiết bị khác. Vui lòng tải lại phiên bản mới nhất để tránh ghi đè nét vẽ.',
+      code: 'revision_conflict',
+      retryable: false,
+      conflictInfo: { expectedRevision, actualRevision },
+    };
+  }
+
+  if (
     rawCode.includes('permission-denied') ||
+    rawCode.includes('unauthenticated') ||
     rawMessage.toLowerCase().includes('missing or insufficient permissions')
   ) {
     return {
@@ -112,6 +176,16 @@ function defaultClassifyError(err: unknown): {
       retryable: false,
     };
   }
+  if (
+    rawCode.includes('resource-exhausted') ||
+    rawMessage.toLowerCase().includes('quota exceeded')
+  ) {
+    return {
+      message: 'Hệ thống đang chạm giới hạn lưu trữ Firestore trong ngày. Nét vẽ vẫn được giữ nguyên trên trình duyệt.',
+      code: 'network_or_storage',
+      retryable: true,
+    };
+  }
   return {
     message: rawMessage || 'Không thể lưu dữ liệu lúc này. Vui lòng thử lại.',
     code: 'network_or_storage',
@@ -120,32 +194,45 @@ function defaultClassifyError(err: unknown): {
 }
 
 /**
- * Copy-on-write, failure-safe persistence protocol for independent per-question annotations.
+ * Copy-on-write, OCC-protected, failure-safe persistence protocol for independent per-question annotations.
  *
  * Guarantees:
  * 1. Validates every stroke and enforces conservative UTF-8 byte caps on parent doc,
  *    every overflow chunk doc, chunk count, and total payload BEFORE any write.
+ *    (Note: client pre-publish validation and `byteSizeEstimate` are client safeguards,
+ *    not independent Rules proofs; hard 1 MiB/doc cap is enforced by Firestore Engine.)
  * 2. Writes new overflow chunks under a fresh `chunkGeneration` token so existing committed
- *    chunks are NEVER overwritten or deleted before the new revision commits.
+ *    chunks are NEVER mutated or deleted before the new revision commits.
  * 3. Atomically commits parent `QuestionAnnotationDoc` + workspace `questionSummaries`
- *    in a single batch so partial parent/summary divergence cannot occur.
- * 4. Rolls back uncommitted chunks on failure and never silently reports success if any
- *    required write fails.
- * 5. Sweeps superseded previous-generation chunks ONLY AFTER commit succeeds; if stale
- *    cleanup fails, reports a non-fatal warning while committed data remains 100% readable
- *    via strict generation matching and will be cleaned on subsequent saves.
+ *    in a single OCC transaction so partial parent/summary divergence or stale overwrites
+ *    cannot occur.
+ * 4. Rolls back uncommitted chunks on failure (including `revision_conflict`) and never
+ *    silently reports success if any required write fails.
+ * 5. Sweeps superseded previous-generation chunks ONLY AFTER commit succeeds AND ONLY when
+ *    either the previous or new revision actually uses overflow chunks (avoiding wasted
+ *    `listStrokeChunks()` reads on inline-only saves). Cleanup failure surfaces a non-fatal
+ *    warning without losing the committed revision.
  */
 export async function persistQuestionAnnotationWithAdapter(
   adapter: CorrectionPersistenceAdapter,
   input: PersistQuestionAnnotationInput
 ): Promise<CorrectionSaveResult<HydratedQuestionAnnotation>> {
-  const classify = adapter.classifyError || defaultClassifyError;
+  const classify = adapter.classifyError || classifyCorrectionPersistenceError;
   const { teacherId, workspaceId, examId, questionKey, strokes } = input;
 
   if (!teacherId?.trim() || !isValidFirestoreDocId(workspaceId) || !questionKey?.trim()) {
     return {
       ok: false,
       error: 'Thiếu mã giáo viên, mã không gian hoặc mã câu hỏi ổn định.',
+      retryable: false,
+      code: 'validation_error',
+    };
+  }
+
+  if (!examId?.trim() || !isValidFirestoreDocId(examId.trim())) {
+    return {
+      ok: false,
+      error: 'Mã đề thi liên kết với bài giải không hợp lệ.',
       retryable: false,
       code: 'validation_error',
     };
@@ -206,6 +293,14 @@ export async function persistQuestionAnnotationWithAdapter(
     ? input.generationOverride?.trim() || generateChunkGenerationId()
     : 'none';
 
+  const expectedBaseRevision =
+    typeof input.expectedBaseRevision === 'number' &&
+    Number.isInteger(input.expectedBaseRevision) &&
+    input.expectedBaseRevision >= 0
+      ? input.expectedBaseRevision
+      : undefined;
+  const draftRevision = (expectedBaseRevision ?? 0) + 1;
+
   // Build and measure every chunk document before performing any write
   const chunkDocs: StrokeChunkDoc[] = [];
   let totalChunksBytes = 0;
@@ -226,6 +321,7 @@ export async function persistQuestionAnnotationWithAdapter(
       id: chunkId,
       workspaceId,
       teacherId,
+      examId: examId.trim(),
       questionDocId,
       generation: chunkGeneration,
       chunkIndex: i,
@@ -254,7 +350,7 @@ export async function persistQuestionAnnotationWithAdapter(
     id: questionDocId,
     workspaceId,
     teacherId,
-    examId,
+    examId: examId.trim(),
     questionKey,
     sourceQuestionId: (
       input.sourceQuestionId ||
@@ -275,6 +371,7 @@ export async function persistQuestionAnnotationWithAdapter(
     inlineByteSizeEstimate: 0,
     totalByteSizeEstimate: 0,
     contentMaxY,
+    revision: draftRevision,
     schemaVersion: 1,
     updatedAt: now,
   };
@@ -299,6 +396,10 @@ export async function persistQuestionAnnotationWithAdapter(
       await adapter.writeStrokeChunk(workspaceId, questionDocId, chDoc);
       writtenNewChunkIds.push(chDoc.id);
     }
+    // Client pre-publish completeness safeguard (NOT an independent security proof)
+    if (writtenNewChunkIds.length !== chunkDocs.length) {
+      throw new Error('Không thể xác nhận toàn bộ mảnh dữ liệu nét vẽ trước khi lưu.');
+    }
   } catch (err) {
     // Best-effort rollback of uncommitted chunks from this failed generation
     for (const chunkId of writtenNewChunkIds) {
@@ -314,20 +415,28 @@ export async function persistQuestionAnnotationWithAdapter(
       error: classified.message,
       retryable: classified.retryable,
       code: classified.code,
+      ...(classified.conflictInfo ? { conflictInfo: classified.conflictInfo } : {}),
     };
   }
 
-  // Phase 2: Atomic batch commit of parent QuestionAnnotationDoc + workspace questionSummaries
+  // Phase 2: Atomic OCC transaction commit of parent QuestionAnnotationDoc + workspace questionSummaries
   const summary: CorrectionQuestionSummary = {
     strokeCount: strokes.length,
     areaHeightPx,
+    revision: draftRevision,
     updatedAt: now,
   };
 
+  let commitOutcome: AtomicCommitResult | void;
   try {
-    await adapter.commitAnnotationAndSummaryAtomic(workspaceId, annotationDoc, summary);
+    commitOutcome = await adapter.commitAnnotationAndSummaryAtomic(
+      workspaceId,
+      annotationDoc,
+      summary,
+      expectedBaseRevision !== undefined ? { expectedBaseRevision } : undefined
+    );
   } catch (err) {
-    // Atomic commit failed -> previous parent doc & previous workspace summary are 100% intact.
+    // Atomic commit failed (or revision_conflict) -> previous parent doc & summary are 100% intact.
     // Best-effort rollback of newly written uncommitted chunks.
     for (const chunkId of writtenNewChunkIds) {
       try {
@@ -342,27 +451,42 @@ export async function persistQuestionAnnotationWithAdapter(
       error: classified.message,
       retryable: classified.retryable,
       code: classified.code,
+      ...(classified.conflictInfo ? { conflictInfo: classified.conflictInfo } : {}),
     };
   }
 
-  // Phase 3: Post-commit sweep of superseded previous-generation & orphaned uncommitted chunks
+  if (commitOutcome && typeof commitOutcome.committedRevision === 'number') {
+    annotationDoc.revision = commitOutcome.committedRevision;
+  }
+
+  // Phase 3: Conditional post-commit sweep of superseded previous-generation chunks.
+  // Spark quota optimization: SKIP listStrokeChunks() entirely when NEITHER the previous
+  // revision NOR the new revision has any overflow chunks.
+  const previousHadChunks =
+    commitOutcome && typeof commitOutcome.previousOverflowChunkCount === 'number'
+      ? commitOutcome.previousOverflowChunkCount > 0
+      : input.hadPreviousChunks === true;
+  const needsChunkSweep = chunkDocs.length > 0 || previousHadChunks;
+
   let staleCleanupFailed = false;
   const warnings: string[] = [];
-  const activeChunkIds = new Set(chunkDocs.map((c) => c.id));
 
-  try {
-    const existingChunks = await adapter.listStrokeChunks(workspaceId, questionDocId);
-    for (const ch of existingChunks) {
-      if (!activeChunkIds.has(ch.id)) {
-        try {
-          await adapter.deleteStrokeChunk(workspaceId, questionDocId, ch.id);
-        } catch {
-          staleCleanupFailed = true;
+  if (needsChunkSweep) {
+    const activeChunkIds = new Set(chunkDocs.map((c) => c.id));
+    try {
+      const existingChunks = await adapter.listStrokeChunks(workspaceId, questionDocId);
+      for (const ch of existingChunks) {
+        if (!activeChunkIds.has(ch.id)) {
+          try {
+            await adapter.deleteStrokeChunk(workspaceId, questionDocId, ch.id);
+          } catch {
+            staleCleanupFailed = true;
+          }
         }
       }
+    } catch {
+      staleCleanupFailed = true;
     }
-  } catch {
-    staleCleanupFailed = true;
   }
 
   if (staleCleanupFailed) {

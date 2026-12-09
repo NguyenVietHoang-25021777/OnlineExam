@@ -1024,7 +1024,7 @@ async function runTests() {
     assert.deepEqual(reloaded.strokes, [s1]);
   });
 
-  await test('30. All annotation height & stroke persistence goes exclusively through authenticated /api/correction/* endpoints', async () => {
+  await test('30. Annotation height & stroke persistence enforces strict validation and uses direct Client SDK OCC + hardened Firestore Rules', async () => {
     const store = new InMemoryServerStore();
 
     // Unauthenticated caller rejected (401)
@@ -1068,20 +1068,23 @@ async function runTests() {
     });
     assert.equal(rogueKey.valid, false);
 
-    // Static architecture verification: client service calls /api/correction/* and never writes directly to annotations/chunks
+    // Static architecture verification (Phase E.3B): client service persists via Firestore Client SDK runTransaction + hardened Rules
     const serviceSrc = fs.readFileSync(
       path.resolve(process.cwd(), 'src/services/correctionService.ts'),
       'utf8'
     );
-    assert.match(serviceSrc, /\/api\/correction\/workspaces\//);
-    assert.equal(serviceSrc.includes('writeBatch('), false);
-    assert.equal(serviceSrc.includes('deleteDoc('), false);
+    assert.equal(serviceSrc.includes('/api/correction/workspaces/'), false);
+    assert.equal(serviceSrc.includes('runTransaction('), true);
+    assert.equal(serviceSrc.includes('createClientFirestoreCorrectionAdapter'), true);
 
-    // Firestore Rules lockdown remains intact
+    // Hardened Firestore Rules OCC, immutable chunks, and physical workspace delete lock remain intact
     const rulesSrc = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+    const wsBlock = rulesSrc.slice(rulesSrc.indexOf('match /exam_correction_workspaces/{workspaceId}'));
+    assert.match(wsBlock, /isAtomicCorrectionSummarySync\(workspaceId\)/);
+    assert.match(wsBlock, /allow delete: if false;/);
     const annBlock = rulesSrc.slice(rulesSrc.indexOf('match /question_annotations/{questionDocId}'));
-    assert.match(annBlock, /allow create, update, delete: if false;/);
-    assert.match(annBlock, /match \/stroke_chunks\/\{chunkId\}[\s\S]*allow create, update, delete: if false;/);
+    assert.match(annBlock, /request\.resource\.data\.revision == 1/);
+    assert.match(annBlock, /match \/stroke_chunks\/\{chunkId\}[\s\S]*allow update: if false;/);
   });
 
   console.log(`\nAll ${passed} Phase D tests passed.`);

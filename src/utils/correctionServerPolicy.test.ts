@@ -622,27 +622,27 @@ async function runTests() {
     assert.equal(store.deletedPaths[2], `exam_correction_workspaces/${WORKSPACE_ID}`);
   });
 
-  // 11. Client boundary & rules regression guard
-  await test('Client correctionService uses server endpoints with zero direct Firestore write fallback and firestore.rules denies direct client writes', () => {
+  // 11. Phase E.3B Client SDK OCC boundary & rules regression guard
+  await test('Client correctionService uses direct Client SDK OCC transactions (no Express /api/correction upload) and firestore.rules enforces OCC + immutable chunks', () => {
     const serviceSrc = fs.readFileSync(
       path.resolve(process.cwd(), 'src/services/correctionService.ts'),
       'utf-8'
     );
-    assert.equal(serviceSrc.includes('/api/correction/workspaces/'), true);
-    assert.equal(serviceSrc.includes('writeBatch('), false);
-    assert.equal(serviceSrc.includes('deleteDoc('), false);
+    assert.equal(serviceSrc.includes('/api/correction/workspaces/'), false);
+    assert.equal(serviceSrc.includes('runTransaction('), true);
+    assert.equal(serviceSrc.includes('createClientFirestoreCorrectionAdapter'), true);
 
     const rulesSrc = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf-8');
-    assert.equal(rulesSrc.includes('isValidInkStrokeSample'), false);
-    assert.equal(rulesSrc.includes('strokes[0]'), false);
-    assert.equal(rulesSrc.includes('allow create, update, delete: if false;'), true);
+    assert.equal(rulesSrc.includes('isValidInkStrokeSample'), true);
+    assert.equal(rulesSrc.includes('isAtomicCorrectionSummarySync'), true);
+    assert.equal(rulesSrc.includes('hasBoundaryStrokeChunks'), true);
 
     const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf-8');
     assert.equal(
       serverSrc.includes("app.post('/api/correction/workspaces/:workspaceId/annotations/:questionDocId'"),
       true
     );
-    assert.equal(serverSrc.includes("app.delete('/api/correction/workspaces/:workspaceId'"), true);
+    assert.equal(serverSrc.includes('res.status(410)'), true);
   });
 
   console.log(`\nALL PHASE C SECURITY HARDENING TESTS PASSED! (${passed}/${passed})`);
