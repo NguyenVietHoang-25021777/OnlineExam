@@ -1,18 +1,18 @@
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { loadServerFirebaseConfig } from '../src/utils/serverFirebaseConfig.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const rootDir = path.resolve(__dirname, '..');
 
-// Load firebase config
-const configPath = path.resolve(rootDir, 'firebase-applet-config.json');
-let firebaseConfig: any = {};
-if (fs.existsSync(configPath)) {
-  firebaseConfig = JSON.parse(fs.readFileSync(configPath, 'utf-8'));
-}
-const apiKey = firebaseConfig.apiKey || process.env.VITE_FIREBASE_API_KEY || '';
+// Load firebase config (env-first, local JSON fallback only in non-production dev)
+const fbConfig = loadServerFirebaseConfig({
+  env: process.env,
+  candidateJsonPaths: [path.resolve(rootDir, 'firebase-applet-config.json')],
+});
+const apiKey = fbConfig.ok ? fbConfig.apiKey : '';
 const DEFAULT_ADMIN_EMAIL = 'nguyenviethoang474@gmail.com';
 
 // Parse command line arguments
@@ -32,8 +32,10 @@ async function provisionAdmin() {
   console.log('=====================================================');
   console.log(`Kiểm tra tài khoản mục tiêu: ${targetEmail}`);
 
-  if (!apiKey) {
-    console.error('[LỖI] Không tìm thấy Firebase API Key trong firebase-applet-config.json');
+  if (!fbConfig.ok || !apiKey) {
+    console.error(
+      `[LỖI] Cấu hình Firebase không hợp lệ hoặc thiếu API Key: ${fbConfig.error || 'Set FIREBASE_API_KEY / VITE_FIREBASE_API_KEY.'}`
+    );
     process.exit(1);
   }
 

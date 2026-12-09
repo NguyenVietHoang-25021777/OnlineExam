@@ -14,9 +14,9 @@
  *
  * NEVER modifies any data and NEVER prints secret values, tokens, or personal emails.
  */
-import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { loadServerFirebaseConfig } from '../src/utils/serverFirebaseConfig.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -40,15 +40,22 @@ function record(area: CheckResult['area'], name: string, status: CheckStatus, de
 }
 
 async function checkFirebaseAdminDoc() {
-  const configPath = path.resolve(rootDir, 'firebase-applet-config.json');
-  if (!fs.existsSync(configPath)) {
-    record('Firebase', 'Config file', 'FAIL', 'firebase-applet-config.json not found.');
+  const fbConfig = loadServerFirebaseConfig({
+    env: process.env,
+    candidateJsonPaths: [path.resolve(rootDir, 'firebase-applet-config.json')],
+  });
+  if (!fbConfig.ok) {
+    record(
+      'Firebase',
+      'Config resolution',
+      'FAIL',
+      fbConfig.error || 'Firebase configuration is missing or invalid.'
+    );
     return;
   }
-  const config = JSON.parse(fs.readFileSync(configPath, 'utf-8'));
-  const projectId: string = config.projectId;
-  const databaseId: string = config.firestoreDatabaseId || '(default)';
-  const apiKey: string = config.apiKey;
+  const projectId: string = fbConfig.projectId;
+  const databaseId: string = fbConfig.databaseId;
+  const apiKey: string = fbConfig.apiKey;
 
   const idToken = (process.env.ADMIN_ID_TOKEN || '').trim();
   if (!idToken) {

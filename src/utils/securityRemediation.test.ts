@@ -846,7 +846,7 @@ const studentA: AuthContext = { uid: 'student_a', email: 'sa@example.com', role:
 
   // Firebase config & Emulator test suite & Production security verifier exist
   const firebaseJson = JSON.parse(fs.readFileSync(path.join(rootDir, 'firebase.json'), 'utf-8'));
-  assert.equal(firebaseJson.firestore[0].database, 'ai-studio-18d5f1de-e52a-45d8-901b-74666407ad8e');
+  assert.equal(firebaseJson.firestore[0].database, '(default)');
   assert.equal(firebaseJson.firestore[0].rules, 'firestore.rules');
   const firebaserc = JSON.parse(fs.readFileSync(path.join(rootDir, '.firebaserc'), 'utf-8'));
   assert.equal(firebaserc.projects.default, 'noted-coast-bv4kj');
@@ -863,6 +863,8 @@ const studentA: AuthContext = { uid: 'student_a', email: 'sa@example.com', role:
     path.join(rootDir, 'src', 'utils', 'authoritativeAttemptStore.ts'),
     path.join(rootDir, 'src', 'utils', 'serverAuthPolicy.ts'),
     path.join(rootDir, 'src', 'utils', 'firestoreAdminClient.ts'),
+    path.join(rootDir, 'src', 'utils', 'firebaseConfigResolver.ts'),
+    path.join(rootDir, 'src', 'utils', 'serverFirebaseConfig.ts'),
     path.join(rootDir, 'src', 'utils', 'examStandard.ts'),
     path.join(rootDir, 'src', 'utils', 'latexParser.ts'),
     path.join(rootDir, 'src', 'utils', 'tikzRenderer.ts'),

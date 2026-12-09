@@ -6,24 +6,26 @@
  *
  * This script NEVER writes to Firestore or modifies any production data.
  */
-import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { loadServerFirebaseConfig } from '../src/utils/serverFirebaseConfig.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const rootDir = path.resolve(__dirname, '..');
 
 async function main() {
-  const configPath = path.resolve(rootDir, 'firebase-applet-config.json');
-  if (!fs.existsSync(configPath)) {
-    console.error('[PREFLIGHT FAIL] firebase-applet-config.json not found.');
+  const fbConfig = loadServerFirebaseConfig({
+    env: process.env,
+    candidateJsonPaths: [path.resolve(rootDir, 'firebase-applet-config.json')],
+  });
+  if (!fbConfig.ok) {
+    console.error(`[PREFLIGHT FAIL] ${fbConfig.error || 'Firebase configuration is missing or invalid.'}`);
     process.exit(1);
   }
-  const config = JSON.parse(fs.readFileSync(configPath, 'utf-8'));
-  const projectId = config.projectId;
-  const databaseId = config.firestoreDatabaseId || '(default)';
-  const apiKey = config.apiKey;
+  const projectId = fbConfig.projectId;
+  const databaseId = fbConfig.databaseId;
+  const apiKey = fbConfig.apiKey;
 
   const idToken = (process.env.ADMIN_ID_TOKEN || '').trim();
   if (!idToken) {

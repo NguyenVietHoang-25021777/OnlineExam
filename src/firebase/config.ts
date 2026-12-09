@@ -2,25 +2,49 @@ import { initializeApp } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
 import { initializeFirestore, getFirestore, doc, getDocFromServer } from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
-import firebaseConfig from '../../firebase-applet-config.json';
+import localFirebaseJsonConfig from '../../firebase-applet-config.json';
+import { resolveClientFirebaseConfig } from '../utils/firebaseConfigResolver';
 
-// Resolves Firebase Storage bucket (supports environment override or default project bucket)
-const rawBucket = (typeof import.meta !== 'undefined' && import.meta.env?.VITE_FIREBASE_STORAGE_BUCKET) || firebaseConfig.storageBucket || `${firebaseConfig.projectId}.firebasestorage.app`;
-export const storageBucket = rawBucket.replace(/^gs:\/\//, '');
+const viteEnv =
+  typeof import.meta !== 'undefined' && import.meta.env
+    ? (import.meta.env as Record<string, string | boolean | undefined>)
+    : {};
+const isProdBuild = Boolean(viteEnv.PROD);
+
+// Production strictly requires VITE_FIREBASE_* environment variables and NEVER falls back to local JSON.
+const resolvedFirebaseConfig = resolveClientFirebaseConfig({
+  env: viteEnv,
+  localJsonConfig: isProdBuild ? null : localFirebaseJsonConfig,
+  isProduction: isProdBuild,
+});
+
+export const firebaseProjectId = resolvedFirebaseConfig.projectId;
+export const firestoreDatabaseId = resolvedFirebaseConfig.firestoreDatabaseId;
+export const storageBucket = resolvedFirebaseConfig.storageBucket;
 
 export const app = initializeApp({
-  ...firebaseConfig,
-  storageBucket
+  projectId: resolvedFirebaseConfig.projectId,
+  apiKey: resolvedFirebaseConfig.apiKey,
+  authDomain: resolvedFirebaseConfig.authDomain,
+  appId: resolvedFirebaseConfig.appId,
+  storageBucket: resolvedFirebaseConfig.storageBucket,
+  ...(resolvedFirebaseConfig.messagingSenderId
+    ? { messagingSenderId: resolvedFirebaseConfig.messagingSenderId }
+    : {}),
+  ...(resolvedFirebaseConfig.measurementId
+    ? { measurementId: resolvedFirebaseConfig.measurementId }
+    : {}),
 });
+
 export const db = (() => {
   try {
     return initializeFirestore(
       app,
       { ignoreUndefinedProperties: true },
-      firebaseConfig.firestoreDatabaseId
+      resolvedFirebaseConfig.firestoreDatabaseId
     );
   } catch {
-    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+    return getFirestore(app, resolvedFirebaseConfig.firestoreDatabaseId);
   }
 })();
 export const auth = getAuth(app);

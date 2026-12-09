@@ -9,8 +9,7 @@
  * NEVER logs or exposes private keys or tokens.
  */
 import crypto from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
+import { loadServerFirestoreTarget } from './serverFirebaseConfig.js';
 
 export interface FirebaseServiceAccountConfig {
   projectId: string;
@@ -27,33 +26,9 @@ interface CachedAccessToken {
 
 let cachedToken: CachedAccessToken | null = null;
 
-function readDefaultProjectConfig(): { projectId: string; databaseId: string } {
-  try {
-    const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
-    if (fs.existsSync(cfgPath)) {
-      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
-      return {
-        projectId: String(parsed.projectId || '').trim(),
-        databaseId: String(parsed.firestoreDatabaseId || '(default)').trim(),
-      };
-    }
-  } catch {
-    // ignore fallback read errors
-  }
-  return { projectId: '', databaseId: '(default)' };
-}
-
 export function parseServiceAccountFromEnv(
   env: Record<string, string | undefined> = process.env
 ): FirebaseServiceAccountConfig | null {
-  const defaults = readDefaultProjectConfig();
-  const databaseId = (
-    env.FIREBASE_FIRESTORE_DATABASE_ID ||
-    env.FIREBASE_DATABASE_ID ||
-    defaults.databaseId ||
-    '(default)'
-  ).trim();
-
   const rawJson = (env.FIREBASE_SERVICE_ACCOUNT_JSON || '').trim();
   if (rawJson) {
     try {
@@ -63,17 +38,29 @@ export function parseServiceAccountFromEnv(
       const parsed = JSON.parse(decoded);
       const clientEmail = String(parsed.client_email || parsed.clientEmail || '').trim();
       const privateKey = String(parsed.private_key || parsed.privateKey || '').replace(/\\n/g, '\n').trim();
-      const projectId = String(parsed.project_id || parsed.projectId || env.FIREBASE_PROJECT_ID || defaults.projectId || '').trim();
+      const saProjectId = String(parsed.project_id || parsed.projectId || '').trim();
+      const target = loadServerFirestoreTarget({
+        env,
+        serviceAccountProjectId: saProjectId || undefined,
+      });
       if (
+        target.ok &&
+        target.projectId &&
+        target.databaseId &&
         clientEmail &&
         clientEmail.includes('@') &&
         privateKey &&
         privateKey.includes('BEGIN') &&
-        privateKey.includes('PRIVATE KEY') &&
-        projectId
+        privateKey.includes('PRIVATE KEY')
       ) {
-        return { projectId, databaseId, clientEmail, privateKey };
+        return {
+          projectId: target.projectId,
+          databaseId: target.databaseId,
+          clientEmail,
+          privateKey,
+        };
       }
+      return null;
     } catch {
       return null;
     }
@@ -81,19 +68,27 @@ export function parseServiceAccountFromEnv(
 
   const clientEmail = (env.FIREBASE_CLIENT_EMAIL || '').trim();
   const privateKey = (env.FIREBASE_PRIVATE_KEY || '').replace(/\\n/g, '\n').trim();
-  const projectId = (env.FIREBASE_PROJECT_ID || defaults.projectId || '').trim();
   if (
-    clientEmail &&
-    clientEmail.includes('@') &&
-    privateKey &&
-    privateKey.includes('BEGIN') &&
-    privateKey.includes('PRIVATE KEY') &&
-    projectId
+    !clientEmail ||
+    !clientEmail.includes('@') ||
+    !privateKey ||
+    !privateKey.includes('BEGIN') ||
+    !privateKey.includes('PRIVATE KEY')
   ) {
-    return { projectId, databaseId, clientEmail, privateKey };
+    return null;
   }
 
-  return null;
+  const target = loadServerFirestoreTarget({ env });
+  if (!target.ok || !target.projectId || !target.databaseId) {
+    return null;
+  }
+
+  return {
+    projectId: target.projectId,
+    databaseId: target.databaseId,
+    clientEmail,
+    privateKey,
+  };
 }
 
 export function isServerFirestoreAdminConfigured(

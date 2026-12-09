@@ -10,6 +10,7 @@ import {
   Key
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { firebaseProjectId, firestoreDatabaseId } from '../../firebase/config';
 
 export const SecurityPermissionsView: React.FC = () => {
   const { profile, effectiveRole } = useAuth();
@@ -100,9 +101,10 @@ export const SecurityPermissionsView: React.FC = () => {
               <span>Cơ sở dữ liệu Firestore</span>
             </div>
             <p className="text-[11px] leading-relaxed">
-              Dự án kết nối: <code className="font-mono font-bold">noted-coast-bv4kj</code>
+              Dự án kết nối: <code className="font-mono font-bold">{firebaseProjectId}</code> (DB:{' '}
+              <code className="font-mono font-bold">{firestoreDatabaseId}</code>)
               <br />
-              Đã triển khai bộ quy tắc an toàn bảo vệ 6 collections trọng yếu.
+              Đã triển khai bộ quy tắc an toàn bảo vệ các collections trọng yếu.
             </p>
           </div>
         </div>

@@ -37,6 +37,7 @@ import {
   adminUpsertFirestoreDocument,
   isServerFirestoreAdminConfigured,
 } from './src/utils/firestoreAdminClient.js';
+import { loadServerFirebaseConfig } from './src/utils/serverFirebaseConfig.js';
 import {
   authorizeTeacherManualGrade,
   filterAttemptsForCaller,
@@ -154,32 +155,40 @@ const ExtractedDocumentResponseSchema = z.object({
   questions: z.array(ExtractedQuestionSchema)
 });
 
-// --- FIREBASE CONFIGURATION & REST HELPERS ---
-const candidateFirebaseConfigPaths = [
-  path.resolve(__dirname, 'firebase-applet-config.json'),
-  path.resolve(process.cwd(), 'firebase-applet-config.json'),
-  path.resolve(__dirname, '..', 'firebase-applet-config.json')
-];
-let firebaseConfig: any = {};
-for (const candidatePath of candidateFirebaseConfigPaths) {
-  try {
-    if (fs.existsSync(candidatePath)) {
-      firebaseConfig = JSON.parse(fs.readFileSync(candidatePath, 'utf-8'));
-      break;
-    }
-  } catch (e) {
-    console.warn(`Could not read firebase-applet-config.json from ${candidatePath}:`, e);
-  }
-}
-const FIREBASE_API_KEY = firebaseConfig.apiKey || process.env.VITE_FIREBASE_API_KEY || process.env.FIREBASE_API_KEY || '';
+// --- FIREBASE CONFIGURATION & REST HELPERS (UNIFIED ENV-FIRST, FAIL-CLOSED) ---
+const serverFirebaseConfig = loadServerFirebaseConfig({
+  env: process.env,
+  candidateJsonPaths: [
+    path.resolve(__dirname, 'firebase-applet-config.json'),
+    path.resolve(process.cwd(), 'firebase-applet-config.json'),
+    path.resolve(__dirname, '..', 'firebase-applet-config.json'),
+  ],
+});
+const FIREBASE_API_KEY = serverFirebaseConfig.apiKey;
 const PRIMARY_TEACHER_EMAIL = (process.env.PRIMARY_ADMIN_EMAIL || '').trim();
-const fsDb =
-  firebaseConfig.firestoreDatabaseId ||
-  process.env.FIREBASE_FIRESTORE_DATABASE_ID ||
-  process.env.FIREBASE_DATABASE_ID ||
-  '(default)';
-const firebaseProjectId = firebaseConfig.projectId || process.env.FIREBASE_PROJECT_ID || 'noted-coast-bv4kj';
-const baseDocUrl = `https://firestore.googleapis.com/v1/projects/${firebaseProjectId}/databases/${fsDb}/documents`;
+const fsDb = serverFirebaseConfig.databaseId;
+const firebaseProjectId = serverFirebaseConfig.projectId;
+const baseDocUrl = serverFirebaseConfig.baseDocUrl;
+
+if (!serverFirebaseConfig.ok) {
+  console.error(
+    `[Firebase Config] FAIL-CLOSED (${serverFirebaseConfig.errorCode || 'UNCONFIGURED'}): ${serverFirebaseConfig.error}`
+  );
+}
+
+// Fail-closed guard: refuse API requests (except /api/health) when Firebase server config is missing or split-brain
+app.use('/api', (req, res, next) => {
+  if (req.path === '/health') {
+    return next();
+  }
+  if (!serverFirebaseConfig.ok) {
+    return res.status(503).json({
+      error: 'Máy chủ chưa được cấu hình Firebase hợp lệ. Vui lòng liên hệ quản trị viên.',
+      code: serverFirebaseConfig.errorCode || 'FIREBASE_SERVER_CONFIG_MISSING',
+    });
+  }
+  return next();
+});
 
 function normalizeBearerHeader(authHeader?: string): string {
   if (!authHeader) return '';
@@ -278,6 +287,7 @@ interface VerifiedAuthUser {
 const tokenVerificationCache = new Map<string, { user: VerifiedAuthUser; expiresAt: number }>();
 
 async function verifyFirebaseTokenFromHeader(authHeader?: string): Promise<VerifiedAuthUser | null> {
+  if (!serverFirebaseConfig.ok || !FIREBASE_API_KEY) return null;
   if (!authHeader) return null;
   const token = authHeader.startsWith('Bearer ') ? authHeader.substring(7).trim() : authHeader.trim();
   if (!token) return null;
@@ -288,7 +298,7 @@ async function verifyFirebaseTokenFromHeader(authHeader?: string): Promise<Verif
   }
 
   try {
-    const url = `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${FIREBASE_API_KEY}`;
+    const url = `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(FIREBASE_API_KEY)}`;
     const resp = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
