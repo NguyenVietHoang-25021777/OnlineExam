@@ -13,7 +13,8 @@ import {
   Lock,
   RefreshCw,
   History,
-  Eye
+  Eye,
+  PenTool
 } from 'lucide-react';
 import {
   Examination,
@@ -56,6 +57,7 @@ interface StudentExamsViewProps {
   approvedClassIds?: string[];
   student: Student;
   onStartExam: (exam: Examination, options?: { mode?: ExamLaunchMode; attemptId?: string }) => void;
+  onOpenCorrection?: (exam: Examination) => void;
 }
 
 const StudentExamsView: React.FC<StudentExamsViewProps> = ({
@@ -68,7 +70,8 @@ const StudentExamsView: React.FC<StudentExamsViewProps> = ({
   skills = [],
   approvedClassIds = [],
   student,
-  onStartExam
+  onStartExam,
+  onOpenCorrection
 }) => {
   const [selectedLeaderboardExam, setSelectedLeaderboardExam] = useState<Examination | null>(null);
   const [categoryTab, setCategoryTab] = useState<'all' | PracticeCategory>('all');
@@ -669,10 +672,20 @@ const StudentExamsView: React.FC<StudentExamsViewProps> = ({
                           >
                             Xem chi tiết
                           </button>
+                          {onOpenCorrection && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenCorrection(exam)}
+                              className="py-2 px-3 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer"
+                            >
+                              <PenTool className="w-3.5 h-3.5" />
+                              <span>Xem chữa đề</span>
+                            </button>
+                          )}
                         </div>
                       </>
                     ) : (
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <button
                           type="button"
                           disabled={!summary.canStartOrRetake}
@@ -694,6 +707,17 @@ const StudentExamsView: React.FC<StudentExamsViewProps> = ({
                               : 'Không khả dụng'}
                           </span>
                         </button>
+                        {onOpenCorrection && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenCorrection(exam)}
+                            className="py-2.5 px-3 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer"
+                            title="Xem bài chữa đề của giáo viên"
+                          >
+                            <PenTool className="w-3.5 h-3.5" />
+                            <span>Chữa đề</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => setSelectedLeaderboardExam(exam)}

@@ -110,6 +110,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { id: 'student_dashboard', label: 'Tổng quan học tập', icon: <LayoutDashboard className="w-5 h-5" /> },
     { id: 'my_classes', label: 'Lớp học của tôi', icon: <School className="w-5 h-5" /> },
     { id: 'my_assignments', label: 'Bài tập & Bài thi', icon: <ClipboardList className="w-5 h-5" /> },
+    { id: 'exam_correction', label: 'Xem chữa đề', icon: <PenTool className="w-5 h-5" /> },
     { id: 'physics_lab', label: 'Phòng thí nghiệm Vật lý', icon: <Atom className="w-5 h-5" /> },
     { id: 'my_results', label: 'Kết quả học tập', icon: <Award className="w-5 h-5" /> },
     { id: 'my_learning_progress', label: 'Bản đồ năng lực & AI', icon: <Brain className="w-5 h-5" /> },

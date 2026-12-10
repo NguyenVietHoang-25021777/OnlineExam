@@ -215,6 +215,24 @@ service cloud.firestore {
         isActiveTeacher();
     }
 
+    // Verify that an examination is published/active/completed so signed-in students may read its correction notes (read-only).
+    function isPublishedCorrectionExam(examId) {
+      let examPath = /databases/$(database)/documents/examinations/$(examId);
+      return examId is string &&
+        examId.size() > 0 &&
+        exists(examPath) &&
+        get(examPath).data.status in ['published', 'scheduled', 'active', 'completed'];
+    }
+
+    // Strictly read-only student access check for correction workspace subcollections (zero write privileges).
+    function canStudentReadCorrectionWorkspace(workspaceId) {
+      let wsPath = /databases/$(database)/documents/exam_correction_workspaces/$(workspaceId);
+      return isSignedIn() &&
+        isValidId(workspaceId) &&
+        exists(wsPath) &&
+        isPublishedCorrectionExam(get(wsPath).data.examId);
+    }
+
     // Verify ownership of a class document
     function isClassTeacher(classId) {
       return isTeacher() &&
@@ -1606,11 +1624,16 @@ service cloud.firestore {
       );
     }
 
-    // 19. Exam Correction Workspaces ("Chữa đề"): strictly teacher-private or admin; zero student access.
+    // 19. Exam Correction Workspaces ("Chữa đề"):
+    // - Write/edit/delete: strictly owner teacher or verified admin (ZERO student writes).
+    // - Read (get, list): owner teacher, verified admin, OR signed-in student strictly for
+    //   published/scheduled/active/completed examinations (read-only).
     // Phase E.3C: Expression-budget-optimized Client SDK persistence with OCC monotonic revisions,
     // atomic getAfter() summary verification, immutable copy-on-write chunks, and physical delete lock.
     match /exam_correction_workspaces/{workspaceId} {
-      allow get, list: if isAdmin() || (isSignedIn() && resource.data.teacherId == request.auth.uid && isActiveTeacher());
+      allow get, list: if isAdmin() ||
+        (isSignedIn() && resource.data.teacherId == request.auth.uid && isActiveTeacher()) ||
+        (isSignedIn() && isPublishedCorrectionExam(resource.data.examId));
       allow create: if isSignedIn() &&
         isValidId(workspaceId) &&
         request.resource.data.id == workspaceId &&
@@ -1638,9 +1661,11 @@ service cloud.firestore {
       allow delete: if false;
 
       // Independent per-question annotation records (keyed by collision-safe stable questionDocId).
-      // Strictly owner-teacher or verified admin; monotonic OCC revision enforced on create/update.
+      // Writes strictly owner-teacher or verified admin; students get strictly read-only access for published exams.
       match /question_annotations/{questionDocId} {
-        allow get, list: if isAdmin() || isCorrectionWorkspaceOwner(workspaceId);
+        allow get, list: if isAdmin() ||
+          isCorrectionWorkspaceOwner(workspaceId) ||
+          canStudentReadCorrectionWorkspace(workspaceId);
         allow create: if request.resource.data.revision == 1 &&
           canWriteQuestionAnnotation(workspaceId, questionDocId, true);
         allow update: if request.resource.data.revision == resource.data.get('revision', 0) + 1 &&
@@ -1652,7 +1677,9 @@ service cloud.firestore {
 
         // Immutable copy-on-write overflow stroke chunks for heavy single-question solutions.
         match /stroke_chunks/{chunkId} {
-          allow get, list: if isAdmin() || isCorrectionWorkspaceOwner(workspaceId);
+          allow get, list: if isAdmin() ||
+            isCorrectionWorkspaceOwner(workspaceId) ||
+            canStudentReadCorrectionWorkspace(workspaceId);
           allow create: if canCreateStrokeChunk(workspaceId, questionDocId, chunkId);
           // Chunks are strictly immutable (write-once copy-on-write).
           allow update: if false;

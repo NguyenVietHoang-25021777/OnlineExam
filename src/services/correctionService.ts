@@ -5,6 +5,7 @@ import {
   type Firestore,
   getDoc,
   getDocs,
+  limit,
   query,
   runTransaction,
   setDoc,
@@ -29,6 +30,7 @@ import {
   hydrateQuestionAnnotation,
   isValidFirestoreDocId,
   resolveStableQuestionKeysForExam,
+  toAnnotationDocId,
   VALID_PAPER_STYLES,
 } from '../utils/correctionWorkspace';
 import {
@@ -288,7 +290,7 @@ export async function loadOrCreateCorrectionWorkspace(
       sourceQuestionCount: Math.min(sourceQuestions.length, 300),
       sourceQuestionKeys,
       viewMode: 'focus' as CorrectionViewMode,
-      defaultPaperStyle: 'blank' as PaperBackgroundStyle,
+      defaultPaperStyle: 'lined' as PaperBackgroundStyle,
       autoExpandEnabled: true,
       palmRejectionEnabled: false,
       zoomLevel: 1,
@@ -659,6 +661,138 @@ export async function loadWorkspaceQuestionAnnotations(
     }
   }
   return byKey;
+}
+
+/**
+ * Loads a single question annotation (and its active-generation overflow stroke chunks if any).
+ * Used for lightweight single-question OCC conflict rebase without reloading the whole workspace.
+ */
+export async function loadSingleQuestionAnnotation(
+  workspaceId: string,
+  questionKey: string
+): Promise<HydratedQuestionAnnotation | null> {
+  requireSignedInUid();
+  if (!isValidFirestoreDocId(workspaceId) || !questionKey.trim()) return null;
+
+  const questionDocId = toAnnotationDocId(questionKey);
+  const annRef = doc(
+    db,
+    CORRECTION_WORKSPACES_COLLECTION,
+    workspaceId,
+    QUESTION_ANNOTATIONS_SUBCOLLECTION,
+    questionDocId
+  );
+  const annSnap = await getDoc(annRef);
+  if (!annSnap.exists()) return null;
+
+  const annDoc: QuestionAnnotationDoc = {
+    ...(annSnap.data() as QuestionAnnotationDoc),
+    id: annSnap.id,
+  };
+  let chunks: StrokeChunkDoc[] = [];
+  if (annDoc.overflowChunkCount > 0) {
+    chunks = await listStrokeChunksClientRead(db, workspaceId, annSnap.id);
+  }
+  return hydrateQuestionAnnotation(annDoc, chunks);
+}
+
+/**
+ * Strictly READ-ONLY loader for students viewing a teacher's published exam correction.
+ * - Never creates or updates any workspace or annotation document.
+ * - Never reads exam_answer_keys, exam_attempts, or homework_submissions.
+ * - Returns `workspace: null` cleanly when the teacher has not created correction notes yet.
+ */
+export async function loadCorrectionWorkspaceReadOnlyForStudent(
+  exam: Examination
+): Promise<
+  | {
+      ok: true;
+      workspace: ExamCorrectionWorkspace | null;
+      annotations: Record<string, HydratedQuestionAnnotation>;
+    }
+  | {
+      ok: false;
+      error: string;
+      code: CorrectionSaveResult['code'];
+    }
+> {
+  try {
+    requireSignedInUid();
+    let workspace: ExamCorrectionWorkspace | null = null;
+
+    // Fast path: direct doc read using the exam's owner teacherId (1 rule read)
+    const teacherUid = typeof exam.teacherId === 'string' ? exam.teacherId.trim() : '';
+    if (teacherUid) {
+      const candidateId = buildCorrectionWorkspaceId(teacherUid, exam.id, 'default');
+      if (isValidFirestoreDocId(candidateId)) {
+        try {
+          const directSnap = await getDoc(doc(db, CORRECTION_WORKSPACES_COLLECTION, candidateId));
+          if (directSnap.exists()) {
+            const raw = directSnap.data() as Partial<ExamCorrectionWorkspace>;
+            workspace = {
+              ...(raw as ExamCorrectionWorkspace),
+              id: directSnap.id,
+              autoExpandEnabled:
+                typeof raw.autoExpandEnabled === 'boolean' ? raw.autoExpandEnabled : true,
+            };
+          }
+        } catch (directErr) {
+          // If direct get fails (e.g., workspace doesn't exist yet and rules evaluate resource.data),
+          // fall through to the examId-scoped query below.
+          const msg = directErr instanceof Error ? directErr.message.toLowerCase() : '';
+          const code =
+            typeof directErr === 'object' && directErr !== null && 'code' in directErr
+              ? String((directErr as { code?: unknown }).code || '')
+              : '';
+          if (!code.includes('permission-denied') && !msg.includes('permission')) {
+            throw directErr;
+          }
+        }
+      }
+    }
+
+    // Fallback: query by examId (finds workspaces even if created by an admin or custom session)
+    if (!workspace) {
+      const q = query(
+        collection(db, CORRECTION_WORKSPACES_COLLECTION),
+        where('examId', '==', exam.id),
+        limit(5)
+      );
+      const snap = await getDocs(q);
+      if (!snap.empty) {
+        const sortedDocs = snap.docs
+          .map((docSnap) => {
+            const raw = docSnap.data() as Partial<ExamCorrectionWorkspace>;
+            return {
+              ...(raw as ExamCorrectionWorkspace),
+              id: docSnap.id,
+              autoExpandEnabled:
+                typeof raw.autoExpandEnabled === 'boolean' ? raw.autoExpandEnabled : true,
+            };
+          })
+          .sort((a, b) => {
+            const aTime = Date.parse(a.updatedAt || a.createdAt || '') || 0;
+            const bTime = Date.parse(b.updatedAt || b.createdAt || '') || 0;
+            return bTime - aTime;
+          });
+        workspace = sortedDocs[0] || null;
+      }
+    }
+
+    if (!workspace) {
+      return { ok: true, workspace: null, annotations: {} };
+    }
+
+    const annotations = await loadWorkspaceQuestionAnnotations(workspace.id);
+    return { ok: true, workspace, annotations };
+  } catch (err) {
+    const classified = classifyFirestoreError(err);
+    return {
+      ok: false,
+      error: classified.message,
+      code: classified.code,
+    };
+  }
 }
 
 export interface SaveQuestionAnnotationParams {

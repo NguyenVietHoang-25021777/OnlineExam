@@ -171,6 +171,7 @@ const MainApp: React.FC = () => {
   const [examAttempts, setExamAttempts] = useState<ExamAttempt[]>([]);
   const [takingExam, setTakingExam] = useState<Examination | null>(null);
   const [isCorrectionWorkspaceOpen, setIsCorrectionWorkspaceOpen] = useState(false);
+  const [studentCorrectionExam, setStudentCorrectionExam] = useState<Examination | null>(null);
   const [examSessionOptions, setExamSessionOptions] = useState<{
     mode?: 'resume_or_start' | 'retake' | 'view_result';
     attemptId?: string;
@@ -611,7 +612,6 @@ const MainApp: React.FC = () => {
       'questions',
       'exam_generator',
       'exam_monitoring',
-      'exam_correction',
       'results',
       'analytics',
       'weakness_analysis',
@@ -639,15 +639,15 @@ const MainApp: React.FC = () => {
       'my_profile'
     ];
 
-    if (effectiveRole === 'student') {
+    if (currentTab !== 'exam_correction') {
       setIsCorrectionWorkspaceOpen(false);
+    }
+
+    if (effectiveRole === 'student') {
       if (teacherOnlyTabs.includes(currentTab)) {
         setCurrentTab('student_dashboard');
       }
     } else {
-      if (currentTab !== 'exam_correction') {
-        setIsCorrectionWorkspaceOpen(false);
-      }
       if (studentOnlyTabs.includes(currentTab)) {
         setCurrentTab('dashboard');
       }
@@ -1626,11 +1626,7 @@ const MainApp: React.FC = () => {
       <div className="flex-1 flex flex-col md:flex-row">
         {/* If taking an exam or inside an active Chữa đề paper workspace, hide sidebar for full-viewport focus */}
         {!takingExam &&
-          !(
-            currentTab === 'exam_correction' &&
-            isCorrectionWorkspaceOpen &&
-            (effectiveRole === 'teacher' || effectiveRole === 'admin')
-          ) && (
+          !(currentTab === 'exam_correction' && isCorrectionWorkspaceOpen) && (
             <Sidebar
               currentTab={currentTab}
               onSelectTab={setCurrentTab}
@@ -1646,9 +1642,7 @@ const MainApp: React.FC = () => {
 
         <main
           className={`flex-1 ${
-            currentTab === 'exam_correction' &&
-            isCorrectionWorkspaceOpen &&
-            (effectiveRole === 'teacher' || effectiveRole === 'admin')
+            currentTab === 'exam_correction' && isCorrectionWorkspaceOpen
               ? 'p-0 overflow-hidden w-full max-w-none'
               : `${takingExam ? 'p-4 sm:p-6' : 'p-4 sm:p-6 md:p-8'} overflow-y-auto max-w-7xl mx-auto w-full`
           }`}
@@ -1884,15 +1878,31 @@ const MainApp: React.FC = () => {
                 <VirtualPhysicsLabView />
               )}
 
-              {/* Phase 5: Class Analytics & Learning Diagnostics */}
-              {currentTab === 'exam_correction' &&
-                (effectiveRole === 'teacher' || effectiveRole === 'admin') && (
-                  <ExamCorrectionWorkspaceView
-                    subjects={subjects}
-                    onWorkspaceActiveChange={setIsCorrectionWorkspaceOpen}
-                    showToast={showToast}
-                  />
-                )}
+              {/* Exam Correction Workspace ("Chữa đề"): Teacher/Admin edit mode + Student read-only mode */}
+              {currentTab === 'exam_correction' && (
+                <ExamCorrectionWorkspaceView
+                  subjects={subjects}
+                  onWorkspaceActiveChange={setIsCorrectionWorkspaceOpen}
+                  showToast={showToast}
+                  readOnly={effectiveRole === 'student'}
+                  studentExams={
+                    effectiveRole === 'student'
+                      ? examinations.filter((e) => {
+                          if (!['published', 'scheduled', 'active', 'completed'].includes(e.status)) {
+                            return false;
+                          }
+                          const classSet = new Set<string>(approvedClassIds);
+                          (currentStudent.classIds || []).forEach((cid) => classSet.add(cid));
+                          if (currentStudent.classId) classSet.add(currentStudent.classId);
+                          const cIds = e.classIds || (e.classId ? [e.classId] : []);
+                          return cIds.some((cid) => classSet.has(cid));
+                        })
+                      : []
+                  }
+                  initialExam={effectiveRole === 'student' ? studentCorrectionExam : null}
+                  onExitStudentView={() => setStudentCorrectionExam(null)}
+                />
+              )}
 
               {currentTab === 'analytics' && (
                 <ClassAnalyticsDashboard
@@ -2104,6 +2114,10 @@ const MainApp: React.FC = () => {
                   approvedClassIds={approvedClassIds}
                   student={currentStudent}
                   onStartExam={handleLaunchExam}
+                  onOpenCorrection={(exam) => {
+                    setStudentCorrectionExam(exam);
+                    setCurrentTab('exam_correction');
+                  }}
                 />
               )}
 
@@ -2180,12 +2194,8 @@ const MainApp: React.FC = () => {
         </main>
       </div>
 
-      {/* Persistent Floating Class Chat Widget (auto-hidden during active Chữa đề writing workspace; locked during exams) */}
-      {!(
-        currentTab === 'exam_correction' &&
-        isCorrectionWorkspaceOpen &&
-        (effectiveRole === 'teacher' || effectiveRole === 'admin')
-      ) && (
+      {/* Persistent Floating Class Chat Widget (auto-hidden during active Chữa đề workspace; locked during exams) */}
+      {!(currentTab === 'exam_correction' && isCorrectionWorkspaceOpen) && (
         <FloatingClassChatWidget
           classes={classes}
           students={students}

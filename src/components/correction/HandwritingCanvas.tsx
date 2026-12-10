@@ -51,6 +51,12 @@ export interface HandwritingCanvasProps {
   onCommitStrokes: (questionKey: string, nextStrokes: InkStroke[]) => void;
   /** Notifies workspace which question is actively being edited (for per-question undo/redo focus) */
   onActivateQuestion?: (questionKey: string) => void;
+  /** Height (in logical px) extending above y=0 over the question prompt for underlining/highlighting */
+  topOffsetPx?: number;
+  /** When true, renders strictly transparent overlay without paper background (paper sits beneath) */
+  overlayMode?: boolean;
+  /** Strictly read-only mode (e.g. student viewer): renders ink only, disables all editing interaction */
+  readOnly?: boolean;
 }
 
 interface ActiveTextEditorState {
@@ -115,18 +121,18 @@ type InteractionMode =
       dy: number;
     };
 
-function buildPaperPatternStyle(paperStyle: PaperBackgroundStyle): React.CSSProperties {
+export function buildPaperPatternStyle(paperStyle: PaperBackgroundStyle): React.CSSProperties {
   if (paperStyle === 'lined') {
     return {
       backgroundImage:
-        'repeating-linear-gradient(to bottom, transparent 0px, transparent 31px, rgba(148, 163, 184, 0.24) 31px, rgba(148, 163, 184, 0.24) 32px)',
-      backgroundPosition: '0 12px',
+        'linear-gradient(to right, transparent 43px, rgba(244, 63, 94, 0.14) 43px, rgba(244, 63, 94, 0.14) 44px, transparent 44px), repeating-linear-gradient(to bottom, transparent 0px, transparent 31px, rgba(148, 163, 184, 0.28) 31px, rgba(148, 163, 184, 0.28) 32px)',
+      backgroundPosition: '0 0, 0 12px',
     };
   }
   if (paperStyle === 'grid') {
     return {
       backgroundImage:
-        'linear-gradient(to right, rgba(148, 163, 184, 0.18) 1px, transparent 1px), linear-gradient(to bottom, rgba(148, 163, 184, 0.18) 1px, transparent 1px)',
+        'linear-gradient(to right, rgba(148, 163, 184, 0.2) 1px, transparent 1px), linear-gradient(to bottom, rgba(148, 163, 184, 0.2) 1px, transparent 1px)',
       backgroundSize: '28px 28px',
     };
   }
@@ -158,6 +164,9 @@ export const HandwritingCanvas: React.FC<HandwritingCanvasProps> = React.memo(
     onAutoExpandHeight,
     onCommitStrokes,
     onActivateQuestion,
+    topOffsetPx = 0,
+    overlayMode = false,
+    readOnly = false,
   }) => {
     const containerRef = useRef<HTMLDivElement | null>(null);
     const committedCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -167,12 +176,15 @@ export const HandwritingCanvas: React.FC<HandwritingCanvasProps> = React.memo(
     // Keep latest props in refs so pointer handlers stay zero-churn and never see stale closures
     const strokesRef = useRef<InkStroke[]>(strokes);
     strokesRef.current = strokes;
+    const safeTopOffsetPx = Math.max(0, Math.min(1950, Math.round(topOffsetPx)));
+    const topOffsetRef = useRef<number>(safeTopOffsetPx);
+    topOffsetRef.current = safeTopOffsetPx;
     const areaHeightRef = useRef<number>(areaHeightPx);
     areaHeightRef.current = areaHeightPx;
     const toolSettingsRef = useRef<CorrectionToolSettings>(toolSettings);
     toolSettingsRef.current = toolSettings;
-    const autoExpandEnabledRef = useRef<boolean>(autoExpandEnabled);
-    autoExpandEnabledRef.current = autoExpandEnabled;
+    const autoExpandEnabledRef = useRef<boolean>(autoExpandEnabled && !readOnly);
+    autoExpandEnabledRef.current = autoExpandEnabled && !readOnly;
     const onAutoExpandHeightRef = useRef<HandwritingCanvasProps['onAutoExpandHeight']>(
       onAutoExpandHeight
     );
@@ -245,7 +257,8 @@ export const HandwritingCanvas: React.FC<HandwritingCanvasProps> = React.memo(
         canvas.height = pixelHeight;
       }
 
-      ctx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
+      const topOffset = topOffsetRef.current;
+      ctx.setTransform(scaleX, 0, 0, scaleY, 0, topOffset * scaleY);
 
       const mode = interactionRef.current;
       const erasedPreviewIds = mode.kind === 'eraser' ? mode.erasedIds : undefined;
@@ -257,6 +270,7 @@ export const HandwritingCanvas: React.FC<HandwritingCanvasProps> = React.memo(
         selectedIds: selectedIdsRef.current,
         selectionDragOffset,
         editingTextId: textEditorRef.current?.existingStrokeId ?? null,
+        yMin: -topOffset,
       });
     }, []);
 
@@ -272,8 +286,14 @@ export const HandwritingCanvas: React.FC<HandwritingCanvasProps> = React.memo(
         canvas.height = pixelHeight;
       }
 
-      ctx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
-      ctx.clearRect(0, 0, CORRECTION_LOGICAL_SHEET_WIDTH, areaHeightRef.current);
+      const topOffset = topOffsetRef.current;
+      ctx.setTransform(scaleX, 0, 0, scaleY, 0, topOffset * scaleY);
+      ctx.clearRect(
+        0,
+        -topOffset,
+        CORRECTION_LOGICAL_SHEET_WIDTH,
+        topOffset + areaHeightRef.current
+      );
 
       const mode = interactionRef.current;
       if (mode.kind === 'freehand' && mode.points.length >= 3) {
@@ -357,15 +377,16 @@ export const HandwritingCanvas: React.FC<HandwritingCanvasProps> = React.memo(
       if (!el) return;
 
       const updateMetrics = () => {
+        const totalLogicalHeight = topOffsetRef.current + areaHeightRef.current;
         const cssWidth = el.clientWidth || CORRECTION_LOGICAL_SHEET_WIDTH;
-        const cssHeight = el.clientHeight || areaHeightRef.current;
+        const cssHeight = el.clientHeight || totalLogicalHeight;
         const baseDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
         const effectiveDpr = Math.min(3, Math.max(1, baseDpr * Math.max(1, zoomLevel)));
         canvasMetricsRef.current = computeHiDpiCanvasMetrics(
           cssWidth,
           cssHeight,
           CORRECTION_LOGICAL_SHEET_WIDTH,
-          areaHeightRef.current,
+          totalLogicalHeight,
           effectiveDpr
         );
         redrawCommitted();
@@ -381,7 +402,7 @@ export const HandwritingCanvas: React.FC<HandwritingCanvasProps> = React.memo(
       }
       window.addEventListener('resize', updateMetrics);
       return () => window.removeEventListener('resize', updateMetrics);
-    }, [areaHeightPx, zoomLevel, redrawCommitted, redrawLive]);
+    }, [areaHeightPx, safeTopOffsetPx, zoomLevel, redrawCommitted, redrawLive]);
 
     const maybeTriggerAutoExpand = useCallback(
       (contentBottomY: number) => {
@@ -478,7 +499,7 @@ export const HandwritingCanvas: React.FC<HandwritingCanvasProps> = React.memo(
 
     // Keyboard delete / escape for active selection on this canvas
     useEffect(() => {
-      if (selectedIds.size === 0) return;
+      if (readOnly || selectedIds.size === 0) return;
       const onKeyDown = (e: KeyboardEvent) => {
         const tag = (e.target as HTMLElement | null)?.tagName;
         if (tag === 'INPUT' || tag === 'TEXTAREA' || (e.target as HTMLElement | null)?.isContentEditable) {
@@ -493,28 +514,31 @@ export const HandwritingCanvas: React.FC<HandwritingCanvasProps> = React.memo(
       };
       window.addEventListener('keydown', onKeyDown);
       return () => window.removeEventListener('keydown', onKeyDown);
-    }, [selectedIds.size, handleDeleteSelected]);
+    }, [readOnly, selectedIds.size, handleDeleteSelected]);
 
-    const activeTool = spacePanActive ? 'pan' : toolSettings.activeTool;
+    const activeTool = readOnly ? 'pan' : spacePanActive ? 'pan' : toolSettings.activeTool;
 
     const getLogicalFromPointerEvent = useCallback((e: React.PointerEvent<HTMLCanvasElement>) => {
       const canvas = liveCanvasRef.current;
       if (!canvas) return { x: 0, y: 0, pressure: 0.5 };
       const rect = canvas.getBoundingClientRect();
-      const laidOutLogicalHeight =
-        canvas.clientHeight > 0 ? canvas.clientHeight : areaHeightRef.current;
+      const topOffset = topOffsetRef.current;
+      const laidOutSolutionHeight =
+        canvas.clientHeight > topOffset ? canvas.clientHeight - topOffset : areaHeightRef.current;
       return clientToLogicalPoint(
         e.clientX,
         e.clientY,
         rect,
         CORRECTION_LOGICAL_SHEET_WIDTH,
-        laidOutLogicalHeight,
-        e.pressure
+        laidOutSolutionHeight,
+        e.pressure,
+        topOffset
       );
     }, []);
 
     const handlePointerDown = useCallback(
       (e: React.PointerEvent<HTMLCanvasElement>) => {
+        if (readOnly) return;
         // Ignore right/middle click (allow middle-click pan in parent container)
         if (e.pointerType === 'mouse' && e.button !== 0) return;
 
@@ -565,7 +589,10 @@ export const HandwritingCanvas: React.FC<HandwritingCanvasProps> = React.memo(
             });
           } else {
             const clampedX = Math.max(12, Math.min(CORRECTION_LOGICAL_SHEET_WIDTH - 140, pt.x));
-            const clampedY = Math.max(8, Math.min(areaHeightRef.current - 36, pt.y - 8));
+            const clampedY = Math.max(
+              -topOffsetRef.current + 8,
+              Math.min(areaHeightRef.current - 36, pt.y - 8)
+            );
             setTextEditor({
               existingStrokeId: null,
               x: clampedX,
@@ -705,6 +732,7 @@ export const HandwritingCanvas: React.FC<HandwritingCanvasProps> = React.memo(
         onActivateQuestion,
         palmRejectionEnabled,
         questionKey,
+        readOnly,
         scheduleFrame,
         toolSettings,
       ]
@@ -728,10 +756,11 @@ export const HandwritingCanvas: React.FC<HandwritingCanvasProps> = React.memo(
         const canvas = liveCanvasRef.current;
         if (!canvas) return;
         const rect = canvas.getBoundingClientRect();
-        // Pair rect.height with the exact laid-out clientHeight so logical Y stays seamless
-        // across the frame where automatic expansion resizes the canvas.
-        const laidOutLogicalHeight =
-          canvas.clientHeight > 0 ? canvas.clientHeight : areaHeightRef.current;
+        const topOffset = topOffsetRef.current;
+        // Pair rect.height with the exact laid-out solution height so logical Y stays seamless
+        // across both the prompt overlay (y < 0) and automatic expansion frames.
+        const laidOutSolutionHeight =
+          canvas.clientHeight > topOffset ? canvas.clientHeight - topOffset : areaHeightRef.current;
 
         if (mode.kind === 'freehand') {
           const samples = coalesced && coalesced.length > 0 ? coalesced : [nativeEvt];
@@ -743,8 +772,9 @@ export const HandwritingCanvas: React.FC<HandwritingCanvasProps> = React.memo(
               sample.clientY,
               rect,
               CORRECTION_LOGICAL_SHEET_WIDTH,
-              laidOutLogicalHeight,
-              sample.pressure
+              laidOutSolutionHeight,
+              sample.pressure,
+              topOffset
             );
             const nowTs = sample.timeStamp || Date.now();
             const dt = Math.max(1, nowTs - mode.lastTimestampMs);
@@ -778,8 +808,9 @@ export const HandwritingCanvas: React.FC<HandwritingCanvasProps> = React.memo(
           e.clientY,
           rect,
           CORRECTION_LOGICAL_SHEET_WIDTH,
-          laidOutLogicalHeight,
-          e.pressure
+          laidOutSolutionHeight,
+          e.pressure,
+          topOffset
         );
 
         if (mode.kind === 'shape') {
@@ -958,19 +989,21 @@ export const HandwritingCanvas: React.FC<HandwritingCanvasProps> = React.memo(
 
     const handleDoubleClick = useCallback(
       (e: React.MouseEvent<HTMLCanvasElement>) => {
-        if (activeTool !== 'select' && activeTool !== 'text') return;
+        if (readOnly || (activeTool !== 'select' && activeTool !== 'text')) return;
         const canvas = liveCanvasRef.current;
         if (!canvas) return;
         const rect = canvas.getBoundingClientRect();
-        const laidOutLogicalHeight =
-          canvas.clientHeight > 0 ? canvas.clientHeight : areaHeightRef.current;
+        const topOffset = topOffsetRef.current;
+        const laidOutSolutionHeight =
+          canvas.clientHeight > topOffset ? canvas.clientHeight - topOffset : areaHeightRef.current;
         const pt = clientToLogicalPoint(
           e.clientX,
           e.clientY,
           rect,
           CORRECTION_LOGICAL_SHEET_WIDTH,
-          laidOutLogicalHeight,
-          0.5
+          laidOutSolutionHeight,
+          0.5,
+          topOffset
         );
         const hit = findTopmostStrokeAtPoint(strokesRef.current, pt.x, pt.y, 10);
         if (hit && hit.tool === 'text') {
@@ -986,7 +1019,7 @@ export const HandwritingCanvas: React.FC<HandwritingCanvasProps> = React.memo(
           });
         }
       },
-      [activeTool, toolSettings.textFontSize]
+      [activeTool, readOnly, toolSettings.textFontSize]
     );
 
     const selectionBox = useMemo(() => {
@@ -1013,43 +1046,49 @@ export const HandwritingCanvas: React.FC<HandwritingCanvasProps> = React.memo(
         ? 'cursor-default'
         : 'cursor-crosshair';
 
+    const totalHeightPx = safeTopOffsetPx + areaHeightPx;
+
     return (
       <div
         ref={containerRef}
         data-ink-canvas-for={questionKey}
         style={{
-          height: `${areaHeightPx}px`,
-          ...paperPatternStyle,
+          height: `${totalHeightPx}px`,
+          ...(overlayMode ? {} : paperPatternStyle),
         }}
-        className="relative w-full overflow-hidden bg-transparent select-none"
+        className={`relative w-full overflow-hidden bg-transparent select-none ${
+          readOnly || activeTool === 'pan' ? 'pointer-events-none' : ''
+        }`}
       >
-        {/* Layer 1: Committed vector ink canvas (transparent over paper ruling) */}
+        {/* Layer 1: Committed vector ink canvas (multiply keeps underlying printed question text razor-sharp) */}
         <canvas
           ref={committedCanvasRef}
           aria-hidden="true"
-          className="absolute inset-0 w-full h-full pointer-events-none"
+          className="absolute inset-0 w-full h-full pointer-events-none mix-blend-multiply"
         />
 
-        {/* Layer 2: Active live stroke & interaction canvas */}
-        <canvas
-          ref={liveCanvasRef}
-          role="application"
-          aria-label="Vùng viết tay bài giải"
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={(e) => finishInteraction(e, false)}
-          onPointerCancel={(e) => finishInteraction(e, true)}
-          onDoubleClick={handleDoubleClick}
-          style={{
-            touchAction: activeTool === 'pan' ? 'pan-x pan-y' : 'none',
-          }}
-          className={`absolute inset-0 w-full h-full ${cursorClass} ${
-            activeTool === 'pan' ? 'pointer-events-none' : 'pointer-events-auto'
-          }`}
-        />
+        {/* Layer 2: Active live stroke & interaction canvas (omitted in read-only mode) */}
+        {!readOnly && (
+          <canvas
+            ref={liveCanvasRef}
+            role="application"
+            aria-label="Vùng viết tay và gạch chân đề bài"
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={(e) => finishInteraction(e, false)}
+            onPointerCancel={(e) => finishInteraction(e, true)}
+            onDoubleClick={handleDoubleClick}
+            style={{
+              touchAction: activeTool === 'pan' ? 'pan-x pan-y' : 'none',
+            }}
+            className={`absolute inset-0 w-full h-full mix-blend-multiply ${cursorClass} ${
+              activeTool === 'pan' ? 'pointer-events-none' : 'pointer-events-auto'
+            }`}
+          />
+        )}
 
         {/* Floating mini action bar above selected strokes */}
-        {selectionBox && activeTool === 'select' && !textEditor && (
+        {!readOnly && selectionBox && activeTool === 'select' && !textEditor && (
           <div
             style={{
               left: `${Math.max(
@@ -1057,11 +1096,11 @@ export const HandwritingCanvas: React.FC<HandwritingCanvasProps> = React.memo(
                 Math.min(82, (selectionBox.minX / CORRECTION_LOGICAL_SHEET_WIDTH) * 100)
               )}%`,
               top: `${Math.max(
-                4,
-                ((selectionBox.minY - 38) / Math.max(1, areaHeightPx)) * 100
+                1,
+                ((selectionBox.minY + safeTopOffsetPx - 38) / Math.max(1, totalHeightPx)) * 100
               )}%`,
             }}
-            className="absolute z-20 inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-900 text-white shadow-md text-[11px]"
+            className="absolute z-20 pointer-events-auto inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-900 text-white shadow-md text-[11px]"
           >
             <span className="tabular-nums text-slate-300 pr-1">
               {selectedIds.size} nét
@@ -1105,13 +1144,13 @@ export const HandwritingCanvas: React.FC<HandwritingCanvasProps> = React.memo(
         )}
 
         {/* Inline paper-native Text Annotation Editor */}
-        {textEditor && (
+        {!readOnly && textEditor && (
           <div
             style={{
               left: `${(textEditor.x / CORRECTION_LOGICAL_SHEET_WIDTH) * 100}%`,
-              top: `${(textEditor.y / Math.max(1, areaHeightPx)) * 100}%`,
+              top: `${((textEditor.y + safeTopOffsetPx) / Math.max(1, totalHeightPx)) * 100}%`,
             }}
-            className="absolute z-30 min-w-[140px] max-w-[80%]"
+            className="absolute z-30 pointer-events-auto min-w-[140px] max-w-[80%]"
             onPointerDown={(e) => e.stopPropagation()}
           >
             <textarea
@@ -1137,7 +1176,7 @@ export const HandwritingCanvas: React.FC<HandwritingCanvasProps> = React.memo(
                 fontSize: `${textEditor.fontSize}px`,
                 lineHeight: 1.38,
               }}
-              className="w-full min-w-[160px] bg-white/90 border border-blue-400/80 rounded-md px-2 py-1 shadow-xs outline-none resize-none font-medium"
+              className="w-full min-w-[160px] bg-white/95 border border-blue-400/80 rounded-md px-2 py-1 shadow-xs outline-none resize-none font-medium"
             />
             <div className="mt-1 text-[10px] text-slate-400 select-none">
               Enter lưu · Shift+Enter xuống dòng · Esc hủy

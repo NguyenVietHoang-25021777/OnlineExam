@@ -100,16 +100,20 @@ export function clientToLogicalPoint(
   rect: CanvasRectLike,
   logicalWidth: number = CORRECTION_LOGICAL_SHEET_WIDTH,
   logicalHeight: number = 360,
-  pressure: number = 0.5
+  pressure: number = 0.5,
+  topOffsetPx: number = 0
 ): LogicalPoint {
   const safeW = rect.width > 0 ? rect.width : logicalWidth;
-  const safeH = rect.height > 0 ? rect.height : logicalHeight;
+  const safeTopOffset = Number.isFinite(topOffsetPx) && topOffsetPx > 0 ? topOffsetPx : 0;
+  const totalLogicalHeight = logicalHeight + safeTopOffset;
+  const safeH = rect.height > 0 ? rect.height : totalLogicalHeight;
 
   const rawX = ((clientX - rect.left) / safeW) * logicalWidth;
-  const rawY = ((clientY - rect.top) / safeH) * logicalHeight;
+  const rawY = ((clientY - rect.top) / safeH) * totalLogicalHeight - safeTopOffset;
 
+  const minAllowedY = Math.max(-1950, Math.min(-100, -safeTopOffset - 40));
   const x = Math.round(clampCoord(rawX, -100, logicalWidth + 100) * 100) / 100;
-  const y = Math.round(clampCoord(rawY, -100, Math.max(logicalHeight, MAX_SOLUTION_HEIGHT_PX) + 100) * 100) / 100;
+  const y = Math.round(clampCoord(rawY, minAllowedY, Math.max(logicalHeight, MAX_SOLUTION_HEIGHT_PX) + 100) * 100) / 100;
   const p = Math.round(clampCoord(pressure, 0.05, 1) * 1000) / 1000;
 
   return { x, y, pressure: p };
@@ -798,7 +802,7 @@ export function translateSelectedStrokes(
     for (let i = 0; i + 2 < s.points.length; i += 3) {
       nextPoints[i] = Math.round(clampCoord(s.points[i] + rdx, -1500, 19000) * 100) / 100;
       nextPoints[i + 1] =
-        Math.round(clampCoord(s.points[i + 1] + rdy, -1500, MAX_SOLUTION_HEIGHT_PX + 1500) * 100) / 100;
+        Math.round(clampCoord(s.points[i + 1] + rdy, -1950, MAX_SOLUTION_HEIGHT_PX + 1500) * 100) / 100;
       nextPoints[i + 2] = s.points[i + 2];
     }
     const nextBBox: InkStrokeBBox =
@@ -1110,9 +1114,11 @@ export function renderInkScene(
     selectedIds?: ReadonlySet<string>;
     selectionDragOffset?: { dx: number; dy: number } | null;
     editingTextId?: string | null;
+    yMin?: number;
   }
 ): void {
-  ctx.clearRect(0, 0, logicalWidth, logicalHeight);
+  const yMin = typeof options?.yMin === 'number' && Number.isFinite(options.yMin) ? options.yMin : 0;
+  ctx.clearRect(0, yMin, logicalWidth, logicalHeight - yMin);
 
   const selectedIds = options?.selectedIds;
   const dragOffset = options?.selectionDragOffset;

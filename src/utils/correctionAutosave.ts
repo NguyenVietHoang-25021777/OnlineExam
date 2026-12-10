@@ -370,6 +370,34 @@ export class CorrectionAutosaveManager {
     return this.drainQuestion(questionKey, true);
   }
 
+  /**
+   * Explicitly clears a `revision_conflict` state AFTER the caller has fetched the latest
+   * remote revision and merged/rebased local edits, then immediately saves the merged snapshot.
+   */
+  async resolveConflictAndRetry(
+    questionKey: string,
+    rebasedSnapshot: QuestionSaveSnapshot
+  ): Promise<CorrectionSaveResult<HydratedQuestionAnnotation> | null> {
+    if (this.disposed) return null;
+    const q = this.getOrCreate(questionKey);
+    if (q.debounceTimer !== null) {
+      clearTimeout(q.debounceTimer);
+      q.debounceTimer = null;
+    }
+    q.latestSnapshot = {
+      ...rebasedSnapshot,
+      strokes: rebasedSnapshot.strokes.slice(),
+    };
+    q.state.localRevision = Math.max(q.state.localRevision, q.state.savedRevision) + 1;
+    q.state.lastError = null;
+    q.state.lastErrorCode = null;
+    q.state.conflictInfo = undefined;
+    q.state.retryable = false;
+    q.state.status = 'unsaved';
+    this.emit(questionKey);
+    return this.drainQuestion(questionKey, true);
+  }
+
   async retryAllFailed(): Promise<void> {
     const failedKeys: string[] = [];
     for (const [key, q] of this.queues.entries()) {

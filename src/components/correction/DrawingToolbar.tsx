@@ -71,10 +71,10 @@ const SHAPE_TOOLS: Array<{
 ];
 
 const PAPER_STYLES: Array<{ id: PaperBackgroundStyle; label: string }> = [
-  { id: 'blank', label: 'Giấy trắng' },
-  { id: 'lined', label: 'Kẻ ngang' },
+  { id: 'lined', label: 'Kẻ ngang (Mặc định)' },
   { id: 'grid', label: 'Ô ly vuông' },
   { id: 'dot', label: 'Chấm bi' },
+  { id: 'blank', label: 'Giấy trắng' },
 ];
 
 export const DrawingToolbar: React.FC<DrawingToolbarProps> = ({

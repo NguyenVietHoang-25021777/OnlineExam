@@ -28,6 +28,7 @@ interface QuestionNavigatorSidebarProps {
   onSelectQuestion: (questionKey: string) => void;
   onSyncSourceSnapshot?: () => void;
   isSyncingSnapshot?: boolean;
+  readOnly?: boolean;
 }
 
 function buildStemSnippet(raw: string): string {
@@ -57,6 +58,7 @@ export const QuestionNavigatorSidebar: React.FC<QuestionNavigatorSidebarProps> =
   onSelectQuestion,
   onSyncSourceSnapshot,
   isSyncingSnapshot = false,
+  readOnly = false,
 }) => {
   const [showOrphaned, setShowOrphaned] = useState(false);
 
@@ -120,8 +122,8 @@ export const QuestionNavigatorSidebar: React.FC<QuestionNavigatorSidebarProps> =
         </button>
       </div>
 
-      {/* Non-destructive source exam change alert */}
-      {(reconciled.sourceExamChanged || reconciled.orphanedAnnotations.length > 0) && (
+      {/* Non-destructive source exam change alert (teacher edit mode only) */}
+      {!readOnly && (reconciled.sourceExamChanged || reconciled.orphanedAnnotations.length > 0) && (
         <div className="mx-3 mt-3 p-3 rounded-lg border border-amber-200 bg-amber-50/80 text-xs text-amber-900 space-y-2">
           <div className="flex items-start gap-2">
             <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
@@ -222,10 +224,10 @@ export const QuestionNavigatorSidebar: React.FC<QuestionNavigatorSidebarProps> =
                           aria-label="Thuộc nhóm dữ kiện dùng chung"
                         />
                       )}
-                      {qSave?.status === 'error' && (
+                      {!readOnly && qSave?.status === 'error' && (
                         <span className="text-red-600 font-medium">Lỗi lưu</span>
                       )}
-                      {qSave?.status === 'unsaved' && (
+                      {!readOnly && qSave?.status === 'unsaved' && (
                         <span className="text-amber-700">Chưa lưu</span>
                       )}
                       {strokeCount > 0 && (

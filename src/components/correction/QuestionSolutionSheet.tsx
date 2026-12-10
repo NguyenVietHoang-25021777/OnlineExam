@@ -29,7 +29,7 @@ import {
   computeManualResizeHeight,
   MANUAL_RESIZE_KEYBOARD_STEP_PX,
 } from '../../utils/correctionResizing';
-import { HandwritingCanvas } from './HandwritingCanvas';
+import { buildPaperPatternStyle, HandwritingCanvas } from './HandwritingCanvas';
 
 interface QuestionSolutionSheetProps {
   item: CorrectionResolvedQuestion;
@@ -45,6 +45,7 @@ interface QuestionSolutionSheetProps {
   zoomLevel: number;
   viewMode: CorrectionViewMode;
   isActive?: boolean;
+  readOnly?: boolean;
   saveState?: QuestionAutosaveState;
   onFocusQuestion?: (questionKey: string) => void;
   onCommitStrokes: (questionKey: string, nextStrokes: InkStroke[]) => void;
@@ -82,6 +83,7 @@ export const QuestionSolutionSheet: React.FC<QuestionSolutionSheetProps> = React
     zoomLevel,
     viewMode,
     isActive = false,
+    readOnly = false,
     saveState,
     onFocusQuestion,
     onCommitStrokes,
@@ -91,12 +93,34 @@ export const QuestionSolutionSheet: React.FC<QuestionSolutionSheetProps> = React
   }) => {
     const [showCollapsedStimulus, setShowCollapsedStimulus] = useState(false);
     const [isResizing, setIsResizing] = useState(false);
+    const promptOverlayTopRef = useRef<HTMLDivElement | null>(null);
+    const [measuredPromptTopHeight, setMeasuredPromptTopHeight] = useState<number>(0);
 
     const areaHeightPx = clampSolutionHeight(rawAreaHeightPx);
     const areaHeightRef = useRef<number>(areaHeightPx);
     areaHeightRef.current = areaHeightPx;
     const zoomLevelRef = useRef<number>(zoomLevel);
     zoomLevelRef.current = zoomLevel;
+
+    // Continuously measure the question prompt + solution header block height so the unified
+    // ink overlay aligns logical y=0 with the exact top edge of the ruled solution area
+    // while allowing teachers to underline and highlight directly over the question prompt (y < 0).
+    useEffect(() => {
+      const el = promptOverlayTopRef.current;
+      if (!el) return;
+      const measure = () => {
+        const next = Math.max(0, Math.round(el.offsetHeight));
+        setMeasuredPromptTopHeight((prev) => (prev === next ? prev : next));
+      };
+      measure();
+      if (typeof ResizeObserver !== 'undefined') {
+        const ro = new ResizeObserver(measure);
+        ro.observe(el);
+        return () => ro.disconnect();
+      }
+      window.addEventListener('resize', measure);
+      return () => window.removeEventListener('resize', measure);
+    }, [item.questionKey]);
 
     const resizeDragRef = useRef<{
       pointerId: number;
@@ -262,7 +286,15 @@ export const QuestionSolutionSheet: React.FC<QuestionSolutionSheetProps> = React
       stimulusGroup && viewMode === 'notebook' && !item.isFirstInStimulusGroup
     );
 
-    const effectivePaperStyle = annotation?.paperStyle || paperStyle;
+    // Always honor the workspace's active paperStyle so toggling ruled/grid/dot/blank
+    // immediately updates every sheet without legacy saved 'blank' annotations shadowing it.
+    const effectivePaperStyle = paperStyle;
+    const paperPatternStyle = useMemo(
+      () => buildPaperPatternStyle(effectivePaperStyle),
+      [effectivePaperStyle]
+    );
+    const clampedPromptOverlayHeightPx = Math.min(1950, Math.max(0, measuredPromptTopHeight));
+    const overlayAnchorTopPx = Math.max(0, measuredPromptTopHeight - clampedPromptOverlayHeightPx);
 
     const options = Array.isArray(question.options) ? question.options : [];
     const hasLongOptions = options.some(
@@ -349,8 +381,11 @@ export const QuestionSolutionSheet: React.FC<QuestionSolutionSheetProps> = React
           </div>
         )}
 
-        {/* Read-Only Source Question Block (NO answer keys displayed) */}
-        <div className="px-6 sm:px-8 pt-6 pb-6 space-y-4">
+        {/* Unified Prompt + Solution Area Overlay Wrapper (allows underlining/highlighting directly on prompt) */}
+        <div className="relative">
+          <div ref={promptOverlayTopRef}>
+            {/* Read-Only Source Question Block (NO answer keys displayed) */}
+            <div className="px-6 sm:px-8 pt-6 pb-6 space-y-4">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
               <h2 className="text-base font-semibold text-slate-900 tabular-nums">
@@ -479,80 +514,102 @@ export const QuestionSolutionSheet: React.FC<QuestionSolutionSheetProps> = React
           )}
         </div>
 
-        {/* Dedicated Independent Paper Solution Canvas */}
-        <section
-          aria-label={`Vùng bài giải câu ${displayNumber}`}
-          data-solution-area-for={item.questionKey}
-          data-annotation-doc-id={item.annotationDocId}
-          className="relative border-t border-slate-200/90 bg-white rounded-b-xl"
-        >
-          {/* Quiet Paper Header Strip (non-intrusive, sits above canvas) */}
-          <div className="px-6 sm:px-8 py-2 border-b border-slate-100 flex items-center justify-between gap-3 text-[11px] text-slate-400 select-none">
-            <span className="font-medium text-slate-500">
-              Bài giải · Câu {displayNumber}
-            </span>
+            {/* Dedicated Paper Header Strip (sits immediately above ruled writing area) */}
+            <div className="border-t border-slate-200/90 px-6 sm:px-8 py-2 border-b border-b-slate-100 flex items-center justify-between gap-3 text-[11px] text-slate-400 select-none bg-slate-50/40">
+              <span className="font-medium text-slate-500">
+                Bài giải · Câu {displayNumber}
+                {!readOnly && (
+                  <span className="hidden sm:inline font-normal text-slate-400">
+                    {' '}
+                    · Có thể gạch chân trực tiếp lên đề bài
+                  </span>
+                )}
+              </span>
 
-            <div className="flex items-center gap-2.5">
-              {strokeCount > 0 && (
-                <span className="tabular-nums text-slate-500">{strokeCount} nét</span>
-              )}
+              <div className="relative z-20 flex items-center gap-2.5">
+                {strokeCount > 0 && (
+                  <span className="tabular-nums text-slate-500">{strokeCount} nét</span>
+                )}
 
-              {saveState?.status === 'unsaved' && (
-                <span className="text-amber-700 font-medium">Chưa lưu</span>
-              )}
-              {saveState?.status === 'saving' && (
-                <span className="inline-flex items-center gap-1 text-slate-500">
-                  <Loader2 className="w-3 h-3 animate-spin" />
-                  <span>Đang lưu</span>
-                </span>
-              )}
-              {saveState?.status === 'saved' && (
-                <span className="text-slate-400">Đã lưu</span>
-              )}
-              {saveState?.status === 'error' && (
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onRetrySave?.(item.questionKey);
-                  }}
-                  title={saveState.lastError || 'Lỗi lưu bài giải'}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-50 border border-red-200 text-red-700 font-medium hover:bg-red-100 transition cursor-pointer"
-                >
-                  <RefreshCw className="w-3 h-3" />
-                  <span>Lưu thất bại · Thử lại</span>
-                </button>
-              )}
+                {!readOnly && saveState?.status === 'unsaved' && (
+                  <span className="text-amber-700 font-medium">Chưa lưu</span>
+                )}
+                {!readOnly && saveState?.status === 'saving' && (
+                  <span className="inline-flex items-center gap-1 text-slate-500">
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                    <span>Đang lưu</span>
+                  </span>
+                )}
+                {!readOnly && saveState?.status === 'saved' && (
+                  <span className="text-slate-400">Đã lưu</span>
+                )}
+                {!readOnly && saveState?.status === 'error' && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onRetrySave?.(item.questionKey);
+                    }}
+                    title={saveState.lastError || 'Lỗi lưu bài giải'}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-50 border border-red-200 text-red-700 font-medium hover:bg-red-100 transition cursor-pointer"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>Lưu thất bại · Thử lại</span>
+                  </button>
+                )}
+              </div>
             </div>
+
+            {annotation?.integrityStatus === 'incomplete_chunks' && (
+              <div className="mx-6 sm:mx-8 mt-2.5 px-3 py-2 rounded-lg border border-amber-200 bg-amber-50 text-[11px] text-amber-800 flex items-center gap-2">
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                <span>
+                  Một phần dữ liệu nét vẽ cũ không tải đủ ({annotation.missingChunkIndices?.length || 1} mảnh bị thiếu). Các nét còn lại vẫn được giữ nguyên.
+                </span>
+              </div>
+            )}
           </div>
 
-          {annotation?.integrityStatus === 'incomplete_chunks' && (
-            <div className="mx-6 sm:mx-8 mt-2.5 px-3 py-2 rounded-lg border border-amber-200 bg-amber-50 text-[11px] text-amber-800 flex items-center gap-2">
-              <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-              <span>
-                Một phần dữ liệu nét vẽ cũ không tải đủ ({annotation.missingChunkIndices?.length || 1} mảnh bị thiếu). Các nét còn lại vẫn được giữ nguyên.
-              </span>
-            </div>
-          )}
-
-          {/* Interactive Vector Ink Canvas */}
-          <HandwritingCanvas
-            questionKey={item.questionKey}
-            strokes={strokes}
-            areaHeightPx={areaHeightPx}
-            paperStyle={effectivePaperStyle}
-            toolSettings={toolSettings}
-            palmRejectionEnabled={palmRejectionEnabled}
-            autoExpandEnabled={autoExpandEnabled}
-            lastStylusTimeRef={lastStylusTimeRef}
-            spacePanActive={spacePanActive}
-            zoomLevel={zoomLevel}
-            onAutoExpandHeight={onAutoExpandHeight}
-            onCommitStrokes={onCommitStrokes}
-            onActivateQuestion={onFocusQuestion}
+          {/* Dedicated Ruled / Grid / Dot Solution Paper Area (logical y = 0 starts here) */}
+          <section
+            aria-label={`Vùng bài giải câu ${displayNumber}`}
+            data-solution-area-for={item.questionKey}
+            data-annotation-doc-id={item.annotationDocId}
+            style={{
+              height: `${areaHeightPx}px`,
+              ...paperPatternStyle,
+            }}
+            className={`relative w-full bg-white ${readOnly ? 'rounded-b-xl' : ''}`}
           />
 
-          {/* Independent Bottom Edge Resize Handle (isolated from canvas pointer events) */}
+          {/* Unified Interactive / Read-Only Vector Ink Layer spanning Prompt (y < 0) + Solution Area (y >= 0) */}
+          <div
+            style={{ top: `${overlayAnchorTopPx}px` }}
+            className="absolute inset-x-0 z-10 pointer-events-none"
+          >
+            <HandwritingCanvas
+              questionKey={item.questionKey}
+              strokes={strokes}
+              areaHeightPx={areaHeightPx}
+              topOffsetPx={clampedPromptOverlayHeightPx}
+              overlayMode={true}
+              readOnly={readOnly}
+              paperStyle={effectivePaperStyle}
+              toolSettings={toolSettings}
+              palmRejectionEnabled={palmRejectionEnabled}
+              autoExpandEnabled={autoExpandEnabled}
+              lastStylusTimeRef={lastStylusTimeRef}
+              spacePanActive={spacePanActive}
+              zoomLevel={zoomLevel}
+              onAutoExpandHeight={onAutoExpandHeight}
+              onCommitStrokes={onCommitStrokes}
+              onActivateQuestion={onFocusQuestion}
+            />
+          </div>
+        </div>
+
+        {/* Independent Bottom Edge Resize Handle (Teacher edit mode only) */}
+        {!readOnly && (
           <div
             role="separator"
             aria-orientation="horizontal"
@@ -610,7 +667,7 @@ export const QuestionSolutionSheet: React.FC<QuestionSolutionSheetProps> = React
               )}
             </div>
           </div>
-        </section>
+        )}
       </article>
     );
   }
