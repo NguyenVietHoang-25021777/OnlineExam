@@ -58,6 +58,7 @@ import {
   fetchSkills,
   createSkill,
   deleteSkill,
+  syncPhysicsLabCurriculumToFirestore,
   fetchDocuments,
   createUploadedDocument,
   updateUploadedDocument,
@@ -1434,6 +1435,44 @@ const MainApp: React.FC = () => {
     }
   };
 
+  const handleSyncPhysicsLabCurriculum = async (options?: {
+    grades?: readonly (10 | 11 | 12)[];
+    includeSpecialized?: boolean;
+    includeLessons?: boolean;
+    mode?: 'per_grade' | 'single_subject';
+    targetSubjectId?: string;
+  }) => {
+    try {
+      const result = await syncPhysicsLabCurriculumToFirestore(
+        teacherId,
+        subjects,
+        topics,
+        skills,
+        options
+      );
+      setSubjects(result.subjects);
+      setTopics(result.topics);
+      setSkills(result.skills);
+
+      if (result.totalWrites === 0) {
+        showToast('Chương trình Vật lý đã được đồng bộ đầy đủ với Phòng thí nghiệm Vật lý.', 'info');
+      } else {
+        const parts: string[] = [];
+        if (result.createdSubjects > 0) parts.push(`${result.createdSubjects} môn học`);
+        const touchedTopics = result.createdTopics + result.updatedTopics;
+        if (touchedTopics > 0) parts.push(`${touchedTopics} chương/chuyên đề`);
+        const touchedSkills = result.createdSkills + result.updatedSkills;
+        if (touchedSkills > 0) parts.push(`${touchedSkills} bài học`);
+        showToast(`Đã đồng bộ ${parts.join(', ')} từ Phòng thí nghiệm Vật lý!`);
+      }
+      return result;
+    } catch (err: any) {
+      console.error('Physics curriculum sync error:', err);
+      showToast(err?.message || 'Lỗi khi đồng bộ chương trình từ Phòng thí nghiệm Vật lý.', 'error');
+      throw err;
+    }
+  };
+
   // Current student object resolution with canonical approved classIds
   const studentUid = profile?.uid || currentUser?.uid || '';
   const matchedStudent = students.find(
@@ -1774,6 +1813,7 @@ const MainApp: React.FC = () => {
 
               {currentTab === 'subjects' && (
                 <SubjectManagement
+                  teacherId={teacherId}
                   subjects={subjects}
                   topics={topics}
                   skills={skills}
@@ -1784,6 +1824,7 @@ const MainApp: React.FC = () => {
                   onDeleteTopic={handleDeleteTopic}
                   onAddSkill={handleAddSkill}
                   onDeleteSkill={handleDeleteSkill}
+                  onSyncPhysicsLabCurriculum={handleSyncPhysicsLabCurriculum}
                 />
               )}
 

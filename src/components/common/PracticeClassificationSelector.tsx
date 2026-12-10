@@ -238,13 +238,21 @@ export const PracticeClassificationSelector: React.FC<PracticeClassificationSele
                   }`}
                 >
                   <option value="">-- Chọn chương trong chương trình học --</option>
-                  {availableChapters.map((topic) => (
-                    <option key={topic.id} value={topic.id}>
-                      {typeof topic.order === 'number' && !topic.name.toLowerCase().startsWith('chương')
-                        ? `Chương ${topic.order}: ${topic.name}`
-                        : topic.name}
-                    </option>
-                  ))}
+                  {availableChapters.map((topic) => {
+                    const lowerName = topic.name.trim().toLowerCase();
+                    const hasExplicitPrefix =
+                      lowerName.startsWith('chương') ||
+                      lowerName.startsWith('chuyên đề') ||
+                      lowerName.startsWith('chủ đề') ||
+                      lowerName.startsWith('lớp ');
+                    return (
+                      <option key={topic.id} value={topic.id}>
+                        {typeof topic.order === 'number' && !hasExplicitPrefix
+                          ? `Chương ${topic.order}: ${topic.name}`
+                          : topic.name}
+                      </option>
+                    );
+                  })}
                 </select>
               </div>
 

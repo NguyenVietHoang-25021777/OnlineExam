@@ -32,6 +32,12 @@ import {
 } from '../utils/examAttempts';
 import { mergeAuthoritativeAttempts } from '../utils/authoritativeAttemptStore';
 import {
+  mergePhysicsSyncPlanIntoState,
+  planPhysicsCurriculumSync,
+  type PhysicsCurriculumSyncOptions,
+  type PhysicsCurriculumSyncResult,
+} from '../utils/physicsCurriculumSync';
+import {
   Student,
   ClassRoom,
   Subject,
@@ -1318,6 +1324,102 @@ export async function deleteSkill(id: string): Promise<void> {
     handleFirestoreError(error, OperationType.DELETE, docPath);
     throw error;
   }
+}
+
+/**
+ * Synchronizes chapters and lessons from the Virtual Physics Lab (KNTT GDPT 2018)
+ * into SmartExam's `subjects`, `topics`, and `skills` collections using chunked Firestore batches.
+ * Non-destructive and idempotent: never deletes or overwrites unrelated teacher curriculum data.
+ */
+export async function syncPhysicsLabCurriculumToFirestore(
+  teacherId: string,
+  existingSubjects: Subject[],
+  existingTopics: Topic[],
+  existingSkills: Skill[],
+  options?: PhysicsCurriculumSyncOptions
+): Promise<PhysicsCurriculumSyncResult> {
+  const effectiveTeacherId = auth.currentUser?.uid || teacherId;
+  const plan = planPhysicsCurriculumSync({
+    teacherId: effectiveTeacherId,
+    existingSubjects,
+    existingTopics,
+    existingSkills,
+    options,
+  });
+
+  if (plan.totalWrites > 0) {
+    type BatchOp = (batch: ReturnType<typeof writeBatch>) => void;
+    const ops: BatchOp[] = [];
+
+    for (const sub of plan.subjectsToCreate) {
+      ops.push((batch) => batch.set(doc(db, SUBJECTS_COLLECTION, sub.id), sub));
+    }
+    for (const top of plan.topicsToCreate) {
+      ops.push((batch) => batch.set(doc(db, TOPICS_COLLECTION, top.id), top));
+    }
+    for (const top of plan.topicsToUpdate) {
+      ops.push((batch) =>
+        batch.update(doc(db, TOPICS_COLLECTION, top.id), {
+          name: top.name,
+          order: top.order,
+          description: top.description ?? '',
+          updatedAt: top.updatedAt,
+        })
+      );
+    }
+    for (const skl of plan.skillsToCreate) {
+      ops.push((batch) => batch.set(doc(db, SKILLS_COLLECTION, skl.id), skl));
+    }
+    for (const skl of plan.skillsToUpdate) {
+      ops.push((batch) =>
+        batch.update(doc(db, SKILLS_COLLECTION, skl.id), {
+          name: skl.name,
+          code: skl.code,
+          difficulty: skl.difficulty,
+          description: skl.description ?? '',
+          updatedAt: skl.updatedAt,
+        })
+      );
+    }
+
+    const BATCH_LIMIT = 400;
+    try {
+      for (let i = 0; i < ops.length; i += BATCH_LIMIT) {
+        const batch = writeBatch(db);
+        const slice = ops.slice(i, i + BATCH_LIMIT);
+        for (const applyOp of slice) {
+          applyOp(batch);
+        }
+        await batch.commit();
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `${SUBJECTS_COLLECTION}/${TOPICS_COLLECTION}/${SKILLS_COLLECTION}`);
+      throw error;
+    }
+  }
+
+  const merged = mergePhysicsSyncPlanIntoState({
+    existingSubjects,
+    existingTopics,
+    existingSkills,
+    plan,
+  });
+
+  return {
+    createdSubjects: plan.subjectsToCreate.length,
+    reusedSubjects: plan.reusedSubjectIds.length,
+    createdTopics: plan.topicsToCreate.length,
+    updatedTopics: plan.topicsToUpdate.length,
+    reusedTopics: plan.reusedTopicIds.length,
+    createdSkills: plan.skillsToCreate.length,
+    updatedSkills: plan.skillsToUpdate.length,
+    reusedSkills: plan.reusedSkillIds.length,
+    totalWrites: plan.totalWrites,
+    primarySubjectId: plan.primarySubjectId,
+    subjects: merged.subjects,
+    topics: merged.topics,
+    skills: merged.skills,
+  };
 }
 
 // --- SEED SAMPLE DATA (approx. 50 students, 3 classes, subjects, topics, skills) ---

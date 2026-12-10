@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   BookOpen,
   Plus,
@@ -6,17 +6,22 @@ import {
   Target,
   Edit2,
   Trash2,
-  ChevronDown,
-  ChevronRight,
-  Sparkles,
-  Award
+  Atom,
+  CheckCircle2
 } from 'lucide-react';
 import { Subject, Topic, Skill } from '../../types';
 import { SubjectModal } from './SubjectModal';
 import { TopicModal } from './TopicModal';
 import { SkillModal } from './SkillModal';
+import { PhysicsCurriculumSyncModal } from './PhysicsCurriculumSyncModal';
+import {
+  planPhysicsCurriculumSync,
+  type PhysicsCurriculumSyncOptions,
+  type PhysicsCurriculumSyncResult,
+} from '../../utils/physicsCurriculumSync';
 
 interface SubjectManagementProps {
+  teacherId: string;
   subjects: Subject[];
   topics: Topic[];
   skills: Skill[];
@@ -27,9 +32,13 @@ interface SubjectManagementProps {
   onDeleteTopic: (id: string) => Promise<void>;
   onAddSkill: (data: any) => Promise<void>;
   onDeleteSkill: (id: string) => Promise<void>;
+  onSyncPhysicsLabCurriculum?: (
+    options?: PhysicsCurriculumSyncOptions
+  ) => Promise<PhysicsCurriculumSyncResult>;
 }
 
 export const SubjectManagement: React.FC<SubjectManagementProps> = ({
+  teacherId,
   subjects,
   topics,
   skills,
@@ -39,7 +48,8 @@ export const SubjectManagement: React.FC<SubjectManagementProps> = ({
   onAddTopic,
   onDeleteTopic,
   onAddSkill,
-  onDeleteSkill
+  onDeleteSkill,
+  onSyncPhysicsLabCurriculum
 }) => {
   const [selectedSubjectId, setSelectedSubjectId] = useState<string>(
     subjects[0]?.id || ''
@@ -54,12 +64,24 @@ export const SubjectManagement: React.FC<SubjectManagementProps> = ({
 
   const [isSkillModalOpen, setIsSkillModalOpen] = useState(false);
   const [targetTopicIdForSkill, setTargetTopicIdForSkill] = useState<string | undefined>(undefined);
+  const [isPhysicsSyncModalOpen, setIsPhysicsSyncModalOpen] = useState(false);
   const [confirmDeleteTarget, setConfirmDeleteTarget] = useState<{
     type: 'subject' | 'topic' | 'skill';
     id: string;
     name: string;
   } | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
+
+  const defaultPhysicsSyncPlan = useMemo(
+    () =>
+      planPhysicsCurriculumSync({
+        teacherId,
+        existingSubjects: subjects,
+        existingTopics: topics,
+        existingSkills: skills,
+      }),
+    [teacherId, subjects, topics, skills]
+  );
 
   const handleConfirmDelete = async () => {
     if (!confirmDeleteTarget) return;
@@ -83,9 +105,24 @@ export const SubjectManagement: React.FC<SubjectManagementProps> = ({
   // Active Subject
   const activeSubject = subjects.find(s => s.id === selectedSubjectId) || subjects[0];
 
-  // Topics and skills for active subject
-  const subjectTopics = topics.filter(t => t.subjectId === activeSubject?.id);
-  const subjectSkills = skills.filter(s => s.subjectId === activeSubject?.id);
+  // Topics and skills for active subject (sorted cleanly by order / lesson code)
+  const subjectTopics = useMemo(
+    () =>
+      topics
+        .filter(t => t.subjectId === activeSubject?.id)
+        .sort((a, b) => (a.order ?? 999) - (b.order ?? 999) || a.name.localeCompare(b.name, 'vi')),
+    [topics, activeSubject?.id]
+  );
+  const subjectSkills = useMemo(
+    () =>
+      skills
+        .filter(s => s.subjectId === activeSubject?.id)
+        .sort(
+          (a, b) =>
+            (a.code || '').localeCompare(b.code || '', 'vi') || a.name.localeCompare(b.name, 'vi')
+        ),
+    [skills, activeSubject?.id]
+  );
 
   return (
     <div className="space-y-6">
@@ -102,20 +139,46 @@ export const SubjectManagement: React.FC<SubjectManagementProps> = ({
             </span>
           </div>
           <p className="text-xs text-slate-500 mt-1">
-            Thiết lập chương trình đào tạo, tổ chức cây chủ đề và ma trận kỹ năng chuẩn hóa
+            Thiết lập chương trình đào tạo, tổ chức cây chủ đề và đồng bộ trực tiếp với Phòng thí nghiệm Vật lý
           </p>
         </div>
 
-        <button
-          onClick={() => {
-            setEditingSubject(null);
-            setIsSubjectModalOpen(true);
-          }}
-          className="py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-md shadow-emerald-500/20 transition-colors flex items-center space-x-1.5"
-        >
-          <Plus className="w-4 h-4" />
-          <span>Tạo môn học mới</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {onSyncPhysicsLabCurriculum && (
+            <button
+              type="button"
+              onClick={() => setIsPhysicsSyncModalOpen(true)}
+              className={`py-2.5 px-4 rounded-xl text-xs font-semibold transition-colors flex items-center space-x-1.5 cursor-pointer border ${
+                defaultPhysicsSyncPlan.totalWrites === 0
+                  ? 'bg-sky-50 hover:bg-sky-100 text-sky-800 border-sky-200'
+                  : 'bg-sky-600 hover:bg-sky-700 text-white border-sky-600 shadow-md shadow-sky-500/20'
+              }`}
+            >
+              {defaultPhysicsSyncPlan.totalWrites === 0 ? (
+                <CheckCircle2 className="w-4 h-4 text-sky-600" />
+              ) : (
+                <Atom className="w-4 h-4" />
+              )}
+              <span>
+                {defaultPhysicsSyncPlan.totalWrites === 0
+                  ? 'Đã đồng bộ Phòng TN Vật lý'
+                  : 'Đồng bộ Phòng TN Vật lý'}
+              </span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => {
+              setEditingSubject(null);
+              setIsSubjectModalOpen(true);
+            }}
+            className="py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-md shadow-emerald-500/20 transition-colors flex items-center space-x-1.5 cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Tạo môn học mới</span>
+          </button>
+        </div>
       </div>
 
       {/* Subjects Switcher Tabs */}
@@ -465,6 +528,20 @@ export const SubjectManagement: React.FC<SubjectManagementProps> = ({
           subject={activeSubject}
           topics={subjectTopics}
           defaultTopicId={targetTopicIdForSkill}
+        />
+      )}
+
+      {isPhysicsSyncModalOpen && onSyncPhysicsLabCurriculum && (
+        <PhysicsCurriculumSyncModal
+          isOpen={isPhysicsSyncModalOpen}
+          onClose={() => setIsPhysicsSyncModalOpen(false)}
+          teacherId={teacherId}
+          subjects={subjects}
+          topics={topics}
+          skills={skills}
+          activeSubject={activeSubject}
+          onSync={onSyncPhysicsLabCurriculum}
+          onSyncedSelectSubject={(subId) => setSelectedSubjectId(subId)}
         />
       )}
     </div>
