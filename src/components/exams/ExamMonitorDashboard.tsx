@@ -19,7 +19,12 @@ import {
   History
 } from 'lucide-react';
 import { Examination, ExamAttempt, ExamMonitoringEvent, Student } from '../../types';
-import { fetchExamAttempts, fetchMonitoringLogs } from '../../services/dbService';
+import {
+  fetchExamAttempts,
+  fetchMonitoringLogs,
+  subscribeToExamAttempts
+} from '../../services/dbService';
+import { useAuth } from '../../context/AuthContext';
 import { ExamLeaderboardModal } from './ExamLeaderboardModal';
 import {
   summarizeClassExamStatistics,
@@ -30,14 +35,21 @@ import { formatCompletionTime } from '../../utils/leaderboardUtils';
 interface ExamMonitorDashboardProps {
   exam: Examination;
   students: Student[];
+  teacherId?: string;
   onBack: () => void;
 }
 
 export const ExamMonitorDashboard: React.FC<ExamMonitorDashboardProps> = ({
   exam,
   students,
+  teacherId,
   onBack
 }) => {
+  const { currentUser, effectiveRole } = useAuth();
+  const isAdmin = effectiveRole === 'admin';
+  const resolvedCallerUid = currentUser?.uid || teacherId || exam.teacherId || '';
+  const scopedTeacherId = isAdmin ? undefined : (currentUser?.uid || teacherId || exam.teacherId || undefined);
+
   const [attempts, setAttempts] = useState<ExamAttempt[]>([]);
   const [logs, setLogs] = useState<ExamMonitoringEvent[]>([]);
   const [loading, setLoading] = useState(true);
@@ -51,11 +63,17 @@ export const ExamMonitorDashboard: React.FC<ExamMonitorDashboardProps> = ({
   const loadMonitoringData = async () => {
     try {
       const [atts, logList] = await Promise.all([
-        fetchExamAttempts(exam.id),
-        fetchMonitoringLogs(exam.id)
+        fetchExamAttempts(exam.id, undefined, scopedTeacherId).catch(err => {
+          console.warn('Error fetching exam attempts for monitor:', err);
+          return null;
+        }),
+        fetchMonitoringLogs(exam.id, scopedTeacherId).catch(err => {
+          console.warn('Error fetching monitoring logs:', err);
+          return null;
+        })
       ]);
-      setAttempts(atts);
-      setLogs(logList);
+      if (atts !== null) setAttempts(atts);
+      if (logList !== null) setLogs(logList);
     } catch (err) {
       console.error('Error fetching live monitor data:', err);
     } finally {
@@ -65,10 +83,27 @@ export const ExamMonitorDashboard: React.FC<ExamMonitorDashboardProps> = ({
 
   useEffect(() => {
     loadMonitoringData();
-    if (!autoRefresh) return;
+    const unsubscribe = subscribeToExamAttempts(
+      exam.id,
+      liveAttempts => {
+        setAttempts(liveAttempts);
+        setLoading(false);
+      },
+      undefined,
+      {
+        isAdmin,
+        teacherId: scopedTeacherId
+      }
+    );
+    if (!autoRefresh) {
+      return () => unsubscribe();
+    }
     const interval = setInterval(loadMonitoringData, 5000);
-    return () => clearInterval(interval);
-  }, [exam.id, autoRefresh]);
+    return () => {
+      unsubscribe();
+      clearInterval(interval);
+    };
+  }, [exam.id, autoRefresh, isAdmin, scopedTeacherId]);
 
   // Authoritative unique-student class statistics (never double-counts multiple attempts by one student)
   const classStats = useMemo(
@@ -703,8 +738,8 @@ export const ExamMonitorDashboard: React.FC<ExamMonitorDashboardProps> = ({
           isOpen={showLeaderboard}
           onClose={() => setShowLeaderboard(false)}
           exam={exam}
-          currentUserId={exam.teacherId || ''}
-          currentUserRole="teacher"
+          currentUserId={resolvedCallerUid}
+          currentUserRole={isAdmin ? 'admin' : 'teacher'}
           students={students}
           initialAttempts={attempts}
         />

@@ -311,16 +311,23 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
     };
   }, [exam.id, student.id, student.fullName, launchMode, initialAttemptId]);
 
-  // Subscribe to all attempts for this exam when completed so rank, leaderboard & history update in real time
+  // Subscribe to student's attempts for this exam when completed so rank, leaderboard & history update in real time
   useEffect(() => {
     if (!isExamCompleted || !exam?.id) return;
-    const unsubscribe = subscribeToExamAttempts(exam.id, list => {
-      setExamAttemptsList(list);
-    });
+    const unsubscribe = subscribeToExamAttempts(
+      exam.id,
+      list => {
+        setExamAttemptsList(list);
+      },
+      undefined,
+      {
+        studentId: student.userId || student.id,
+      }
+    );
     return () => {
       unsubscribe();
     };
-  }, [isExamCompleted, exam?.id]);
+  }, [isExamCompleted, exam?.id, student.userId, student.id]);
 
   const mergedAttemptsForLeaderboard = useMemo(() => {
     const byId = new Map<string, ExamAttempt>();

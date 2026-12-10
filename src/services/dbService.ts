@@ -3156,6 +3156,10 @@ export async function fetchExamAttempts(
           query(collection(db, colPath), where('examId', '==', examId), where('studentId', '==', studentId)),
           query(collection(db, colPath), where('examId', '==', examId), where('studentUid', '==', studentId))
         );
+      } else if (examId && teacherId) {
+        queries.push(
+          query(collection(db, colPath), where('examId', '==', examId), where('teacherId', '==', teacherId))
+        );
       } else if (examId) {
         queries.push(query(collection(db, colPath), where('examId', '==', examId)));
       } else if (studentId) {
@@ -3684,23 +3688,36 @@ export async function submitExamAttempt(
  * Real-time subscription to an exam's attempts for the Exam Leaderboard & Live Monitoring.
  * Combines live Firestore `in_progress` / legacy snapshots with authoritative server-persisted attempts.
  */
+export interface ExamAttemptsSubscriptionScope {
+  teacherId?: string;
+  studentId?: string;
+  isAdmin?: boolean;
+}
+
 export function subscribeToExamAttempts(
   examId: string,
   onUpdate: (attempts: ExamAttempt[]) => void,
-  onError?: (error: Error) => void
+  onError?: (error: Error) => void,
+  scope?: ExamAttemptsSubscriptionScope
 ): () => void {
   if (!examId || !isClientAuthorized()) {
     onUpdate([]);
     return () => {};
   }
 
-  let latestFirestore: ExamAttempt[] = [];
+  const perQueryFsBuckets = new Map<number, ExamAttempt[]>();
   let latestServer: ExamAttempt[] = [];
   let disposed = false;
 
   const emitMerged = () => {
     if (disposed) return;
-    const merged = mergeAuthoritativeAttempts(latestFirestore, latestServer);
+    const fsById = new Map<string, ExamAttempt>();
+    for (const bucket of perQueryFsBuckets.values()) {
+      for (const att of bucket) {
+        fsById.set(att.id, att);
+      }
+    }
+    const merged = mergeAuthoritativeAttempts(Array.from(fsById.values()), latestServer);
     merged.sort(
       (a, b) =>
         (Date.parse(b.submitTime || b.submittedAt || b.updatedAt || b.createdAt || '') || 0) -
@@ -3710,7 +3727,10 @@ export function subscribeToExamAttempts(
   };
 
   const refreshServer = () => {
-    fetchServerAuthoritativeAttempts({ examId })
+    fetchServerAuthoritativeAttempts({
+      examId,
+      studentId: scope?.studentId && !scope?.teacherId && !scope?.isAdmin ? scope.studentId : undefined,
+    })
       .then((srvList) => {
         if (disposed) return;
         latestServer = srvList;
@@ -3719,21 +3739,60 @@ export function subscribeToExamAttempts(
       .catch(() => null);
   };
 
-  const q = query(collection(db, EXAM_ATTEMPTS_COLLECTION), where('examId', '==', examId));
-  const unsubscribeFs = onSnapshot(
-    q,
-    snapshot => {
-      const list: ExamAttempt[] = [];
-      snapshot.forEach(docSnap => {
-        list.push({ id: docSnap.id, ...docSnap.data() } as ExamAttempt);
-      });
-      latestFirestore = list;
-      emitMerged();
-    },
-    err => {
-      console.warn('[subscribeToExamAttempts Error]', err);
-      if (onError) onError(err as Error);
-    }
+  const currentUid = auth.currentUser?.uid?.trim();
+  const fsQueries = scope?.isAdmin
+    ? [query(collection(db, EXAM_ATTEMPTS_COLLECTION), where('examId', '==', examId), limit(500))]
+    : scope?.teacherId
+    ? [
+        query(
+          collection(db, EXAM_ATTEMPTS_COLLECTION),
+          where('examId', '==', examId),
+          where('teacherId', '==', scope.teacherId),
+          limit(500)
+        ),
+      ]
+    : scope?.studentId
+    ? [
+        query(
+          collection(db, EXAM_ATTEMPTS_COLLECTION),
+          where('examId', '==', examId),
+          where('studentUid', '==', scope.studentId),
+          limit(100)
+        ),
+        query(
+          collection(db, EXAM_ATTEMPTS_COLLECTION),
+          where('examId', '==', examId),
+          where('studentId', '==', scope.studentId),
+          limit(100)
+        ),
+      ]
+    : currentUid
+    ? [
+        query(
+          collection(db, EXAM_ATTEMPTS_COLLECTION),
+          where('examId', '==', examId),
+          where('studentUid', '==', currentUid),
+          limit(100)
+        ),
+      ]
+    : [];
+
+  const unsubscribers = fsQueries.map((q, idx) =>
+    onSnapshot(
+      q,
+      snapshot => {
+        const list: ExamAttempt[] = [];
+        snapshot.forEach(docSnap => {
+          list.push({ id: docSnap.id, ...docSnap.data() } as ExamAttempt);
+        });
+        perQueryFsBuckets.set(idx, list);
+        emitMerged();
+      },
+      err => {
+        console.warn('[subscribeToExamAttempts Error]', err);
+        if (onError) onError(err as Error);
+      }
+    )
   );
 
   // Initial authoritative server load + immediate refresh hook + gentle polling for live teacher monitoring
@@ -3742,11 +3801,17 @@ export function subscribeToExamAttempts(
     examAttemptRefreshListeners.set(examId, new Set());
   }
   examAttemptRefreshListeners.get(examId)!.add(refreshServer);
-  const pollTimer = setInterval(refreshServer, 15000);
+  const pollTimer = setInterval(refreshServer, 10000);
 
   return () => {
     disposed = true;
-    unsubscribeFs();
+    for (const unsub of unsubscribers) {
+      try {
+        unsub();
+      } catch {
+        // ignore
+      }
+    }
     clearInterval(pollTimer);
     const listeners = examAttemptRefreshListeners.get(examId);
     if (listeners) {
@@ -3965,15 +4030,17 @@ export async function logExamMonitoringEvent(
   const colPath = MONITORING_LOGS_COLLECTION;
   const newId = `mon_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
   const now = new Date().toISOString();
+  const currentUid = auth.currentUser?.uid;
 
-  const newEvent: ExamMonitoringEvent = {
+  const newEvent: ExamMonitoringEvent & { studentUid?: string } = {
     id: newId,
     ...eventData,
+    studentUid: currentUid || (eventData as any).studentUid || eventData.studentId,
     createdAt: now
   };
 
   try {
-    await setDoc(doc(db, colPath, newId), newEvent);
+    await setDoc(doc(db, colPath, newId), stripUndefinedFields(newEvent));
 
     // Increment focus loss count on attempt if blur/hidden
     if (['tab_hidden', 'window_blur'].includes(eventData.eventType)) {
@@ -3994,18 +4061,30 @@ export async function logExamMonitoringEvent(
   }
 }
 
-export async function fetchMonitoringLogs(examId: string): Promise<ExamMonitoringEvent[]> {
+export async function fetchMonitoringLogs(
+  examId: string,
+  teacherId?: string
+): Promise<ExamMonitoringEvent[]> {
+  if (!examId || !isClientAuthorized()) return [];
   const colPath = MONITORING_LOGS_COLLECTION;
   try {
-    const q = query(collection(db, colPath), where('examId', '==', examId));
+    const q = teacherId
+      ? query(
+          collection(db, colPath),
+          where('examId', '==', examId),
+          where('teacherId', '==', teacherId),
+          limit(500)
+        )
+      : query(collection(db, colPath), where('examId', '==', examId), limit(500));
     const snapshot = await getDocs(q);
     const logs: ExamMonitoringEvent[] = [];
     snapshot.forEach(docSnap => {
       logs.push({ id: docSnap.id, ...docSnap.data() } as ExamMonitoringEvent);
     });
     return logs.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, colPath);
+  } catch (error: any) {
+    // Non-fatal: monitoring telemetry permission/network hiccups must never block exam attempt results
+    console.warn('[fetchMonitoringLogs Firestore Notice]', error?.message || error);
     return [];
   }
 }

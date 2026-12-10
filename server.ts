@@ -574,6 +574,7 @@ async function fetchAuthoritativeAttemptMetadata(
 ): Promise<{
   id: string;
   examId?: string;
+  teacherId?: string;
   studentId?: string;
   studentUid?: string;
   userId?: string;
@@ -589,6 +590,7 @@ async function fetchAuthoritativeAttemptMetadata(
       return {
         id: attemptId,
         examId: typeof adminDoc.examId === 'string' ? adminDoc.examId : undefined,
+        teacherId: typeof adminDoc.teacherId === 'string' ? adminDoc.teacherId : undefined,
         studentId: typeof adminDoc.studentId === 'string' ? adminDoc.studentId : undefined,
         studentUid: typeof adminDoc.studentUid === 'string' ? adminDoc.studentUid : undefined,
         userId: typeof adminDoc.userId === 'string' ? adminDoc.userId : undefined,
@@ -613,6 +615,7 @@ async function fetchAuthoritativeAttemptMetadata(
     return {
       id: attemptId,
       examId: readFsString(f, 'examId'),
+      teacherId: readFsString(f, 'teacherId'),
       studentId: readFsString(f, 'studentId'),
       studentUid: readFsString(f, 'studentUid'),
       userId: readFsString(f, 'userId'),
@@ -4128,7 +4131,17 @@ app.post('/api/exams/finalize-attempt', async (req, res) => {
         studentName: studentName || caller?.displayName || existing?.studentName || 'Học sinh',
         classId: classId || existing?.classId || effectiveExamConfig?.classId || effectiveExamConfig?.classIds?.[0] || '',
         className: className || existing?.className || effectiveExamConfig?.classNames?.[0] || '',
-        teacherId: effectiveExamConfig?.teacherId || (existing?.teacherId && existing.teacherId !== 'teacher_assigned' ? existing.teacherId : '') || 'teacher_assigned',
+        teacherId:
+          (effectiveExamConfig?.teacherId && effectiveExamConfig.teacherId !== 'teacher_assigned'
+            ? effectiveExamConfig.teacherId
+            : '') ||
+          (durableExistingAttempt?.teacherId && durableExistingAttempt.teacherId !== 'teacher_assigned'
+            ? durableExistingAttempt.teacherId
+            : '') ||
+          (existing?.teacherId && existing.teacherId !== 'teacher_assigned'
+            ? existing.teacherId
+            : '') ||
+          'teacher_assigned',
         attemptNumber: resolvedAttemptNumber,
         randomizedQuestionIds: existing?.randomizedQuestionIds || [],
         randomizedOptionsMap: existing?.randomizedOptionsMap,
@@ -4249,7 +4262,10 @@ app.get('/api/exams/:examId/attempts', async (req, res) => {
     ]);
 
     const localAttempts = loadAttemptsRegistry().filter(
-      (a: any) => a && a.examId === examId && a.serverPersisted === true
+      (a: any) =>
+        a &&
+        a.examId === examId &&
+        (a.serverPersisted === true || a.status === 'in_progress')
     );
     const merged = mergeAuthoritativeAttempts(localAttempts, supaAttempts);
 
@@ -4281,15 +4297,37 @@ app.get('/api/exam-attempts', async (req, res) => {
       : await listAllAuthoritativeAttemptsFromSupabase();
 
     const localAttempts = loadAttemptsRegistry().filter(
-      (a: any) => a && a.serverPersisted === true && (!examIdFilter || a.examId === examIdFilter)
+      (a: any) =>
+        a &&
+        (a.serverPersisted === true || a.status === 'in_progress') &&
+        (!examIdFilter || a.examId === examIdFilter)
     );
     const merged = mergeAuthoritativeAttempts(localAttempts, supaAttempts);
 
     const ownedExamIds = new Set<string>();
-    if (caller.role === 'teacher' && examIdFilter) {
-      const authExamMeta = await fetchAuthoritativeExamMetadata(examIdFilter, req.headers.authorization);
-      if (authExamMeta?.teacherId === caller.uid) {
-        ownedExamIds.add(examIdFilter);
+    if (caller.role === 'teacher') {
+      const candidateExamIds = new Set<string>();
+      if (examIdFilter) {
+        candidateExamIds.add(examIdFilter);
+      } else {
+        for (const att of merged) {
+          if (att?.examId && att.teacherId !== caller.uid) {
+            candidateExamIds.add(att.examId);
+          }
+        }
+      }
+      const examIdsToVerify = Array.from(candidateExamIds).slice(0, 50);
+      if (examIdsToVerify.length > 0) {
+        const metaResults = await Promise.all(
+          examIdsToVerify.map((exId) =>
+            fetchAuthoritativeExamMetadata(exId, req.headers.authorization).catch(() => null)
+          )
+        );
+        for (const meta of metaResults) {
+          if (meta?.id && meta.teacherId === caller.uid) {
+            ownedExamIds.add(meta.id);
+          }
+        }
       }
     }
 

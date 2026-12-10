@@ -1,4 +1,4 @@
-﻿import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo } from 'react';
 import {
   Layers,
   Sparkles,
@@ -73,6 +73,7 @@ interface ExamManagementProps {
   onStartDocToExamReview?: (data: any) => void;
   isGenerating?: boolean;
   isSeeding?: boolean;
+  onDataChanged?: () => void | Promise<void>;
   showToast: (msg: string, type?: 'success' | 'error' | 'info') => void;
 }
 
@@ -95,6 +96,7 @@ export const ExamManagement: React.FC<ExamManagementProps> = ({
   onStartDocToExamReview,
   isGenerating = false,
   isSeeding = false,
+  onDataChanged,
   showToast
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
@@ -195,7 +197,11 @@ export const ExamManagement: React.FC<ExamManagementProps> = ({
       <ExamMonitorDashboard
         exam={monitoringExam}
         students={students}
-        onBack={() => setMonitoringExam(null)}
+        teacherId={teacherId}
+        onBack={() => {
+          setMonitoringExam(null);
+          onDataChanged?.();
+        }}
       />
     );
   }

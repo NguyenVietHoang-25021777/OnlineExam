@@ -1,4 +1,4 @@
-﻿import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   ClipboardList,
   BookOpen,
@@ -827,6 +827,7 @@ const AssignmentsExamsView: React.FC<AssignmentsExamsViewProps> = ({
             await onGenerateExam(criteria);
           }}
           onSeedSampleData={async () => {}}
+          onDataChanged={onRefreshData}
           showToast={showToast}
         />
       )}

@@ -124,10 +124,15 @@ export const ExamLeaderboardView: React.FC<ExamLeaderboardViewProps> = ({
       },
       () => {
         setLoading(false);
+      },
+      {
+        isAdmin: effectiveRole === 'admin',
+        teacherId: effectiveRole === 'teacher' ? effectiveUid : undefined,
+        studentId: effectiveRole === 'student' ? effectiveUid : undefined,
       }
     );
     return () => unsub();
-  }, [exam.id]);
+  }, [exam.id, effectiveRole, effectiveUid]);
 
   // Effective exam object with current visibility settings
   const effectiveExam: Examination = useMemo(
