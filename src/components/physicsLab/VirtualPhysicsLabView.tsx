@@ -79,8 +79,10 @@ import {
   LabStepAccordionList,
   LabStepItem,
 } from './PhysicsLabUI';
+import { LessonKnowledgeContent, LessonKnowledgeModal } from './LessonKnowledgePanel';
+import { getKNTTFormulaCount, matchesLessonKnowledgeQuery } from './knttLessonKnowledge';
 
-type ExperimentWorkspaceTabId = 'simulation' | 'explore' | 'practice' | 'solution';
+type ExperimentWorkspaceTabId = 'simulation' | 'knowledge' | 'explore' | 'practice' | 'solution';
 
 interface ParameterSnapshotRun {
   id: string;
@@ -208,6 +210,8 @@ export const VirtualPhysicsLabView: React.FC = () => {
     useState<PhysicsExperimentMeta | null>(null);
   const [inspectedSpecializedTopic, setInspectedSpecializedTopic] =
     useState<SpecializedTopicMeta | null>(null);
+  const [inspectedKnowledgeLesson, setInspectedKnowledgeLesson] =
+    useState<KNTTCurriculumLesson | null>(null);
 
   // Collapsible Chapters & Advanced Filter Disclosure
   const [showAdvancedFilters, setShowAdvancedFilters] = useState<boolean>(false);
@@ -356,7 +360,7 @@ export const VirtualPhysicsLabView: React.FC = () => {
         lesson.chapterOrTopicTitleVi.toLowerCase().includes(q) ||
         lesson.summaryVi.toLowerCase().includes(q);
       const inLinkedId = lesson.linkedExperimentIds.some(id => id.toLowerCase().includes(q));
-      return inTitle || inLinkedId;
+      return inTitle || inLinkedId || matchesLessonKnowledgeQuery(lesson.id, q);
     });
   }, [searchQuery, selectedGrade, selectedKNTTCategory, selectedCoverageStatus]);
 
@@ -385,7 +389,7 @@ export const VirtualPhysicsLabView: React.FC = () => {
         lesson.chapterOrTopicTitleVi.toLowerCase().includes(q) ||
         lesson.summaryVi.toLowerCase().includes(q);
       const inLinkedId = lesson.linkedExperimentIds.some(id => id.toLowerCase().includes(q));
-      return inTitle || inLinkedId;
+      return inTitle || inLinkedId || matchesLessonKnowledgeQuery(lesson.id, q);
     });
   }, [searchQuery, selectedGrade, selectedKNTTCategory, selectedCoverageStatus]);
 
@@ -781,12 +785,18 @@ export const VirtualPhysicsLabView: React.FC = () => {
           }
         />
 
-        {/* B. 4 Standard Workspace Navigation Tabs */}
+        {/* B. Standard Workspace Navigation Tabs */}
         <LabSegmentedTabs<ExperimentWorkspaceTabId>
           activeTab={activeWorkspaceTab}
           onChange={setActiveWorkspaceTab}
           tabs={[
             { id: 'simulation', label: 'Mô phỏng', icon: <Play className="w-3.5 h-3.5" /> },
+            {
+              id: 'knowledge',
+              label: 'Kiến thức SGK',
+              icon: <BookOpen className="w-3.5 h-3.5" />,
+              badge: linkedKNTTLessons.length > 0 ? linkedKNTTLessons.length : undefined,
+            },
             { id: 'explore', label: 'Khám phá', icon: <Compass className="w-3.5 h-3.5" /> },
             {
               id: 'practice',
@@ -909,7 +919,77 @@ export const VirtualPhysicsLabView: React.FC = () => {
           </div>
         )}
 
-        {/* TAB 2: EXPLORE (VARIABLES, EQUIPMENT & MULTI-TRIAL SNAPSHOT COMPARISON) */}
+        {/* TAB 2: KNTT TEXTBOOK KNOWLEDGE & KEY FORMULAS */}
+        {activeWorkspaceTab === 'knowledge' && (
+          <div className="bg-white rounded-xl border border-slate-200 p-4 sm:p-5 space-y-5">
+            {linkedKNTTLessons.length > 0 ? (
+              <>
+                <div className="space-y-3 pb-4 border-b border-slate-200/80">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs text-slate-500">
+                        Vật lí {(activeLessonContext || linkedKNTTLessons[0]).grade} ·{' '}
+                        {(activeLessonContext || linkedKNTTLessons[0]).textbookType === 'MAIN'
+                          ? 'SGK Kết nối tri thức'
+                          : 'Chuyên đề học tập KNTT'}{' '}
+                        · {(activeLessonContext || linkedKNTTLessons[0]).chapterOrTopicCode}:{' '}
+                        {(activeLessonContext || linkedKNTTLessons[0]).chapterOrTopicTitleVi}
+                      </div>
+                      <h3 className="text-base font-bold text-slate-900 mt-0.5">
+                        {(activeLessonContext || linkedKNTTLessons[0]).lessonNumberLabel}:{' '}
+                        {(activeLessonContext || linkedKNTTLessons[0]).lessonTitleVi}
+                      </h3>
+                    </div>
+                  </div>
+
+                  {linkedKNTTLessons.length > 1 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-xs text-slate-500 mr-1">Bài học liên kết:</span>
+                      {linkedKNTTLessons.map(lesson => {
+                        const isSelected =
+                          (activeLessonContext || linkedKNTTLessons[0]).id === lesson.id;
+                        return (
+                          <button
+                            key={lesson.id}
+                            type="button"
+                            onClick={() => setActiveLessonContextId(lesson.id)}
+                            className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                              isSelected
+                                ? 'bg-slate-900 text-white'
+                                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                            }`}
+                          >
+                            {lesson.lessonNumberLabel}: {lesson.lessonTitleVi}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                <LessonKnowledgeContent
+                  lesson={activeLessonContext || linkedKNTTLessons[0]}
+                  showLinkedActions={false}
+                />
+              </>
+            ) : (
+              <div className="space-y-4">
+                <h3 className="text-sm font-bold text-slate-900">
+                  Kiến thức & Công thức trọng tâm
+                </h3>
+                <ul className="space-y-2 text-sm text-slate-700">
+                  {activeExperiment.theorySummary.map((line, idx) => (
+                    <li key={idx}>
+                      • <MathRenderer content={line} />
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* TAB 3: EXPLORE (VARIABLES, EQUIPMENT & MULTI-TRIAL SNAPSHOT COMPARISON) */}
         {activeWorkspaceTab === 'explore' && (
           <div className="space-y-4">
             <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
@@ -1100,7 +1180,7 @@ export const VirtualPhysicsLabView: React.FC = () => {
                 type="text"
                 value={searchQuery}
                 onChange={e => setSearchQuery(e.target.value)}
-                placeholder="Tìm bài học, thí nghiệm..."
+                placeholder="Tìm bài học, công thức, thí nghiệm..."
                 className="w-full pl-9 pr-3 py-2 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-sky-400"
               />
             </div>
@@ -1430,6 +1510,23 @@ export const VirtualPhysicsLabView: React.FC = () => {
                                       </div>
 
                                       <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                                        {(() => {
+                                          const formulaCount = getKNTTFormulaCount(lesson.id);
+                                          return (
+                                            <button
+                                              type="button"
+                                              onClick={() => setInspectedKnowledgeLesson(lesson)}
+                                              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                                            >
+                                              <BookOpen className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                                              <span>
+                                                {formulaCount > 0
+                                                  ? `Kiến thức & ${formulaCount} CT`
+                                                  : 'Kiến thức cơ bản'}
+                                              </span>
+                                            </button>
+                                          );
+                                        })()}
                                         {lesson.linkedExperimentIds.map(linkedId => {
                                           const specTarget = SPECIALIZED_LEARNING_TOPICS.find(
                                             t => t.id === linkedId
@@ -1627,11 +1724,25 @@ export const VirtualPhysicsLabView: React.FC = () => {
                             {unit.titleVi}
                           </h4>
                           <ul className="space-y-1 text-xs text-slate-600">
-                            {unitLessons.map(ls => (
-                              <li key={ls.id} className="truncate">
-                                • {ls.lessonNumberLabel}: {ls.lessonTitleVi}
-                              </li>
-                            ))}
+                            {unitLessons.map(ls => {
+                              const formulaCount = getKNTTFormulaCount(ls.id);
+                              return (
+                                <li key={ls.id}>
+                                  <button
+                                    type="button"
+                                    onClick={() => setInspectedKnowledgeLesson(ls)}
+                                    className="w-full text-left py-1 px-2 -mx-2 rounded-md hover:bg-slate-100/80 hover:text-sky-700 transition-colors flex items-center justify-between gap-2 cursor-pointer group"
+                                  >
+                                    <span className="truncate">
+                                      {ls.lessonNumberLabel}: {ls.lessonTitleVi}
+                                    </span>
+                                    <span className="text-[11px] text-slate-400 group-hover:text-sky-600 shrink-0 tabular-nums">
+                                      {formulaCount > 0 ? `${formulaCount} CT` : 'Lí thuyết'}
+                                    </span>
+                                  </button>
+                                </li>
+                              );
+                            })}
                           </ul>
                         </div>
 
@@ -1853,6 +1964,15 @@ export const VirtualPhysicsLabView: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* =====================================================================
+          MODAL 3: KNTT LESSON CORE KNOWLEDGE & IMPORTANT FORMULAS
+         ===================================================================== */}
+      <LessonKnowledgeModal
+        lesson={inspectedKnowledgeLesson}
+        onClose={() => setInspectedKnowledgeLesson(null)}
+        onOpenLinkedEntry={handleOpenLinkedEntry}
+      />
     </div>
   );
 };
