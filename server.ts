@@ -13,6 +13,7 @@ import {
   gradeExaminationSubmission,
   hasAuthoritativeAnswerKeys,
   mergeAnswerKeysIntoExamination,
+  sanitizeAttemptForStudentView,
   shouldRevealAnswersToStudent,
   stripAnswerKeysFromExamination,
 } from './src/utils/examStandard.js';
@@ -3928,7 +3929,7 @@ app.post('/api/exams/finalize-attempt', async (req, res) => {
           body: {
             success: true,
             message: 'Bài thi đã được nộp thành công trước đó.',
-            attempt: existing,
+            attempt: isCallerStaff ? existing : sanitizeAttemptForStudentView(existing),
             isIdempotent: true,
           },
         };
@@ -4083,7 +4084,7 @@ app.post('/api/exams/finalize-attempt', async (req, res) => {
         }
       }
 
-      const revealCorrectAnswers = shouldRevealAnswersToStudent(examWithKeys);
+      const revealCorrectAnswers = false;
       const gradingOutput = gradeExaminationSubmission(examWithKeys, flatAnswers, {
         revealCorrectAnswers,
       });
@@ -4226,7 +4227,9 @@ app.post('/api/exams/finalize-attempt', async (req, res) => {
           message: hasEssayQuestions
             ? 'Đã nộp bài thi thành công! Điểm trắc nghiệm đã được ghi nhận, phần tự luận đang chờ giáo viên chấm.'
             : `Đã nộp bài thi thành công! Điểm số: ${finalScore}/${maxPossibleScore}`,
-          attempt: persistedFinalAttempt,
+          attempt: isCallerStaff
+            ? persistedFinalAttempt
+            : sanitizeAttemptForStudentView(persistedFinalAttempt),
         },
       };
     });
@@ -4275,9 +4278,10 @@ app.get('/api/exams/:examId/attempts', async (req, res) => {
     }
 
     const visible = filterAttemptsForCaller(merged, caller, ownedExamIds);
+    const isCallerStaff = caller.role === 'teacher' || caller.role === 'admin';
     return res.json({
       success: true,
-      attempts: visible,
+      attempts: isCallerStaff ? visible : visible.map((a) => sanitizeAttemptForStudentView(a)),
     });
   } catch {
     return res.status(500).json({ error: 'Không thể tải danh sách bài thi từ máy chủ.' });
@@ -4341,9 +4345,10 @@ app.get('/api/exam-attempts', async (req, res) => {
       );
     }
 
+    const isCallerStaff = caller.role === 'teacher' || caller.role === 'admin';
     return res.json({
       success: true,
-      attempts: visible,
+      attempts: isCallerStaff ? visible : visible.map((a) => sanitizeAttemptForStudentView(a)),
     });
   } catch {
     return res.status(500).json({ error: 'Không thể tải lịch sử bài thi từ máy chủ.' });
@@ -4378,9 +4383,10 @@ app.get('/api/exam-attempts/:attemptId', async (req, res) => {
       return res.status(403).json({ error: 'Truy cập bị từ chối: Bạn không có quyền xem bài làm này.' });
     }
 
+    const isCallerStaff = caller.role === 'teacher' || caller.role === 'admin';
     return res.json({
       success: true,
-      attempt: allowed[0],
+      attempt: isCallerStaff ? allowed[0] : sanitizeAttemptForStudentView(allowed[0]),
     });
   } catch {
     return res.status(500).json({ error: 'Không thể tải chi tiết lượt làm bài.' });

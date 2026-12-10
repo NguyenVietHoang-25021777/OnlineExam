@@ -1512,24 +1512,65 @@ export function gradeExaminationSubmission(
   };
 }
 
-export function shouldRevealAnswersToStudent(exam: Partial<Examination>): boolean {
-  const mode: ExamResultReleaseMode = exam.resultReleaseMode || 'score_only';
-  if (mode === 'immediate_with_answers') return true;
-  if (mode === 'score_only') return false;
-  if (mode === 'manual_publish') return exam.resultsPublished === true;
-  if (mode === 'after_exam_ends') {
-    if (exam.resultsPublished === true) return true;
-    if (exam.status === 'closed' || exam.status === 'completed') return true;
-    const endIso = exam.endTime || exam.deadline || exam.dueDate;
-    if (endIso) {
-      const endMs = new Date(endIso).getTime();
-      if (!Number.isNaN(endMs) && Date.now() >= endMs) {
-        return true;
-      }
-    }
-    return false;
-  }
+/**
+ * Policy: After completing an exam, students see their score/results and which questions
+ * were answered right or wrong, while correct answers and detailed solutions stay hidden.
+ */
+export function shouldRevealAnswersToStudent(_exam?: Partial<Examination>): boolean {
   return false;
+}
+
+/**
+ * Strips any answer-key fields (`correctAnswer`, `explanation`, and per-statement T/F keys)
+ * from a QuestionGradingResult before exposing it to a student client.
+ * Preserves question-level right/partial/wrong status, earned points, and the student's own answer.
+ */
+export function sanitizeGradingResultForStudent<T extends Partial<QuestionGradingResult>>(
+  result: T
+): T {
+  if (!result || typeof result !== 'object') return result;
+  const sanitized: Record<string, any> = { ...result };
+  delete sanitized.correctAnswer;
+  delete sanitized.explanation;
+
+  if (Array.isArray(sanitized.statementBreakdown)) {
+    sanitized.statementBreakdown = sanitized.statementBreakdown.map((stmt: any) => {
+      if (!stmt || typeof stmt !== 'object') return stmt;
+      const cleanStmt: Record<string, any> = { ...stmt };
+      delete cleanStmt.correctChoice;
+      // Do not expose individual binary True/False statement correctness because
+      // knowing a binary choice is wrong directly reveals the opposite correct answer.
+      delete cleanStmt.isCorrect;
+      return cleanStmt;
+    });
+  }
+
+  return sanitized as T;
+}
+
+/**
+ * Strips all answer-key / solution fields from an ExamAttempt object before returning it
+ * to a student client (defense-in-depth across newly finalized and historical attempts).
+ */
+export function sanitizeAttemptForStudentView<T extends Record<string, any>>(attempt: T): T {
+  if (!attempt || typeof attempt !== 'object') return attempt;
+  const sanitized: Record<string, any> = { ...attempt };
+
+  if (sanitized.gradingResults && typeof sanitized.gradingResults === 'object' && !Array.isArray(sanitized.gradingResults)) {
+    const cleanMap: Record<string, any> = {};
+    for (const [qId, gr] of Object.entries(sanitized.gradingResults)) {
+      cleanMap[qId] = sanitizeGradingResultForStudent(gr as any);
+    }
+    sanitized.gradingResults = cleanMap;
+  }
+
+  if (Array.isArray(sanitized.questionGradingResults)) {
+    sanitized.questionGradingResults = sanitized.questionGradingResults.map((gr: any) =>
+      sanitizeGradingResultForStudent(gr)
+    );
+  }
+
+  return sanitized as T;
 }
 
 export function createBlankStandard10PtQuestions(

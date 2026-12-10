@@ -51,7 +51,7 @@ import {
   normalizeSingleChoiceAnswer,
   selectSingleChoiceOption,
   validateShortAnswerInput,
-  shouldRevealAnswersToStudent
+  sanitizeAttemptForStudentView
 } from '../../utils/examStandard';
 import { resolveOrderedExamQuestions } from '../../utils/sharedStimulus';
 import {
@@ -169,6 +169,7 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
   const [showRetakeConfirm, setShowRetakeConfirm] = useState(false);
   const [retakeErrorMsg, setRetakeErrorMsg] = useState<string | null>(null);
   const [loadingHistoryAttemptId, setLoadingHistoryAttemptId] = useState<string | null>(null);
+  const [resultQuestionFilter, setResultQuestionFilter] = useState<'all' | 'wrong' | 'correct'>('all');
 
   const isStandard10Pt =
     exam.examTemplateType === 'standard_10pt' || exam.templateType === 'standard_10pt';
@@ -899,18 +900,72 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
 
   // --- RESULT VIEW IF COMPLETED ---
   if (isExamCompleted && completedAttempt) {
-    const revealAnswers = shouldRevealAnswersToStudent(exam);
-    const sectionScores = completedAttempt.sectionScores || [];
-    const gradingResultsList = Array.isArray(completedAttempt.questionGradingResults)
-      ? completedAttempt.questionGradingResults
-      : completedAttempt.gradingResults
-      ? Object.values(completedAttempt.gradingResults)
+    const safeCompletedAttempt = sanitizeAttemptForStudentView(completedAttempt);
+    const sectionScores = safeCompletedAttempt.sectionScores || [];
+    const gradingResultsList = Array.isArray(safeCompletedAttempt.questionGradingResults)
+      ? safeCompletedAttempt.questionGradingResults
+      : safeCompletedAttempt.gradingResults
+      ? Object.values(safeCompletedAttempt.gradingResults)
       : [];
     const viewingAttemptNum =
-      completedAttempt.attemptNumber ||
-      attemptSummary.attempts.find(a => a.id === completedAttempt.id)?.attemptNumber ||
+      safeCompletedAttempt.attemptNumber ||
+      attemptSummary.attempts.find(a => a.id === safeCompletedAttempt.id)?.attemptNumber ||
       1;
-    const isViewingOfficial = attemptSummary.officialAttemptId === completedAttempt.id;
+    const isViewingOfficial = attemptSummary.officialAttemptId === safeCompletedAttempt.id;
+
+    const formatStudentAnswerSummary = (q: (typeof orderedQuestions)[number], rawAns: any): string => {
+      if (rawAns === undefined || rawAns === null || rawAns === '') return 'Chưa trả lời';
+      if (typeof rawAns === 'object' && !Array.isArray(rawAns)) {
+        const entries = (['a', 'b', 'c', 'd'] as const)
+          .map(k => {
+            const v = rawAns[k];
+            if (typeof v === 'boolean') return `${k}) ${v ? 'Đúng' : 'Sai'}`;
+            if (typeof v === 'string' && v.trim()) {
+              const lower = v.trim().toLowerCase();
+              if (lower === 'true' || lower === 'đúng' || lower === 'dung') return `${k}) Đúng`;
+              if (lower === 'false' || lower === 'sai') return `${k}) Sai`;
+            }
+            return `${k}) —`;
+          });
+        return entries.join(' • ');
+      }
+      if (Array.isArray(rawAns)) {
+        return rawAns.length > 0 ? rawAns.join(', ') : 'Chưa trả lời';
+      }
+      const str = String(rawAns).trim();
+      if (!str) return 'Chưa trả lời';
+      if (Array.isArray(q.options) && q.options.length > 0) {
+        const matched = q.options.find(
+          o =>
+            o.id === str ||
+            o.label === str ||
+            o.label?.toLowerCase() === str.toLowerCase()
+        );
+        if (matched?.label) return matched.label;
+      }
+      return str;
+    };
+
+    const questionStatusItems = orderedQuestions.map((q, idx) => {
+      const res = gradingResultsList.find(r => r.questionId === q.id);
+      const earned = res?.earnedPoints ?? res?.score ?? 0;
+      const maxPts = res?.maxPoints ?? res?.maxScore ?? q.points ?? 0.25;
+      const status = res?.gradingStatus;
+      const isPendingReview = status === 'pending_review';
+      const isUnanswered = status === 'unanswered';
+      const isFull = !isPendingReview && !isUnanswered && earned >= maxPts && maxPts > 0;
+      const isPartial = !isPendingReview && !isUnanswered && earned > 0 && earned < maxPts;
+      const isWrong = !isPendingReview && !isFull;
+      return { q, idx, res, earned, maxPts, isPendingReview, isUnanswered, isFull, isPartial, isWrong };
+    });
+
+    const correctQuestionsCount = questionStatusItems.filter(item => item.isFull).length;
+    const wrongOrIncompleteCount = questionStatusItems.filter(item => item.isWrong).length;
+    const filteredQuestionItems = questionStatusItems.filter(item => {
+      if (resultQuestionFilter === 'wrong') return item.isWrong;
+      if (resultQuestionFilter === 'correct') return item.isFull;
+      return true;
+    });
 
     return (
       <div className="max-w-4xl mx-auto py-6 px-4 space-y-6">
@@ -1111,118 +1166,164 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
             </div>
           )}
 
-          {/* Release Mode Notice */}
+          {/* Release Mode Notice (Always hides correct answers & solutions for students) */}
           <div className="mt-6">
-            {!revealAnswers ? (
-              <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 flex items-center gap-3 text-xs text-amber-900">
-                <Lock className="w-5 h-5 text-amber-600 shrink-0" />
-                <div>
-                  <div className="font-bold">Chế độ bảo mật đáp án đang bật</div>
-                  <div className="text-amber-700 mt-0.5">
-                    Giáo viên cấu hình chỉ hiển thị điểm số ngay sau khi nộp bài. Đáp án đúng và lời
-                    giải chi tiết được ẩn để đảm bảo tính công bằng của kỳ thi.
-                  </div>
+            <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 flex items-center gap-3 text-xs text-amber-900">
+              <Lock className="w-5 h-5 text-amber-600 shrink-0" />
+              <div>
+                <div className="font-bold">Chỉ hiển thị kết quả và câu đúng / sai (Ẩn đáp án đúng)</div>
+                <div className="text-amber-700 mt-0.5">
+                  Bạn có thể xem tổng điểm và biết chính xác câu nào làm đúng, làm sai hoặc chưa trả lời.
+                  Đáp án đúng và lời giải chi tiết được ẩn để đảm bảo tính bảo mật cho đề thi.
                 </div>
               </div>
-            ) : (
-              <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center gap-2.5 text-xs text-emerald-900 font-medium">
-                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                <span>
-                  Giáo viên đã cho phép xem chi tiết đáp án và lời giải ngay sau khi hoàn thành bài
-                  thi.
-                </span>
-              </div>
-            )}
+            </div>
           </div>
 
-          {/* Question-level breakdown */}
+          {/* Question-level breakdown (Right / Wrong status only — NEVER reveals correct answers) */}
           {gradingResultsList.length > 0 && (
             <div className="mt-6 space-y-3">
-              <h3 className="text-sm font-bold text-slate-800">
-                Kết Quả Từng Câu ({gradingResultsList.length} câu)
-              </h3>
-              <div className="space-y-2.5 max-h-[460px] overflow-y-auto pr-1">
-                {orderedQuestions.map((q, idx) => {
-                  const res = gradingResultsList.find(r => r.questionId === q.id);
-                  const earned = res?.earnedPoints ?? res?.score ?? 0;
-                  const maxPts = res?.maxPoints ?? res?.maxScore ?? q.points ?? 0.25;
-                  const isFull = earned >= maxPts && maxPts > 0;
-                  const isPartial = earned > 0 && earned < maxPts;
-                  const tfCorrectCnt = res?.trueFalseCorrectCount ?? res?.correctStatementsCount;
-                  const prevQ = idx > 0 ? orderedQuestions[idx - 1] : undefined;
-                  const stimulusGroup = q.stimulusGroupId
-                    ? exam.stimulusGroups?.find(g => g.id === q.stimulusGroupId)
-                    : undefined;
-                  const showStimulusHeader = Boolean(
-                    stimulusGroup && prevQ?.stimulusGroupId !== stimulusGroup.id
-                  );
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-slate-800">
+                  Chi Tiết Đúng / Sai Từng Câu ({questionStatusItems.length} câu)
+                </h3>
+                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setResultQuestionFilter('all')}
+                    className={`px-3 py-1 rounded-lg font-semibold border transition cursor-pointer ${
+                      resultQuestionFilter === 'all'
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    Tất cả ({questionStatusItems.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setResultQuestionFilter('wrong')}
+                    className={`px-3 py-1 rounded-lg font-semibold border transition cursor-pointer ${
+                      resultQuestionFilter === 'wrong'
+                        ? 'bg-rose-600 text-white border-rose-600'
+                        : 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
+                    }`}
+                  >
+                    Câu sai / chưa đạt ({wrongOrIncompleteCount})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setResultQuestionFilter('correct')}
+                    className={`px-3 py-1 rounded-lg font-semibold border transition cursor-pointer ${
+                      resultQuestionFilter === 'correct'
+                        ? 'bg-emerald-600 text-white border-emerald-600'
+                        : 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
+                    }`}
+                  >
+                    Câu đúng ({correctQuestionsCount})
+                  </button>
+                </div>
+              </div>
 
-                  return (
-                    <React.Fragment key={q.id}>
-                      {showStimulusHeader && stimulusGroup && (
-                        <SharedStimulusCard group={stimulusGroup} collapsible compact />
-                      )}
-                      <div
-                        className={`p-4 rounded-2xl border text-xs transition-all ${
-                          isFull
-                            ? 'bg-emerald-50/40 border-emerald-200'
-                            : isPartial
-                            ? 'bg-amber-50/40 border-amber-200'
-                            : 'bg-rose-50/30 border-rose-200'
-                        }`}
-                      >
-                      <div className="flex items-center justify-between gap-2 mb-1.5">
-                        <div className="flex items-center gap-2">
-                          <span className="px-2.5 py-0.5 rounded-md font-bold bg-white border border-slate-200 text-slate-800">
-                            Câu {idx + 1}
-                          </span>
-                          {tfCorrectCnt !== undefined && (
-                            <span className="px-2 py-0.5 rounded-md font-bold bg-purple-100 text-purple-800">
-                              Đúng {tfCorrectCnt}/4 ý
-                            </span>
-                          )}
-                        </div>
-                        <span
-                          className={`font-black text-sm ${
+              <div className="space-y-2.5 max-h-[460px] overflow-y-auto pr-1">
+                {filteredQuestionItems.length === 0 ? (
+                  <div className="p-6 rounded-2xl bg-slate-50 border border-slate-200 text-center text-xs text-slate-500">
+                    {resultQuestionFilter === 'wrong'
+                      ? 'Xuất sắc! Bạn không có câu nào làm sai.'
+                      : 'Chưa có câu nào trong nhóm lọc này.'}
+                  </div>
+                ) : (
+                  filteredQuestionItems.map((item, listIdx) => {
+                    const { q, idx, res, earned, maxPts, isPendingReview, isUnanswered, isFull, isPartial } = item;
+                    const tfCorrectCnt = res?.trueFalseCorrectCount ?? res?.correctStatementsCount;
+                    const prevItem = listIdx > 0 ? filteredQuestionItems[listIdx - 1] : undefined;
+                    const stimulusGroup = q.stimulusGroupId
+                      ? exam.stimulusGroups?.find(g => g.id === q.stimulusGroupId)
+                      : undefined;
+                    const showStimulusHeader = Boolean(
+                      stimulusGroup && prevItem?.q.stimulusGroupId !== stimulusGroup.id
+                    );
+                    const studentRawAns =
+                      res?.studentAnswer !== undefined
+                        ? res.studentAnswer
+                        : safeCompletedAttempt.answers?.[q.id];
+                    const studentAnsDisplay = formatStudentAnswerSummary(q, studentRawAns);
+
+                    const statusBadge = isPendingReview
+                      ? { label: 'Chờ chấm tự luận', cls: 'bg-indigo-100 text-indigo-800 border-indigo-200' }
+                      : isFull
+                      ? { label: 'Đúng', cls: 'bg-emerald-100 text-emerald-800 border-emerald-200' }
+                      : isPartial
+                      ? { label: 'Đúng một phần', cls: 'bg-amber-100 text-amber-800 border-amber-200' }
+                      : isUnanswered
+                      ? { label: 'Chưa trả lời', cls: 'bg-slate-200 text-slate-700 border-slate-300' }
+                      : { label: 'Sai', cls: 'bg-rose-100 text-rose-800 border-rose-200' };
+
+                    return (
+                      <React.Fragment key={q.id}>
+                        {showStimulusHeader && stimulusGroup && (
+                          <SharedStimulusCard group={stimulusGroup} collapsible compact />
+                        )}
+                        <div
+                          className={`p-4 rounded-2xl border text-xs transition-all ${
                             isFull
-                              ? 'text-emerald-700'
+                              ? 'bg-emerald-50/40 border-emerald-200'
                               : isPartial
-                              ? 'text-amber-700'
-                              : 'text-rose-600'
+                              ? 'bg-amber-50/40 border-amber-200'
+                              : isPendingReview
+                              ? 'bg-indigo-50/40 border-indigo-200'
+                              : 'bg-rose-50/30 border-rose-200'
                           }`}
                         >
-                          +{earned} / {maxPts} đ
-                        </span>
-                      </div>
-
-                      <div className="text-slate-800 font-medium mb-2 space-y-2.5">
-                        <MathRenderer content={q.questionText || q.content || ''} />
-                        <DiagramRenderer diagrams={q.diagrams} images={q.images} compact />
-                      </div>
-
-                      {revealAnswers && res?.feedback && (
-                        <div className="text-[11px] text-slate-600 bg-white/80 p-2.5 rounded-xl border border-slate-200/80 mt-2 space-y-1">
-                          <div className="font-semibold text-slate-700">{res.feedback}</div>
-                          {res.correctAnswer && (
-                            <div className="text-emerald-700 font-bold">
-                              Đáp án đúng:{' '}
-                              {typeof res.correctAnswer === 'object'
-                                ? JSON.stringify(res.correctAnswer)
-                                : String(res.correctAnswer)}
+                          <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="px-2.5 py-0.5 rounded-md font-bold bg-white border border-slate-200 text-slate-800">
+                                Câu {idx + 1}
+                              </span>
+                              <span
+                                className={`px-2.5 py-0.5 rounded-md font-bold border ${statusBadge.cls}`}
+                              >
+                                {statusBadge.label}
+                              </span>
+                              {tfCorrectCnt !== undefined && (
+                                <span className="px-2 py-0.5 rounded-md font-bold bg-purple-100 text-purple-800">
+                                  Đúng {tfCorrectCnt}/4 ý
+                                </span>
+                              )}
                             </div>
-                          )}
-                          {q.explanation && (
-                            <div className="pt-1 border-t border-slate-100 text-slate-600">
-                              <strong>Lời giải: </strong>
-                              <MathRenderer content={q.explanation} />
-                            </div>
-                          )}
+                            <span
+                              className={`font-black text-sm ${
+                                isFull
+                                  ? 'text-emerald-700'
+                                  : isPartial
+                                  ? 'text-amber-700'
+                                  : isPendingReview
+                                  ? 'text-indigo-700'
+                                  : 'text-rose-600'
+                              }`}
+                            >
+                              +{earned} / {maxPts} đ
+                            </span>
+                          </div>
+
+                          <div className="text-slate-800 font-medium mb-2 space-y-2.5">
+                            <MathRenderer content={q.questionText || q.content || ''} />
+                            <DiagramRenderer diagrams={q.diagrams} images={q.images} compact />
+                          </div>
+
+                          <div className="text-[11px] text-slate-600 bg-white/80 px-3 py-2 rounded-xl border border-slate-200/80 flex flex-wrap items-center justify-between gap-2">
+                            <span>
+                              <strong className="text-slate-700">Bài làm của bạn:</strong>{' '}
+                              <span className="font-semibold text-slate-900">{studentAnsDisplay}</span>
+                            </span>
+                            {!isFull && !isPendingReview && (
+                              <span className="text-slate-400 italic">Đáp án đúng đã được ẩn</span>
+                            )}
+                          </div>
                         </div>
-                      )}
-                      </div>
-                    </React.Fragment>
-                  );
-                })}
+                      </React.Fragment>
+                    );
+                  })
+                )}
               </div>
             </div>
           )}

@@ -125,9 +125,7 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
   const [curriculumLessonId, setCurriculumLessonId] = useState<string>(
     exam?.curriculumLessonId || ''
   );
-  const [resultReleaseMode, setResultReleaseMode] = useState<ExamResultReleaseMode>(
-    exam?.resultReleaseMode || (isQuizHomework ? 'immediate_with_answers' : 'score_only')
-  );
+  const [resultReleaseMode, setResultReleaseMode] = useState<ExamResultReleaseMode>('score_only');
   const [maxAttempts, setMaxAttempts] = useState<number>(
     exam?.maxAttempts === 0 ? 3 : exam?.maxAttempts || 1
   );
@@ -216,9 +214,7 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
     );
     setCurriculumChapterId(exam?.curriculumChapterId || '');
     setCurriculumLessonId(exam?.curriculumLessonId || '');
-    setResultReleaseMode(
-      exam?.resultReleaseMode || (quizMode ? 'immediate_with_answers' : 'score_only')
-    );
+    setResultReleaseMode('score_only');
     setMaxAttempts(exam?.maxAttempts === 0 ? 3 : exam?.maxAttempts || 1);
     setIsUnlimitedAttempts(exam?.maxAttempts === 0);
     setAttemptScoringPolicy(exam?.attemptScoringPolicy === 'latest' ? 'latest' : 'highest');
@@ -1135,23 +1131,14 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Chế độ công bố Điểm & Đáp án sau khi nộp bài *
+                    Chế độ hiển thị kết quả sau khi nộp bài
                   </label>
-                  <select
-                    value={resultReleaseMode}
-                    onChange={(e) => setResultReleaseMode(e.target.value as ExamResultReleaseMode)}
-                    className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 focus:ring-2 focus:ring-indigo-500 font-medium"
-                  >
-                    <option value="score_only">
-                      🔒 Chỉ công bố điểm ngay (Ẩn đáp án đúng để bảo mật đề thi)
-                    </option>
-                    <option value="immediate_with_answers">
-                      ✅ Công bố điểm số + Đáp án & Lời giải chi tiết ngay khi nộp
-                    </option>
-                    <option value="after_exam_ends">
-                      ⏳ Công bố điểm ngay, mở Đáp án chi tiết sau khi hết hạn thi
-                    </option>
-                  </select>
+                  <div className="w-full px-3 py-2 text-xs rounded-xl border border-amber-200 bg-amber-50/70 text-amber-900 font-medium flex items-center gap-2">
+                    <span>🔒</span>
+                    <span>
+                      Chỉ hiện kết quả và báo câu đúng / sai (Ẩn đáp án đúng &amp; lời giải)
+                    </span>
+                  </div>
                 </div>
 
                 <div>

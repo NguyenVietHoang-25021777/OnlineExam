@@ -84,6 +84,7 @@ import {
   hasAuthoritativeAnswerKeys,
   mergeAnswerKeysIntoExamination,
   ProtectedExamAnswerKeyDocument,
+  sanitizeAttemptForStudentView,
   shouldRevealAnswersToStudent,
   stripAnswerKeysFromExamination,
   validateExaminationForPublish,
@@ -3341,11 +3342,16 @@ export async function fetchExamAttempts(
     return Number.isFinite(ms) ? ms : 0;
   };
 
-  return normalized.sort((a, b) => {
+  const sorted = normalized.sort((a, b) => {
     const diff = getActivityMs(b) - getActivityMs(a);
     if (diff !== 0) return diff;
     return (b.attemptNumber || 0) - (a.attemptNumber || 0);
   });
+
+  if (studentId && !teacherId) {
+    return sorted.map((a) => sanitizeAttemptForStudentView(a));
+  }
+  return sorted;
 }
 
 export async function fetchExamAttemptById(attemptId: string): Promise<ExamAttempt | null> {
@@ -3825,7 +3831,8 @@ export function subscribeToExamAttempts(
         (Date.parse(b.submitTime || b.submittedAt || b.updatedAt || b.createdAt || '') || 0) -
         (Date.parse(a.submitTime || a.submittedAt || a.updatedAt || a.createdAt || '') || 0)
     );
-    onUpdate(merged);
+    const isStudentScoped = Boolean(scope?.studentId && !scope?.teacherId && !scope?.isAdmin);
+    onUpdate(isStudentScoped ? merged.map((a) => sanitizeAttemptForStudentView(a)) : merged);
   };
 
   const refreshServer = () => {
