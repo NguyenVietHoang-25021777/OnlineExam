@@ -397,23 +397,30 @@ const MainApp: React.FC = () => {
   }, [loadData]);
 
   useEffect(() => {
-    if (!currentUser) return;
-    const unsubscribe = subscribeToHomeworkSubmissions(liveSubs => {
-      setHomeworkSubmissions(prev => {
-        const merged = new Map<string, HomeworkSubmission>();
-        for (const s of prev) {
-          merged.set(s.id, s);
-        }
-        for (const s of liveSubs) {
-          merged.set(s.id, s);
-        }
-        return Array.from(merged.values()).sort(
-          (a, b) => new Date(b.submittedAt || 0).getTime() - new Date(a.submittedAt || 0).getTime()
-        );
-      });
-    });
+    if (loading || !currentUser || !profile) return;
+    const unsubscribe = subscribeToHomeworkSubmissions(
+      liveSubs => {
+        setHomeworkSubmissions(prev => {
+          const merged = new Map<string, HomeworkSubmission>();
+          for (const s of prev) {
+            merged.set(s.id, s);
+          }
+          for (const s of liveSubs) {
+            merged.set(s.id, s);
+          }
+          return Array.from(merged.values()).sort(
+            (a, b) => new Date(b.submittedAt || 0).getTime() - new Date(a.submittedAt || 0).getTime()
+          );
+        });
+      },
+      {
+        role: effectiveRole,
+        uid: currentUser.uid,
+        teacherId
+      }
+    );
     return () => unsubscribe();
-  }, [currentUser]);
+  }, [loading, currentUser?.uid, profile?.uid, effectiveRole, teacherId]);
 
   // Handle Seeding ~50 students and classes
   const handleSeedData = async () => {

@@ -10,7 +10,8 @@ import {
   where,
   getDoc,
   writeBatch,
-  onSnapshot
+  onSnapshot,
+  limit
 } from 'firebase/firestore';
 import { db, auth, handleFirestoreError, OperationType } from '../firebase/config';
 import { parseApiJson } from '../utils/api';
@@ -4346,27 +4347,90 @@ export async function fetchHomeworkSubmissions(
   );
 }
 
+export interface HomeworkSubmissionsSubscriptionScope {
+  role: 'admin' | 'teacher' | 'student';
+  uid: string;
+  teacherId?: string;
+}
+
 export function subscribeToHomeworkSubmissions(
-  onUpdate: (submissions: HomeworkSubmission[]) => void
+  onUpdate: (submissions: HomeworkSubmission[]) => void,
+  scope?: HomeworkSubmissionsSubscriptionScope
 ): () => void {
   const colPath = HOMEWORK_SUBMISSIONS_COLLECTION;
+  const uid = scope?.uid?.trim();
+  if (!scope || !uid) {
+    return () => {};
+  }
+
   try {
-    return onSnapshot(
-      collection(db, colPath),
-      snapshot => {
-        const list: HomeworkSubmission[] = [];
-        snapshot.forEach(docSnap => {
-          list.push({ id: docSnap.id, ...docSnap.data() } as HomeworkSubmission);
-        });
-        list.sort(
-          (a, b) => new Date(b.submittedAt || 0).getTime() - new Date(a.submittedAt || 0).getTime()
-        );
-        onUpdate(list);
-      },
-      err => {
-        console.warn('[HomeworkSubmissions Live Sync Warning]', err?.message || err);
+    const queries =
+      scope.role === 'admin'
+        ? [query(collection(db, colPath), limit(500))]
+        : scope.role === 'teacher'
+        ? [
+            query(
+              collection(db, colPath),
+              where('teacherId', '==', scope.teacherId || uid),
+              limit(500)
+            )
+          ]
+        : [
+            query(collection(db, colPath), where('studentUid', '==', uid), limit(200)),
+            query(collection(db, colPath), where('studentId', '==', uid), limit(200))
+          ];
+
+    const perQueryBuckets = new Map<number, HomeworkSubmission[]>();
+    const emitMerged = () => {
+      const mergedById = new Map<string, HomeworkSubmission>();
+      for (const bucket of perQueryBuckets.values()) {
+        for (const sub of bucket) {
+          const existing = mergedById.get(sub.id);
+          if (!existing) {
+            mergedById.set(sub.id, sub);
+          } else {
+            const existingTime =
+              new Date(existing.updatedAt || existing.gradedAt || existing.submittedAt || 0).getTime() || 0;
+            const incomingTime =
+              new Date(sub.updatedAt || sub.gradedAt || sub.submittedAt || 0).getTime() || 0;
+            if (incomingTime >= existingTime || (sub.status === 'graded' && existing.status !== 'graded')) {
+              mergedById.set(sub.id, { ...existing, ...sub });
+            }
+          }
+        }
       }
+      const list = Array.from(mergedById.values()).sort(
+        (a, b) => new Date(b.submittedAt || 0).getTime() - new Date(a.submittedAt || 0).getTime()
+      );
+      onUpdate(list);
+    };
+
+    const unsubscribers = queries.map((q, idx) =>
+      onSnapshot(
+        q,
+        snapshot => {
+          const list: HomeworkSubmission[] = [];
+          snapshot.forEach(docSnap => {
+            list.push({ id: docSnap.id, ...docSnap.data() } as HomeworkSubmission);
+          });
+          perQueryBuckets.set(idx, list);
+          emitMerged();
+        },
+        err => {
+          console.warn('[HomeworkSubmissions Live Sync Warning]', err?.message || err);
+        }
+      )
     );
+
+    return () => {
+      for (const unsub of unsubscribers) {
+        try {
+          unsub();
+        } catch (_e) {
+          // Ignore cleanup errors
+        }
+      }
+    };
   } catch (e) {
     console.warn('[HomeworkSubmissions Subscribe Warning]', e);
     return () => {};

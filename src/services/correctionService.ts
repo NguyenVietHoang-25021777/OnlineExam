@@ -239,8 +239,16 @@ export async function loadOrCreateCorrectionWorkspace(
     }
 
     const wsRef = doc(db, CORRECTION_WORKSPACES_COLLECTION, workspaceId);
-    const existingSnap = await getDoc(wsRef);
-    if (existingSnap.exists()) {
+    // Use an owner-scoped list query rather than direct getDoc() on a potentially non-existent
+    // workspace document: Firestore Rules deny `resource.data.teacherId == request.auth.uid`
+    // when `resource == null`, which would otherwise throw permission-denied before setDoc().
+    const ownedWorkspacesQuery = query(
+      collection(db, CORRECTION_WORKSPACES_COLLECTION),
+      where('teacherId', '==', uid)
+    );
+    const ownedSnap = await getDocs(ownedWorkspacesQuery);
+    const existingSnap = ownedSnap.docs.find((docSnap) => docSnap.id === workspaceId);
+    if (existingSnap) {
       const rawExisting = existingSnap.data() as Partial<ExamCorrectionWorkspace>;
       const existing: ExamCorrectionWorkspace = {
         ...(rawExisting as ExamCorrectionWorkspace),
@@ -255,25 +263,36 @@ export async function loadOrCreateCorrectionWorkspace(
 
     const now = new Date().toISOString();
     const sourceQuestions = Array.isArray(exam.questions) ? exam.questions : [];
-    const sourceQuestionKeys = resolveStableQuestionKeysForExam(sourceQuestions);
+    const sourceQuestionKeys = resolveStableQuestionKeysForExam(sourceQuestions).slice(0, 300);
+    const safeTitle = (exam.title || '').trim().slice(0, 500) || 'Đề thi chưa đặt tên';
+    const safeSubjectId = (exam.subjectId || '').trim().slice(0, 128) || 'unknown';
+    const safeSubjectName = (exam.subjectName || '').trim().slice(0, 200) || 'Môn học';
+    const safeSourceUpdatedAt =
+      typeof exam.updatedAt === 'string' && exam.updatedAt.trim()
+        ? exam.updatedAt.trim().slice(0, 64)
+        : undefined;
+    const safeActiveKey =
+      sourceQuestionKeys[0] && sourceQuestionKeys[0].trim()
+        ? sourceQuestionKeys[0].trim().slice(0, 200)
+        : undefined;
 
     const newWorkspace: ExamCorrectionWorkspace = stripUndefinedDeep({
       id: workspaceId,
       teacherId: uid,
       examId: exam.id,
-      sessionKey: cleanSession,
-      examTitleSnapshot: (exam.title || 'Đề thi chưa đặt tên').slice(0, 500),
-      subjectId: exam.subjectId || 'unknown',
-      subjectName: (exam.subjectName || 'Môn học').slice(0, 200),
-      ...(exam.updatedAt ? { sourceExamUpdatedAt: exam.updatedAt } : {}),
-      sourceQuestionCount: sourceQuestions.length,
+      sessionKey: cleanSession.slice(0, 64),
+      examTitleSnapshot: safeTitle,
+      subjectId: safeSubjectId,
+      subjectName: safeSubjectName,
+      ...(safeSourceUpdatedAt ? { sourceExamUpdatedAt: safeSourceUpdatedAt } : {}),
+      sourceQuestionCount: Math.min(sourceQuestions.length, 300),
       sourceQuestionKeys,
       viewMode: 'focus' as CorrectionViewMode,
       defaultPaperStyle: 'blank' as PaperBackgroundStyle,
       autoExpandEnabled: true,
       palmRejectionEnabled: false,
       zoomLevel: 1,
-      ...(sourceQuestionKeys[0] ? { activeQuestionKey: sourceQuestionKeys[0] } : {}),
+      ...(safeActiveKey ? { activeQuestionKey: safeActiveKey } : {}),
       questionSummaries: {},
       schemaVersion: 1 as const,
       createdAt: now,
