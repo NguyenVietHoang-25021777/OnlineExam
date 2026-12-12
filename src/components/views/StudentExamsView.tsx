@@ -707,17 +707,6 @@ const StudentExamsView: React.FC<StudentExamsViewProps> = ({
                               : 'Không khả dụng'}
                           </span>
                         </button>
-                        {onOpenCorrection && (
-                          <button
-                            type="button"
-                            onClick={() => onOpenCorrection(exam)}
-                            className="py-2.5 px-3 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer"
-                            title="Xem bài chữa đề của giáo viên"
-                          >
-                            <PenTool className="w-3.5 h-3.5" />
-                            <span>Chữa đề</span>
-                          </button>
-                        )}
                         <button
                           type="button"
                           onClick={() => setSelectedLeaderboardExam(exam)}

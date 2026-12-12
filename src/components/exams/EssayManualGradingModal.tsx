@@ -13,6 +13,8 @@ import {
 } from 'lucide-react';
 import { Question, ExamAttempt } from '../../types';
 import { auth } from '../../firebase/config';
+import { MathRenderer } from '../common/MathRenderer';
+import { DiagramRenderer } from '../common/DiagramRenderer';
 
 interface EssayManualGradingModalProps {
   isOpen: boolean;
@@ -219,23 +221,25 @@ export const EssayManualGradingModal: React.FC<EssayManualGradingModalProps> = (
                   {/* Question content */}
                   <div>
                     <h4 className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-1">Nội dung câu hỏi:</h4>
-                    <p className="text-sm font-medium text-slate-800 bg-white p-3 rounded-xl border border-slate-200">
-                      {q.questionText}
-                    </p>
+                    <div className="text-sm font-medium text-slate-800 bg-white p-3 rounded-xl border border-slate-200 space-y-2">
+                      <MathRenderer content={q.questionText || q.content || ''} />
+                      <DiagramRenderer diagrams={q.diagrams} images={q.images} compact />
+                    </div>
                   </div>
 
                   {/* Rubric */}
                   {q.explanation && (
                     <div className="text-xs bg-amber-50/60 border border-amber-200/60 p-3 rounded-xl text-amber-900">
-                      <strong className="text-amber-800">Hướng dẫn chấm / Rubric của giáo viên:</strong> {q.explanation}
+                      <strong className="text-amber-800">Hướng dẫn chấm / Rubric của giáo viên:</strong>{' '}
+                      <MathRenderer content={q.explanation} />
                     </div>
                   )}
 
                   {/* Student Answer */}
                   <div>
                     <h4 className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-1">Bài làm của học sinh:</h4>
-                    <div className="text-sm text-slate-900 bg-white p-3.5 rounded-xl border border-slate-200 font-mono whitespace-pre-wrap">
-                      {studentAns}
+                    <div className="text-sm text-slate-900 bg-white p-3.5 rounded-xl border border-slate-200 whitespace-pre-wrap">
+                      <MathRenderer content={studentAns} />
                     </div>
                   </div>
 

@@ -45,8 +45,6 @@ interface QuestionBankProps {
   onDeleteQuestion: (id: string) => Promise<void>;
   onDuplicateQuestion: (q: Question) => Promise<void>;
   onNavigateToUpload: () => void;
-  onSeedQuestions: () => void;
-  isSeeding: boolean;
 }
 
 export const QuestionBank: React.FC<QuestionBankProps> = ({
@@ -58,9 +56,7 @@ export const QuestionBank: React.FC<QuestionBankProps> = ({
   onUpdateQuestion,
   onDeleteQuestion,
   onDuplicateQuestion,
-  onNavigateToUpload,
-  onSeedQuestions,
-  isSeeding
+  onNavigateToUpload
 }) => {
   // Search & Filter States
   const [searchQuery, setSearchQuery] = useState('');
@@ -196,17 +192,6 @@ export const QuestionBank: React.FC<QuestionBankProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {questions.length === 0 && (
-            <button
-              onClick={onSeedQuestions}
-              disabled={isSeeding}
-              className="py-2.5 px-3.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-900 text-xs font-bold transition-colors flex items-center space-x-1.5 shadow-xs disabled:opacity-60"
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>{isSeeding ? 'Đang tạo...' : 'Nạp câu hỏi mẫu'}</span>
-            </button>
-          )}
-
           <button
             onClick={() => setIsLatexModalOpen(true)}
             className="py-2.5 px-3.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-bold transition-colors flex items-center space-x-1.5"

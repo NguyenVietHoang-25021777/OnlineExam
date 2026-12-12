@@ -62,8 +62,6 @@ interface SidebarProps {
   subjectsCount?: number;
   documentsCount?: number;
   questionsCount?: number;
-  onSeedData?: () => void;
-  isSeeding?: boolean;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -71,9 +69,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSelectTab,
   classesCount = 0,
   subjectsCount = 0,
-  questionsCount = 0,
-  onSeedData,
-  isSeeding = false
+  questionsCount = 0
 }) => {
   const { effectiveRole, isAdmin } = useAuth();
 
@@ -178,28 +174,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
           })}
         </nav>
       </div>
-
-      {/* Footer / Sample Data Helper for Teacher */}
-      {effectiveRole === 'teacher' && onSeedData && (
-        <div className="p-4 border-t border-slate-100">
-          <div className="p-3.5 rounded-2xl bg-gradient-to-br from-slate-900 to-slate-800 text-white shadow-md">
-            <div className="flex items-center space-x-2 mb-1.5">
-              <Sparkles className="w-4 h-4 text-amber-400 shrink-0" />
-              <span className="text-xs font-bold">Khởi tạo dữ liệu mẫu</span>
-            </div>
-            <p className="text-[11px] text-slate-300 leading-relaxed mb-3">
-              Tạo nhanh 3 lớp học, 50 học sinh và môn học chuẩn để kiểm thử hệ thống.
-            </p>
-            <button
-              onClick={onSeedData}
-              disabled={isSeeding}
-              className="w-full py-2 px-3 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-xs font-semibold text-white transition cursor-pointer shadow-xs"
-            >
-              {isSeeding ? 'Đang khởi tạo...' : 'Nạp 50 Học sinh & 3 Lớp'}
-            </button>
-          </div>
-        </div>
-      )}
     </aside>
   );
 };

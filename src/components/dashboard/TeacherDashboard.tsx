@@ -55,8 +55,6 @@ interface TeacherDashboardProps {
   loadingData?: boolean;
   dataError?: string | null;
   onRefreshData?: () => void;
-  onSeedData: () => void;
-  isSeeding: boolean;
   onNavigateTab?: (tab: NavTab) => void;
 }
 
@@ -74,8 +72,6 @@ const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
   loadingData = false,
   dataError = null,
   onRefreshData,
-  onSeedData,
-  isSeeding,
   onNavigateTab,
 }) => {
   // Compute all dashboard statistics directly from real, deduplicated database records
@@ -243,17 +239,6 @@ const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
               >
                 <RefreshCw className={`w-4 h-4 ${loadingData ? 'animate-spin' : ''}`} />
                 <span>{loadingData ? 'Đang đồng bộ...' : 'Làm mới số liệu'}</span>
-              </button>
-            )}
-
-            {isEmpty && (
-              <button
-                onClick={onSeedData}
-                disabled={isSeeding}
-                className="flex items-center gap-2.5 px-5 py-3 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-600 hover:to-teal-700 text-white font-semibold text-xs sm:text-sm shadow-lg shadow-emerald-600/25 transition cursor-pointer disabled:opacity-60"
-              >
-                <Database className="w-4 h-4" />
-                <span>{isSeeding ? 'Đang khởi tạo dữ liệu mẫu...' : 'Khởi tạo dữ liệu mẫu'}</span>
               </button>
             )}
 

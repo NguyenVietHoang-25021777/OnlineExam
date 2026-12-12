@@ -60,8 +60,6 @@ interface TeacherAnalyticsViewProps {
     scopedContext?: { classId?: string; subjectId?: string }
   ) => void;
   onOpenManualGrading?: () => void;
-  onSeedAnalytics?: () => void;
-  isSeeding?: boolean;
 }
 
 export const TeacherAnalyticsView: React.FC<TeacherAnalyticsViewProps> = ({

@@ -31,26 +31,11 @@ export const StudentDetailModal: React.FC<StudentDetailModalProps> = ({
     student.classIds?.includes(c.id) || c.studentIds?.includes(student.id)
   );
 
-  const examHistory = student.examHistory || [
-    {
-      id: 'h1',
-      examTitle: 'Kiểm tra 15 phút: Hàm số bậc hai',
-      subjectName: 'Toán học 10',
-      score: student.averageScore || 8.5,
-      maxScore: 10,
-      date: '15/10/2026',
-      status: 'passed' as const
-    },
-    {
-      id: 'h2',
-      examTitle: 'Giữa kỳ I: Lập trình Python căn bản',
-      subjectName: 'Tin học 10',
-      score: Math.min(10, Math.max(4, (student.averageScore || 8.0) - 0.5)),
-      maxScore: 10,
-      date: '25/10/2026',
-      status: (student.averageScore || 8.0) >= 5 ? ('passed' as const) : ('failed' as const)
-    }
-  ];
+  const examHistory = Array.isArray(student.examHistory) ? student.examHistory : [];
+  const hasAverageScore =
+    typeof student.averageScore === 'number' &&
+    Number.isFinite(student.averageScore) &&
+    (student.averageScore > 0 || examHistory.length > 0);
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
@@ -98,7 +83,7 @@ export const StudentDetailModal: React.FC<StudentDetailModalProps> = ({
                 <span>Điểm trung bình</span>
               </span>
               <p className="text-lg font-bold text-slate-900 mt-1">
-                {student.averageScore ? student.averageScore.toFixed(1) : '8.5'}{' '}
+                {hasAverageScore ? student.averageScore!.toFixed(1) : '--'}{' '}
                 <span className="text-xs font-normal text-slate-400">/ 10</span>
               </p>
             </div>
@@ -160,42 +145,48 @@ export const StudentDetailModal: React.FC<StudentDetailModalProps> = ({
               </span>
             </h3>
 
-            <div className="border border-slate-200 rounded-xl overflow-hidden">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
-                  <tr>
-                    <th className="py-2.5 px-3">Tên bài kiểm tra</th>
-                    <th className="py-2.5 px-3">Môn học</th>
-                    <th className="py-2.5 px-3 text-center">Điểm số</th>
-                    <th className="py-2.5 px-3">Ngày thi</th>
-                    <th className="py-2.5 px-3 text-right">Đánh giá</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {examHistory.map((h) => (
-                    <tr key={h.id} className="hover:bg-slate-50/50">
-                      <td className="py-2.5 px-3 font-medium text-slate-800">{h.examTitle}</td>
-                      <td className="py-2.5 px-3 text-slate-600">{h.subjectName}</td>
-                      <td className="py-2.5 px-3 text-center font-bold text-blue-600">
-                        {h.score} / {h.maxScore}
-                      </td>
-                      <td className="py-2.5 px-3 text-slate-500">{h.date}</td>
-                      <td className="py-2.5 px-3 text-right">
-                        <span
-                          className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-semibold ${
-                            h.status === 'passed'
-                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                              : 'bg-rose-50 text-rose-700 border border-rose-200'
-                          }`}
-                        >
-                          {h.status === 'passed' ? 'Đạt' : 'Chưa đạt'}
-                        </span>
-                      </td>
+            {examHistory.length === 0 ? (
+              <div className="border border-slate-200 rounded-xl p-6 text-center text-xs text-slate-500 bg-slate-50/50">
+                Học sinh chưa có lịch sử làm bài thi hoặc kiểm tra nào.
+              </div>
+            ) : (
+              <div className="border border-slate-200 rounded-xl overflow-hidden">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                    <tr>
+                      <th className="py-2.5 px-3">Tên bài kiểm tra</th>
+                      <th className="py-2.5 px-3">Môn học</th>
+                      <th className="py-2.5 px-3 text-center">Điểm số</th>
+                      <th className="py-2.5 px-3">Ngày thi</th>
+                      <th className="py-2.5 px-3 text-right">Đánh giá</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {examHistory.map((h) => (
+                      <tr key={h.id} className="hover:bg-slate-50/50">
+                        <td className="py-2.5 px-3 font-medium text-slate-800">{h.examTitle}</td>
+                        <td className="py-2.5 px-3 text-slate-600">{h.subjectName}</td>
+                        <td className="py-2.5 px-3 text-center font-bold text-blue-600">
+                          {h.score} / {h.maxScore}
+                        </td>
+                        <td className="py-2.5 px-3 text-slate-500">{h.date}</td>
+                        <td className="py-2.5 px-3 text-right">
+                          <span
+                            className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                              h.status === 'passed'
+                                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                : 'bg-rose-50 text-rose-700 border border-rose-200'
+                            }`}
+                          >
+                            {h.status === 'passed' ? 'Đạt' : 'Chưa đạt'}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         </div>
 

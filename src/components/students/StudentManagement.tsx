@@ -24,8 +24,6 @@ interface StudentManagementProps {
   onUpdateStudent: (id: string, data: any) => Promise<void>;
   onDeleteStudent: (id: string) => Promise<void>;
   onToggleStatus: (id: string, currentStatus: 'active' | 'inactive') => Promise<void>;
-  onSeedData: () => void;
-  isSeeding: boolean;
 }
 
 export const StudentManagement: React.FC<StudentManagementProps> = ({
@@ -34,9 +32,7 @@ export const StudentManagement: React.FC<StudentManagementProps> = ({
   onAddStudent,
   onUpdateStudent,
   onDeleteStudent,
-  onToggleStatus,
-  onSeedData,
-  isSeeding
+  onToggleStatus
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedClassFilter, setSelectedClassFilter] = useState<string>('all');
@@ -120,17 +116,6 @@ export const StudentManagement: React.FC<StudentManagementProps> = ({
         </div>
 
         <div className="flex items-center space-x-2">
-          {students.length === 0 && (
-            <button
-              onClick={onSeedData}
-              disabled={isSeeding}
-              className="py-2.5 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-900 text-xs font-bold shadow-xs transition-colors flex items-center space-x-1.5 disabled:opacity-60"
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>{isSeeding ? 'Đang nạp...' : 'Nạp 50 học sinh mẫu'}</span>
-            </button>
-          )}
-
           <button
             onClick={() => {
               setEditingStudent(null);

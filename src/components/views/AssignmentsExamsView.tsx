@@ -826,7 +826,6 @@ const AssignmentsExamsView: React.FC<AssignmentsExamsViewProps> = ({
           onGenerateExam={async criteria => {
             await onGenerateExam(criteria);
           }}
-          onSeedSampleData={async () => {}}
           onDataChanged={onRefreshData}
           showToast={showToast}
         />

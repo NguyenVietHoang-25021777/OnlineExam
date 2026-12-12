@@ -31,6 +31,9 @@ import {
   formatMaxAttemptsLabel
 } from '../../utils/examAttempts';
 import { formatCompletionTime } from '../../utils/leaderboardUtils';
+import { MathRenderer } from '../common/MathRenderer';
+import { DiagramRenderer } from '../common/DiagramRenderer';
+import { StudentAnswerDisplay } from './StudentAnswerDisplay';
 
 interface ExamMonitorDashboardProps {
   exam: Examination;
@@ -634,23 +637,21 @@ export const ExamMonitorDashboard: React.FC<ExamMonitorDashboardProps> = ({
                       Không có danh sách câu hỏi đính kèm trong đề thi.
                     </div>
                   ) : (
-                    <div className="space-y-2">
+                    <div className="space-y-2.5">
                       {(exam.questions || []).map((q, idx) => {
                         const rawAns = selectedAttempt.answers?.[q.id];
-                        const ansDisplay =
-                          rawAns && typeof rawAns === 'object' && 'answer' in rawAns
-                            ? rawAns.answer
-                            : rawAns;
                         const gradingRes =
                           selectedAttempt.gradingResults?.[q.id] ||
                           selectedAttempt.questionGradingResults?.find(r => r.questionId === q.id);
+                        const effectiveStudentAns =
+                          gradingRes?.studentAnswer !== undefined ? gradingRes.studentAnswer : rawAns;
                         const earned = gradingRes?.earnedPoints ?? gradingRes?.score;
                         const maxPts = gradingRes?.maxPoints ?? gradingRes?.maxScore ?? q.points;
 
                         return (
                           <div
                             key={q.id}
-                            className="p-3 rounded-xl border border-slate-200 bg-slate-50/70 text-xs space-y-1"
+                            className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 text-xs space-y-2"
                           >
                             <div className="flex items-center justify-between gap-2">
                               <span className="font-bold text-slate-800">Câu {idx + 1}</span>
@@ -668,16 +669,18 @@ export const ExamMonitorDashboard: React.FC<ExamMonitorDashboardProps> = ({
                                 </span>
                               )}
                             </div>
-                            <div className="text-slate-600 line-clamp-2">
-                              {q.questionText || q.content}
+                            <div className="text-slate-700 leading-relaxed space-y-2">
+                              <MathRenderer content={q.questionText || q.content || ''} />
+                              <DiagramRenderer diagrams={q.diagrams} images={q.images} compact />
                             </div>
-                            <div className="text-[11px] text-indigo-700 font-semibold">
-                              HS chọn:{' '}
-                              {ansDisplay === undefined || ansDisplay === null || ansDisplay === ''
-                                ? 'Chưa trả lời'
-                                : typeof ansDisplay === 'object'
-                                ? JSON.stringify(ansDisplay)
-                                : String(ansDisplay)}
+                            <div className="bg-white/90 px-3 py-2 rounded-lg border border-slate-200/80 text-xs">
+                              <StudentAnswerDisplay
+                                question={q}
+                                rawAnswer={effectiveStudentAns}
+                                prefixLabel="HS chọn:"
+                                prefixClassName="font-bold text-indigo-700"
+                                compact
+                              />
                             </div>
                           </div>
                         );

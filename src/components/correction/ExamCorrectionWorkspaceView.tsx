@@ -3,6 +3,7 @@ import {
   AlertCircle,
   ArrowLeft,
   BookOpen,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Eye,
@@ -10,7 +11,9 @@ import {
   FileText,
   Layers,
   Loader2,
+  Lock,
   PanelLeft,
+  Play,
   RefreshCw,
   Search,
   SlidersHorizontal,
@@ -79,6 +82,11 @@ import {
   type PreparedExportQuestion,
   validatePdfExportConfig,
 } from '../../utils/correctionPdfExport';
+import {
+  evaluateStudentCorrectionAccess,
+  sortStudentExamsForCorrectionView,
+  STUDENT_CORRECTION_LOCKED_MESSAGE,
+} from '../../utils/studentCorrectionEligibility';
 import { CorrectionExamSelector } from './CorrectionExamSelector';
 import { CorrectionPdfExportModal } from './CorrectionPdfExportModal';
 import { CorrectionPdfPrintPortal } from './CorrectionPdfPrintPortal';
@@ -94,8 +102,12 @@ interface ExamCorrectionWorkspaceViewProps {
   readOnly?: boolean;
   /** Published examinations visible to the signed-in student (used in student read-only selector). */
   studentExams?: Examination[];
+  /** Exam IDs that the signed-in student has completed (submitted/graded/timeout). */
+  completedExamIds?: ReadonlySet<string> | string[];
   /** Optional exam to auto-open immediately (e.g. from StudentExamsView "Xem chữa đề" button). */
   initialExam?: Examination | null;
+  /** Callback when student clicks "Làm bài thi ngay" on a locked exam card. */
+  onStartStudentExam?: (exam: Examination) => void;
   /** Callback when student exits an opened correction sheet. */
   onExitStudentView?: () => void;
 }
@@ -110,12 +122,24 @@ export const ExamCorrectionWorkspaceView: React.FC<ExamCorrectionWorkspaceViewPr
   showToast,
   readOnly = false,
   studentExams = [],
+  completedExamIds,
   initialExam = null,
+  onStartStudentExam,
   onExitStudentView,
 }) => {
   const { currentUser, effectiveRole, isAdmin } = useAuth();
   const isAuthorizedTeacher = effectiveRole === 'teacher' || effectiveRole === 'admin';
   const isReadOnly = Boolean(readOnly) || !isAuthorizedTeacher;
+
+  const completedExamIdSet = useMemo<ReadonlySet<string>>(() => {
+    if (completedExamIds instanceof Set) {
+      return completedExamIds;
+    }
+    if (Array.isArray(completedExamIds)) {
+      return new Set(completedExamIds);
+    }
+    return new Set<string>();
+  }, [completedExamIds]);
 
   const [selectedExam, setSelectedExam] = useState<Examination | null>(null);
   const [workspace, setWorkspace] = useState<ExamCorrectionWorkspace | null>(null);
@@ -519,6 +543,16 @@ export const ExamCorrectionWorkspaceView: React.FC<ExamCorrectionWorkspaceViewPr
 
       try {
         if (isReadOnly) {
+          // Strict completion prerequisite: students may only view corrections for exams they have completed.
+          const access = evaluateStudentCorrectionAccess(exam.id, completedExamIdSet);
+          if (!access.allowed) {
+            const lockedMsg = access.reason || STUDENT_CORRECTION_LOCKED_MESSAGE;
+            setWorkspaceLoadError(lockedMsg);
+            setFailedOpenExam(null);
+            showToast?.(lockedMsg, 'info');
+            return;
+          }
+
           // Strict Read-Only Student Loader: NEVER creates or mutates Firestore documents
           const studentResult = await loadCorrectionWorkspaceReadOnlyForStudent(exam);
           if (!studentResult.ok) {
@@ -716,7 +750,7 @@ export const ExamCorrectionWorkspaceView: React.FC<ExamCorrectionWorkspaceViewPr
         setOpeningExamId(null);
       }
     },
-    [createAutosaveController, isReadOnly, showToast]
+    [completedExamIdSet, createAutosaveController, isReadOnly, showToast]
   );
 
   // Auto-open initialExam when navigated directly from StudentExamsView ("Xem chữa đề")
@@ -725,10 +759,19 @@ export const ExamCorrectionWorkspaceView: React.FC<ExamCorrectionWorkspaceViewPr
       autoOpenedInitialExamIdRef.current = null;
       return;
     }
+    if (isReadOnly) {
+      const access = evaluateStudentCorrectionAccess(initialExam.id, completedExamIdSet);
+      if (!access.allowed) {
+        autoOpenedInitialExamIdRef.current = null;
+        showToast?.(access.reason || STUDENT_CORRECTION_LOCKED_MESSAGE, 'info');
+        onExitStudentView?.();
+        return;
+      }
+    }
     if (autoOpenedInitialExamIdRef.current === initialExam.id) return;
     autoOpenedInitialExamIdRef.current = initialExam.id;
     void handleOpenExam(initialExam);
-  }, [initialExam, handleOpenExam]);
+  }, [completedExamIdSet, handleOpenExam, initialExam, isReadOnly, onExitStudentView, showToast]);
 
   const handleExitWorkspace = useCallback(async () => {
     if (!isReadOnly) {
@@ -1420,7 +1463,7 @@ export const ExamCorrectionWorkspaceView: React.FC<ExamCorrectionWorkspaceViewPr
   const filteredStudentExams = useMemo(() => {
     if (!isReadOnly) return [];
     const q = studentSearchQuery.trim().toLowerCase();
-    return studentExams.filter((ex) => {
+    const filtered = studentExams.filter((ex) => {
       if (studentSubjectFilter !== 'all' && ex.subjectId !== studentSubjectFilter) return false;
       if (q) {
         const haystack = `${ex.title || ''} ${ex.subjectName || ''} ${ex.description || ''}`.toLowerCase();
@@ -1428,7 +1471,16 @@ export const ExamCorrectionWorkspaceView: React.FC<ExamCorrectionWorkspaceViewPr
       }
       return true;
     });
-  }, [isReadOnly, studentExams, studentSearchQuery, studentSubjectFilter]);
+    return sortStudentExamsForCorrectionView(filtered, completedExamIdSet);
+  }, [completedExamIdSet, isReadOnly, studentExams, studentSearchQuery, studentSubjectFilter]);
+
+  const unlockedStudentExamCount = useMemo(() => {
+    if (!isReadOnly) return 0;
+    return studentExams.reduce(
+      (count, ex) => count + (completedExamIdSet.has(ex.id) ? 1 : 0),
+      0
+    );
+  }, [completedExamIdSet, isReadOnly, studentExams]);
 
   const studentAvailableSubjects = useMemo(() => {
     if (!isReadOnly) return [];
@@ -1484,9 +1536,17 @@ export const ExamCorrectionWorkspaceView: React.FC<ExamCorrectionWorkspaceViewPr
               </div>
               <h1 className="text-xl font-bold text-slate-900">Xem bài chữa đề của Giáo viên</h1>
               <p className="text-xs text-slate-500 mt-1">
-                Chọn một đề thi trong lớp của em để xem bài chữa viết tay và gạch chân hướng dẫn từ giáo viên.
+                Em chỉ có thể xem bài chữa cho những đề thi em đã hoàn thành và nộp bài.
               </p>
             </div>
+            {studentExams.length > 0 && (
+              <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-100 border border-slate-200/80 text-xs font-semibold text-slate-700 self-start sm:self-end shrink-0">
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                <span>
+                  Đã mở khóa {unlockedStudentExamCount}/{studentExams.length} đề thi
+                </span>
+              </div>
+            )}
           </div>
 
           {workspaceLoadError && (
@@ -1555,19 +1615,37 @@ export const ExamCorrectionWorkspaceView: React.FC<ExamCorrectionWorkspaceViewPr
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {filteredStudentExams.map((exam) => {
                 const isOpening = openingExamId === exam.id;
+                const isCompleted = completedExamIdSet.has(exam.id);
                 const qCount = Array.isArray(exam.questions)
                   ? exam.questions.length
                   : exam.totalQuestions || 0;
                 return (
                   <div
                     key={exam.id}
-                    className="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-2xs hover:border-slate-300 transition flex flex-col justify-between gap-4"
+                    className={`rounded-2xl border p-5 shadow-2xs transition flex flex-col justify-between gap-4 ${
+                      isCompleted
+                        ? 'bg-white border-slate-200/90 hover:border-slate-300'
+                        : 'bg-slate-50/80 border-slate-200/80'
+                    }`}
                   >
                     <div className="space-y-1.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-blue-50 text-blue-700">
-                          {exam.subjectName || 'Môn học'}
-                        </span>
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-blue-50 text-blue-700">
+                            {exam.subjectName || 'Môn học'}
+                          </span>
+                          {isCompleted ? (
+                            <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200/70">
+                              <CheckCircle2 className="w-3 h-3" />
+                              <span>Đã hoàn thành</span>
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200/70">
+                              <Lock className="w-3 h-3" />
+                              <span>Chưa làm bài</span>
+                            </span>
+                          )}
+                        </div>
                         <span className="text-[11px] text-slate-500 tabular-nums">
                           {qCount} câu hỏi
                         </span>
@@ -1580,24 +1658,43 @@ export const ExamCorrectionWorkspaceView: React.FC<ExamCorrectionWorkspaceViewPr
                       )}
                     </div>
 
-                    <button
-                      type="button"
-                      disabled={openingExamId !== null}
-                      onClick={() => void handleOpenExam(exam)}
-                      className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-50 transition cursor-pointer"
-                    >
-                      {isOpening ? (
-                        <>
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          <span>Đang tải bài chữa...</span>
-                        </>
-                      ) : (
-                        <>
-                          <Eye className="w-3.5 h-3.5" />
-                          <span>Xem bài chữa đề</span>
-                        </>
-                      )}
-                    </button>
+                    {isCompleted ? (
+                      <button
+                        type="button"
+                        disabled={openingExamId !== null}
+                        onClick={() => void handleOpenExam(exam)}
+                        className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-50 transition cursor-pointer"
+                      >
+                        {isOpening ? (
+                          <>
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            <span>Đang tải bài chữa...</span>
+                          </>
+                        ) : (
+                          <>
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>Xem bài chữa đề</span>
+                          </>
+                        )}
+                      </button>
+                    ) : (
+                      <div className="space-y-2">
+                        <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-slate-100 border border-slate-200/80 text-[11px] font-medium text-slate-600">
+                          <Lock className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                          <span>Hoàn thành và nộp bài thi để mở khóa bài chữa</span>
+                        </div>
+                        {onStartStudentExam && (
+                          <button
+                            type="button"
+                            onClick={() => onStartStudentExam(exam)}
+                            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 transition cursor-pointer"
+                          >
+                            <Play className="w-3.5 h-3.5 fill-current" />
+                            <span>Làm bài thi ngay</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
                 );
               })}

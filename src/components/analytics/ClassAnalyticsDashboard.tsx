@@ -72,8 +72,6 @@ interface ClassAnalyticsDashboardProps {
     student: Student,
     scopedContext?: { classId?: string; subjectId?: string }
   ) => void;
-  onSeedAnalytics?: () => void;
-  isSeeding?: boolean;
 }
 
 export const ClassAnalyticsDashboard: React.FC<ClassAnalyticsDashboardProps> = ({

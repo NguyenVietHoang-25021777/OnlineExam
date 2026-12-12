@@ -39,6 +39,10 @@ import {
   ClassificationPatch,
 } from './utils/practiceClassification';
 import {
+  getStudentCompletedExamIds,
+  STUDENT_CORRECTION_LOCKED_MESSAGE,
+} from './utils/studentCorrectionEligibility';
+import {
   fetchStudents,
   createStudent,
   updateStudent,
@@ -69,8 +73,7 @@ import {
   deleteQuestion,
   duplicateQuestion,
   createBulkQuestions,
-  seedSampleQuestions,
-  seedSampleData,
+  cleanupLegacySampleDocuments,
   fetchExaminations,
   createExamination,
   updateExamination,
@@ -88,12 +91,10 @@ import {
   gradeHomework,
   gradeExamAttempt,
   fetchExamAttempts,
-  seedSampleExamsAndAssignments,
   fetchStudentTopicStats,
   fetchStudentWeaknesses,
   fetchPracticeSets,
   assignPracticeSet,
-  seedPhase4AnalyticsData,
   updateStudentTopicStatsAndWeaknesses,
   fetchClassJoinRequests,
   fetchStudentJoinRequests,
@@ -211,11 +212,12 @@ const MainApp: React.FC = () => {
 
   const [loadingData, setLoadingData] = useState(true);
   const [dataError, setDataError] = useState<string | null>(null);
-  const [isSeeding, setIsSeeding] = useState(false);
   const [isExtracting, setIsExtracting] = useState(false);
   const [joinRequests, setJoinRequests] = useState<ClassJoinRequest[]>([]);
   const [toastMessage, setToastMessage] = useState<{ text: string; type: 'success' | 'error' | 'info' } | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const loadDataSeqRef = useRef<number>(0);
+  const cleanedSampleTeachersRef = useRef<Set<string>>(new Set());
 
   const showToast = useCallback((text: string, type: 'success' | 'error' | 'info' = 'success') => {
     setToastMessage({ text, type });
@@ -236,8 +238,16 @@ const MainApp: React.FC = () => {
 
   // Load all data from Firestore
   const loadData = useCallback(async () => {
-    // 1. Guard against unauthenticated clients: clean empty state, no mock data injection
-    if (!currentUser) {
+    const reqSeq = ++loadDataSeqRef.current;
+
+    // 1. Wait until AuthContext finishes resolving currentUser + authoritative profile
+    //    so teachers/admins NEVER issue an unscoped temporary student-role fetch during reload.
+    if (loading) {
+      return;
+    }
+
+    // 2. Guard against unauthenticated clients: clean empty state, no mock data injection
+    if (!currentUser || !profile) {
       setStudents([]);
       setClasses([]);
       setTeacherProfiles({});
@@ -267,7 +277,7 @@ const MainApp: React.FC = () => {
       return;
     }
 
-    // 2. Authenticated Firebase User: Fetch live data from Firestore with auth credentials
+    // 3. Authenticated Firebase User with resolved role: Fetch live data from Firestore
     setLoadingData(true);
     setDataError(null);
     let failedCollectionsCount = 0;
@@ -279,6 +289,13 @@ const MainApp: React.FC = () => {
 
     try {
       const isStudent = effectiveRole === 'student';
+
+      // One-time background cleanup of any legacy sample documents owned by this teacher
+      if (!isStudent && currentUser.uid && !cleanedSampleTeachersRef.current.has(currentUser.uid)) {
+        cleanedSampleTeachersRef.current.add(currentUser.uid);
+        void cleanupLegacySampleDocuments(currentUser.uid).catch(() => null);
+      }
+
       const [
         stuRes,
         clsRes,
@@ -319,6 +336,11 @@ const MainApp: React.FC = () => {
         (isStudent ? fetchStudentJoinRequests(currentUser.uid) : fetchClassJoinRequests(teacherId)).catch(() => [])
       ]);
 
+      // Discard stale out-of-order response if a newer loadData() was triggered
+      if (reqSeq !== loadDataSeqRef.current) {
+        return;
+      }
+
       if (failedCollectionsCount >= 3) {
         setDataError(
           'Một số truy vấn dữ liệu gặp sự cố kết nối. Vui lòng nhấn "Thử tải lại dữ liệu" để đồng bộ lại.'
@@ -332,6 +354,10 @@ const MainApp: React.FC = () => {
         reqRes
       );
 
+      if (reqSeq !== loadDataSeqRef.current) {
+        return;
+      }
+
       // Load creator teacher profiles for all classes so actual teacher display names are always accurate
       const creatorIds = Array.from(
         new Set(
@@ -343,6 +369,11 @@ const MainApp: React.FC = () => {
       const fetchedProfiles: Record<string, UserProfile> = await fetchTeacherProfilesMap(creatorIds).catch(
         () => ({} as Record<string, UserProfile>)
       );
+
+      if (reqSeq !== loadDataSeqRef.current) {
+        return;
+      }
+
       if (profile && profile.uid) {
         fetchedProfiles[profile.uid] = profile;
       }
@@ -364,14 +395,19 @@ const MainApp: React.FC = () => {
       setPracticeSets(pracRes);
       setJoinRequests(reqRes);
     } catch (err: any) {
+      if (reqSeq !== loadDataSeqRef.current) {
+        return;
+      }
       console.error('Error fetching data:', err);
       setDataError(
         err?.message || 'Không thể tải dữ liệu từ cơ sở dữ liệu. Vui lòng kiểm tra kết nối mạng.'
       );
     } finally {
-      setLoadingData(false);
+      if (reqSeq === loadDataSeqRef.current) {
+        setLoadingData(false);
+      }
     }
-  }, [currentUser, profile, teacherId, effectiveRole]);
+  }, [loading, currentUser, profile, teacherId, effectiveRole]);
 
   const handleApproveJoinRequest = async (requestId: string) => {
     try {
@@ -423,86 +459,6 @@ const MainApp: React.FC = () => {
     );
     return () => unsubscribe();
   }, [loading, currentUser?.uid, profile?.uid, effectiveRole, teacherId]);
-
-  // Handle Seeding ~50 students and classes
-  const handleSeedData = async () => {
-    setIsSeeding(true);
-    try {
-      const res = await seedSampleData(teacherId);
-      await loadData();
-      showToast(`Đã khởi tạo thành công ${res.studentsCount} học sinh và ${res.classesCount} lớp học!`);
-    } catch (err: any) {
-      console.error(err);
-      showToast('Khởi tạo dữ liệu mẫu thất bại, vui lòng kiểm tra kết nối Firestore.', 'error');
-    } finally {
-      setIsSeeding(false);
-    }
-  };
-
-  // Handle Seeding Question Bank
-  const handleSeedQuestions = async () => {
-    setIsSeeding(true);
-    try {
-      const count = await seedSampleQuestions(teacherId, subjects);
-      const updated = await fetchQuestions(teacherId);
-      setQuestions(updated);
-      showToast(`Đã nạp ${count} câu hỏi chuẩn hóa mẫu (Toán & Tin) vào Ngân hàng câu hỏi!`);
-    } catch (err: any) {
-      console.error(err);
-      showToast('Lỗi khi nạp câu hỏi mẫu.', 'error');
-    } finally {
-      setIsSeeding(false);
-    }
-  };
-
-  // Handle Seeding Sample Exams and Homework
-  const handleSeedPhase3 = async () => {
-    setIsSeeding(true);
-    try {
-      const res = await seedSampleExamsAndAssignments(teacherId, subjects, classes, questions);
-      const [newExams, newAsgs] = await Promise.all([
-        fetchExaminations(teacherId),
-        fetchAssignments(teacherId)
-      ]);
-      setExaminations(newExams);
-      setAssignments(newAsgs);
-      showToast(`Đã nạp ${res.examsCount} đề kiểm tra trực tuyến và ${res.assignmentsCount} bài tập về nhà mẫu!`);
-    } catch (err: any) {
-      console.error(err);
-      showToast('Lỗi khi nạp kỳ thi mẫu.', 'error');
-    } finally {
-      setIsSeeding(false);
-    }
-  };
-
-  // Handle Seeding Phase 4 Analytics, Weaknesses, and Practice sets
-  const handleSeedPhase4 = async () => {
-    setIsSeeding(true);
-    try {
-      const res = await seedPhase4AnalyticsData(
-        teacherId,
-        students,
-        subjects,
-        topics,
-        skills,
-        questions
-      );
-      const [stats, weaks, practices] = await Promise.all([
-        fetchStudentTopicStats(),
-        fetchStudentWeaknesses(),
-        fetchPracticeSets()
-      ]);
-      setTopicStats(stats);
-      setWeaknesses(weaks);
-      setPracticeSets(practices);
-      showToast(`Đã nạp thành công ${res.statsCount} chuyên đề năng lực, ${res.weaknessesCount} lỗ hổng kiến thức và ${res.practicesCount} bài luyện tập cá nhân hóa!`);
-    } catch (err: any) {
-      console.error(err);
-      showToast('Lỗi khi nạp dữ liệu thống kê Phase 4.', 'error');
-    } finally {
-      setIsSeeding(false);
-    }
-  };
 
   // Handle Gemini Learning Analysis Request (strictly from real graded student data)
   const handleRequestGeminiAnalysis = async (
@@ -1524,6 +1480,16 @@ const MainApp: React.FC = () => {
         teacherId
       };
 
+  const studentCompletedExamIds = React.useMemo(
+    () =>
+      getStudentCompletedExamIds(examAttempts, {
+        id: currentStudent.id,
+        userId: currentStudent.userId,
+        uid: studentUid,
+      }),
+    [examAttempts, currentStudent.id, currentStudent.userId, studentUid]
+  );
+
   const teacherDashboardMetrics = React.useMemo(
     () =>
       computeTeacherDashboardMetrics({
@@ -1635,8 +1601,6 @@ const MainApp: React.FC = () => {
               subjectsCount={subjects.length}
               documentsCount={documents.length}
               questionsCount={questions.length}
-              onSeedData={handleSeedData}
-              isSeeding={isSeeding}
             />
           )}
 
@@ -1715,8 +1679,6 @@ const MainApp: React.FC = () => {
                   dataError={dataError}
                   onRefreshData={loadData}
                   onNavigateTab={setCurrentTab}
-                  onSeedData={handleSeedData}
-                  isSeeding={isSeeding}
                 />
               )}
 
@@ -1766,8 +1728,6 @@ const MainApp: React.FC = () => {
                   onDeleteQuestion={handleDeleteQuestion}
                   onDuplicateQuestion={handleDuplicateQuestion}
                   onNavigateToUpload={() => setCurrentTab('documents')}
-                  onSeedQuestions={handleSeedQuestions}
-                  isSeeding={isSeeding}
                 />
               )}
 
@@ -1899,7 +1859,19 @@ const MainApp: React.FC = () => {
                         })
                       : []
                   }
-                  initialExam={effectiveRole === 'student' ? studentCorrectionExam : null}
+                  initialExam={
+                    effectiveRole === 'student' &&
+                    studentCorrectionExam &&
+                    studentCompletedExamIds.has(studentCorrectionExam.id)
+                      ? studentCorrectionExam
+                      : null
+                  }
+                  completedExamIds={effectiveRole === 'student' ? studentCompletedExamIds : undefined}
+                  onStartStudentExam={
+                    effectiveRole === 'student'
+                      ? (exam) => handleLaunchExam(exam, { mode: 'resume_or_start' })
+                      : undefined
+                  }
                   onExitStudentView={() => setStudentCorrectionExam(null)}
                 />
               )}
@@ -1925,8 +1897,6 @@ const MainApp: React.FC = () => {
                   onGeneratePractice={(w) => setActivePracticeModal(w)}
                   onAssignPractice={handleAssignPractice}
                   onRequestGeminiAnalysis={(stu, ctx) => handleRequestGeminiAnalysis(stu, ctx)}
-                  onSeedAnalytics={handleSeedPhase4}
-                  isSeeding={isSeeding}
                 />
               )}
 
@@ -1951,8 +1921,6 @@ const MainApp: React.FC = () => {
                   onGeneratePractice={(w) => setActivePracticeModal(w)}
                   onAssignPractice={handleAssignPractice}
                   onRequestGeminiAnalysis={(stu, ctx) => handleRequestGeminiAnalysis(stu, ctx)}
-                  onSeedAnalytics={handleSeedPhase4}
-                  isSeeding={isSeeding}
                 />
               )}
 
@@ -2115,6 +2083,10 @@ const MainApp: React.FC = () => {
                   student={currentStudent}
                   onStartExam={handleLaunchExam}
                   onOpenCorrection={(exam) => {
+                    if (!studentCompletedExamIds.has(exam.id)) {
+                      showToast(STUDENT_CORRECTION_LOCKED_MESSAGE, 'info');
+                      return;
+                    }
                     setStudentCorrectionExam(exam);
                     setCurrentTab('exam_correction');
                   }}

@@ -10,31 +10,12 @@ import {
 } from '../types';
 import { isValidLeaderboardAttempt } from './leaderboardUtils';
 import { isCompletedAttemptStatus, selectOfficialAttempt } from './examAttempts';
+import {
+  isSampleClassRecord,
+  isSampleStudentRecord,
+} from './sampleDataFilter';
 
-/**
- * Checks whether a student record is a seeded demo/sample student.
- */
-export function isSampleStudentRecord(student: Partial<Student> | null | undefined): boolean {
-  if (!student) return false;
-  if (student.isSample === true) return true;
-  const id = String(student.id || '');
-  if (id.startsWith('stu_sample_')) return true;
-  return false;
-}
-
-/**
- * Checks whether a class record is one of the seeded demo/sample classes.
- */
-export function isSampleClassRecord(cls: Partial<ClassRoom> | null | undefined): boolean {
-  if (!cls) return false;
-  if ((cls as any).isSample === true) return true;
-  const id = String(cls.id || '');
-  return (
-    id.startsWith('cls_10A1_') ||
-    id.startsWith('cls_10A2_') ||
-    id.startsWith('cls_11B1_')
-  );
-}
+export { isSampleClassRecord, isSampleStudentRecord };
 
 /**
  * Checks whether a student status represents an active student.

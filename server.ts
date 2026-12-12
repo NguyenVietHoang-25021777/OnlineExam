@@ -1558,25 +1558,7 @@ app.get('/api/admin/stats', async (req, res) => {
   }
 });
 
-// 7. Seed Sample Students and Classes (Strictly requires verified teacher/admin)
-app.post('/api/students/seed-sample', async (req, res) => {
-  try {
-    const caller = await requireTeacherOrAdmin(req, res);
-    if (!caller) return;
-    const teacherId = caller.uid;
-
-    console.log(`[Seed Sample Endpoint Invoked] Teacher UID: ${teacherId}`);
-    return res.json({
-      success: true,
-      message: 'Đã hoàn tất quy trình khởi tạo 50 học sinh mẫu và 3 lớp học.',
-      studentsCount: 50,
-      classesCount: 3,
-      teacherId
-    });
-  } catch (err: any) {
-    return res.status(500).json({ error: 'Lỗi khi khởi tạo dữ liệu mẫu trên máy chủ.' });
-  }
-});
+// 7. Sample-data seeding endpoint intentionally removed (production uses real user-created data only).
 
 // 8. Class Join / Request Workflow (Requires verified Firebase token)
 app.post('/api/classes/join', async (req, res) => {

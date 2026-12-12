@@ -38,6 +38,15 @@ import {
   type PhysicsCurriculumSyncResult,
 } from '../utils/physicsCurriculumSync';
 import {
+  canSafelyDeleteLegacySampleClass,
+  isSampleClassRecord,
+  isSampleDemoRecord,
+  isSampleSkillRecord,
+  isSampleStudentRecord,
+  isSampleSubjectRecord,
+  isSampleTopicRecord,
+} from '../utils/sampleDataFilter';
+import {
   Student,
   ClassRoom,
   Subject,
@@ -158,7 +167,10 @@ export async function fetchStudents(_teacherId?: string, isStudent = false): Pro
     const snapshot = await getDocs(q);
     const students: Student[] = [];
     snapshot.forEach(docSnap => {
-      students.push({ id: docSnap.id, ...docSnap.data() } as Student);
+      const stu = { id: docSnap.id, ...docSnap.data() } as Student;
+      if (!isSampleStudentRecord(stu)) {
+        students.push(stu);
+      }
     });
     return students;
   } catch (error) {
@@ -304,7 +316,10 @@ export async function fetchClasses(teacherId: string, isStudent = false): Promis
     const snapshot = await getDocs(q);
     const classes: ClassRoom[] = [];
     snapshot.forEach(docSnap => {
-      classes.push({ id: docSnap.id, ...docSnap.data() } as ClassRoom);
+      const cls = { id: docSnap.id, ...docSnap.data() } as ClassRoom;
+      if (!isSampleClassRecord(cls)) {
+        classes.push(cls);
+      }
     });
 
     // Safe, non-destructive reconciliation of creator teacher names from users/{teacherId}
@@ -1094,7 +1109,10 @@ export async function fetchSubjects(teacherId: string, isStudent = false): Promi
     const snapshot = await getDocs(q);
     const subjects: Subject[] = [];
     snapshot.forEach(docSnap => {
-      subjects.push({ id: docSnap.id, ...docSnap.data() } as Subject);
+      const sub = { id: docSnap.id, ...docSnap.data() } as Subject;
+      if (!isSampleSubjectRecord(sub)) {
+        subjects.push(sub);
+      }
     });
     return subjects;
   } catch (error) {
@@ -1200,7 +1218,10 @@ export async function fetchTopics(
     const snapshot = await getDocs(q);
     const topics: Topic[] = [];
     snapshot.forEach(docSnap => {
-      topics.push({ id: docSnap.id, ...docSnap.data() } as Topic);
+      const top = { id: docSnap.id, ...docSnap.data() } as Topic;
+      if (!isSampleTopicRecord(top)) {
+        topics.push(top);
+      }
     });
     return topics.sort((a, b) => (a.order ?? 999) - (b.order ?? 999));
   } catch (error) {
@@ -1283,7 +1304,10 @@ export async function fetchSkills(
     const snapshot = await getDocs(q);
     const skills: Skill[] = [];
     snapshot.forEach(docSnap => {
-      skills.push({ id: docSnap.id, ...docSnap.data() } as Skill);
+      const skl = { id: docSnap.id, ...docSnap.data() } as Skill;
+      if (!isSampleSkillRecord(skl)) {
+        skills.push(skl);
+      }
     });
     return skills;
   } catch (error) {
@@ -1423,374 +1447,47 @@ export async function syncPhysicsLabCurriculumToFirestore(
   };
 }
 
-// --- SEED SAMPLE DATA (approx. 50 students, 3 classes, subjects, topics, skills) ---
+// --- LEGACY SAMPLE DATA CLEANUP (Teacher-owned sample docs only; never deletes real user data) ---
 
-export const SAMPLE_STUDENT_NAMES = [
-  'Nguyễn Văn An', 'Trần Thị Mai Anh', 'Lê Hoàng Nam', 'Phạm Minh Tuấn', 'Hoàng Thu Trang',
-  'Vũ Đức Huy', 'Đặng Phương Linh', 'Bùi Gia Bảo', 'Đỗ Quỳnh Chi', 'Ngô Quốc Dũng',
-  'Dương Hải Đăng', 'Lý Cẩm Tú', 'Trịnh Bảo Ngọc', 'Phan Thanh Tùng', 'Hồ Diệu My',
-  'Võ Nguyên Khang', 'Lâm Gia Hân', 'Tạ Minh Khôi', 'Đoàn Thảo Vy', 'Trương Tuấn Kiệt',
-  'Nguyễn Thúy Hằng', 'Trần Hữu Phước', 'Lê Bích Ngọc', 'Phạm Công Thành', 'Hoàng Yến Nhi',
-  'Vũ Đình Quang', 'Đặng Nhật Minh', 'Bùi Thị Lan Anh', 'Đỗ Trung Kiên', 'Ngô Khánh Linh',
-  'Dương Việt Anh', 'Lý Mỹ Duyên', 'Trịnh Tiến Đạt', 'Phan Ngọc Ánh', 'Hồ Văn Long',
-  'Võ Thị Trúc Quỳnh', 'Lâm Tuấn Phong', 'Tạ Thu Thảo', 'Đoàn Trọng Nghĩa', 'Trương Hồng Nhung',
-  'Nguyễn Anh Khoa', 'Trần Kim Cương', 'Lê Thị Thu Hà', 'Phạm Đình Bách', 'Hoàng Bảo Trâm',
-  'Vũ Đức Trọng', 'Đặng Kim Ngân', 'Bùi Xuân Trường', 'Đỗ Nhật Ánh', 'Ngô Hải Yến'
-];
+export async function cleanupLegacySampleDocuments(teacherId: string): Promise<{ deletedCount: number }> {
+  if (!isClientAuthorized()) return { deletedCount: 0 };
+  const currentUid = auth.currentUser?.uid || teacherId;
+  if (!currentUid || currentUid === "user_guest") return { deletedCount: 0 };
 
-export async function seedSampleData(teacherId: string): Promise<{ studentsCount: number; classesCount: number }> {
-  const now = new Date().toISOString();
-  const effectiveTeacherId = auth.currentUser?.uid || teacherId;
-  const cleanId = effectiveTeacherId.replace(/[^a-zA-Z0-9_]/g, '_');
+  let deletedCount = 0;
 
-  let successfullyCreatedStudents = 0;
-  let successfullyCreatedClasses = 0;
-
-  // 1. Prepare Subjects Data
-  const subjectsData: Subject[] = [
-    {
-      id: `sub_math_${cleanId}`,
-      teacherId: effectiveTeacherId,
-      name: 'Toán học 10',
-      code: 'TOAN10',
-      color: '#2563eb',
-      description: 'Chương trình Toán học THPT - Khối 10: Đại số, Hình học và Thống kê',
-      createdAt: now,
-      updatedAt: now
-    },
-    {
-      id: `sub_cs_${cleanId}`,
-      teacherId: effectiveTeacherId,
-      name: 'Tin học 10',
-      code: 'TIN10',
-      color: '#059669',
-      description: 'Khoa học máy tính, Ngôn ngữ lập trình Python và Cơ sở dữ liệu',
-      createdAt: now,
-      updatedAt: now
-    },
-    {
-      id: `sub_eng_${cleanId}`,
-      teacherId: effectiveTeacherId,
-      name: 'Tiếng Anh 10',
-      code: 'ENG10',
-      color: '#7c3aed',
-      description: 'Tiếng Anh trung học phổ thông, Ngữ pháp và Kỹ năng giao tiếp',
-      createdAt: now,
-      updatedAt: now
-    }
-  ];
-
-  // 2. Prepare Classes Data
-  const classA1Id = `cls_10A1_${cleanId}`;
-  const classA2Id = `cls_10A2_${cleanId}`;
-  const classB1Id = `cls_11B1_${cleanId}`;
-
-  const class10A1Students: string[] = [];
-  const class10A2Students: string[] = [];
-  const class11B1Students: string[] = [];
-
-  // 3. Prepare 50 Students conforming to schema with isSample: true
-  const createdStudents: Student[] = [];
-
-  for (let i = 0; i < SAMPLE_STUDENT_NAMES.length; i++) {
-    const fullName = SAMPLE_STUDENT_NAMES[i];
-    const stuId = `stu_sample_${cleanId}_${(i + 1).toString().padStart(3, '0')}`;
-    const code = `HS2025-${(i + 1).toString().padStart(3, '0')}`;
-    const emailName = fullName.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, '.');
-    const email = `${emailName}@student.smartexam.edu.vn`;
-    const gender = i % 2 === 0 ? 'male' : 'female';
-    const baseScore = 6.5 + (Math.sin(i) * 3);
-    const avgScore = Math.min(10, Math.max(4.5, Number(baseScore.toFixed(1))));
-
-    let assignedClasses: string[] = [];
-    if (i < 20) {
-      assignedClasses = [classA1Id];
-      class10A1Students.push(stuId);
-    } else if (i < 38) {
-      assignedClasses = [classA2Id];
-      class10A2Students.push(stuId);
-    } else {
-      assignedClasses = [classB1Id];
-      class11B1Students.push(stuId);
-    }
-
-    const examHistory = [
-      {
-        id: `eh_${i}_1`,
-        examTitle: 'Kiểm tra 15 phút: Hàm số bậc hai',
-        subjectName: 'Toán học 10',
-        score: Math.min(10, Math.max(5, Math.round((avgScore + (Math.random() * 2 - 1)) * 10) / 10)),
-        maxScore: 10,
-        date: '2026-10-15',
-        status: 'passed' as const
-      },
-      {
-        id: `eh_${i}_2`,
-        examTitle: 'Giữa kỳ I: Lập trình Python căn bản',
-        subjectName: 'Tin học 10',
-        score: Math.min(10, Math.max(4, Math.round((avgScore + (Math.random() * 1.5 - 0.7)) * 10) / 10)),
-        maxScore: 10,
-        date: '2026-10-25',
-        status: avgScore >= 5 ? ('passed' as const) : ('failed' as const)
-      }
-    ];
-
-    const student: Student = {
-      id: stuId,
-      teacherId: effectiveTeacherId,
-      fullName,
-      studentCode: code,
-      email,
-      phone: `09${Math.floor(10000000 + Math.random() * 89999999)}`,
-      dateOfBirth: `2010-${(1 + (i % 12)).toString().padStart(2, '0')}-${(1 + (i % 28)).toString().padStart(2, '0')}`,
-      gender,
-      classIds: assignedClasses,
-      status: i === 49 ? 'inactive' : 'active',
-      notes: i === 0 ? 'Lớp trưởng năng nổ, học tốt môn Toán' : (i === 15 ? 'Cần hỗ trợ thêm về lập trình' : ''),
-      averageScore: avgScore,
-      examHistory,
-      isSample: true,
-      createdAt: now,
-      updatedAt: now
-    };
-
-    createdStudents.push(student);
-  }
-
-  const classesData: ClassRoom[] = [
-    {
-      id: classA1Id,
-      teacherId: effectiveTeacherId,
-      name: 'Lớp 10A1',
-      code: 'CLS-10A1',
-      grade: 'Lớp 10',
-      academicYear: '2025 - 2026',
-      subjectIds: [subjectsData[0].id, subjectsData[1].id],
-      studentIds: class10A1Students,
-      status: 'active',
-      description: 'Lớp chuyên Toán - Tin học',
-      createdAt: now,
-      updatedAt: now
-    },
-    {
-      id: classA2Id,
-      teacherId: effectiveTeacherId,
-      name: 'Lớp 10A2',
-      code: 'CLS-10A2',
-      grade: 'Lớp 10',
-      academicYear: '2025 - 2026',
-      subjectIds: [subjectsData[0].id, subjectsData[2].id],
-      studentIds: class10A2Students,
-      status: 'active',
-      description: 'Lớp tự nhiên chất lượng cao',
-      createdAt: now,
-      updatedAt: now
-    },
-    {
-      id: classB1Id,
-      teacherId: effectiveTeacherId,
-      name: 'Lớp 11B1',
-      code: 'CLS-11B1',
-      grade: 'Lớp 11',
-      academicYear: '2025 - 2026',
-      subjectIds: [subjectsData[0].id, subjectsData[1].id, subjectsData[2].id],
-      studentIds: class11B1Students,
-      status: 'active',
-      description: 'Lớp nâng cao Khối 11',
-      createdAt: now,
-      updatedAt: now
-    }
-  ];
-
-  // 4. Prepare Topics & Skills
-  const topicsData: Topic[] = [
-    {
-      id: `top_math_1_${cleanId}`,
-      teacherId: effectiveTeacherId,
-      subjectId: subjectsData[0].id,
-      name: 'Chương 1: Mệnh đề và Tập hợp',
-      order: 1,
-      description: 'Khái niệm mệnh đề toán học, các phép toán trên tập hợp',
-      createdAt: now,
-      updatedAt: now
-    },
-    {
-      id: `top_math_2_${cleanId}`,
-      teacherId: effectiveTeacherId,
-      subjectId: subjectsData[0].id,
-      name: 'Chương 2: Bất phương trình và Hệ bất phương trình bậc nhất hai ẩn',
-      order: 2,
-      description: 'Biểu diễn miền nghiệm trên mặt phẳng tọa độ',
-      createdAt: now,
-      updatedAt: now
-    },
-    {
-      id: `top_math_3_${cleanId}`,
-      teacherId: effectiveTeacherId,
-      subjectId: subjectsData[0].id,
-      name: 'Chương 3: Hàm số và Đồ thị bậc hai',
-      order: 3,
-      description: 'Khảo sát và vẽ đồ thị hàm số bậc hai y = ax^2 + bx + c',
-      createdAt: now,
-      updatedAt: now
-    },
-    {
-      id: `top_cs_1_${cleanId}`,
-      teacherId: effectiveTeacherId,
-      subjectId: subjectsData[1].id,
-      name: 'Chương 1: Kiểu dữ liệu và Biến trong Python',
-      order: 1,
-      description: 'Làm quen môi trường lập trình, biến, kiểu int, float, str, bool',
-      createdAt: now,
-      updatedAt: now
-    },
-    {
-      id: `top_cs_2_${cleanId}`,
-      teacherId: effectiveTeacherId,
-      subjectId: subjectsData[1].id,
-      name: 'Chương 2: Cấu trúc rẽ nhánh if-else và Vòng lặp',
-      order: 2,
-      description: 'Cấu trúc điều khiển và vòng lặp for/while trong Python',
-      createdAt: now,
-      updatedAt: now
-    }
-  ];
-
-  const skillsData: Skill[] = [
-    {
-      id: `skl_1_${cleanId}`,
-      teacherId: effectiveTeacherId,
-      subjectId: subjectsData[0].id,
-      topicId: topicsData[0].id,
-      name: 'Xác định mệnh đề đúng / sai',
-      code: 'MD-01',
-      difficulty: 'easy',
-      description: 'Phân biệt câu nói thông thường và mệnh đề toán học',
-      createdAt: now,
-      updatedAt: now
-    },
-    {
-      id: `skl_2_${cleanId}`,
-      teacherId: effectiveTeacherId,
-      subjectId: subjectsData[0].id,
-      topicId: topicsData[2].id,
-      name: 'Xác định tọa độ đỉnh và trục đối xứng parabol',
-      code: 'HS-02',
-      difficulty: 'medium',
-      description: 'Vận dụng công thức x = -b/(2a)',
-      createdAt: now,
-      updatedAt: now
-    },
-    {
-      id: `skl_3_${cleanId}`,
-      teacherId: effectiveTeacherId,
-      subjectId: subjectsData[0].id,
-      topicId: topicsData[2].id,
-      name: 'Giải bài toán thực tế cực trị hàm bậc hai',
-      code: 'HS-03',
-      difficulty: 'hard',
-      description: 'Tìm giá trị lớn nhất, nhỏ nhất trong bài toán tối ưu chi phí',
-      createdAt: now,
-      updatedAt: now
-    },
-    {
-      id: `skl_4_${cleanId}`,
-      teacherId: effectiveTeacherId,
-      subjectId: subjectsData[1].id,
-      topicId: topicsData[3].id,
-      name: 'Khai báo và ép kiểu dữ liệu Python',
-      code: 'PY-01',
-      difficulty: 'easy',
-      description: 'Sử dụng các hàm int(), float(), str() chính xác',
-      createdAt: now,
-      updatedAt: now
-    },
-    {
-      id: `skl_5_${cleanId}`,
-      teacherId: effectiveTeacherId,
-      subjectId: subjectsData[1].id,
-      topicId: topicsData[4].id,
-      name: 'Viết thuật toán tìm ước chung lớn nhất (UCLN)',
-      code: 'PY-02',
-      difficulty: 'medium',
-      description: 'Sử dụng vòng lặp while với thuật toán Euclid',
-      createdAt: now,
-      updatedAt: now
-    }
-  ];
-
-  // 5. EXECUTE BATCHED WRITES IN SAFE CHUNKS (Max limit is 500 ops per batch)
-  try {
-    // Batch 1: Subjects and Classes (6 ops)
-    const batch1 = writeBatch(db);
-    for (const sub of subjectsData) {
-      batch1.set(doc(db, SUBJECTS_COLLECTION, sub.id), sub);
-    }
-    for (const cls of classesData) {
-      batch1.set(doc(db, CLASSES_COLLECTION, cls.id), cls);
-    }
-    await batch1.commit();
-    successfullyCreatedClasses = classesData.length;
-
-    // Batch 2: Students chunk 1 (25 ops)
-    const batch2 = writeBatch(db);
-    const chunk1 = createdStudents.slice(0, 25);
-    for (const stu of chunk1) {
-      batch2.set(doc(db, STUDENTS_COLLECTION, stu.id), stu);
-    }
-    await batch2.commit();
-    successfullyCreatedStudents += chunk1.length;
-
-    // Batch 3: Students chunk 2 (25 ops)
-    const batch3 = writeBatch(db);
-    const chunk2 = createdStudents.slice(25, 50);
-    for (const stu of chunk2) {
-      batch3.set(doc(db, STUDENTS_COLLECTION, stu.id), stu);
-    }
-    await batch3.commit();
-    successfullyCreatedStudents += chunk2.length;
-
-    // Batch 4: Curriculum Topics & Skills (10 ops)
-    const batch4 = writeBatch(db);
-    for (const top of topicsData) {
-      batch4.set(doc(db, TOPICS_COLLECTION, top.id), top);
-    }
-    for (const skl of skillsData) {
-      batch4.set(doc(db, SKILLS_COLLECTION, skl.id), skl);
-    }
-    await batch4.commit();
-
-    return {
-      studentsCount: successfullyCreatedStudents,
-      classesCount: successfullyCreatedClasses
-    };
-  } catch (error: any) {
-    console.warn('[Seed Sample Data Direct Batch Warning]', error);
-    // Attempt fallback to backend verified endpoint if client permissions fail
+  const deleteByPredicate = async <T extends { id: string; teacherId?: string }>(
+    colPath: string,
+    predicate: (item: T) => boolean
+  ) => {
     try {
-      const idToken = auth.currentUser ? await auth.currentUser.getIdToken() : '';
-      const resp = await fetch('/api/students/seed-sample', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(idToken ? { Authorization: `Bearer ${idToken}` } : {})
-        },
-        body: JSON.stringify({ teacherId: effectiveTeacherId })
-      });
-      if (resp.ok) {
-        const result = await resp.json();
-        return {
-          studentsCount: result.studentsCount || 50,
-          classesCount: result.classesCount || 3
-        };
+      const q = query(collection(db, colPath), where("teacherId", "==", currentUid));
+      const snap = await getDocs(q);
+      for (const d of snap.docs) {
+        const item = { id: d.id, ...d.data() } as T;
+        if (item.teacherId === currentUid && predicate(item)) {
+          await deleteDoc(d.ref)
+            .then(() => {
+              deletedCount += 1;
+            })
+            .catch(() => null);
+        }
       }
-    } catch (fallbackErr) {
-      console.warn('[Seed Sample Backend Fallback Exception]', fallbackErr);
+    } catch {
+      // Ignore non-fatal permission or network notices during background cleanup
     }
+  };
 
-    handleFirestoreError(error, OperationType.CREATE, STUDENTS_COLLECTION);
-    throw error;
-  }
+  await Promise.all([
+    deleteByPredicate<Student>(STUDENTS_COLLECTION, isSampleStudentRecord),
+    deleteByPredicate<ClassRoom>(CLASSES_COLLECTION, canSafelyDeleteLegacySampleClass),
+    deleteByPredicate<Subject>(SUBJECTS_COLLECTION, isSampleSubjectRecord),
+    deleteByPredicate<Topic>(TOPICS_COLLECTION, isSampleTopicRecord),
+    deleteByPredicate<Skill>(SKILLS_COLLECTION, isSampleSkillRecord),
+    deleteByPredicate<PersonalizedPracticeSet>(PRACTICE_SETS_COLLECTION, isSampleDemoRecord),
+  ]);
+
+  return { deletedCount };
 }
 
 // --- DOCUMENT SERVICES ---
@@ -1803,7 +1500,10 @@ export async function fetchDocuments(teacherId: string): Promise<UploadedDocumen
     const snapshot = await getDocs(q);
     const docs: UploadedDocument[] = [];
     snapshot.forEach(docSnap => {
-      docs.push({ id: docSnap.id, ...docSnap.data() } as UploadedDocument);
+      const item = { id: docSnap.id, ...docSnap.data() } as UploadedDocument;
+      if (!isSampleDemoRecord(item)) {
+        docs.push(item);
+      }
     });
     return docs.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
   } catch (error) {
@@ -2474,7 +2174,10 @@ export async function fetchQuestions(teacherId: string, subjectId?: string): Pro
     const snapshot = await getDocs(q);
     const questions: Question[] = [];
     snapshot.forEach(docSnap => {
-      questions.push({ id: docSnap.id, ...docSnap.data() } as Question);
+      const item = { id: docSnap.id, ...docSnap.data() } as Question;
+      if (!isSampleDemoRecord(item)) {
+        questions.push(item);
+      }
     });
     return questions.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
   } catch (error) {
@@ -2577,167 +2280,6 @@ export async function duplicateQuestion(teacherId: string, original: Question): 
   });
 }
 
-// Seed realistic question bank questions (Math, CS) with LaTeX formulas and diverse types
-export async function seedSampleQuestions(teacherId: string, subjects: Subject[]): Promise<number> {
-  const mathSub = subjects.find(s => s.code.includes('TOAN')) || subjects[0];
-  const csSub = subjects.find(s => s.code.includes('TIN')) || subjects[1] || subjects[0];
-
-  const now = new Date().toISOString();
-
-  const sampleQuestions: Omit<Question, 'id' | 'teacherId' | 'createdAt' | 'updatedAt' | 'usageCount'>[] = [
-    {
-      questionText: 'Tọa độ đỉnh $I$ của parabol $(P): y = 2x^2 - 4x + 1$ là:',
-      subjectId: mathSub?.id || 'sub_math',
-      subjectName: mathSub?.name || 'Toán học 10',
-      questionType: 'single_choice',
-      difficulty: 'easy',
-      options: [
-        { id: 'A', text: '$I(1; -1)$', isCorrect: true },
-        { id: 'B', text: '$I(-1; 7)$', isCorrect: false },
-        { id: 'C', text: '$I(2; 1)$', isCorrect: false },
-        { id: 'D', text: '$I(1; 1)$', isCorrect: false }
-      ],
-      correctAnswer: 'A',
-      points: 0.5,
-      explanation: 'Ta có $x_I = -\\frac{b}{2a} = -\\frac{-4}{2 \\times 2} = 1$. Thay $x = 1$ vào phương trình parabol: $y_I = 2(1)^2 - 4(1) + 1 = -1$. Vậy $I(1; -1)$.',
-      tags: ['Parabol', 'Hàm bậc hai', 'Tọa độ đỉnh'],
-      images: [],
-      sourceFileName: 'De_kiem_tra_Toan10_GiuaKy.pdf',
-      sourcePage: 1,
-      status: 'approved',
-      confidenceScore: 0.98
-    },
-    {
-      questionText: 'Tập xác định của hàm số $y = \\sqrt{2x - 4} + \\frac{1}{x - 3}$ là:',
-      subjectId: mathSub?.id || 'sub_math',
-      subjectName: mathSub?.name || 'Toán học 10',
-      questionType: 'single_choice',
-      difficulty: 'medium',
-      options: [
-        { id: 'A', text: '$D = [2; +\\infty) \\setminus \\{3\\}$', isCorrect: true },
-        { id: 'B', text: '$D = (2; +\\infty) \\setminus \\{3\\}$', isCorrect: false },
-        { id: 'C', text: '$D = [2; 3)$', isCorrect: false },
-        { id: 'D', text: '$D = \\mathbb{R} \\setminus \\{3\\}$', isCorrect: false }
-      ],
-      correctAnswer: 'A',
-      points: 0.5,
-      explanation: 'Điều kiện xác định: $2x - 4 \\ge 0 \\Leftrightarrow x \\ge 2$ và $x - 3 \\ne 0 \\Leftrightarrow x \\ne 3$. Do đó $D = [2; +\\infty) \\setminus \\{3\\}$.',
-      tags: ['Tập xác định', 'Căn thức', 'Phân thức'],
-      images: [],
-      sourceFileName: 'De_kiem_tra_Toan10_GiuaKy.pdf',
-      sourcePage: 1,
-      status: 'approved',
-      confidenceScore: 0.96
-    },
-    {
-      questionText: 'Xét tính Đúng / Sai của các mệnh đề sau về tam thức bậc hai $f(x) = ax^2 + bx + c$ ($a \\ne 0$):',
-      subjectId: mathSub?.id || 'sub_math',
-      subjectName: mathSub?.name || 'Toán học 10',
-      questionType: 'true_false',
-      difficulty: 'medium',
-      options: [
-        { id: 'a', text: 'Nếu $\\Delta < 0$ thì $f(x)$ cùng dấu với hệ số $a$ với mọi $x \\in \\mathbb{R}$', isCorrect: true },
-        { id: 'b', text: 'Nếu $\\Delta = 0$ thì $f(x)$ luôn nhận giá trị dương với mọi $x$', isCorrect: false },
-        { id: 'c', text: 'Đồ thị hàm số bậc hai luôn có trục đối xứng là đường thẳng $x = -\\frac{b}{2a}$', isCorrect: true },
-        { id: 'd', text: 'Bề lõm của parabol quay lên trên khi và chỉ khi hệ số $a < 0$', isCorrect: false }
-      ],
-      correctAnswer: 'a: Đúng, b: Sai, c: Đúng, d: Sai',
-      points: 1.0,
-      explanation: 'Ý b sai vì khi $\\Delta = 0$, $f(x)$ cùng dấu với $a$ ngoại trừ tại $x = -b/(2a)$ thì $f(x) = 0$. Ý d sai vì $a > 0$ thì bề lõm quay lên trên.',
-      tags: ['Dấu tam thức', 'Định lý dấu', 'Đúng sai'],
-      images: [],
-      sourceFileName: 'De_on_tap_chuong3.docx',
-      sourcePage: 2,
-      status: 'approved',
-      confidenceScore: 0.95
-    },
-    {
-      questionText: 'Tìm giá trị nhỏ nhất của hàm số $y = x^2 - 6x + 14$ trên đoạn $[0; 5]$:',
-      subjectId: mathSub?.id || 'sub_math',
-      subjectName: mathSub?.name || 'Toán học 10',
-      questionType: 'numeric',
-      difficulty: 'medium',
-      options: [],
-      correctAnswer: '5',
-      points: 1.0,
-      explanation: 'Đỉnh parabol $x_0 = -(-6)/(2) = 3 \\in [0; 5]$. Giá trị tại đỉnh $y(3) = 3^2 - 6(3) + 14 = 5$. Tại biên: $y(0) = 14$, $y(5) = 25 - 30 + 14 = 9$. Vậy $\\min y = 5$.',
-      tags: ['Giá trị nhỏ nhất', 'Cực trị', 'Đoạn'],
-      images: [],
-      sourceFileName: 'De_on_tap_chuong3.docx',
-      sourcePage: 3,
-      status: 'approved',
-      confidenceScore: 0.94
-    },
-    {
-      questionText: 'Trong ngôn ngữ lập trình Python, cho biết kết quả xuất ra màn hình của đoạn mã sau:\n```python\ns = 0\nfor i in range(1, 6, 2):\n    s += i\nprint(s)\n```',
-      subjectId: csSub?.id || 'sub_cs',
-      subjectName: csSub?.name || 'Tin học 10',
-      questionType: 'single_choice',
-      difficulty: 'easy',
-      options: [
-        { id: 'A', text: '9', isCorrect: true },
-        { id: 'B', text: '15', isCorrect: false },
-        { id: 'C', text: '6', isCorrect: false },
-        { id: 'D', text: '4', isCorrect: false }
-      ],
-      correctAnswer: 'A',
-      points: 0.5,
-      explanation: 'range(1, 6, 2) sinh ra dãy các giá trị i: 1, 3, 5. Do đó s = 1 + 3 + 5 = 9.',
-      tags: ['Python', 'Vòng lặp for', 'Range'],
-      images: [],
-      sourceFileName: 'Kiem_tra_1_tiet_Python.pdf',
-      sourcePage: 1,
-      status: 'approved',
-      confidenceScore: 0.99
-    },
-    {
-      questionText: 'Những kiểu dữ liệu nào sau đây trong Python là kiểu dữ liệu có thể thay đổi (Mutable)?',
-      subjectId: csSub?.id || 'sub_cs',
-      subjectName: csSub?.name || 'Tin học 10',
-      questionType: 'multiple_choice',
-      difficulty: 'medium',
-      options: [
-        { id: 'A', text: 'list (Danh sách)', isCorrect: true },
-        { id: 'B', text: 'dict (Từ điển)', isCorrect: true },
-        { id: 'C', text: 'tuple (Bộ dữ liệu cố định)', isCorrect: false },
-        { id: 'D', text: 'str (Chuỗi ký tự)', isCorrect: false }
-      ],
-      correctAnswer: '["A", "B"]',
-      points: 1.0,
-      explanation: 'Trong Python, list, dict và set là kiểu mutable (có thể thay đổi), còn int, float, str, tuple là immutable (bất biến).',
-      tags: ['Kiểu dữ liệu', 'Mutable', 'Python cơ bản'],
-      images: [],
-      sourceFileName: 'Kiem_tra_1_tiet_Python.pdf',
-      sourcePage: 2,
-      status: 'approved',
-      confidenceScore: 0.96
-    },
-    {
-      questionText: 'Viết thuật toán (bằng mã giả hoặc chương trình Python) để giải quyết bài toán: Cho một số nguyên dương $N$. Kiểm tra xem $N$ có phải là số nguyên tố hay không. Nêu rõ độ phức tạp thời gian của thuật toán.',
-      subjectId: csSub?.id || 'sub_cs',
-      subjectName: csSub?.name || 'Tin học 10',
-      questionType: 'essay',
-      difficulty: 'hard',
-      options: [],
-      correctAnswer: 'Kiểm tra nếu N < 2: False; Chạy vòng lặp từ 2 đến sqrt(N), nếu N % i == 0 thì không phải số nguyên tố. Độ phức tạp O(sqrt(N)).',
-      points: 2.0,
-      explanation: 'Học sinh cần xử lý trường hợp biên $N < 2$, chỉ cần kiểm tra đến $\\sqrt{N}$ để tối ưu thời gian.',
-      tags: ['Số nguyên tố', 'Thuật toán', 'Tự luận'],
-      images: [],
-      sourceFileName: 'De_thi_hoc_ky_Tin10.docx',
-      sourcePage: 4,
-      status: 'approved',
-      confidenceScore: 0.92
-    }
-  ];
-
-  for (const q of sampleQuestions) {
-    await createQuestion(teacherId, q);
-  }
-
-  return sampleQuestions.length;
-}
-
 // --- PHASE 3: EXAMINATION SERVICES ---
 
 // Track which exams have VERIFIED answer-key sync to the backend durable store in this teacher session
@@ -2815,13 +2357,16 @@ export async function fetchExaminations(teacherId: string, isStudent = false): P
         : raw.classId
         ? [raw.classId]
         : [];
-      exams.push({
+      const exam = {
         id: docSnap.id,
         type: 'examination',
         ...raw,
         classIds: normalizedClassIds,
         classId: raw.classId || normalizedClassIds[0] || ''
-      } as Examination);
+      } as Examination;
+      if (!isSampleDemoRecord(exam)) {
+        exams.push(exam);
+      }
     });
 
     if (isStudent) {
@@ -3315,7 +2860,9 @@ export async function fetchExamAttempts(
     filteredServer = filteredServer.filter((a) => !a.teacherId || a.teacherId === teacherId);
   }
 
-  const merged = mergeAuthoritativeAttempts(fsAttempts, filteredServer);
+  const merged = mergeAuthoritativeAttempts(fsAttempts, filteredServer).filter(
+    att => !isSampleDemoRecord(att)
+  );
 
   // Normalize attemptNumber strictly per (examId, student) group so multi-student/multi-exam queries
   // never overwrite Student B's or Exam B's attemptNumber #1 with a global sequence number.
@@ -4219,13 +3766,16 @@ export async function fetchAssignments(teacherId: string, isStudent = false): Pr
         : raw.classId
         ? [raw.classId]
         : [];
-      assignments.push({
+      const asg = {
         id: docSnap.id,
         type: 'homework',
         ...raw,
         classIds: normalizedClassIds,
         classId: raw.classId || normalizedClassIds[0] || ''
-      } as Assignment);
+      } as Assignment;
+      if (!isSampleDemoRecord(asg)) {
+        assignments.push(asg);
+      }
     });
     return assignments.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
   } catch (error) {
@@ -4860,69 +4410,6 @@ export async function gradeExamAttempt(
   notifyExamAttemptListeners(examIdForNotify);
 }
 
-// Seed sample examinations and homework assignments for Phase 3 testing
-export async function seedSampleExamsAndAssignments(
-  teacherId: string,
-  subjects: Subject[],
-  classes: ClassRoom[],
-  bankQuestions: Question[]
-): Promise<{ examsCount: number; assignmentsCount: number }> {
-  const mathSub = subjects.find(s => s.code.includes('TOAN')) || subjects[0];
-  const csSub = subjects.find(s => s.code.includes('TIN')) || subjects[1] || subjects[0];
-  const classA1 = classes[0];
-  const classA2 = classes[1] || classes[0];
-
-  const now = new Date();
-  const tomorrow = new Date(now.getTime() + 24 * 60 * 60 * 1000).toISOString();
-  const nextWeek = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000).toISOString();
-
-  // Create Sample Examination with immutable question snapshots
-  const mathQuestions = bankQuestions.filter(q => q.subjectId === mathSub?.id);
-  const examQuestions = mathQuestions.length >= 3 ? mathQuestions.slice(0, 4) : bankQuestions.slice(0, 4);
-
-  const sampleExam = await createExamination(teacherId, {
-    title: 'Kiểm Tra 15 Phút: Khảo Sát & Đồ Thị Hàm Số Bậc Hai',
-    description: 'Bài kiểm tra trực tuyến 15 phút đánh giá năng lực nhận biết và thông hiểu chuyên đề parabol và tam thức bậc hai.',
-    classIds: [classA1?.id || 'cls_10A1', classA2?.id || 'cls_10A2'],
-    classNames: [classA1?.name || 'Lớp 10A1', classA2?.name || 'Lớp 10A2'],
-    subjectId: mathSub?.id || 'sub_math',
-    subjectName: mathSub?.name || 'Toán học 10',
-    durationMinutes: 15,
-    totalQuestions: examQuestions.length,
-    totalPoints: 10,
-    startTime: now.toISOString(),
-    deadline: nextWeek,
-    status: 'active',
-    shuffleQuestions: true,
-    shuffleOptions: true,
-    allowNavigation: true,
-    questions: examQuestions
-  });
-
-  // Create Sample Homework Assignment
-  const sampleAssignment = await createAssignment(teacherId, {
-    title: 'Bài Tập Về Nhà: Cấu Trúc Lặp & Mảng Trong Python',
-    description: 'Học sinh hoàn thành các bài tập lập trình cơ bản về vòng lặp for/while và cấu trúc danh sách trong file đính kèm. Nộp code hoặc ảnh chụp kết quả chạy chương trình.',
-    classIds: [classA1?.id || 'cls_10A1'],
-    classNames: [classA1?.name || 'Lớp 10A1'],
-    subjectId: csSub?.id || 'sub_cs',
-    subjectName: csSub?.name || 'Tin học 10',
-    deadline: tomorrow,
-    totalPoints: 10,
-    attachments: [
-      {
-        name: 'Phieu_bai_tap_vong_lap_Python.pdf',
-        url: 'https://example.com/bai_tap_python.pdf',
-        size: 245000
-      }
-    ],
-    submissionRequirements: 'Nộp tệp mã nguồn .py hoặc tài liệu PDF/ảnh chụp màn hình bài làm.',
-    status: 'published'
-  });
-
-  return { examsCount: 1, assignmentsCount: 1 };
-}
-
 // =========================================================================
 // PHASE 4: AUTOMATIC GRADING, TOPIC ANALYTICS, WEAKNESS & PRACTICE SERVICES
 // =========================================================================
@@ -5378,7 +4865,12 @@ export async function fetchStudentTopicStats(studentId?: string): Promise<Studen
     }
     const snapshot = await getDocs(q);
     const list: StudentTopicStat[] = [];
-    snapshot.forEach(d => list.push(d.data() as StudentTopicStat));
+    snapshot.forEach(d => {
+      const item = { id: d.id, ...d.data() } as StudentTopicStat;
+      if (!isSampleDemoRecord(item)) {
+        list.push(item);
+      }
+    });
     return list;
   } catch (error) {
     console.warn('fetchStudentTopicStats error:', error);
@@ -5399,7 +4891,12 @@ export async function fetchStudentWeaknesses(studentId?: string): Promise<Studen
     }
     const snapshot = await getDocs(q);
     const list: StudentWeakness[] = [];
-    snapshot.forEach(d => list.push(d.data() as StudentWeakness));
+    snapshot.forEach(d => {
+      const item = { id: d.id, ...d.data() } as StudentWeakness;
+      if (!isSampleDemoRecord(item)) {
+        list.push(item);
+      }
+    });
     return list;
   } catch (error) {
     console.warn('fetchStudentWeaknesses error:', error);
@@ -5455,7 +4952,7 @@ export async function generatePersonalizedPracticeSet(
     teacherId,
     title: `Luyện tập cá nhân hóa: ${weakness.topicName}`,
     subjectId: weakness.subjectId,
-    subjectName: weakness.subjectName || 'Toán học',
+    subjectName: weakness.subjectName || 'Môn học',
     weaknessId: weakness.id,
     targetTopicId: weakness.topicId,
     targetTopicName: weakness.topicName,
@@ -5491,7 +4988,12 @@ export async function fetchPracticeSets(studentId?: string): Promise<Personalize
     }
     const snapshot = await getDocs(q);
     const list: PersonalizedPracticeSet[] = [];
-    snapshot.forEach(d => list.push(d.data() as PersonalizedPracticeSet));
+    snapshot.forEach(d => {
+      const item = { id: d.id, ...d.data() } as PersonalizedPracticeSet;
+      if (!isSampleDemoRecord(item)) {
+        list.push(item);
+      }
+    });
     return list;
   } catch (error) {
     console.warn('fetchPracticeSets error:', error);
@@ -5556,809 +5058,3 @@ export async function completePracticeSet(
     ...updates
   };
 }
-
-// Seed Phase 4 sample analytics data with rich learning history across topics and difficulties
-export async function seedPhase4AnalyticsData(
-  teacherId: string,
-  students: Student[],
-  subjects: Subject[],
-  topics: Topic[],
-  skills: Skill[],
-  questionBank: Question[]
-): Promise<{ statsCount: number; weaknessesCount: number; practicesCount: number }> {
-  const now = new Date().toISOString();
-
-  const mathSub = subjects.find(s => s.name.toLowerCase().includes('toán')) || subjects[0] || {
-    id: 'sub_math',
-    name: 'Toán học 10'
-  };
-
-  const sampleStudent = students[0] || {
-    id: 'stu_1001',
-    fullName: 'Nguyễn Văn An'
-  };
-
-  // Sample Topics
-  const topicList = topics.length > 0 ? topics : [
-    { id: 'top_1', name: 'Phương trình & Bất phương trình bậc hai', subjectId: mathSub.id },
-    { id: 'top_2', name: 'Hàm số bậc nhất và bậc hai', subjectId: mathSub.id },
-    { id: 'top_3', name: 'Vectơ & Các phép toán vectơ', subjectId: mathSub.id },
-    { id: 'top_4', name: 'Thống kê & Xác suất cơ bản', subjectId: mathSub.id }
-  ];
-
-  const sampleStats: StudentTopicStat[] = [
-    // 1. Topic with Weakness (Needs improvement, >4 questions evidence, declining)
-    {
-      id: `${sampleStudent.id}_top_1`,
-      studentId: sampleStudent.id,
-      studentName: sampleStudent.fullName,
-      subjectId: mathSub.id,
-      subjectName: mathSub.name,
-      topicId: 'top_1',
-      topicName: 'Phương trình & Bất phương trình bậc hai',
-      totalQuestions: 15,
-      correctAnswers: 6,
-      incorrectAnswers: 9,
-      accuracyRate: 40,
-      averageScore: 4.2,
-      easyQuestions: { total: 5, correct: 4, accuracy: 80 },
-      mediumQuestions: { total: 7, correct: 2, accuracy: 29 },
-      hardQuestions: { total: 3, correct: 0, accuracy: 0 },
-      recentScores: [5.0, 4.5, 4.0, 3.8, 4.2],
-      trend: 'declining',
-      status: 'Needs improvement',
-      evidenceCount: 15,
-      lastEvaluatedAt: now,
-      updatedAt: now
-    },
-    // 2. Topic with Developing Mastery (Developing, good easy, struggles with hard)
-    {
-      id: `${sampleStudent.id}_top_2`,
-      studentId: sampleStudent.id,
-      studentName: sampleStudent.fullName,
-      subjectId: mathSub.id,
-      subjectName: mathSub.name,
-      topicId: 'top_2',
-      topicName: 'Hàm số bậc nhất và bậc hai',
-      totalQuestions: 18,
-      correctAnswers: 12,
-      incorrectAnswers: 6,
-      accuracyRate: 67,
-      averageScore: 6.8,
-      easyQuestions: { total: 6, correct: 6, accuracy: 100 },
-      mediumQuestions: { total: 8, correct: 5, accuracy: 63 },
-      hardQuestions: { total: 4, correct: 1, accuracy: 25 },
-      recentScores: [6.0, 6.5, 7.0, 6.8, 7.2],
-      trend: 'improving',
-      status: 'Developing',
-      evidenceCount: 18,
-      lastEvaluatedAt: now,
-      updatedAt: now
-    },
-    // 3. Strong Topic
-    {
-      id: `${sampleStudent.id}_top_3`,
-      studentId: sampleStudent.id,
-      studentName: sampleStudent.fullName,
-      subjectId: mathSub.id,
-      subjectName: mathSub.name,
-      topicId: 'top_3',
-      topicName: 'Vectơ & Các phép toán vectơ',
-      totalQuestions: 20,
-      correctAnswers: 18,
-      incorrectAnswers: 2,
-      accuracyRate: 90,
-      averageScore: 9.1,
-      easyQuestions: { total: 7, correct: 7, accuracy: 100 },
-      mediumQuestions: { total: 9, correct: 8, accuracy: 89 },
-      hardQuestions: { total: 4, correct: 3, accuracy: 75 },
-      recentScores: [8.5, 9.0, 9.0, 9.5, 9.5],
-      trend: 'improving',
-      status: 'Strong',
-      evidenceCount: 20,
-      lastEvaluatedAt: now,
-      updatedAt: now
-    },
-    // 4. Insufficient Data Topic (Only 2 questions, cannot conclude poor knowledge)
-    {
-      id: `${sampleStudent.id}_top_4`,
-      studentId: sampleStudent.id,
-      studentName: sampleStudent.fullName,
-      subjectId: mathSub.id,
-      subjectName: mathSub.name,
-      topicId: 'top_4',
-      topicName: 'Thống kê & Xác suất cơ bản',
-      totalQuestions: 2,
-      correctAnswers: 1,
-      incorrectAnswers: 1,
-      accuracyRate: 50,
-      averageScore: 5.0,
-      easyQuestions: { total: 1, correct: 1, accuracy: 100 },
-      mediumQuestions: { total: 1, correct: 0, accuracy: 0 },
-      hardQuestions: { total: 0, correct: 0, accuracy: 0 },
-      recentScores: [5.0],
-      trend: 'stable',
-      status: 'Insufficient data',
-      evidenceCount: 2,
-      lastEvaluatedAt: now,
-      updatedAt: now
-    }
-  ];
-
-  for (const st of sampleStats) {
-    await setDoc(doc(db, STUDENT_TOPIC_STATS_COLLECTION, st.id), st);
-  }
-
-  // Sample Weakness
-  const sampleWeakness: StudentWeakness = {
-    id: `wk_${sampleStudent.id}_top_1`,
-    studentId: sampleStudent.id,
-    studentName: sampleStudent.fullName,
-    subjectId: mathSub.id,
-    subjectName: mathSub.name,
-    topicId: 'top_1',
-    topicName: 'Phương trình & Bất phương trình bậc hai',
-    struggledDifficulty: 'medium',
-    status: 'Needs improvement',
-    trend: 'declining',
-    evidenceCount: 15,
-    errorPatternDescription: 'Học sinh thường mắc lỗi xác định dấu tam thức bậc hai (Δ < 0 hoặc Δ = 0) và nhầm lẫn nghiệm trong các bài toán chứa tham số m.',
-    aiExplanation: 'Học sinh nắm vững định nghĩa cơ bản nhưng gặp trở ngại khi áp dụng định lý Vi-ét vào bất phương trình bậc hai nâng cao.',
-    recommendedAction: 'Giao phiếu bài tập củng cố 5 câu nhận biết, 5 câu thông hiểu và 3 câu vận dụng.',
-    detectedAt: now,
-    updatedAt: now
-  };
-
-  await setDoc(doc(db, STUDENT_WEAKNESSES_COLLECTION, sampleWeakness.id), sampleWeakness);
-
-  // Generate Sample Practice Set
-  let practiceSetQuestions = questionBank.filter(q => q.difficulty === 'easy').slice(0, 5);
-  practiceSetQuestions = practiceSetQuestions.concat(questionBank.filter(q => q.difficulty === 'medium').slice(0, 5));
-  practiceSetQuestions = practiceSetQuestions.concat(questionBank.filter(q => q.difficulty === 'hard').slice(0, 3));
-
-  const samplePracticeSet: PersonalizedPracticeSet = {
-    id: `prac_sample_${Date.now()}`,
-    studentId: sampleStudent.id,
-    studentName: sampleStudent.fullName,
-    teacherId,
-    title: 'Luyện tập cá nhân hóa: Phương trình & Bất phương trình bậc hai',
-    subjectId: mathSub.id,
-    subjectName: mathSub.name,
-    weaknessId: sampleWeakness.id,
-    targetTopicId: 'top_1',
-    targetTopicName: 'Phương trình & Bất phương trình bậc hai',
-    questionDistribution: { easy: 5, medium: 5, hard: 3 },
-    questionIds: practiceSetQuestions.map(q => q.id),
-    questions: practiceSetQuestions,
-    status: 'assigned',
-    assignedAt: now,
-    createdAt: now,
-    updatedAt: now
-  };
-
-  await setDoc(doc(db, PRACTICE_SETS_COLLECTION, samplePracticeSet.id), samplePracticeSet);
-
-  return {
-    statsCount: sampleStats.length,
-    weaknessesCount: 1,
-    practicesCount: 1
-  };
-}
-
-// =========================================================================
-// DEMO SESSION IN-MEMORY DATA HYDRATION (NO FIRESTORE CALLS REQUIRED)
-// =========================================================================
-
-export interface DemoDataset {
-  students: Student[];
-  classes: ClassRoom[];
-  subjects: Subject[];
-  topics: Topic[];
-  skills: Skill[];
-  documents: UploadedDocument[];
-  questions: Question[];
-  examinations: Examination[];
-  assignments: Assignment[];
-  examAttempts: ExamAttempt[];
-  topicStats: StudentTopicStat[];
-  weaknesses: StudentWeakness[];
-  practiceSets: PersonalizedPracticeSet[];
-}
-
-export function getDemoSampleData(role: string = 'teacher'): DemoDataset {
-  const now = new Date().toISOString();
-  const demoTeacherId = 'teacher_demo_nguyenviethoang';
-
-  // 1. Subjects
-  const subjects: Subject[] = [
-    {
-      id: 'sub_math_demo',
-      teacherId: demoTeacherId,
-      name: 'Toán học 10',
-      code: 'TOAN10',
-      color: '#2563eb',
-      description: 'Chương trình Toán học THPT - Khối 10: Đại số, Hình học và Thống kê',
-      createdAt: now,
-      updatedAt: now
-    },
-    {
-      id: 'sub_cs_demo',
-      teacherId: demoTeacherId,
-      name: 'Tin học 10',
-      code: 'TIN10',
-      color: '#059669',
-      description: 'Khoa học máy tính, Ngôn ngữ lập trình Python và Cơ sở dữ liệu',
-      createdAt: now,
-      updatedAt: now
-    },
-    {
-      id: 'sub_eng_demo',
-      teacherId: demoTeacherId,
-      name: 'Tiếng Anh 10',
-      code: 'ENG10',
-      color: '#7c3aed',
-      description: 'Tiếng Anh trung học phổ thông, Ngữ pháp và Kỹ năng giao tiếp',
-      createdAt: now,
-      updatedAt: now
-    }
-  ];
-
-  // 2. Topics & Skills
-  const topics: Topic[] = [
-    {
-      id: 'top_math_1_demo',
-      teacherId: demoTeacherId,
-      subjectId: 'sub_math_demo',
-      name: 'Chương 1: Mệnh đề và Tập hợp',
-      order: 1,
-      description: 'Khái niệm mệnh đề toán học, các phép toán trên tập hợp',
-      createdAt: now,
-      updatedAt: now
-    },
-    {
-      id: 'top_math_2_demo',
-      teacherId: demoTeacherId,
-      subjectId: 'sub_math_demo',
-      name: 'Chương 2: Hàm số và Đồ thị bậc hai',
-      order: 2,
-      description: 'Khảo sát và vẽ đồ thị hàm số bậc hai y = ax^2 + bx + c',
-      createdAt: now,
-      updatedAt: now
-    },
-    {
-      id: 'top_cs_1_demo',
-      teacherId: demoTeacherId,
-      subjectId: 'sub_cs_demo',
-      name: 'Chương 1: Kiểu dữ liệu và Biến trong Python',
-      order: 1,
-      description: 'Biến, các kiểu dữ liệu cơ bản int, float, str, bool',
-      createdAt: now,
-      updatedAt: now
-    },
-    {
-      id: 'top_cs_2_demo',
-      teacherId: demoTeacherId,
-      subjectId: 'sub_cs_demo',
-      name: 'Chương 2: Cấu trúc rẽ nhánh và Vòng lặp',
-      order: 2,
-      description: 'Cấu trúc if-else và vòng lặp for/while trong Python',
-      createdAt: now,
-      updatedAt: now
-    }
-  ];
-
-  const skills: Skill[] = [
-    {
-      id: 'skl_1_demo',
-      teacherId: demoTeacherId,
-      subjectId: 'sub_math_demo',
-      topicId: 'top_math_1_demo',
-      name: 'Xác định mệnh đề đúng / sai',
-      code: 'MD-01',
-      difficulty: 'easy',
-      description: 'Phân biệt câu nói thông thường và mệnh đề toán học',
-      createdAt: now,
-      updatedAt: now
-    },
-    {
-      id: 'skl_2_demo',
-      teacherId: demoTeacherId,
-      subjectId: 'sub_math_demo',
-      topicId: 'top_math_2_demo',
-      name: 'Xác định tọa độ đỉnh và trục đối xứng parabol',
-      code: 'HS-02',
-      difficulty: 'medium',
-      description: 'Vận dụng công thức x = -b/(2a)',
-      createdAt: now,
-      updatedAt: now
-    },
-    {
-      id: 'skl_3_demo',
-      teacherId: demoTeacherId,
-      subjectId: 'sub_cs_demo',
-      topicId: 'top_cs_1_demo',
-      name: 'Khai báo biến và ép kiểu dữ liệu Python',
-      code: 'PY-01',
-      difficulty: 'easy',
-      description: 'Sử dụng các hàm int(), float(), str()',
-      createdAt: now,
-      updatedAt: now
-    },
-    {
-      id: 'skl_4_demo',
-      teacherId: demoTeacherId,
-      subjectId: 'sub_cs_demo',
-      topicId: 'top_cs_2_demo',
-      name: 'Sử dụng vòng lặp for và hàm range()',
-      code: 'PY-02',
-      difficulty: 'medium',
-      description: 'Lặp qua danh sách và tính tổng dãy số',
-      createdAt: now,
-      updatedAt: now
-    }
-  ];
-
-  // 3. 50 Students & 3 Classes
-  const classA1Id = 'cls_10A1_demo';
-  const classA2Id = 'cls_10A2_demo';
-  const classB1Id = 'cls_11B1_demo';
-
-  const class10A1Students: string[] = [];
-  const class10A2Students: string[] = [];
-  const class11B1Students: string[] = [];
-  const students: Student[] = [];
-
-  for (let i = 0; i < SAMPLE_STUDENT_NAMES.length; i++) {
-    const fullName = SAMPLE_STUDENT_NAMES[i];
-    const stuId = `stu_sample_demo_${(i + 1).toString().padStart(3, '0')}`;
-    const code = `HS2025-${(i + 1).toString().padStart(3, '0')}`;
-    const emailName = fullName.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, '.');
-    const email = `${emailName}@student.smartexam.edu.vn`;
-    const gender = i % 2 === 0 ? 'male' : 'female';
-    const baseScore = 6.5 + (Math.sin(i) * 3);
-    const avgScore = Math.min(10, Math.max(4.5, Number(baseScore.toFixed(1))));
-
-    let assignedClasses: string[] = [];
-    if (i < 20) {
-      assignedClasses = [classA1Id];
-      class10A1Students.push(stuId);
-    } else if (i < 38) {
-      assignedClasses = [classA2Id];
-      class10A2Students.push(stuId);
-    } else {
-      assignedClasses = [classB1Id];
-      class11B1Students.push(stuId);
-    }
-
-    students.push({
-      id: stuId,
-      teacherId: demoTeacherId,
-      fullName,
-      studentCode: code,
-      email,
-      phone: `09${Math.floor(10000000 + Math.random() * 89999999)}`,
-      dateOfBirth: `2010-${(1 + (i % 12)).toString().padStart(2, '0')}-${(1 + (i % 28)).toString().padStart(2, '0')}`,
-      gender,
-      classIds: assignedClasses,
-      status: 'active',
-      averageScore: avgScore,
-      isSample: true,
-      examHistory: [
-        {
-          id: `eh_${i}_1`,
-          examTitle: 'Kiểm tra 15 phút: Hàm số bậc hai',
-          subjectName: 'Toán học 10',
-          score: Math.min(10, Math.max(5, Math.round((avgScore + 0.5) * 10) / 10)),
-          maxScore: 10,
-          date: '2026-10-15',
-          status: 'passed'
-        }
-      ],
-      createdAt: now,
-      updatedAt: now
-    });
-  }
-
-  const classes: ClassRoom[] = [
-    {
-      id: classA1Id,
-      teacherId: demoTeacherId,
-      name: 'Lớp 10A1',
-      code: 'CLS-10A1',
-      grade: 'Lớp 10',
-      academicYear: '2025 - 2026',
-      subjectIds: ['sub_math_demo', 'sub_cs_demo'],
-      studentIds: class10A1Students,
-      status: 'active',
-      description: 'Lớp chuyên Toán - Tin học',
-      createdAt: now,
-      updatedAt: now
-    },
-    {
-      id: classA2Id,
-      teacherId: demoTeacherId,
-      name: 'Lớp 10A2',
-      code: 'CLS-10A2',
-      grade: 'Lớp 10',
-      academicYear: '2025 - 2026',
-      subjectIds: ['sub_math_demo', 'sub_eng_demo'],
-      studentIds: class10A2Students,
-      status: 'active',
-      description: 'Lớp tự nhiên chất lượng cao',
-      createdAt: now,
-      updatedAt: now
-    },
-    {
-      id: classB1Id,
-      teacherId: demoTeacherId,
-      name: 'Lớp 11B1',
-      code: 'CLS-11B1',
-      grade: 'Lớp 11',
-      academicYear: '2025 - 2026',
-      subjectIds: ['sub_math_demo', 'sub_cs_demo', 'sub_eng_demo'],
-      studentIds: class11B1Students,
-      status: 'active',
-      description: 'Lớp nâng cao Khối 11',
-      createdAt: now,
-      updatedAt: now
-    }
-  ];
-
-  // 4. Questions
-  const questions: Question[] = [
-    {
-      id: 'qst_math_1_demo',
-      teacherId: demoTeacherId,
-      subjectId: 'sub_math_demo',
-      subjectName: 'Toán học 10',
-      topicId: 'top_math_2_demo',
-      topicName: 'Chương 2: Hàm số và Đồ thị bậc hai',
-      skillId: 'skl_2_demo',
-      skillName: 'Xác định tọa độ đỉnh và trục đối xứng parabol',
-      questionType: 'single_choice',
-      difficulty: 'easy',
-      questionText: 'Tọa độ đỉnh $I$ của parabol $(P): y = 2x^2 - 4x + 1$ là:',
-      options: [
-        { id: 'A', text: '$I(1; -1)$', isCorrect: true },
-        { id: 'B', text: '$I(-1; 7)$', isCorrect: false },
-        { id: 'C', text: '$I(2; 1)$', isCorrect: false },
-        { id: 'D', text: '$I(1; 1)$', isCorrect: false }
-      ],
-      correctAnswer: 'A',
-      points: 2.5,
-      explanation: 'Ta có $x_I = -\\frac{b}{2a} = -\\frac{-4}{2 \\times 2} = 1$. Thay $x = 1$ vào phương trình parabol: $y_I = 2(1)^2 - 4(1) + 1 = -1$. Vậy $I(1; -1)$.',
-      tags: ['Parabol', 'Tọa độ đỉnh'],
-      images: [],
-      status: 'approved',
-      usageCount: 2,
-      createdAt: now,
-      updatedAt: now
-    },
-    {
-      id: 'qst_math_2_demo',
-      teacherId: demoTeacherId,
-      subjectId: 'sub_math_demo',
-      subjectName: 'Toán học 10',
-      topicId: 'top_math_2_demo',
-      topicName: 'Chương 2: Hàm số và Đồ thị bậc hai',
-      skillId: 'skl_2_demo',
-      skillName: 'Xác định tọa độ đỉnh và trục đối xứng parabol',
-      questionType: 'single_choice',
-      difficulty: 'medium',
-      questionText: 'Trục đối xứng của parabol $(P): y = -x^2 + 6x - 5$ là đường thẳng:',
-      options: [
-        { id: 'A', text: '$x = 3$', isCorrect: true },
-        { id: 'B', text: '$x = -3$', isCorrect: false },
-        { id: 'C', text: '$y = 3$', isCorrect: false },
-        { id: 'D', text: '$x = 6$', isCorrect: false }
-      ],
-      correctAnswer: 'A',
-      points: 2.5,
-      explanation: 'Trục đối xứng có phương trình $x = -\\frac{b}{2a} = -\\frac{6}{2(-1)} = 3$.',
-      tags: ['Parabol', 'Trục đối xứng'],
-      images: [],
-      status: 'approved',
-      usageCount: 2,
-      createdAt: now,
-      updatedAt: now
-    },
-    {
-      id: 'qst_cs_1_demo',
-      teacherId: demoTeacherId,
-      subjectId: 'sub_cs_demo',
-      subjectName: 'Tin học 10',
-      topicId: 'top_cs_1_demo',
-      topicName: 'Chương 1: Kiểu dữ liệu và Biến trong Python',
-      skillId: 'skl_3_demo',
-      skillName: 'Khai báo biến và ép kiểu dữ liệu Python',
-      questionType: 'single_choice',
-      difficulty: 'easy',
-      questionText: 'Trong Python, kết quả của biểu thức `type(10 / 2)` trả về kiểu dữ liệu nào?',
-      options: [
-        { id: 'A', text: '`<class \'float\'>`', isCorrect: true },
-        { id: 'B', text: '`<class \'int\'>`', isCorrect: false },
-        { id: 'C', text: '`<class \'double\'>`', isCorrect: false },
-        { id: 'D', text: '`<class \'number\'>`', isCorrect: false }
-      ],
-      correctAnswer: 'A',
-      points: 2.5,
-      explanation: 'Phép chia `/` trong Python 3 luôn trả về kiểu số thực float, ngay cả khi chia hết.',
-      tags: ['Python', 'Kiểu dữ liệu'],
-      images: [],
-      status: 'approved',
-      usageCount: 1,
-      createdAt: now,
-      updatedAt: now
-    },
-    {
-      id: 'qst_cs_2_demo',
-      teacherId: demoTeacherId,
-      subjectId: 'sub_cs_demo',
-      subjectName: 'Tin học 10',
-      topicId: 'top_cs_2_demo',
-      topicName: 'Chương 2: Cấu trúc rẽ nhánh và Vòng lặp',
-      skillId: 'skl_4_demo',
-      skillName: 'Sử dụng vòng lặp for và hàm range()',
-      questionType: 'single_choice',
-      difficulty: 'medium',
-      questionText: 'Đoạn mã sau in ra giá trị gì: `print(sum(range(1, 6)))`?',
-      options: [
-        { id: 'A', text: '`15`', isCorrect: true },
-        { id: 'B', text: '`10`', isCorrect: false },
-        { id: 'C', text: '`21`', isCorrect: false },
-        { id: 'D', text: '`20`', isCorrect: false }
-      ],
-      correctAnswer: 'A',
-      points: 2.5,
-      explanation: '`range(1, 6)` sinh ra các số 1, 2, 3, 4, 5. Tổng là 1 + 2 + 3 + 4 + 5 = 15.',
-      tags: ['Python', 'Vòng lặp'],
-      images: [],
-      status: 'approved',
-      usageCount: 1,
-      createdAt: now,
-      updatedAt: now
-    }
-  ];
-
-  // 5. Examinations
-  const examinations: Examination[] = [
-    {
-      id: 'exm_math_15min_demo',
-      teacherId: demoTeacherId,
-      title: 'Kiểm Tra 15 Phút: Khảo Sát & Đồ Thị Hàm Số Bậc Hai',
-      description: 'Đánh giá năng lực nhận biết và thông hiểu chuyên đề parabol và tam thức bậc hai.',
-      classIds: [classA1Id, classA2Id],
-      classNames: ['Lớp 10A1', 'Lớp 10A2'],
-      subjectId: 'sub_math_demo',
-      subjectName: 'Toán học 10',
-      durationMinutes: 15,
-      totalQuestions: 2,
-      totalPoints: 10,
-      startTime: now,
-      deadline: new Date(Date.now() + 7 * 86400000).toISOString(),
-      status: 'active',
-      shuffleQuestions: true,
-      shuffleOptions: true,
-      allowNavigation: true,
-      questions: [questions[0], questions[1]],
-      submissionsCount: 18,
-      createdAt: now,
-      updatedAt: now
-    },
-    {
-      id: 'exm_cs_quiz_demo',
-      teacherId: demoTeacherId,
-      title: 'Thi Thử Giữa Kỳ I - Tin Học 10',
-      description: 'Kiểm tra kiến thức cơ bản về cú pháp Python, biến, rẽ nhánh và vòng lặp.',
-      classIds: [classA1Id, classB1Id],
-      classNames: ['Lớp 10A1', 'Lớp 11B1'],
-      subjectId: 'sub_cs_demo',
-      subjectName: 'Tin học 10',
-      durationMinutes: 45,
-      totalQuestions: 2,
-      totalPoints: 10,
-      startTime: now,
-      deadline: new Date(Date.now() + 14 * 86400000).toISOString(),
-      status: 'active',
-      shuffleQuestions: true,
-      shuffleOptions: true,
-      allowNavigation: true,
-      questions: [questions[2], questions[3]],
-      submissionsCount: 12,
-      createdAt: now,
-      updatedAt: now
-    }
-  ];
-
-  // 6. Assignments
-  const assignments: Assignment[] = [
-    {
-      id: 'asg_py_loops_demo',
-      teacherId: demoTeacherId,
-      title: 'Bài Tập Về Nhà: Cấu Trúc Lặp Trong Python',
-      description: 'Hoàn thành các bài tập lập trình về vòng lặp for/while trong phiếu đính kèm.',
-      classIds: [classA1Id],
-      classNames: ['Lớp 10A1'],
-      subjectId: 'sub_cs_demo',
-      subjectName: 'Tin học 10',
-      deadline: new Date(Date.now() + 3 * 86400000).toISOString(),
-      totalPoints: 10,
-      attachments: [
-        {
-          name: 'Phieu_bai_tap_vong_lap_Python.pdf',
-          url: 'https://example.com/bai_tap_python.pdf',
-          size: 245000
-        }
-      ],
-      submissionRequirements: 'Nộp tệp mã nguồn .py hoặc PDF tài liệu lời giải.',
-      status: 'published',
-      submissionsCount: 15,
-      createdAt: now,
-      updatedAt: now
-    },
-    {
-      id: 'asg_math_parabol_demo',
-      teacherId: demoTeacherId,
-      title: 'Bài Tập Về Nhà: Đồ Thị Parabol & Ứng Dụng Thực Tế',
-      description: 'Luyện tập vẽ đồ thị hàm bậc hai và các bài toán tìm giá trị cực trị thực tế.',
-      classIds: [classA1Id, classA2Id],
-      classNames: ['Lớp 10A1', 'Lớp 10A2'],
-      subjectId: 'sub_math_demo',
-      subjectName: 'Toán học 10',
-      deadline: new Date(Date.now() + 5 * 86400000).toISOString(),
-      totalPoints: 10,
-      attachments: [],
-      status: 'published',
-      submissionsCount: 22,
-      createdAt: now,
-      updatedAt: now
-    }
-  ];
-
-  // 7. Documents
-  const documents: UploadedDocument[] = [
-    {
-      id: 'doc_toan10_demo',
-      teacherId: demoTeacherId,
-      fileName: 'De_kiem_tra_Toan10_GiuaKy.pdf',
-      fileType: 'pdf',
-      fileSize: 345000,
-      fileUrl: '/uploads/De_kiem_tra_Toan10_GiuaKy.pdf',
-      storagePath: 'documents/De_kiem_tra_Toan10_GiuaKy.pdf',
-      status: 'extracted',
-      extractedQuestionsCount: 12,
-      createdAt: now,
-      updatedAt: now
-    },
-    {
-      id: 'doc_tin10_demo',
-      teacherId: demoTeacherId,
-      fileName: 'Bai_tap_Python_Co_ban.pdf',
-      fileType: 'pdf',
-      fileSize: 280000,
-      fileUrl: '/uploads/Bai_tap_Python_Co_ban.pdf',
-      storagePath: 'documents/Bai_tap_Python_Co_ban.pdf',
-      status: 'uploaded',
-      extractedQuestionsCount: 0,
-      createdAt: now,
-      updatedAt: now
-    }
-  ];
-
-  // 8. Exam Attempts
-  const examAttempts: ExamAttempt[] = [
-    {
-      id: 'att_demo_01',
-      examId: 'exm_math_15min_demo',
-      examTitle: 'Kiểm Tra 15 Phút: Khảo Sát & Đồ Thị Hàm Số Bậc Hai',
-      subjectName: 'Toán học 10',
-      studentId: 'stu_sample_demo_001',
-      studentName: 'Nguyễn Văn An',
-      teacherId: demoTeacherId,
-      startTime: new Date(Date.now() - 3600000).toISOString(),
-      deadline: now,
-      status: 'submitted',
-      randomizedQuestionIds: ['qst_math_1_demo', 'qst_math_2_demo'],
-      answers: {
-        qst_math_1_demo: { questionId: 'qst_math_1_demo', answer: 'A', updatedAt: now },
-        qst_math_2_demo: { questionId: 'qst_math_2_demo', answer: 'A', updatedAt: now }
-      },
-      score: 10,
-      maxScore: 10,
-      percentage: 100,
-      focusLossCount: 0,
-      submitTime: now,
-      createdAt: now,
-      updatedAt: now
-    }
-  ];
-
-  // 9. Topic Stats
-  const topicStats: StudentTopicStat[] = [
-    {
-      id: 'stat_demo_01',
-      studentId: 'stu_sample_demo_001',
-      studentName: 'Nguyễn Văn An',
-      subjectId: 'sub_math_demo',
-      subjectName: 'Toán học 10',
-      topicId: 'top_math_2_demo',
-      topicName: 'Chương 2: Hàm số và Đồ thị bậc hai',
-      totalQuestions: 8,
-      correctAnswers: 7,
-      incorrectAnswers: 1,
-      accuracyRate: 88,
-      averageScore: 8.8,
-      easyQuestions: { total: 4, correct: 4, accuracy: 100 },
-      mediumQuestions: { total: 3, correct: 3, accuracy: 100 },
-      hardQuestions: { total: 1, correct: 0, accuracy: 0 },
-      recentScores: [8.8],
-      trend: 'improving',
-      status: 'Strong',
-      evidenceCount: 8,
-      lastEvaluatedAt: now,
-      updatedAt: now
-    }
-  ];
-
-  const weaknesses: StudentWeakness[] = [
-    {
-      id: 'wk_demo_01',
-      studentId: 'stu_sample_demo_001',
-      studentName: 'Nguyễn Văn An',
-      subjectId: 'sub_math_demo',
-      subjectName: 'Toán học 10',
-      topicId: 'top_math_2_demo',
-      topicName: 'Chương 2: Hàm số và Đồ thị bậc hai',
-      skillId: 'skl_2_demo',
-      skillName: 'Xác định tọa độ đỉnh và trục đối xứng parabol',
-      struggledDifficulty: 'hard',
-      status: 'Developing',
-      trend: 'stable',
-      evidenceCount: 8,
-      errorPatternDescription: 'Học sinh xử lý tốt các câu nhận biết và thông hiểu, cần rèn luyện thêm bài toán cực trị vận dụng cao.',
-      detectedAt: now,
-      updatedAt: now
-    }
-  ];
-
-  const practiceSets: PersonalizedPracticeSet[] = [
-    {
-      id: 'prac_demo_01',
-      studentId: 'stu_sample_demo_001',
-      studentName: 'Nguyễn Văn An',
-      teacherId: demoTeacherId,
-      title: 'Luyện tập cá nhân hóa: Phương trình & Bất phương trình bậc hai',
-      subjectId: 'sub_math_demo',
-      subjectName: 'Toán học 10',
-      weaknessId: 'wk_demo_01',
-      targetTopicId: 'top_math_2_demo',
-      targetTopicName: 'Chương 2: Hàm số và Đồ thị bậc hai',
-      questionDistribution: { easy: 2, medium: 2, hard: 1 },
-      questionIds: ['qst_math_1_demo', 'qst_math_2_demo'],
-      questions: [questions[0], questions[1]],
-      status: 'assigned',
-      assignedAt: now,
-      createdAt: now,
-      updatedAt: now
-    }
-  ];
-
-  return {
-    students,
-    classes,
-    subjects,
-    topics,
-    skills,
-    documents,
-    questions,
-    examinations,
-    assignments,
-    examAttempts,
-    topicStats,
-    weaknesses,
-    practiceSets
-  };
-}
-
-
-

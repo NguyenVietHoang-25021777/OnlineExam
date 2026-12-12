@@ -69,10 +69,8 @@ interface ExamManagementProps {
   onDeleteExam: (id: string) => Promise<void>;
   onDuplicateExam: (original: Examination) => Promise<void>;
   onGenerateExam: (criteria: ExamGeneratorCriteria) => Promise<void>;
-  onSeedSampleData: () => Promise<void>;
   onStartDocToExamReview?: (data: any) => void;
   isGenerating?: boolean;
-  isSeeding?: boolean;
   onDataChanged?: () => void | Promise<void>;
   showToast: (msg: string, type?: 'success' | 'error' | 'info') => void;
 }
@@ -92,10 +90,8 @@ export const ExamManagement: React.FC<ExamManagementProps> = ({
   onDeleteExam,
   onDuplicateExam,
   onGenerateExam,
-  onSeedSampleData,
   onStartDocToExamReview,
   isGenerating = false,
-  isSeeding = false,
   onDataChanged,
   showToast
 }) => {
@@ -221,17 +217,6 @@ export const ExamManagement: React.FC<ExamManagementProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {examinations.length === 0 && (
-            <button
-              onClick={onSeedSampleData}
-              disabled={isSeeding}
-              className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 transition-colors flex items-center gap-1.5"
-            >
-              <RotateCcw className={`w-3.5 h-3.5 ${isSeeding ? 'animate-spin' : ''}`} />
-              <span>Nạp đề & bài tập mẫu</span>
-            </button>
-          )}
-
           <button
             onClick={handleOpenCreateManual}
             className="px-4 py-2.5 rounded-xl text-xs sm:text-sm font-semibold bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 shadow-xs flex items-center gap-2 transition-colors"
