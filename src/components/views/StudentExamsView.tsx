@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ClipboardList,
   Clock,
@@ -77,6 +77,12 @@ const StudentExamsView: React.FC<StudentExamsViewProps> = ({
   const [categoryTab, setCategoryTab] = useState<'all' | PracticeCategory>('all');
   const [subjectFilter, setSubjectFilter] = useState<string>('all');
   const [chapterFilter, setChapterFilter] = useState<string>('all');
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const timer = setInterval(() => setNowMs(Date.now()), 15_000);
+    return () => clearInterval(timer);
+  }, []);
 
   const effectiveClassIds = useMemo(() => {
     const set = new Set<string>(approvedClassIds);
@@ -396,10 +402,13 @@ const StudentExamsView: React.FC<StudentExamsViewProps> = ({
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
             {filteredMyExams.map(exam => {
               const myExamAttempts = myAttempts.filter(a => a.examId === exam.id);
-              const summary = summarizeStudentExamAttempts(exam, myExamAttempts);
+              const summary = summarizeStudentExamAttempts(exam, myExamAttempts, nowMs);
               const officialAttempt = summary.officialAttempt;
               const isCompleted = summary.completedCount > 0;
-              const isInProgress = Boolean(summary.inProgressAttempt);
+              const isInProgress = Boolean(summary.inProgressAttempt) && summary.canResume;
+              const isExpiredClosed =
+                summary.blockedReasonCode === 'DEADLINE_PASSED' ||
+                summary.blockedReasonCode === 'EXAM_CLOSED';
               const examAttempts = attempts.filter(a => a.examId === exam.id);
               const visibilityStatus = resolveLeaderboardVisibilityStatus(exam);
               const leaderboard = computeExamLeaderboard(exam, examAttempts, [student]);
@@ -437,6 +446,11 @@ const StudentExamsView: React.FC<StudentExamsViewProps> = ({
                           <span className="inline-flex items-center gap-1 text-xs font-bold px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-700">
                             <CheckCircle2 className="w-3.5 h-3.5" />
                             Đã hoàn thành ({summary.completedCount} lượt)
+                          </span>
+                        ) : isExpiredClosed ? (
+                          <span className="inline-flex items-center gap-1 text-xs font-bold px-2.5 py-1 rounded-full bg-rose-100 text-rose-700">
+                            <Lock className="w-3.5 h-3.5" />
+                            Đã hết hạn
                           </span>
                         ) : (
                           <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-slate-100 text-slate-700">
@@ -565,19 +579,26 @@ const StudentExamsView: React.FC<StudentExamsViewProps> = ({
                                       ? `${att.score}/${att.maxScore || exam.totalPoints || 10}`
                                       : '--'}
                                   </span>
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      onStartExam(exam, {
-                                        mode: isInProg ? 'resume_or_start' : 'view_result',
-                                        attemptId: att.id
-                                      })
-                                    }
-                                    className="px-2 py-1 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold inline-flex items-center gap-1 cursor-pointer"
-                                  >
-                                    <Eye className="w-3 h-3" />
-                                    <span>{isInProg ? 'Tiếp tục' : 'Xem'}</span>
-                                  </button>
+                                  {isInProg && !summary.canResume ? (
+                                    <span className="px-2 py-1 rounded-md bg-rose-50 text-rose-700 border border-rose-200 font-bold inline-flex items-center gap-1">
+                                      <Lock className="w-3 h-3" />
+                                      <span>Đã hết hạn</span>
+                                    </span>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        onStartExam(exam, {
+                                          mode: isInProg ? 'resume_or_start' : 'view_result',
+                                          attemptId: att.id
+                                        })
+                                      }
+                                      className="px-2 py-1 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold inline-flex items-center gap-1 cursor-pointer"
+                                    >
+                                      <Eye className="w-3 h-3" />
+                                      <span>{isInProg ? 'Tiếp tục' : 'Xem'}</span>
+                                    </button>
+                                  )}
                                 </div>
                               </div>
                             );

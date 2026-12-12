@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Layers,
   Sparkles,
@@ -20,7 +20,12 @@ import {
   ShieldAlert,
   UploadCloud,
   Trophy,
-  Tag
+  Tag,
+  Lock,
+  ArrowLeft,
+  Calendar,
+  BarChart3,
+  Activity
 } from 'lucide-react';
 import {
   Examination,
@@ -49,6 +54,18 @@ import { ExamMonitorDashboard } from './ExamMonitorDashboard';
 import { ExamDocumentUploadModal } from './ExamDocumentUploadModal';
 import { ExamLeaderboardModal } from './ExamLeaderboardModal';
 import { ClassificationEditorModal } from '../common/ClassificationEditorModal';
+import { PracticeCategoryFilterBar } from '../common/PracticeCategoryFilterBar';
+import {
+  getEffectiveExamDisplayStatus,
+  isExamDeadlinePassed,
+  isExamLiveForMonitoring,
+  isExamMonitoringClosed
+} from '../../utils/examDeadline';
+
+export interface ExamManagementActionRequest {
+  kind: 'generator' | 'upload' | 'monitoring';
+  seq: number;
+}
 
 interface ExamManagementProps {
   teacherId: string;
@@ -71,6 +88,8 @@ interface ExamManagementProps {
   onGenerateExam: (criteria: ExamGeneratorCriteria) => Promise<void>;
   onStartDocToExamReview?: (data: any) => void;
   isGenerating?: boolean;
+  initialClassFilter?: string;
+  requestedAction?: ExamManagementActionRequest | null;
   onDataChanged?: () => void | Promise<void>;
   showToast: (msg: string, type?: 'success' | 'error' | 'info') => void;
 }
@@ -92,6 +111,8 @@ export const ExamManagement: React.FC<ExamManagementProps> = ({
   onGenerateExam,
   onStartDocToExamReview,
   isGenerating = false,
+  initialClassFilter = 'all',
+  requestedAction = null,
   onDataChanged,
   showToast
 }) => {
@@ -99,7 +120,7 @@ export const ExamManagement: React.FC<ExamManagementProps> = ({
   const [filterCategory, setFilterCategory] = useState<'all' | PracticeCategory>('all');
   const [filterSubject, setFilterSubject] = useState<string>('all');
   const [filterChapter, setFilterChapter] = useState<string>('all');
-  const [filterClass, setFilterClass] = useState<string>('all');
+  const [filterClass, setFilterClass] = useState<string>(initialClassFilter);
   const [filterStatus, setFilterStatus] = useState<string>('all');
 
   // Modals state
@@ -108,10 +129,41 @@ export const ExamManagement: React.FC<ExamManagementProps> = ({
   const [isUploadExamModalOpen, setIsUploadExamModalOpen] = useState(false);
   const [editingExam, setEditingExam] = useState<Examination | null>(null);
   const [monitoringExam, setMonitoringExam] = useState<Examination | null>(null);
+  const [isMonitoringPickerOpen, setIsMonitoringPickerOpen] = useState(false);
+  const [monitoringSearch, setMonitoringSearch] = useState('');
   const [leaderboardExam, setLeaderboardExam] = useState<Examination | null>(null);
   const [classifyingExam, setClassifyingExam] = useState<Examination | null>(null);
   const [confirmDeleteExam, setConfirmDeleteExam] = useState<Examination | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const timer = setInterval(() => setNowMs(Date.now()), 15_000);
+    return () => clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    if (initialClassFilter && initialClassFilter !== 'all') {
+      setFilterClass(initialClassFilter);
+    }
+  }, [initialClassFilter]);
+
+  useEffect(() => {
+    if (!requestedAction) return;
+    if (requestedAction.kind === 'generator') {
+      setIsMonitoringPickerOpen(false);
+      setMonitoringExam(null);
+      setIsGeneratorOpen(true);
+    } else if (requestedAction.kind === 'upload') {
+      setIsMonitoringPickerOpen(false);
+      setMonitoringExam(null);
+      setIsUploadExamModalOpen(true);
+    } else if (requestedAction.kind === 'monitoring') {
+      // Never auto-open an exam without explicit teacher selection; open the Monitoring Room Picker instead
+      setMonitoringExam(null);
+      setIsMonitoringPickerOpen(true);
+    }
+  }, [requestedAction?.seq]);
 
   const handleConfirmDelete = async () => {
     if (!confirmDeleteExam) return;
@@ -126,13 +178,56 @@ export const ExamManagement: React.FC<ExamManagementProps> = ({
     }
   };
 
-  // Statistics
+  // Statistics (aware of live deadline expiry)
   const stats = useMemo(() => {
-    const active = examinations.filter(e => e.status === 'active').length;
-    const scheduled = examinations.filter(e => e.status === 'scheduled').length;
+    const active = examinations.filter(e => isExamLiveForMonitoring(e, nowMs)).length;
+    const expired = examinations.filter(
+      e => getEffectiveExamDisplayStatus(e, nowMs).status === 'expired'
+    ).length;
+    const scheduled = examinations.filter(
+      e => getEffectiveExamDisplayStatus(e, nowMs).status === 'scheduled'
+    ).length;
     const drafts = examinations.filter(e => e.status === 'draft').length;
     const total = examinations.length;
-    return { active, scheduled, drafts, total };
+    return { active, expired, scheduled, drafts, total };
+  }, [examinations, nowMs]);
+
+  const monitoringRoomGroups = useMemo(() => {
+    const q = monitoringSearch.trim().toLowerCase();
+    const matchesSearch = (e: Examination) => {
+      if (!q) return true;
+      const text = `${e.title} ${e.subjectName || ''} ${(e.classNames || []).join(' ')}`.toLowerCase();
+      return text.includes(q);
+    };
+    const openRooms = examinations
+      .filter(e => isExamLiveForMonitoring(e, nowMs) && matchesSearch(e))
+      .sort((a, b) => new Date(b.updatedAt || b.createdAt).getTime() - new Date(a.updatedAt || a.createdAt).getTime());
+    const closedRooms = examinations
+      .filter(
+        e =>
+          e.status !== 'draft' &&
+          isExamMonitoringClosed(e, nowMs) &&
+          matchesSearch(e)
+      )
+      .sort((a, b) => new Date(b.deadline || b.updatedAt || b.createdAt).getTime() - new Date(a.deadline || a.updatedAt || a.createdAt).getTime());
+    return { openRooms, closedRooms };
+  }, [examinations, monitoringSearch, nowMs]);
+
+  const categoryCounts = useMemo(() => {
+    let classroomTopic = 0;
+    let thptqg = 0;
+    for (const exam of examinations) {
+      if (resolvePracticeCategory(exam) === 'thptqg') {
+        thptqg += 1;
+      } else {
+        classroomTopic += 1;
+      }
+    }
+    return {
+      all: examinations.length,
+      classroom_topic: classroomTopic,
+      thptqg
+    };
   }, [examinations]);
 
   const availableFilterChapters = useMemo(
@@ -144,11 +239,12 @@ export const ExamManagement: React.FC<ExamManagementProps> = ({
   const filteredExams = useMemo(() => {
     return examinations.filter(e => {
       const cat = resolvePracticeCategory(e);
+      const effectiveStatus = getEffectiveExamDisplayStatus(e, nowMs).status;
       if (filterCategory !== 'all' && cat !== filterCategory) return false;
       if (filterSubject !== 'all' && e.subjectId !== filterSubject) return false;
       if (filterChapter !== 'all' && e.curriculumChapterId !== filterChapter) return false;
       if (filterClass !== 'all' && !(e.classIds || []).includes(filterClass)) return false;
-      if (filterStatus !== 'all' && e.status !== filterStatus) return false;
+      if (filterStatus !== 'all' && effectiveStatus !== filterStatus) return false;
       if (searchTerm) {
         const chapterLabel = resolveChapterName(e, topics) || '';
         const text = (e.title + ' ' + (e.description || '') + ' ' + chapterLabel).toLowerCase();
@@ -156,7 +252,7 @@ export const ExamManagement: React.FC<ExamManagementProps> = ({
       }
       return true;
     });
-  }, [examinations, filterCategory, filterSubject, filterChapter, filterClass, filterStatus, searchTerm, topics]);
+  }, [examinations, filterCategory, filterSubject, filterChapter, filterClass, filterStatus, searchTerm, topics, nowMs]);
 
   // Handlers
   const handleOpenCreateManual = () => {
@@ -189,9 +285,10 @@ export const ExamManagement: React.FC<ExamManagementProps> = ({
 
   // If in Live Monitoring mode, render the dedicated dashboard
   if (monitoringExam) {
+    const liveExamObj = examinations.find(e => e.id === monitoringExam.id) || monitoringExam;
     return (
       <ExamMonitorDashboard
-        exam={monitoringExam}
+        exam={liveExamObj}
         students={students}
         teacherId={teacherId}
         onBack={() => {
@@ -199,6 +296,225 @@ export const ExamManagement: React.FC<ExamManagementProps> = ({
           onDataChanged?.();
         }}
       />
+    );
+  }
+
+  // Dedicated Monitoring Room Selector (Teacher explicitly picks which open exam to proctor)
+  if (isMonitoringPickerOpen) {
+    return (
+      <div className="space-y-6">
+        <div className="bg-slate-900 text-white rounded-2xl p-5 sm:p-6 shadow-md flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <button
+              type="button"
+              onClick={() => setIsMonitoringPickerOpen(false)}
+              className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition-colors cursor-pointer shrink-0"
+              title="Quay lại danh sách bài thi"
+            >
+              <ArrowLeft className="w-5 h-5" />
+            </button>
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-emerald-300">
+                  <Activity className="w-4 h-4" />
+                  Chọn phòng thi để giám sát trực tiếp
+                </span>
+              </div>
+              <h2 className="text-lg sm:text-xl font-bold mt-1">
+                Trung Tâm Giám Sát Phòng Thi
+              </h2>
+              <p className="text-xs text-slate-300 mt-0.5">
+                Chọn đúng phòng thi đang mở để theo dõi thí sinh. Các đề thi đã quá hạn nộp bài sẽ tự động đóng giám sát và chuyển dữ liệu rời tab, chi tiết bài làm sang mục Kết quả &amp; Thống kê.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="px-3.5 py-2 rounded-xl bg-slate-800 border border-slate-700 text-xs tabular-nums">
+              <span className="text-slate-400">Đang mở: </span>
+              <strong className="text-emerald-400">{monitoringRoomGroups.openRooms.length} phòng</strong>
+              <span className="mx-2 text-slate-600">|</span>
+              <span className="text-slate-400">Đã đóng: </span>
+              <strong className="text-rose-300">{monitoringRoomGroups.closedRooms.length} đề</strong>
+            </div>
+            <button
+              type="button"
+              onClick={() => setIsMonitoringPickerOpen(false)}
+              className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              Quay lại danh sách bài thi
+            </button>
+          </div>
+        </div>
+
+        {/* Search box for monitoring rooms */}
+        <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-xs">
+          <div className="relative max-w-md">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+            <input
+              type="text"
+              value={monitoringSearch}
+              onChange={e => setMonitoringSearch(e.target.value)}
+              placeholder="Tìm phòng thi theo tên đề, môn học, lớp..."
+              className="w-full pl-9 pr-3 py-2 text-xs rounded-xl border border-slate-200 bg-white focus:outline-hidden focus:ring-2 focus:ring-indigo-500"
+            />
+          </div>
+        </div>
+
+        {/* Section 1: Open Rooms Eligible for Live Proctoring */}
+        <div className="space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+              <Eye className="w-4 h-4 text-emerald-600" />
+              <span>Phòng thi đang mở — Có thể giám sát trực tiếp ({monitoringRoomGroups.openRooms.length})</span>
+            </h3>
+          </div>
+
+          {monitoringRoomGroups.openRooms.length === 0 ? (
+            <div className="bg-white rounded-2xl border border-slate-200/80 p-10 text-center">
+              <ShieldAlert className="w-10 h-10 text-slate-300 mx-auto mb-2" />
+              <p className="text-sm font-bold text-slate-700">
+                Hiện không có phòng thi nào đang mở để giám sát trực tiếp
+              </p>
+              <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
+                Các đề thi đã quá hạn nộp hoặc chưa kích hoạt không mở giám sát trực tiếp. Bạn có thể xem lại lượt rời tab và chi tiết bài làm của đề đã đóng ở danh sách bên dưới.
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {monitoringRoomGroups.openRooms.map(exam => (
+                <div
+                  key={exam.id}
+                  className="bg-white rounded-2xl border border-emerald-200/80 p-5 shadow-xs hover:shadow-md transition-shadow flex flex-col justify-between gap-4"
+                >
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="px-2.5 py-0.5 rounded-md text-[11px] font-bold bg-indigo-50 text-indigo-700">
+                        {exam.subjectName}
+                      </span>
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-700">
+                        <CheckCircle2 className="w-3 h-3" />
+                        Đang mở giám sát
+                      </span>
+                    </div>
+                    <h4 className="text-base font-bold text-slate-900 line-clamp-2">{exam.title}</h4>
+                    <div className="text-xs text-slate-600 space-y-1 pt-2 border-t border-slate-100">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-slate-500 flex items-center gap-1">
+                          <Users className="w-3.5 h-3.5 text-slate-400" /> Lớp:
+                        </span>
+                        <span className="font-semibold text-slate-800 truncate max-w-[170px]">
+                          {exam.classNames?.join(', ') || 'Tất cả lớp'}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-slate-500 flex items-center gap-1">
+                          <Clock className="w-3.5 h-3.5 text-slate-400" /> Thời lượng:
+                        </span>
+                        <strong className="text-slate-800">{exam.durationMinutes} phút</strong>
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-slate-500 flex items-center gap-1">
+                          <Calendar className="w-3.5 h-3.5 text-slate-400" /> Hạn đóng đề:
+                        </span>
+                        <span className="font-semibold text-slate-800">
+                          {exam.deadline ? new Date(exam.deadline).toLocaleString('vi-VN') : 'Không giới hạn'}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 pt-3 border-t border-slate-100">
+                    <button
+                      type="button"
+                      onClick={() => setLeaderboardExam(exam)}
+                      className="py-2 px-2.5 rounded-xl text-xs font-bold bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <BarChart3 className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                      <span>Kết quả &amp; TK</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMonitoringExam(exam)}
+                      className="py-2 px-2.5 rounded-xl text-xs font-bold bg-slate-900 hover:bg-slate-800 text-white flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <Eye className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                      <span>Vào giám sát</span>
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Section 2: Expired / Closed Exams (Monitoring Locked, Results Available) */}
+        {monitoringRoomGroups.closedRooms.length > 0 && (
+          <div className="space-y-3 pt-2">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-bold text-slate-700 flex items-center gap-2">
+                <Lock className="w-4 h-4 text-rose-500" />
+                <span>Đề thi đã hết hạn / đã đóng giám sát ({monitoringRoomGroups.closedRooms.length})</span>
+              </h3>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {monitoringRoomGroups.closedRooms.map(exam => {
+                const statusInfo = getEffectiveExamDisplayStatus(exam, nowMs);
+                return (
+                  <div
+                    key={exam.id}
+                    className="bg-slate-50/80 rounded-2xl border border-slate-200 p-5 flex flex-col justify-between gap-4"
+                  >
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <span className="px-2.5 py-0.5 rounded-md text-[11px] font-bold bg-white text-slate-700 border border-slate-200">
+                          {exam.subjectName}
+                        </span>
+                        <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold ${statusInfo.badgeClassName}`}>
+                          <Lock className="w-3 h-3" />
+                          {statusInfo.label} · Đóng giám sát
+                        </span>
+                      </div>
+                      <h4 className="text-sm font-bold text-slate-800 line-clamp-2">{exam.title}</h4>
+                      <p className="text-[11px] text-slate-500">
+                        {exam.deadline
+                          ? `Đã đóng lúc: ${new Date(exam.deadline).toLocaleString('vi-VN')}`
+                          : `Trạng thái: ${statusInfo.label}`}
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setLeaderboardExam(exam)}
+                      className="w-full py-2 px-3 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <BarChart3 className="w-3.5 h-3.5 shrink-0" />
+                      <span>Xem Kết quả, Lượt rời tab &amp; Đáp án HS</span>
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Exam Leaderboard / Results & Statistics Modal accessible directly from Monitoring Picker */}
+        {leaderboardExam && (
+          <ExamLeaderboardModal
+            isOpen={Boolean(leaderboardExam)}
+            onClose={() => setLeaderboardExam(null)}
+            exam={examinations.find(e => e.id === leaderboardExam.id) || leaderboardExam}
+            currentUserId={teacherId}
+            currentUserRole="teacher"
+            students={students}
+            classes={classes}
+            onExamUpdated={updates => {
+              onUpdateExam(leaderboardExam.id, updates);
+            }}
+            showToast={showToast}
+          />
+        )}
+      </div>
     );
   }
 
@@ -247,68 +563,71 @@ export const ExamManagement: React.FC<ExamManagementProps> = ({
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
         <div className="bg-white p-4 rounded-xl border border-slate-200/80 shadow-xs">
           <span className="text-xs text-slate-500 font-medium">Tổng số kỳ thi</span>
-          <div className="text-2xl font-bold text-slate-900 mt-1">{stats.total}</div>
+          <div className="text-2xl font-bold text-slate-900 mt-1 tabular-nums">{stats.total}</div>
         </div>
 
         <div className="bg-white p-4 rounded-xl border border-slate-200/80 shadow-xs">
-          <span className="text-xs text-slate-500 font-medium">Đang diễn ra</span>
-          <div className="text-2xl font-bold text-emerald-600 mt-1">{stats.active}</div>
+          <span className="text-xs text-slate-500 font-medium">Đang mở (Còn hạn)</span>
+          <div className="text-2xl font-bold text-emerald-600 mt-1 tabular-nums">{stats.active}</div>
         </div>
 
         <div className="bg-white p-4 rounded-xl border border-slate-200/80 shadow-xs">
-          <span className="text-xs text-slate-500 font-medium">Lên lịch sẵn</span>
-          <div className="text-2xl font-bold text-blue-600 mt-1">{stats.scheduled}</div>
+          <span className="text-xs text-slate-500 font-medium">Đã hết hạn nộp</span>
+          <div className="text-2xl font-bold text-rose-600 mt-1 tabular-nums">{stats.expired}</div>
         </div>
 
         <div className="bg-white p-4 rounded-xl border border-slate-200/80 shadow-xs">
-          <span className="text-xs text-slate-500 font-medium">Bản nháp</span>
-          <div className="text-2xl font-bold text-amber-600 mt-1">{stats.drafts}</div>
+          <span className="text-xs text-slate-500 font-medium">Bản nháp / Lên lịch</span>
+          <div className="text-2xl font-bold text-amber-600 mt-1 tabular-nums">
+            {stats.drafts + stats.scheduled}
+          </div>
         </div>
       </div>
 
-      {/* Filter & Search Bar */}
-      <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-xs flex flex-wrap items-center justify-between gap-3">
-        <div className="relative flex-1 min-w-[200px]">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-          <input
-            type="text"
-            value={searchTerm}
-            onChange={e => setSearchTerm(e.target.value)}
-            placeholder="Tìm theo tên bài kiểm tra, đề thi..."
-            className="w-full pl-9 pr-3 py-1.5 text-xs rounded-xl border border-slate-200 bg-white focus:outline-hidden focus:ring-2 focus:ring-indigo-500"
-          />
-        </div>
+      {/* Category Selector & Filter Bar */}
+      <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-xs space-y-3.5">
+        <PracticeCategoryFilterBar
+          value={filterCategory}
+          onChange={next => {
+            setFilterCategory(next);
+            if (next === 'thptqg') setFilterChapter('all');
+          }}
+          counts={categoryCounts}
+          allLabel="Tất cả đề thi"
+          classroomLabel="Đề ôn tập trên lớp"
+          classroomHint="Đề kiểm tra & ôn tập theo chương học"
+          thptqgLabel="Đề thi THPTQG"
+          thptqgHint="Đề thi thử & luyện đề tốt nghiệp THPT"
+        />
 
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <select
-            value={filterCategory}
-            onChange={e => {
-              const next = e.target.value as 'all' | PracticeCategory;
-              setFilterCategory(next);
-              if (next === 'thptqg') setFilterChapter('all');
-            }}
-            className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white font-semibold text-slate-700"
-          >
-            <option value="all">Tất cả phân loại</option>
-            <option value="classroom_topic">Ôn tập chuyên đề trên lớp</option>
-            <option value="thptqg">Luyện đề THPTQG</option>
-          </select>
+        <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+          <div className="relative flex-1 min-w-[200px]">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+            <input
+              type="text"
+              value={searchTerm}
+              onChange={e => setSearchTerm(e.target.value)}
+              placeholder="Tìm theo tên bài kiểm tra, đề thi..."
+              className="w-full pl-9 pr-3 py-1.5 text-xs rounded-xl border border-slate-200 bg-white focus:outline-hidden focus:ring-2 focus:ring-indigo-500"
+            />
+          </div>
 
-          <select
-            value={filterSubject}
-            onChange={e => {
-              setFilterSubject(e.target.value);
-              setFilterChapter('all');
-            }}
-            className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white"
-          >
-            <option value="all">Tất cả môn học</option>
-            {subjects.map(s => (
-              <option key={s.id} value={s.id}>
-                {s.name}
-              </option>
-            ))}
-          </select>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <select
+              value={filterSubject}
+              onChange={e => {
+                setFilterSubject(e.target.value);
+                setFilterChapter('all');
+              }}
+              className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white"
+            >
+              <option value="all">Tất cả môn học</option>
+              {subjects.map(s => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
 
           {filterCategory !== 'thptqg' && availableFilterChapters.length > 0 && (
             <select
@@ -344,11 +663,13 @@ export const ExamManagement: React.FC<ExamManagementProps> = ({
             className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white"
           >
             <option value="all">Tất cả trạng thái</option>
-            <option value="active">🟢 Đang diễn ra</option>
+            <option value="active">🟢 Đang mở (Còn hạn)</option>
+            <option value="expired">🔴 Đã hết hạn</option>
             <option value="scheduled">🔵 Lên lịch</option>
             <option value="draft">🟡 Bản nháp</option>
             <option value="archived">⚪ Lưu trữ</option>
           </select>
+          </div>
         </div>
       </div>
 
@@ -364,9 +685,9 @@ export const ExamManagement: React.FC<ExamManagementProps> = ({
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {filteredExams.map(exam => {
-            const isActive = exam.status === 'active';
-            const isDraft = exam.status === 'draft';
-            const isArchived = exam.status === 'archived';
+            const statusInfo = getEffectiveExamDisplayStatus(exam, nowMs);
+            const isActive = statusInfo.status === 'active';
+            const isExpired = isExamDeadlinePassed(exam, nowMs);
             const category = resolvePracticeCategory(exam);
             const catMeta = PRACTICE_CATEGORY_META[category];
             const chapterName = resolveChapterName(exam, topics);
@@ -399,23 +720,9 @@ export const ExamManagement: React.FC<ExamManagementProps> = ({
                     </div>
 
                     <span
-                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider ${
-                        isActive
-                          ? 'bg-emerald-100 text-emerald-700'
-                          : isDraft
-                          ? 'bg-amber-100 text-amber-700'
-                          : isArchived
-                          ? 'bg-slate-100 text-slate-500'
-                          : 'bg-blue-100 text-blue-700'
-                      }`}
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider ${statusInfo.badgeClassName}`}
                     >
-                      {isActive
-                        ? 'Đang diễn ra'
-                        : isDraft
-                        ? 'Bản nháp'
-                        : isArchived
-                        ? 'Lưu trữ'
-                        : 'Lên lịch'}
+                      {statusInfo.label}
                     </span>
                   </div>
 
@@ -457,31 +764,58 @@ export const ExamManagement: React.FC<ExamManagementProps> = ({
                         {exam.classNames?.join(', ') || 'Tất cả lớp'}
                       </span>
                     </div>
+
+                    {exam.deadline && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="flex items-center gap-1.5 text-slate-500 shrink-0">
+                          <Calendar className="w-3.5 h-3.5 text-slate-400" /> Hạn nộp:
+                        </span>
+                        <span
+                          className={`font-semibold text-[11px] truncate ${
+                            isExpired ? 'text-rose-600' : 'text-slate-700'
+                          }`}
+                        >
+                          {new Date(exam.deadline).toLocaleString('vi-VN')}
+                        </span>
+                      </div>
+                    )}
                   </div>
                 </div>
 
                 {/* Card Actions */}
                 <div className="pt-4 mt-4 border-t border-slate-100 space-y-2">
                   <div className="grid grid-cols-2 gap-2">
-                    {/* Exam Leaderboard Button */}
+                    {/* Exam Results & Statistics Button */}
                     <button
                       type="button"
                       onClick={() => setLeaderboardExam(exam)}
-                      className="py-2 px-2.5 rounded-xl text-xs font-bold bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+                      className="py-2 px-2.5 rounded-xl text-xs font-bold bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer whitespace-nowrap"
                     >
-                      <Trophy className="w-3.5 h-3.5 text-amber-600" />
-                      <span>Bảng xếp hạng</span>
+                      <BarChart3 className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                      <span>Kết quả &amp; TK</span>
                     </button>
 
-                    {/* Live Proctoring Button */}
-                    <button
-                      type="button"
-                      onClick={() => setMonitoringExam(exam)}
-                      className="py-2 px-2.5 rounded-xl text-xs font-bold bg-slate-900 hover:bg-slate-800 text-white flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer"
-                    >
-                      <Eye className="w-3.5 h-3.5 text-emerald-400" />
-                      <span>Giám sát thi</span>
-                    </button>
+                    {/* Live Proctoring Button — Automatically Locked After Deadline */}
+                    {statusInfo.isMonitoringClosed ? (
+                      <button
+                        type="button"
+                        disabled
+                        title="Đề thi đã quá hạn hoặc đã đóng nên chức năng giám sát trực tiếp đã tự động đóng. Xem thống kê rời tab và bài làm học sinh ở mục Kết quả & Thống kê."
+                        className="py-2 px-2.5 rounded-xl text-xs font-bold bg-slate-100 text-slate-500 border border-slate-200 flex items-center justify-center gap-1.5 cursor-not-allowed whitespace-nowrap"
+                      >
+                        <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                        <span>Đã đóng giám sát</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setMonitoringExam(exam)}
+                        className="py-2 px-2.5 rounded-xl text-xs font-bold bg-slate-900 hover:bg-slate-800 text-white flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        <Eye className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                        <span>Giám sát thi</span>
+                      </button>
+                    )}
                   </div>
 
                   <div className="flex items-center justify-between text-slate-400 pt-1">

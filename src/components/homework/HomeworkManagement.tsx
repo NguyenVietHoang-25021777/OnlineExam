@@ -1,4 +1,4 @@
-﻿import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   FileText,
   Plus,
@@ -65,6 +65,7 @@ import {
   ClassificationEditableItem,
   ClassificationEditorModal
 } from '../common/ClassificationEditorModal';
+import { PracticeCategoryFilterBar } from '../common/PracticeCategoryFilterBar';
 import {
   fetchAssignments,
   createAssignment,
@@ -93,6 +94,7 @@ interface HomeworkManagementProps {
   bankQuestions?: Question[];
   topics?: Topic[];
   skills?: Skill[];
+  initialClassFilter?: string;
   onCreateExam?: (data: Omit<Examination, 'id' | 'teacherId' | 'createdAt' | 'updatedAt'>) => Promise<void>;
   onUpdateExam?: (id: string, data: Partial<Examination>) => Promise<void>;
   onUpdateExamClassification?: (
@@ -106,7 +108,7 @@ interface HomeworkManagementProps {
     clearedFields: ClassificationClearableField[]
   ) => Promise<void>;
   onDeleteExam?: (id: string) => Promise<void>;
-  showToast: (msg: string, type?: 'success' | 'error') => void;
+  showToast: (msg: string, type?: 'success' | 'error' | 'info') => void;
   onDataChanged?: () => void | Promise<void>;
 }
 
@@ -148,6 +150,7 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
   bankQuestions = [],
   topics = [],
   skills = [],
+  initialClassFilter = 'all',
   onCreateExam,
   onUpdateExam,
   onUpdateExamClassification,
@@ -159,7 +162,7 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
   const [assignments, setAssignments] = useState<Assignment[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
-  const [filterClass, setFilterClass] = useState<string>('all');
+  const [filterClass, setFilterClass] = useState<string>(initialClassFilter);
   const [filterSubject, setFilterSubject] = useState<string>('all');
   const [filterCategory, setFilterCategory] = useState<'all' | PracticeCategory>('all');
   const [filterChapter, setFilterChapter] = useState<string>('all');
@@ -257,6 +260,37 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
   useEffect(() => {
     loadData();
   }, [teacherId]);
+
+  useEffect(() => {
+    if (initialClassFilter && initialClassFilter !== 'all') {
+      setFilterClass(initialClassFilter);
+    }
+  }, [initialClassFilter]);
+
+  const categoryCounts = useMemo(() => {
+    let classroomTopic = 0;
+    let thptqg = 0;
+    const quizHomeworks = examinations.filter(e => e.isHomeworkQuiz || e.type === 'homework');
+    for (const asg of assignments) {
+      if (resolvePracticeCategory(asg) === 'thptqg') {
+        thptqg += 1;
+      } else {
+        classroomTopic += 1;
+      }
+    }
+    for (const quiz of quizHomeworks) {
+      if (resolvePracticeCategory(quiz) === 'thptqg') {
+        thptqg += 1;
+      } else {
+        classroomTopic += 1;
+      }
+    }
+    return {
+      all: assignments.length + quizHomeworks.length,
+      classroom_topic: classroomTopic,
+      thptqg
+    };
+  }, [assignments, examinations]);
 
   // Authenticated file download handler
   const handleDownloadAttachment = async (e: React.MouseEvent, att: FileAttachment) => {
@@ -864,98 +898,100 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
         )}
       </div>
 
-      {/* Filter & Search Bar */}
-      <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-xs flex flex-wrap items-center justify-between gap-3">
-        <div className="relative flex-1 min-w-[200px]">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-          <input
-            type="text"
-            value={searchTerm}
-            onChange={e => setSearchTerm(e.target.value)}
-            placeholder="Tìm kiếm bài tập theo tiêu đề, mô tả..."
-            className="w-full pl-9 pr-3 py-1.5 text-xs rounded-xl border border-slate-200 bg-white focus:outline-hidden focus:ring-2 focus:ring-indigo-500"
-          />
-        </div>
+      {/* Category Selector & Filter Bar */}
+      <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-xs space-y-3.5">
+        <PracticeCategoryFilterBar
+          value={filterCategory}
+          onChange={next => {
+            setFilterCategory(next);
+            if (next === 'thptqg') setFilterChapter('all');
+          }}
+          counts={categoryCounts}
+          allLabel="Tất cả bài tập"
+          classroomLabel="Đề ôn tập trên lớp"
+          classroomHint="Bài tập củng cố theo chương & bài học"
+          thptqgLabel="Đề thi THPTQG"
+          thptqgHint="Bộ đề luyện thi tốt nghiệp THPT tổng hợp"
+        />
 
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <select
-            value={filterCategory}
-            onChange={e => {
-              const next = e.target.value as 'all' | PracticeCategory;
-              setFilterCategory(next);
-              if (next === 'thptqg') setFilterChapter('all');
-            }}
-            className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white font-semibold text-slate-700"
-          >
-            <option value="all">Tất cả phân loại luyện tập</option>
-            <option value="classroom_topic">{PRACTICE_CATEGORY_META.classroom_topic.label}</option>
-            <option value="thptqg">{PRACTICE_CATEGORY_META.thptqg.label}</option>
-          </select>
+        <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+          <div className="relative flex-1 min-w-[200px]">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+            <input
+              type="text"
+              value={searchTerm}
+              onChange={e => setSearchTerm(e.target.value)}
+              placeholder="Tìm kiếm bài tập theo tiêu đề, mô tả..."
+              className="w-full pl-9 pr-3 py-1.5 text-xs rounded-xl border border-slate-200 bg-white focus:outline-hidden focus:ring-2 focus:ring-indigo-500"
+            />
+          </div>
 
-          <select
-            value={filterType}
-            onChange={e => setFilterType(e.target.value as 'all' | 'file' | 'online_quiz')}
-            className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white font-medium text-slate-700"
-          >
-            <option value="all">Tất cả loại bài tập</option>
-            <option value="file">Bài tập tải tệp</option>
-            <option value="online_quiz">Trắc nghiệm Online</option>
-          </select>
-
-          <select
-            value={filterStatus}
-            onChange={e => setFilterStatus(e.target.value as 'all' | 'active' | 'draft' | 'overdue')}
-            className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white font-medium text-slate-700"
-          >
-            <option value="all">Tất cả trạng thái</option>
-            <option value="active">Đang giao</option>
-            <option value="draft">Bản nháp</option>
-            <option value="overdue">Quá hạn nộp</option>
-          </select>
-
-          <select
-            value={filterClass}
-            onChange={e => setFilterClass(e.target.value)}
-            className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white"
-          >
-            <option value="all">Tất cả lớp học</option>
-            {classes.map(c => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
-            ))}
-          </select>
-
-          <select
-            value={filterSubject}
-            onChange={e => {
-              setFilterSubject(e.target.value);
-              setFilterChapter('all');
-            }}
-            className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white"
-          >
-            <option value="all">Tất cả môn học</option>
-            {subjects.map(s => (
-              <option key={s.id} value={s.id}>
-                {s.name}
-              </option>
-            ))}
-          </select>
-
-          {filterCategory !== 'thptqg' && filterChapters.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 text-xs">
             <select
-              value={filterChapter}
-              onChange={e => setFilterChapter(e.target.value)}
-              className="px-3 py-1.5 rounded-xl border border-teal-200 bg-teal-50/40 text-teal-900 font-medium max-w-[220px]"
+              value={filterType}
+              onChange={e => setFilterType(e.target.value as 'all' | 'file' | 'online_quiz')}
+              className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white font-medium text-slate-700"
             >
-              <option value="all">Tất cả chương học</option>
-              {filterChapters.map(ch => (
-                <option key={ch.id} value={ch.id}>
-                  {ch.name}
+              <option value="all">Tất cả loại bài tập</option>
+              <option value="file">Bài tập tải tệp</option>
+              <option value="online_quiz">Trắc nghiệm Online</option>
+            </select>
+
+            <select
+              value={filterStatus}
+              onChange={e => setFilterStatus(e.target.value as 'all' | 'active' | 'draft' | 'overdue')}
+              className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white font-medium text-slate-700"
+            >
+              <option value="all">Tất cả trạng thái</option>
+              <option value="active">Đang giao</option>
+              <option value="draft">Bản nháp</option>
+              <option value="overdue">Quá hạn nộp</option>
+            </select>
+
+            <select
+              value={filterClass}
+              onChange={e => setFilterClass(e.target.value)}
+              className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white"
+            >
+              <option value="all">Tất cả lớp học</option>
+              {classes.map(c => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
                 </option>
               ))}
             </select>
-          )}
+
+            <select
+              value={filterSubject}
+              onChange={e => {
+                setFilterSubject(e.target.value);
+                setFilterChapter('all');
+              }}
+              className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white"
+            >
+              <option value="all">Tất cả môn học</option>
+              {subjects.map(s => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+
+            {filterCategory !== 'thptqg' && filterChapters.length > 0 && (
+              <select
+                value={filterChapter}
+                onChange={e => setFilterChapter(e.target.value)}
+                className="px-3 py-1.5 rounded-xl border border-teal-200 bg-teal-50/40 text-teal-900 font-medium max-w-[220px]"
+              >
+                <option value="all">Tất cả chương học</option>
+                {filterChapters.map(ch => (
+                  <option key={ch.id} value={ch.id}>
+                    {ch.name}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
         </div>
       </div>
 

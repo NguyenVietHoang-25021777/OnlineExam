@@ -42,6 +42,7 @@ import {
   getStudentCompletedExamIds,
   STUDENT_CORRECTION_LOCKED_MESSAGE,
 } from './utils/studentCorrectionEligibility';
+import { isExamHardClosedByDeadline } from './utils/examDeadline';
 import {
   fetchStudents,
   createStudent,
@@ -184,6 +185,19 @@ const MainApp: React.FC = () => {
       exam: Examination,
       options?: { mode?: 'resume_or_start' | 'retake' | 'view_result'; attemptId?: string }
     ) => {
+      const requestedMode = options?.mode || 'resume_or_start';
+      if (requestedMode !== 'view_result' && isExamHardClosedByDeadline(exam, Date.now())) {
+        setToastMessage({
+          text: 'Bài thi đã quá hạn nộp và đã đóng. Em không thể vào làm bài được nữa.',
+          type: 'error',
+        });
+        if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = setTimeout(() => {
+          toastTimerRef.current = null;
+          setToastMessage(null);
+        }, 4000);
+        return;
+      }
       setExamSessionOptions(options || { mode: 'resume_or_start' });
       setTakingExam(exam);
     },
@@ -1809,7 +1823,7 @@ const MainApp: React.FC = () => {
                       ? 'generator'
                       : currentTab === 'exam_monitoring'
                       ? 'monitoring'
-                      : 'unified'
+                      : 'homework'
                   }
                   initialClassFilter={assignmentsInitialClassFilter}
                   onCreateExam={handleCreateExam}

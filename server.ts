@@ -68,6 +68,9 @@ import {
   normalizeAttemptsOrder,
   normalizeMaxAttempts,
 } from './src/utils/examAttempts.js';
+import {
+  computeEffectiveAttemptDeadlineIso,
+} from './src/utils/examDeadline.js';
 
 dotenv.config();
 
@@ -3724,7 +3727,11 @@ async function handleStartExamAttempt(req: express.Request, res: express.Respons
       // Create a brand-new, completely independent attempt record using authoritative exam config
       const now = new Date();
       const durationMinutes = Math.max(1, Number(effectiveExamSnapshot.durationMinutes) || 45);
-      const deadlineDate = new Date(now.getTime() + durationMinutes * 60 * 1000);
+      const effectiveDeadlineIso = computeEffectiveAttemptDeadlineIso(
+        now.getTime(),
+        durationMinutes,
+        effectiveExamSnapshot
+      );
       const attemptNumber = eligibility.nextAttemptNumber;
       const newAttemptId = generateUniqueAttemptId(
         resolvedExamId,
@@ -3768,7 +3775,7 @@ async function handleStartExamAttempt(req: express.Request, res: express.Respons
         teacherId: effectiveExamSnapshot.teacherId || 'teacher_assigned',
         attemptNumber,
         startTime: now.toISOString(),
-        deadline: deadlineDate.toISOString(),
+        deadline: effectiveDeadlineIso,
         status: 'in_progress',
         answers: {},
         randomizedQuestionIds,

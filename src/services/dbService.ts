@@ -30,6 +30,11 @@ import {
   isCompletedAttemptStatus,
   normalizeAttemptsOrder,
 } from '../utils/examAttempts';
+import {
+  computeEffectiveAttemptDeadlineIso,
+  isExamHardClosedByDeadline,
+  normalizeDatetimeLocalToIso,
+} from '../utils/examDeadline';
 import { mergeAuthoritativeAttempts } from '../utils/authoritativeAttemptStore';
 import {
   mergePhysicsSyncPlanIntoState,
@@ -2719,7 +2724,7 @@ export async function generateExamFromBank(
     allowNavigation: criteria.allowNavigation,
     questions: finalQuestions,
     startTime: criteria.startTime,
-    deadline: criteria.deadline
+    deadline: normalizeDatetimeLocalToIso(criteria.deadline) || criteria.deadline,
   });
 }
 
@@ -2984,9 +2989,16 @@ export async function startExamAttempt(
     }
   }
 
-  // Case 3: Always resume an existing in_progress attempt rather than creating duplicates (e.g. on refresh/double-click)
+  // Case 3: Always resume an existing in_progress attempt ONLY if exam is not hard-closed by deadline/status
   const activeInProgress = [...existingAttempts].reverse().find(a => a.status === 'in_progress');
   if (activeInProgress) {
+    if (isExamHardClosedByDeadline(exam, Date.now())) {
+      const err = new Error(
+        'Đã quá hạn làm bài và giáo viên không cho phép nộp muộn.'
+      ) as Error & { reasonCode?: string };
+      err.reasonCode = 'DEADLINE_PASSED';
+      throw err;
+    }
     return activeInProgress;
   }
 
@@ -2995,6 +3007,15 @@ export async function startExamAttempt(
   const completedAttempts = existingAttempts.filter(a => isCompletedAttemptStatus(a.status));
   if (mode === 'resume_or_start' && completedAttempts.length > 0) {
     return completedAttempts[completedAttempts.length - 1];
+  }
+
+  // Guard before hitting backend/fallback if exam is already hard-closed by deadline
+  if (isExamHardClosedByDeadline(exam, Date.now())) {
+    const err = new Error(
+      'Đã quá hạn làm bài và giáo viên không cho phép nộp muộn.'
+    ) as Error & { reasonCode?: string };
+    err.reasonCode = 'DEADLINE_PASSED';
+    throw err;
   }
 
   // Case 5: Create a brand-new attempt (first attempt OR explicit retake)
@@ -3107,7 +3128,11 @@ export async function startExamAttempt(
     }
 
     const now = new Date();
-    const deadlineDate = new Date(now.getTime() + (exam.durationMinutes || 45) * 60 * 1000);
+    const effectiveDeadlineIso = computeEffectiveAttemptDeadlineIso(
+      now.getTime(),
+      exam.durationMinutes || 45,
+      exam
+    );
     const attemptNumber = eligibility.nextAttemptNumber;
     const attemptId = generateUniqueAttemptId(exam.id, studentId, attemptNumber);
 
@@ -3127,7 +3152,7 @@ export async function startExamAttempt(
       teacherId,
       attemptNumber,
       startTime: now.toISOString(),
-      deadline: deadlineDate.toISOString(),
+      deadline: effectiveDeadlineIso,
       status: 'in_progress',
       answers: {},
       randomizedQuestionIds,

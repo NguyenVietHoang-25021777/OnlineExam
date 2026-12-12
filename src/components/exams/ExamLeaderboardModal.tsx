@@ -18,11 +18,17 @@ import {
   Info,
   Sparkles,
   Loader2,
+  AlertTriangle,
+  Activity,
+  FileText,
+  BarChart3,
+  History,
 } from 'lucide-react';
 import {
   ClassRoom,
   ExamAttempt,
   ExamLeaderboardEntry,
+  ExamMonitoringEvent,
   Examination,
   LeaderboardVisibilityMode,
   Student,
@@ -30,6 +36,7 @@ import {
 } from '../../types';
 import { useAuth } from '../../context/AuthContext';
 import {
+  fetchMonitoringLogs,
   subscribeToExamAttempts,
   updateExamLeaderboardSettings,
 } from '../../services/dbService';
@@ -39,6 +46,11 @@ import {
   formatCompletionTimeClock,
   resolveLeaderboardVisibilityStatus,
 } from '../../utils/leaderboardUtils';
+import { summarizeClassExamStatistics } from '../../utils/examAttempts';
+import { isExamDeadlinePassed, isExamMonitoringClosed } from '../../utils/examDeadline';
+import { MathRenderer } from '../common/MathRenderer';
+import { DiagramRenderer } from '../common/DiagramRenderer';
+import { StudentAnswerDisplay } from './StudentAnswerDisplay';
 
 interface ExamLeaderboardViewProps {
   exam: Examination;
@@ -90,10 +102,20 @@ export const ExamLeaderboardView: React.FC<ExamLeaderboardViewProps> = ({
   );
   const [isSavingSettings, setIsSavingSettings] = useState<boolean>(false);
 
+  // Teacher-only attempt answer & focus-loss inspection state
+  const [selectedInspectAttempt, setSelectedInspectAttempt] = useState<ExamAttempt | null>(null);
+  const [selectedInspectStudentAttempts, setSelectedInspectStudentAttempts] = useState<ExamAttempt[]>([]);
+  const [inspectTab, setInspectTab] = useState<'answers' | 'logs'>('answers');
+  const [monitoringLogs, setMonitoringLogs] = useState<ExamMonitoringEvent[]>([]);
+  const [logsLoadedForExamId, setLogsLoadedForExamId] = useState<string | null>(null);
+  const [isLoadingLogs, setIsLoadingLogs] = useState<boolean>(false);
+
   const effectiveUid = currentUserId || currentUser?.uid || currentStudent?.id || '';
   const effectiveRole: UserRole =
     currentUserRole || authEffectiveRole || userProfile?.role || (currentStudent ? 'student' : 'teacher');
   const isTeacherOrAdmin = effectiveRole === 'teacher' || effectiveRole === 'admin';
+  const scopedTeacherId =
+    effectiveRole === 'admin' ? undefined : effectiveUid || exam.teacherId || undefined;
   const mergedEnrolledClassIds = useMemo(
     () => Array.from(new Set([...enrolledClassIds, ...approvedClassIds])),
     [enrolledClassIds, approvedClassIds]
@@ -167,6 +189,123 @@ export const ExamLeaderboardView: React.FC<ExamLeaderboardViewProps> = ({
     () => computeExamLeaderboard(effectiveExam, liveAttempts, students, classes),
     [effectiveExam, liveAttempts, students, classes]
   );
+
+  // Teacher-only class statistics (unique students, pass rate, focus-loss summary, attempt lookups)
+  const classStats = useMemo(
+    () => (isTeacherOrAdmin ? summarizeClassExamStatistics(effectiveExam, liveAttempts, students) : null),
+    [isTeacherOrAdmin, effectiveExam, liveAttempts, students]
+  );
+
+  const teacherIntegrityMetrics = useMemo(() => {
+    type StudentRow = NonNullable<typeof classStats>['studentRows'][number];
+    if (!isTeacherOrAdmin || !classStats) {
+      return {
+        totalFocusLossCount: 0,
+        maxSingleFocusLoss: 0,
+        attemptById: new Map<string, ExamAttempt>(),
+        studentRowByAttemptId: new Map<string, StudentRow>(),
+        unsubmittedRows: [] as StudentRow[],
+      };
+    }
+
+    const attemptById = new Map<string, ExamAttempt>();
+    let totalFocusLossCount = 0;
+    for (const att of liveAttempts) {
+      attemptById.set(att.id, att);
+      totalFocusLossCount += Math.max(0, Number(att.focusLossCount || 0));
+    }
+
+    const studentRowByAttemptId = new Map<string, StudentRow>();
+    let maxSingleFocusLoss = 0;
+    const unsubmittedRows: StudentRow[] = [];
+
+    for (const row of classStats.studentRows) {
+      if (row.maxFocusLossCount > maxSingleFocusLoss) {
+        maxSingleFocusLoss = row.maxFocusLossCount;
+      }
+      for (const att of row.attempts) {
+        studentRowByAttemptId.set(att.id, row);
+      }
+      if (row.completedAttemptsCount === 0 && row.attempts.length > 0) {
+        unsubmittedRows.push(row);
+      }
+    }
+
+    return {
+      totalFocusLossCount,
+      maxSingleFocusLoss,
+      attemptById,
+      studentRowByAttemptId,
+      unsubmittedRows,
+    };
+  }, [isTeacherOrAdmin, classStats, liveAttempts]);
+
+  // Reset cached logs when switching exams
+  useEffect(() => {
+    setSelectedInspectAttempt(null);
+    setSelectedInspectStudentAttempts([]);
+    setMonitoringLogs([]);
+    setLogsLoadedForExamId(null);
+  }, [exam.id]);
+
+  const ensureMonitoringLogsLoaded = async () => {
+    if (!isTeacherOrAdmin || !exam?.id) return;
+    if (logsLoadedForExamId === exam.id || isLoadingLogs) return;
+    setIsLoadingLogs(true);
+    try {
+      const logs = await fetchMonitoringLogs(exam.id, scopedTeacherId);
+      setMonitoringLogs(logs);
+      setLogsLoadedForExamId(exam.id);
+    } catch (err) {
+      console.warn('Could not load monitoring logs for exam results:', err);
+    } finally {
+      setIsLoadingLogs(false);
+    }
+  };
+
+  const handleOpenAttemptInspect = (
+    primaryAttempt: ExamAttempt | undefined,
+    allStudentAttempts: ExamAttempt[],
+    initialTab: 'answers' | 'logs' = 'answers'
+  ) => {
+    if (!isTeacherOrAdmin || !primaryAttempt) return;
+    setInspectTab(initialTab);
+    setSelectedInspectAttempt(primaryAttempt);
+    setSelectedInspectStudentAttempts(
+      allStudentAttempts.length > 0 ? allStudentAttempts : [primaryAttempt]
+    );
+    void ensureMonitoringLogsLoaded();
+  };
+
+  const inspectedAttemptLogs = useMemo(() => {
+    if (!selectedInspectAttempt) return [];
+    return monitoringLogs
+      .filter(l => l.attemptId === selectedInspectAttempt.id)
+      .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+  }, [monitoringLogs, selectedInspectAttempt]);
+
+  const formatMonitoringEventLabel = (type: string) => {
+    switch (type) {
+      case 'tab_hidden':
+        return { label: 'Rời tab trình duyệt', color: 'text-rose-700 bg-rose-50 border-rose-200' };
+      case 'tab_visible':
+        return { label: 'Quay lại tab', color: 'text-emerald-700 bg-emerald-50 border-emerald-200' };
+      case 'window_blur':
+        return { label: 'Mất tiêu điểm cửa sổ', color: 'text-amber-700 bg-amber-50 border-amber-200' };
+      case 'window_focus':
+        return { label: 'Lấy lại tiêu điểm', color: 'text-blue-700 bg-blue-50 border-blue-200' };
+      case 'offline':
+        return { label: 'Mất kết nối Internet', color: 'text-purple-700 bg-purple-50 border-purple-200' };
+      case 'online':
+        return { label: 'Có kết nối trở lại', color: 'text-indigo-700 bg-indigo-50 border-indigo-200' };
+      case 'fullscreen_exit':
+        return { label: 'Thoát toàn màn hình', color: 'text-rose-700 bg-rose-50 border-rose-200' };
+      case 'page_reload':
+        return { label: 'Tải lại trang (F5)', color: 'text-orange-700 bg-orange-50 border-orange-200' };
+      default:
+        return { label: type, color: 'text-slate-700 bg-slate-50 border-slate-200' };
+    }
+  };
 
   // Find current logged-in student's entry
   const myEntry = useMemo(() => {
@@ -356,6 +495,81 @@ export const ExamLeaderboardView: React.FC<ExamLeaderboardViewProps> = ({
                 {resultsPublished ? 'Thu hồi công bố thủ công' : 'Công bố BXH ngay'}
               </span>
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* Teacher-only Summary Statistics & Integrity Strip */}
+      {isTeacherOrAdmin && classStats && (
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+          <div className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-xs">
+            <div className="text-xs font-medium text-slate-500 flex items-center gap-1.5">
+              <Users className="w-4 h-4 text-emerald-600" />
+              <span>HS đã nộp bài</span>
+            </div>
+            <div className="text-2xl font-black text-slate-900 mt-1.5 tabular-nums">
+              {classStats.uniqueSubmittedStudentsCount}
+            </div>
+            <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+              Tổng {classStats.totalCompletedAttemptsCount} lượt nộp hợp lệ
+            </p>
+          </div>
+
+          <div className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-xs">
+            <div className="text-xs font-medium text-slate-500 flex items-center gap-1.5">
+              <BarChart3 className="w-4 h-4 text-indigo-600" />
+              <span>Điểm TB lớp</span>
+            </div>
+            <div className="text-2xl font-black text-indigo-700 mt-1.5 tabular-nums">
+              {classStats.classAverageOfficialScore !== null
+                ? `${classStats.classAverageOfficialScore} / ${exam.totalPoints || 10}`
+                : '--'}
+            </div>
+            <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+              {classStats.passRate !== null
+                ? `Tỷ lệ đạt: ${classStats.passRate}% (${classStats.passCount}/${classStats.uniqueSubmittedStudentsCount} HS)`
+                : 'Chưa có bài chấm'}
+            </p>
+          </div>
+
+          <div className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-xs">
+            <div className="text-xs font-medium text-slate-500 flex items-center gap-1.5">
+              <Activity className="w-4 h-4 text-amber-600" />
+              <span>Tổng lượt rời tab</span>
+            </div>
+            <div className="text-2xl font-black text-amber-700 mt-1.5 tabular-nums">
+              {teacherIntegrityMetrics.totalFocusLossCount}
+            </div>
+            <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+              Cao nhất: {teacherIntegrityMetrics.maxSingleFocusLoss} lần / HS
+            </p>
+          </div>
+
+          <div
+            className={`rounded-2xl border p-4 shadow-xs ${
+              classStats.uniqueFlaggedStudentsCount > 0
+                ? 'bg-rose-50/70 border-rose-200'
+                : 'bg-white border-slate-200/80'
+            }`}
+          >
+            <div className="text-xs font-medium text-slate-600 flex items-center gap-1.5">
+              <AlertTriangle
+                className={`w-4 h-4 ${
+                  classStats.uniqueFlaggedStudentsCount > 0 ? 'text-rose-600' : 'text-slate-400'
+                }`}
+              />
+              <span>HS rời tab nhiều (≥3)</span>
+            </div>
+            <div
+              className={`text-2xl font-black mt-1.5 tabular-nums ${
+                classStats.uniqueFlaggedStudentsCount > 0 ? 'text-rose-600' : 'text-emerald-600'
+              }`}
+            >
+              {classStats.uniqueFlaggedStudentsCount} HS
+            </div>
+            <p className="text-[11px] text-slate-500 mt-0.5">
+              Bấm &quot;Xem bài làm&quot; ở bảng để xem đáp án &amp; nhật ký
+            </p>
           </div>
         </div>
       )}
@@ -585,6 +799,12 @@ export const ExamLeaderboardView: React.FC<ExamLeaderboardViewProps> = ({
                   <th className="py-3.5 px-4 text-center">Thời gian hoàn thành</th>
                   <th className="py-3.5 px-4">Thời điểm nộp bài</th>
                   <th className="py-3.5 px-4 text-center">Trạng thái</th>
+                  {isTeacherOrAdmin && (
+                    <>
+                      <th className="py-3.5 px-4 text-center">Rời tab</th>
+                      <th className="py-3.5 px-4 text-right">Bài làm &amp; Đáp án</th>
+                    </>
+                  )}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-xs sm:text-sm">
@@ -598,6 +818,18 @@ export const ExamLeaderboardView: React.FC<ExamLeaderboardViewProps> = ({
                     .trim()
                     .charAt(0)
                     .toUpperCase();
+
+                  const rawAttempt = isTeacherOrAdmin
+                    ? teacherIntegrityMetrics.attemptById.get(entry.attemptId)
+                    : undefined;
+                  const studentRow = isTeacherOrAdmin
+                    ? teacherIntegrityMetrics.studentRowByAttemptId.get(entry.attemptId)
+                    : undefined;
+                  const focusLossCount = Math.max(0, Number(rawAttempt?.focusLossCount || 0));
+                  const maxFocusLoss = Math.max(
+                    focusLossCount,
+                    Number(studentRow?.maxFocusLossCount || 0)
+                  );
 
                   return (
                     <tr
@@ -728,6 +960,56 @@ export const ExamLeaderboardView: React.FC<ExamLeaderboardViewProps> = ({
                           </span>
                         </span>
                       </td>
+
+                      {/* Teacher-only Focus-Loss Count & Detailed Answer Inspection */}
+                      {isTeacherOrAdmin && (
+                        <>
+                          <td className="py-3.5 px-4 text-center">
+                            <div className="inline-flex flex-col items-center gap-0.5">
+                              {focusLossCount === 0 ? (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 tabular-nums whitespace-nowrap">
+                                  0 lần (Tốt)
+                                </span>
+                              ) : focusLossCount <= 2 ? (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-700 border border-amber-200 tabular-nums whitespace-nowrap">
+                                  {focusLossCount} lần
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-rose-50 text-rose-700 border border-rose-200 tabular-nums whitespace-nowrap">
+                                  <AlertTriangle className="w-3 h-3 text-rose-600 shrink-0" />
+                                  {focusLossCount} lần
+                                </span>
+                              )}
+                              {maxFocusLoss > focusLossCount && (
+                                <span className="text-[10px] text-rose-600 font-semibold tabular-nums">
+                                  (Cao nhất: {maxFocusLoss})
+                                </span>
+                              )}
+                            </div>
+                          </td>
+
+                          <td className="py-3.5 px-4 text-right">
+                            {rawAttempt ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleOpenAttemptInspect(
+                                    rawAttempt,
+                                    studentRow?.attemptsNewestFirst || [rawAttempt],
+                                    'answers'
+                                  )
+                                }
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-bold transition cursor-pointer whitespace-nowrap"
+                              >
+                                <FileText className="w-3.5 h-3.5 shrink-0" />
+                                <span>Xem bài làm</span>
+                              </button>
+                            ) : (
+                              <span className="text-xs text-slate-400">--</span>
+                            )}
+                          </td>
+                        </>
+                      )}
                     </tr>
                   );
                 })}
@@ -783,6 +1065,298 @@ export const ExamLeaderboardView: React.FC<ExamLeaderboardViewProps> = ({
           </div>
         )}
       </div>
+
+      {/* Teacher-only Section for Students With Incomplete / Unsubmitted Attempts (e.g. expired mid-exam) */}
+      {isTeacherOrAdmin && teacherIntegrityMetrics.unsubmittedRows.length > 0 && (
+        <div className="bg-white rounded-2xl border border-amber-200 shadow-xs overflow-hidden">
+          <div className="px-4 py-3 bg-amber-50/80 border-b border-amber-200 flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2 text-xs font-bold text-amber-900">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+              <span>
+                Học sinh đã vào làm nhưng chưa nộp bài ({teacherIntegrityMetrics.unsubmittedRows.length} HS)
+              </span>
+            </div>
+            <span className="text-[11px] text-amber-800">
+              Không tính vào bảng xếp hạng nhưng vẫn lưu lượt rời tab và đáp án đã chọn
+            </span>
+          </div>
+          <div className="divide-y divide-slate-100">
+            {teacherIntegrityMetrics.unsubmittedRows.map(row => {
+              const targetAtt = row.inProgressAttempt || row.attemptsNewestFirst[0];
+              if (!targetAtt) return null;
+              const answeredCnt = Object.keys(targetAtt.answers || {}).length;
+              return (
+                <div
+                  key={row.canonicalStudentId}
+                  className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs hover:bg-slate-50"
+                >
+                  <div>
+                    <div className="font-bold text-slate-900">{row.studentName}</div>
+                    <div className="text-[11px] text-slate-500">
+                      Đã trả lời {answeredCnt}/{exam.totalQuestions || exam.questions?.length || 0} câu • Bắt đầu:{' '}
+                      {new Date(targetAtt.startTime).toLocaleString('vi-VN')}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2.5">
+                    <span
+                      className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold tabular-nums ${
+                        row.maxFocusLossCount >= 3
+                          ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                          : row.maxFocusLossCount > 0
+                          ? 'bg-amber-50 text-amber-700 border border-amber-200'
+                          : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                      }`}
+                    >
+                      Rời tab: {row.maxFocusLossCount} lần
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleOpenAttemptInspect(targetAtt, row.attemptsNewestFirst, 'answers')
+                      }
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer whitespace-nowrap"
+                    >
+                      <FileText className="w-3.5 h-3.5" />
+                      <span>Xem đáp án &amp; rời tab</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Teacher-only Detailed Student Answer & Focus-Loss Inspection Sub-Modal */}
+      {isTeacherOrAdmin && selectedInspectAttempt && (
+        <div className="fixed inset-0 z-[60] overflow-y-auto bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-3xl w-full max-h-[88vh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden">
+            <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between gap-3 shrink-0">
+              <div className="min-w-0">
+                <h3 className="font-bold text-base flex items-center gap-2 truncate">
+                  <FileText className="w-4 h-4 text-indigo-400 shrink-0" />
+                  <span className="truncate">
+                    {selectedInspectAttempt.studentName} — Lượt #{selectedInspectAttempt.attemptNumber || 1}
+                  </span>
+                </h3>
+                <p className="text-xs text-slate-300 mt-0.5 tabular-nums">
+                  Điểm:{' '}
+                  {typeof selectedInspectAttempt.score === 'number'
+                    ? `${selectedInspectAttempt.score} / ${selectedInspectAttempt.maxScore || exam.totalPoints || 10}`
+                    : 'Chưa chấm'}{' '}
+                  • Rời tab: {selectedInspectAttempt.focusLossCount || 0} lần
+                  {selectedInspectAttempt.submitTime
+                    ? ` • Nộp lúc: ${new Date(selectedInspectAttempt.submitTime).toLocaleString('vi-VN')}`
+                    : ' • Chưa nộp bài'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedInspectAttempt(null)}
+                className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 cursor-pointer shrink-0"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Attempt Switcher if Student Has Multiple Attempts */}
+            {selectedInspectStudentAttempts.length > 1 && (
+              <div className="px-6 py-2.5 bg-slate-100 border-b border-slate-200 flex items-center gap-2 flex-wrap text-xs">
+                <span className="font-bold text-slate-600 inline-flex items-center gap-1">
+                  <History className="w-3.5 h-3.5 text-indigo-600" />
+                  Chọn lượt làm bài:
+                </span>
+                {selectedInspectStudentAttempts.map(att => {
+                  const isSelected = att.id === selectedInspectAttempt.id;
+                  return (
+                    <button
+                      key={att.id}
+                      type="button"
+                      onClick={() => setSelectedInspectAttempt(att)}
+                      className={`px-2.5 py-1 rounded-lg font-bold transition cursor-pointer tabular-nums ${
+                        isSelected
+                          ? 'bg-indigo-600 text-white shadow-xs'
+                          : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      Lượt #{att.attemptNumber || 1} ({typeof att.score === 'number' ? `${att.score}đ` : 'Chưa nộp'} • {att.focusLossCount || 0} rời tab)
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Sub-Modal Tabs */}
+            <div className="px-6 pt-2 border-b border-slate-200 flex items-center gap-2 bg-slate-50 shrink-0">
+              <button
+                type="button"
+                onClick={() => setInspectTab('answers')}
+                className={`px-3 py-2 text-xs font-bold border-b-2 transition cursor-pointer ${
+                  inspectTab === 'answers'
+                    ? 'border-indigo-600 text-indigo-700'
+                    : 'border-transparent text-slate-500 hover:text-slate-700'
+                }`}
+              >
+                Chi tiết đáp án học sinh chọn ({Object.keys(selectedInspectAttempt.answers || {}).length} câu)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setInspectTab('logs');
+                  void ensureMonitoringLogsLoaded();
+                }}
+                className={`px-3 py-2 text-xs font-bold border-b-2 transition cursor-pointer ${
+                  inspectTab === 'logs'
+                    ? 'border-indigo-600 text-indigo-700'
+                    : 'border-transparent text-slate-500 hover:text-slate-700'
+                }`}
+              >
+                Nhật ký rời tab &amp; giám sát ({inspectedAttemptLogs.length})
+              </button>
+            </div>
+
+            {/* Sub-Modal Body */}
+            <div className="p-6 flex-1 overflow-y-auto space-y-3">
+              {inspectTab === 'answers' ? (
+                <>
+                  <div className="grid grid-cols-3 gap-2.5 text-center text-xs tabular-nums">
+                    <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200">
+                      <div className="text-emerald-700 font-semibold">Câu đúng</div>
+                      <div className="text-lg font-black text-emerald-700">
+                        {selectedInspectAttempt.correctCount ?? '--'}
+                      </div>
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200">
+                      <div className="text-rose-700 font-semibold">Câu sai</div>
+                      <div className="text-lg font-black text-rose-700">
+                        {selectedInspectAttempt.wrongCount ?? '--'}
+                      </div>
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-slate-100 border border-slate-200">
+                      <div className="text-slate-600 font-semibold">Chưa trả lời</div>
+                      <div className="text-lg font-black text-slate-700">
+                        {selectedInspectAttempt.unansweredCount ?? '--'}
+                      </div>
+                    </div>
+                  </div>
+
+                  {(exam.questions || []).length === 0 ? (
+                    <div className="text-xs text-slate-500 text-center py-6">
+                      Không có danh sách câu hỏi đính kèm trong đề thi.
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {(exam.questions || []).map((q, idx) => {
+                        const rawAns = selectedInspectAttempt.answers?.[q.id];
+                        const gradingRes =
+                          selectedInspectAttempt.gradingResults?.[q.id] ||
+                          selectedInspectAttempt.questionGradingResults?.find(
+                            r => r.questionId === q.id
+                          );
+                        const effectiveStudentAns =
+                          gradingRes?.studentAnswer !== undefined ? gradingRes.studentAnswer : rawAns;
+                        const earned = gradingRes?.earnedPoints ?? gradingRes?.score;
+                        const maxPts = gradingRes?.maxPoints ?? gradingRes?.maxScore ?? q.points;
+
+                        return (
+                          <div
+                            key={q.id}
+                            className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 text-xs space-y-2"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-bold text-slate-800">Câu {idx + 1}</span>
+                              {earned !== undefined && (
+                                <span
+                                  className={`font-bold tabular-nums ${
+                                    earned >= (maxPts || 0) && (maxPts || 0) > 0
+                                      ? 'text-emerald-600'
+                                      : earned > 0
+                                      ? 'text-amber-600'
+                                      : 'text-rose-600'
+                                  }`}
+                                >
+                                  +{earned} / {maxPts ?? 0} đ
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-slate-700 leading-relaxed space-y-2">
+                              <MathRenderer content={q.questionText || q.content || ''} />
+                              <DiagramRenderer diagrams={q.diagrams} images={q.images} compact />
+                            </div>
+                            <div className="bg-white/95 px-3 py-2 rounded-lg border border-slate-200/80 text-xs">
+                              <StudentAnswerDisplay
+                                question={q}
+                                rawAnswer={effectiveStudentAns}
+                                prefixLabel="HS chọn:"
+                                prefixClassName="font-bold text-indigo-700"
+                                compact
+                              />
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
+              ) : isLoadingLogs ? (
+                <div className="p-8 text-center text-xs text-slate-500">
+                  <Loader2 className="w-6 h-6 animate-spin text-indigo-600 mx-auto mb-2" />
+                  Đang tải nhật ký rời tab &amp; giám sát...
+                </div>
+              ) : inspectedAttemptLogs.length === 0 ? (
+                <div className="p-8 text-center text-xs text-slate-500 space-y-1.5">
+                  <CheckCircle2 className="w-8 h-8 text-emerald-500 mx-auto" />
+                  <p className="font-semibold text-slate-700">
+                    {(selectedInspectAttempt.focusLossCount || 0) > 0
+                      ? `Ghi nhận ${selectedInspectAttempt.focusLossCount} lượt rời tab (không có nhật ký chi tiết theo mốc thời gian).`
+                      : 'Không ghi nhận sự kiện vi phạm hoặc rời tab nào trong lượt làm bài này.'}
+                  </p>
+                </div>
+              ) : (
+                inspectedAttemptLogs.map(log => {
+                  const badge = formatMonitoringEventLabel(log.eventType);
+                  return (
+                    <div
+                      key={log.id}
+                      className="p-3 rounded-xl border border-slate-200 bg-slate-50 flex items-start justify-between gap-3 text-xs"
+                    >
+                      <div>
+                        <span
+                          className={`px-2 py-0.5 rounded-md font-semibold border ${badge.color}`}
+                        >
+                          {badge.label}
+                        </span>
+                        {log.details && (
+                          <p className="text-slate-600 mt-1 text-[11px]">{log.details}</p>
+                        )}
+                      </div>
+                      <span className="text-[11px] text-slate-400 shrink-0 tabular-nums">
+                        {new Date(log.timestamp).toLocaleString('vi-VN', {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                          second: '2-digit',
+                          day: '2-digit',
+                          month: '2-digit',
+                        })}
+                      </span>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="px-6 py-3 bg-slate-50 border-t border-slate-200 flex justify-end shrink-0">
+              <button
+                type="button"
+                onClick={() => setSelectedInspectAttempt(null)}
+                className="px-4 py-1.5 text-xs font-bold text-slate-700 bg-slate-200 hover:bg-slate-300 rounded-lg cursor-pointer"
+              >
+                Đóng chi tiết
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
@@ -820,26 +1394,42 @@ export const ExamLeaderboardModal: React.FC<ExamLeaderboardModalProps> = ({
 }) => {
   if (!isOpen || !exam) return null;
 
+  const isTeacherModal =
+    currentUserRole === 'teacher' || currentUserRole === 'admin';
+  const isExamExpired = isExamDeadlinePassed(exam);
+  const isMonitoringClosed = isExamMonitoringClosed(exam);
+
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
       <div className="bg-slate-50 rounded-3xl max-w-6xl w-full max-h-[92vh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden">
         {/* Modal Header */}
         <div className="px-6 py-4 bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white flex items-center justify-between gap-4 shrink-0">
           <div className="flex items-center gap-3">
-            <div className="w-11 h-11 rounded-2xl bg-amber-500/20 border border-amber-400/30 flex items-center justify-center text-amber-300">
-              <Trophy className="w-6 h-6" />
+            <div className="w-11 h-11 rounded-2xl bg-amber-500/20 border border-amber-400/30 flex items-center justify-center text-amber-300 shrink-0">
+              {isTeacherModal ? <BarChart3 className="w-6 h-6" /> : <Trophy className="w-6 h-6" />}
             </div>
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-base sm:text-lg font-bold">
-                  Bảng Xếp Hạng Điểm Thi: {exam.title}
+                  {isTeacherModal
+                    ? `Kết Quả, Thống Kê & Bảng Xếp Hạng: ${exam.title}`
+                    : `Bảng Xếp Hạng Điểm Thi: ${exam.title}`}
                 </h2>
                 <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-indigo-500/30 text-indigo-200 border border-indigo-400/30">
                   {exam.subjectName}
                 </span>
+                {isTeacherModal && isMonitoringClosed && (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-rose-500/25 text-rose-200 border border-rose-400/30">
+                    <Lock className="w-3 h-3" />
+                    {isExamExpired ? 'Đã hết hạn · Đã đóng giám sát' : 'Đã đóng giám sát'}
+                  </span>
+                )}
               </div>
               <p className="text-xs text-slate-300 mt-0.5">
-                Thang điểm {exam.totalPoints || 10} • Thời lượng {exam.durationMinutes} phút • Xếp hạng tự động từ kết quả chấm chuẩn
+                Thang điểm {exam.totalPoints || 10} • Thời lượng {exam.durationMinutes} phút
+                {isTeacherModal
+                  ? ' • Bao gồm điểm số, thống kê lượt rời tab và chi tiết đáp án từng học sinh'
+                  : ' • Xếp hạng tự động từ kết quả chấm chuẩn'}
               </p>
             </div>
           </div>
@@ -877,7 +1467,7 @@ export const ExamLeaderboardModal: React.FC<ExamLeaderboardModalProps> = ({
             onClick={onClose}
             className="px-5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition cursor-pointer"
           >
-            Đóng Bảng xếp hạng
+            {isTeacherModal ? 'Đóng Kết quả & Thống kê' : 'Đóng Bảng xếp hạng'}
           </button>
         </div>
       </div>

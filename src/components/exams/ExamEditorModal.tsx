@@ -1192,6 +1192,9 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                     onChange={(e) => setDeadline(e.target.value)}
                     className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 focus:ring-2 focus:ring-indigo-500"
                   />
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    Sau thời điểm này, đề thi tự động khóa (trừ khi bật Cho phép nộp muộn) và tự động đóng giám sát phòng thi.
+                  </p>
                 </div>
 
                 <div>

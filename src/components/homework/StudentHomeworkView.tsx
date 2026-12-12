@@ -130,6 +130,12 @@ const StudentHomeworkView: React.FC<StudentHomeworkViewProps> = ({
   const [typeFilter, setTypeFilter] = useState<'all' | 'homework' | 'examination'>('all');
   const [classFilter, setClassFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | StudentLearningItemStatus>('all');
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const timer = setInterval(() => setNowMs(Date.now()), 15_000);
+    return () => clearInterval(timer);
+  }, []);
 
   // Canonical set of classes this student has been approved for
   const effectiveClassIds = useMemo(() => {
@@ -215,8 +221,6 @@ const StudentHomeworkView: React.FC<StudentHomeworkViewProps> = ({
 
   // Unified learning items list (unfiltered by category/subject/chapter for accurate tab counts)
   const allUnifiedItems = useMemo(() => {
-    const nowMs = Date.now();
-
     const hwItems = myAssignments.map(asg => {
       const sub = submissionsMap[asg.id];
       const dueStr = asg.deadline || asg.dueDate;
@@ -278,7 +282,7 @@ const StudentHomeworkView: React.FC<StudentHomeworkViewProps> = ({
       const att = attemptSummary.inProgressAttempt || attemptSummary.officialAttempt || attemptSummary.latestAttempt || undefined;
 
       let status: StudentLearningItemStatus = 'not_started';
-      if (attemptSummary.inProgressAttempt) {
+      if (attemptSummary.inProgressAttempt && attemptSummary.canResume) {
         status = 'in_progress';
       } else if (attemptSummary.completedCount > 0) {
         status = attemptSummary.officialScore !== null ? 'graded' : 'submitted';
@@ -348,7 +352,8 @@ const StudentHomeworkView: React.FC<StudentHomeworkViewProps> = ({
     classes,
     subjects,
     topics,
-    skills
+    skills,
+    nowMs
   ]);
 
   const categoryCounts = useMemo(() => {

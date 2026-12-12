@@ -4,6 +4,9 @@ import type {
   Examination,
   Student,
 } from '../types/index.js';
+import {
+  isExamHardClosedByDeadline,
+} from './examDeadline.js';
 
 export type AttemptBlockedReasonCode =
   | 'MAX_ATTEMPTS_REACHED'
@@ -298,21 +301,7 @@ export function evaluateAttemptStartEligibility(
     };
   }
 
-  // Always resume an existing in-progress attempt instead of creating a duplicate attempt
-  if (activeInProgressAttempt) {
-    return {
-      allowed: true,
-      action: 'resume',
-      activeInProgressAttempt,
-      completedCount,
-      nextAttemptNumber: activeInProgressAttempt.attemptNumber || nextAttemptNumber,
-      maxAttempts: normalizedLimit.maxAttempts,
-      isUnlimited: normalizedLimit.isUnlimited,
-      remainingAttempts,
-    };
-  }
-
-  // Check exam status availability
+  // Check exam status availability first (closed/archived/draft exams cannot be resumed or started)
   const blockedStatuses = new Set(['draft', 'closed', 'archived', 'completed']);
   if (exam.status && blockedStatuses.has(exam.status)) {
     return {
@@ -331,6 +320,35 @@ export function evaluateAttemptStartEligibility(
     };
   }
 
+  // Check deadline & late submission policy BEFORE allowing resume or new attempts
+  if (isExamHardClosedByDeadline(exam, nowMs)) {
+    return {
+      allowed: false,
+      action: 'blocked',
+      reasonCode: 'DEADLINE_PASSED',
+      reasonMessage: 'Đã quá hạn làm bài và giáo viên không cho phép nộp muộn.',
+      completedCount,
+      nextAttemptNumber,
+      maxAttempts: normalizedLimit.maxAttempts,
+      isUnlimited: normalizedLimit.isUnlimited,
+      remainingAttempts,
+    };
+  }
+
+  // Resume an existing in-progress attempt when exam is still open (prevents duplicate attempts)
+  if (activeInProgressAttempt) {
+    return {
+      allowed: true,
+      action: 'resume',
+      activeInProgressAttempt,
+      completedCount,
+      nextAttemptNumber: activeInProgressAttempt.attemptNumber || nextAttemptNumber,
+      maxAttempts: normalizedLimit.maxAttempts,
+      isUnlimited: normalizedLimit.isUnlimited,
+      remainingAttempts,
+    };
+  }
+
   // Check startTime availability
   if (exam.startTime) {
     const startMs = new Date(exam.startTime).getTime();
@@ -340,25 +358,6 @@ export function evaluateAttemptStartEligibility(
         action: 'blocked',
         reasonCode: 'NOT_YET_AVAILABLE',
         reasonMessage: `Bài thi chưa tới giờ mở đề (${new Date(exam.startTime).toLocaleString('vi-VN')}).`,
-        completedCount,
-        nextAttemptNumber,
-        maxAttempts: normalizedLimit.maxAttempts,
-        isUnlimited: normalizedLimit.isUnlimited,
-        remainingAttempts,
-      };
-    }
-  }
-
-  // Check deadline & late submission policy
-  const deadlineRaw = exam.deadline || exam.endTime || exam.dueDate;
-  if (deadlineRaw) {
-    const deadlineMs = new Date(deadlineRaw).getTime();
-    if (Number.isFinite(deadlineMs) && nowMs > deadlineMs && !exam.allowLateSubmission) {
-      return {
-        allowed: false,
-        action: 'blocked',
-        reasonCode: 'DEADLINE_PASSED',
-        reasonMessage: 'Đã quá hạn làm bài và giáo viên không cho phép nộp muộn.',
         completedCount,
         nextAttemptNumber,
         maxAttempts: normalizedLimit.maxAttempts,
@@ -498,7 +497,7 @@ export function summarizeStudentExamAttempts(
 
   const eligibility = evaluateAttemptStartEligibility(exam, attempts, { nowMs });
 
-  const canResume = Boolean(inProgressAttempt);
+  const canResume = Boolean(inProgressAttempt) && eligibility.allowed && eligibility.action === 'resume';
   const canStartFirst = !inProgressAttempt && completedAttempts.length === 0 && eligibility.allowed;
   const canRetake = !inProgressAttempt && completedAttempts.length > 0 && eligibility.allowed;
 

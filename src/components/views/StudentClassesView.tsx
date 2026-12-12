@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   School,
   Users,
@@ -137,6 +137,12 @@ const StudentClassesView: React.FC<StudentClassesViewProps> = ({
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [uploadProgress, setUploadProgress] = useState<number>(0);
   const [isSubmittingHomework, setIsSubmittingHomework] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const timer = setInterval(() => setNowMs(Date.now()), 15_000);
+    return () => clearInterval(timer);
+  }, []);
 
   const studentUid = currentStudent?.id || user?.uid || '';
   const studentName = currentStudent?.fullName || user?.displayName || 'Học sinh';
@@ -286,7 +292,6 @@ const StudentClassesView: React.FC<StudentClassesViewProps> = ({
   const selectedClassWorkspace = useMemo(() => {
     if (!selectedClass) return null;
 
-    const nowMs = Date.now();
     const myIdSet = new Set<string>(
       [studentUid, currentStudent?.id || '', currentStudent?.userId || ''].filter(Boolean)
     );
@@ -370,7 +375,7 @@ const StudentClassesView: React.FC<StudentClassesViewProps> = ({
           undefined;
 
         let itemStatus: StudentLearningItemStatus = 'not_started';
-        if (attemptSummary.inProgressAttempt) {
+        if (attemptSummary.inProgressAttempt && attemptSummary.canResume) {
           itemStatus = 'in_progress';
         } else if (attemptSummary.completedCount > 0) {
           itemStatus = attemptSummary.officialScore !== null ? 'graded' : 'submitted';
@@ -434,7 +439,8 @@ const StudentClassesView: React.FC<StudentClassesViewProps> = ({
     studentUid,
     subjects,
     students,
-    joinRequests
+    joinRequests,
+    nowMs
   ]);
 
   // ============================================================================

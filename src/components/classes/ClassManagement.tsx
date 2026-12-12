@@ -58,6 +58,7 @@ import {
   buildStudentIdentityAliases,
   StudentHomeworkCompletionSummary
 } from '../../utils/homeworkCompletionUtils';
+import { getEffectiveExamDisplayStatus } from '../../utils/examDeadline';
 
 interface ClassManagementProps {
   classes: ClassRoom[];
@@ -1085,6 +1086,7 @@ const ClassManagement: React.FC<ClassManagementProps> = ({
                     }
                   });
                   const attCount = uniqueSubmittedStudentIds.size;
+                  const examStatusInfo = getEffectiveExamDisplayStatus(exm);
                   return (
                     <div
                       key={exm.id}
@@ -1097,13 +1099,9 @@ const ClassManagement: React.FC<ClassManagementProps> = ({
                             <span>Bài thi (Examination • {exm.durationMinutes} phút)</span>
                           </span>
                           <span
-                            className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
-                              exm.status === 'active' || exm.status === 'published'
-                                ? 'bg-emerald-50 text-emerald-700'
-                                : 'bg-slate-100 text-slate-600'
-                            }`}
+                            className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${examStatusInfo.badgeClassName}`}
                           >
-                            {exm.status === 'active' || exm.status === 'published' ? 'Đang mở' : exm.status}
+                            {examStatusInfo.label}
                           </span>
                         </div>
                         <h4 className="text-base font-bold text-slate-800">{exm.title}</h4>
@@ -1112,9 +1110,9 @@ const ClassManagement: React.FC<ClassManagementProps> = ({
                         </p>
                       </div>
                       <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
-                        <span>
+                        <span className={examStatusInfo.isExpired ? 'text-rose-600 font-semibold' : ''}>
                           Hạn đóng:{' '}
-                          {exm.deadline ? new Date(exm.deadline).toLocaleDateString('vi-VN') : 'Không giới hạn'}
+                          {exm.deadline ? new Date(exm.deadline).toLocaleString('vi-VN') : 'Không giới hạn'}
                         </span>
                         <div className="flex items-center gap-2">
                           <span className="font-bold text-blue-600">
@@ -1123,10 +1121,10 @@ const ClassManagement: React.FC<ClassManagementProps> = ({
                           <button
                             type="button"
                             onClick={() => setLeaderboardExam(exm)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold transition cursor-pointer"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold transition cursor-pointer whitespace-nowrap"
                           >
                             <Trophy className="w-3.5 h-3.5 text-amber-600" />
-                            <span>Bảng xếp hạng</span>
+                            <span>Kết quả &amp; Thống kê</span>
                           </button>
                         </div>
                       </div>

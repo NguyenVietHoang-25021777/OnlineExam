@@ -16,7 +16,9 @@ import {
   ChevronUp,
   Award,
   FileText,
-  History
+  History,
+  Lock,
+  BarChart3
 } from 'lucide-react';
 import { Examination, ExamAttempt, ExamMonitoringEvent, Student } from '../../types';
 import {
@@ -34,6 +36,7 @@ import { formatCompletionTime } from '../../utils/leaderboardUtils';
 import { MathRenderer } from '../common/MathRenderer';
 import { DiagramRenderer } from '../common/DiagramRenderer';
 import { StudentAnswerDisplay } from './StudentAnswerDisplay';
+import { isExamDeadlinePassed, isExamMonitoringClosed } from '../../utils/examDeadline';
 
 interface ExamMonitorDashboardProps {
   exam: Examination;
@@ -62,6 +65,21 @@ export const ExamMonitorDashboard: React.FC<ExamMonitorDashboardProps> = ({
   const [detailTab, setDetailTab] = useState<'answers' | 'logs'>('answers');
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [showLeaderboard, setShowLeaderboard] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const timer = setInterval(() => setNowMs(Date.now()), 15_000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const isMonitoringClosed = isExamMonitoringClosed(exam, nowMs);
+  const isDeadlineExpired = isExamDeadlinePassed(exam, nowMs);
+
+  useEffect(() => {
+    if (isMonitoringClosed && autoRefresh) {
+      setAutoRefresh(false);
+    }
+  }, [isMonitoringClosed, autoRefresh]);
 
   const loadMonitoringData = async () => {
     try {
@@ -170,18 +188,28 @@ export const ExamMonitorDashboard: React.FC<ExamMonitorDashboardProps> = ({
           <div>
             <div className="flex items-center gap-2 flex-wrap">
               <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
-                Live Proctoring & Attempts
+                Live Proctoring &amp; Attempts
               </span>
-              <span className="flex items-center gap-1.5 text-xs text-emerald-400">
-                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                Đang giám sát thời gian thực
-              </span>
+              {isMonitoringClosed ? (
+                <span className="inline-flex items-center gap-1.5 text-xs font-bold text-rose-300">
+                  <Lock className="w-3.5 h-3.5" />
+                  {isDeadlineExpired
+                    ? 'Đã quá hạn nộp · Đã đóng giám sát trực tiếp'
+                    : 'Đề thi đã đóng · Ngừng giám sát trực tiếp'}
+                </span>
+              ) : (
+                <span className="flex items-center gap-1.5 text-xs text-emerald-400">
+                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                  Đang giám sát thời gian thực
+                </span>
+              )}
             </div>
             <h1 className="text-xl font-bold mt-1">{exam.title}</h1>
             <p className="text-xs text-slate-400 mt-0.5">
               Môn: {exam.subjectName} | Thời lượng: {exam.durationMinutes} phút | Số câu:{' '}
               {exam.totalQuestions} | Số lượt: {formatMaxAttemptsLabel(exam)} | Điểm chính thức:{' '}
               {classStats.scoringPolicy === 'latest' ? 'Lần gần nhất' : 'Điểm cao nhất'}
+              {exam.deadline ? ` | Hạn nộp: ${new Date(exam.deadline).toLocaleString('vi-VN')}` : ''}
             </p>
           </div>
         </div>
@@ -190,36 +218,62 @@ export const ExamMonitorDashboard: React.FC<ExamMonitorDashboardProps> = ({
           <button
             type="button"
             onClick={() => setShowLeaderboard(true)}
-            className="px-3.5 py-1.5 rounded-xl text-xs font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 flex items-center gap-1.5 shadow-sm transition-colors cursor-pointer"
+            className="px-3.5 py-1.5 rounded-xl text-xs font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 flex items-center gap-1.5 shadow-sm transition-colors cursor-pointer whitespace-nowrap"
           >
-            <Trophy className="w-3.5 h-3.5" />
-            <span>Bảng xếp hạng</span>
+            <BarChart3 className="w-3.5 h-3.5" />
+            <span>Kết quả &amp; Thống kê</span>
           </button>
-          <button
-            onClick={() => setAutoRefresh(!autoRefresh)}
-            className={`px-3 py-1.5 rounded-xl text-xs font-semibold border flex items-center gap-1.5 transition-colors cursor-pointer ${
-              autoRefresh
-                ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
-                : 'bg-slate-800 text-slate-400 border-slate-700'
-            }`}
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${autoRefresh ? 'animate-spin' : ''}`} />
-            <span>Tự động cập nhật (5s)</span>
-          </button>
+          {!isMonitoringClosed && (
+            <button
+              onClick={() => setAutoRefresh(!autoRefresh)}
+              className={`px-3 py-1.5 rounded-xl text-xs font-semibold border flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                autoRefresh
+                  ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
+                  : 'bg-slate-800 text-slate-400 border-slate-700'
+              }`}
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${autoRefresh ? 'animate-spin' : ''}`} />
+              <span>Tự động cập nhật (5s)</span>
+            </button>
+          )}
           <button
             onClick={loadMonitoringData}
-            className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white transition-colors cursor-pointer"
+            className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white transition-colors cursor-pointer whitespace-nowrap"
           >
             Làm mới ngay
           </button>
         </div>
       </div>
 
+      {isMonitoringClosed && (
+        <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <Lock className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-bold">
+                Chức năng giám sát trực tiếp đã tự động đóng do đề thi quá hạn nộp bài
+              </p>
+              <p className="text-rose-800 mt-0.5">
+                Học sinh không thể vào làm hoặc tiếp tục bài thi này nữa. Toàn bộ thống kê lượt rời tab và chi tiết đáp án học sinh đã chọn đều được lưu đầy đủ trong mục <strong>Kết quả &amp; Thống kê</strong>.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowLeaderboard(true)}
+            className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <BarChart3 className="w-3.5 h-3.5" />
+            <span>Mở Kết quả &amp; Thống kê</span>
+          </button>
+        </div>
+      )}
+
       {/* Disclosed Monitoring Policy Note */}
       <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-start gap-3">
         <ShieldAlert className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
         <div>
-          <p className="font-bold">Chính sách minh bạch & thống kê theo học sinh duy nhất:</p>
+          <p className="font-bold">Chính sách minh bạch &amp; thống kê theo học sinh duy nhất:</p>
           <p className="text-amber-800 mt-0.5">
             Thống kê lớp học được tính theo từng học sinh duy nhất dựa trên chính sách điểm chính thức
             ({classStats.scoringPolicy === 'latest' ? 'Lần nộp gần nhất' : 'Điểm cao nhất'}). Giáo viên có thể mở rộng từng học sinh để xem chi tiết mọi lượt làm bài.

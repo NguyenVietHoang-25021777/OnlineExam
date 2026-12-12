@@ -14,6 +14,7 @@ import {
 import { Subject, Topic, Skill, ClassRoom, Question, ExamGeneratorCriteria, PracticeCategory } from '../../types';
 import { PracticeClassificationSelector } from '../common/PracticeClassificationSelector';
 import { buildAndValidatePracticeClassification } from '../../utils/practiceClassification';
+import { normalizeDatetimeLocalToIso } from '../../utils/examDeadline';
 
 interface ExamGeneratorModalProps {
   isOpen: boolean;
@@ -150,7 +151,7 @@ export const ExamGeneratorModal: React.FC<ExamGeneratorModalProps> = ({
       shuffleQuestions,
       shuffleOptions,
       allowNavigation,
-      deadline: deadline || undefined,
+      deadline: normalizeDatetimeLocalToIso(deadline),
       startTime: new Date().toISOString()
     });
   };

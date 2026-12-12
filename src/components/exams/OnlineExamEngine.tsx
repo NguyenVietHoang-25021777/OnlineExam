@@ -65,6 +65,7 @@ import {
   summarizeStudentExamAttempts,
   formatMaxAttemptsLabel
 } from '../../utils/examAttempts';
+import { parseExamDeadlineMs } from '../../utils/examDeadline';
 import { ExamLeaderboardModal } from './ExamLeaderboardModal';
 
 interface OnlineExamEngineProps {
@@ -229,16 +230,21 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
     setInitError(null);
     setSaveStatus('saved');
 
-    const deadlineTime = new Date(freshAttempt.deadline).getTime();
+    const attemptDeadlineMs = new Date(freshAttempt.deadline).getTime();
+    const examDeadlineMs = parseExamDeadlineMs(exam);
     const now = Date.now();
     const fallbackSeconds = Math.max(60, (exam.durationMinutes || 45) * 60);
-    const diffSeconds = Number.isFinite(deadlineTime)
-      ? Math.max(0, Math.floor((deadlineTime - now) / 1000))
-      : fallbackSeconds;
+    let effectiveDeadlineMs = Number.isFinite(attemptDeadlineMs)
+      ? attemptDeadlineMs
+      : now + fallbackSeconds * 1000;
+    if (examDeadlineMs !== null && !exam.allowLateSubmission) {
+      effectiveDeadlineMs = Math.min(effectiveDeadlineMs, examDeadlineMs);
+    }
+    const diffSeconds = Math.max(0, Math.floor((effectiveDeadlineMs - now) / 1000));
     deadlineMsRef.current = now + diffSeconds * 1000;
     setTimeRemainingSeconds(diffSeconds);
     setLastSavedTime(new Date().toLocaleTimeString('vi-VN'));
-  }, [exam.durationMinutes]);
+  }, [exam, exam.durationMinutes]);
 
   // Initialize attempt according to launchMode ('resume_or_start' | 'retake' | 'view_result') and initialAttemptId
   useEffect(() => {
