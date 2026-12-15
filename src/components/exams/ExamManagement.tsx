@@ -55,6 +55,7 @@ import { ExamDocumentUploadModal } from './ExamDocumentUploadModal';
 import { ExamLeaderboardModal } from './ExamLeaderboardModal';
 import { ClassificationEditorModal } from '../common/ClassificationEditorModal';
 import { PracticeCategoryFilterBar } from '../common/PracticeCategoryFilterBar';
+import { ChapterFilterBar } from '../common/ChapterFilterBar';
 import {
   getEffectiveExamDisplayStatus,
   isExamDeadlinePassed,
@@ -234,6 +235,22 @@ export const ExamManagement: React.FC<ExamManagementProps> = ({
     () => getChaptersForSubject(topics, filterSubject === 'all' ? undefined : filterSubject),
     [topics, filterSubject]
   );
+
+  const chapterExamCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    let total = 0;
+    for (const e of examinations) {
+      const cat = resolvePracticeCategory(e);
+      if (filterCategory !== 'all' && cat !== filterCategory) continue;
+      if (filterSubject !== 'all' && e.subjectId !== filterSubject) continue;
+      if (filterClass !== 'all' && !(e.classIds || []).includes(filterClass)) continue;
+      total += 1;
+      if (e.curriculumChapterId) {
+        counts[e.curriculumChapterId] = (counts[e.curriculumChapterId] || 0) + 1;
+      }
+    }
+    return { counts, total };
+  }, [examinations, filterCategory, filterSubject, filterClass]);
 
   // Filtered exams
   const filteredExams = useMemo(() => {
@@ -629,21 +646,6 @@ export const ExamManagement: React.FC<ExamManagementProps> = ({
               ))}
             </select>
 
-          {filterCategory !== 'thptqg' && availableFilterChapters.length > 0 && (
-            <select
-              value={filterChapter}
-              onChange={e => setFilterChapter(e.target.value)}
-              className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white max-w-[200px]"
-            >
-              <option value="all">Tất cả chương học</option>
-              {availableFilterChapters.map(ch => (
-                <option key={ch.id} value={ch.id}>
-                  {ch.name}
-                </option>
-              ))}
-            </select>
-          )}
-
           <select
             value={filterClass}
             onChange={e => setFilterClass(e.target.value)}
@@ -671,6 +673,17 @@ export const ExamManagement: React.FC<ExamManagementProps> = ({
           </select>
           </div>
         </div>
+
+        {filterCategory !== 'thptqg' && availableFilterChapters.length > 0 && (
+          <ChapterFilterBar
+            chapters={availableFilterChapters}
+            value={filterChapter}
+            onChange={setFilterChapter}
+            chapterCounts={chapterExamCounts.counts}
+            totalCount={chapterExamCounts.total}
+            className="pt-3 border-t border-slate-100"
+          />
+        )}
       </div>
 
       {/* Exam Cards Grid */}

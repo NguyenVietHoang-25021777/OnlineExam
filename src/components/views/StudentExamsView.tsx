@@ -45,6 +45,7 @@ import {
   summarizeStudentExamAttempts,
   formatMaxAttemptsLabel
 } from '../../utils/examAttempts';
+import { ChapterFilterBar } from '../common/ChapterFilterBar';
 
 interface StudentExamsViewProps {
   examinations: Examination[];
@@ -151,6 +152,21 @@ const StudentExamsView: React.FC<StudentExamsViewProps> = ({
     );
     return baseChapters.filter(ch => usedIds.has(ch.id));
   }, [topics, subjectFilter, myExams]);
+
+  const chapterExamCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    let total = 0;
+    for (const ex of myExams) {
+      const cat = resolvePracticeCategory(ex);
+      if (categoryTab !== 'all' && cat !== categoryTab) continue;
+      if (subjectFilter !== 'all' && ex.subjectId !== subjectFilter) continue;
+      total += 1;
+      if (ex.curriculumChapterId) {
+        counts[ex.curriculumChapterId] = (counts[ex.curriculumChapterId] || 0) + 1;
+      }
+    }
+    return { counts, total };
+  }, [myExams, categoryTab, subjectFilter]);
 
   const filteredMyExams = useMemo(() => {
     return myExams.filter(ex => {
@@ -371,23 +387,20 @@ const StudentExamsView: React.FC<StudentExamsViewProps> = ({
                 ))}
               </select>
             )}
-
-            {categoryTab !== 'thptqg' && availableChapters.length > 0 && (
-              <select
-                value={chapterFilter}
-                onChange={e => setChapterFilter(e.target.value)}
-                className="px-3 py-1.5 rounded-xl border border-teal-200 text-xs font-semibold text-teal-900 bg-teal-50/50 max-w-[220px]"
-              >
-                <option value="all">Tất cả chương học</option>
-                {availableChapters.map(ch => (
-                  <option key={ch.id} value={ch.id}>
-                    {ch.name}
-                  </option>
-                ))}
-              </select>
-            )}
           </div>
         </div>
+
+        {categoryTab !== 'thptqg' && availableChapters.length > 0 && (
+          <div className="bg-white p-3.5 rounded-2xl border border-slate-200/80 shadow-xs">
+            <ChapterFilterBar
+              chapters={availableChapters}
+              value={chapterFilter}
+              onChange={setChapterFilter}
+              chapterCounts={chapterExamCounts.counts}
+              totalCount={chapterExamCounts.total}
+            />
+          </div>
+        )}
 
         {filteredMyExams.length === 0 ? (
           <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center">

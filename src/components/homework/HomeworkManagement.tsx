@@ -66,6 +66,7 @@ import {
   ClassificationEditorModal
 } from '../common/ClassificationEditorModal';
 import { PracticeCategoryFilterBar } from '../common/PracticeCategoryFilterBar';
+import { ChapterFilterBar } from '../common/ChapterFilterBar';
 import {
   fetchAssignments,
   createAssignment,
@@ -330,6 +331,39 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
     }
     return getChaptersForSubject(topics, filterSubject);
   }, [topics, filterSubject]);
+
+  const chapterItemCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    let total = 0;
+    const countItem = (item: {
+      subjectId?: string;
+      classId?: string;
+      classIds?: string[];
+      curriculumChapterId?: string;
+      practiceCategory?: PracticeCategory;
+      isHomeworkQuiz?: boolean;
+      type?: string;
+    }) => {
+      const itemClassIds = item.classIds || (item.classId ? [item.classId] : []);
+      if (filterClass !== 'all' && !itemClassIds.includes(filterClass)) return;
+      if (filterSubject !== 'all' && item.subjectId !== filterSubject) return;
+      const cat = resolvePracticeCategory(item);
+      if (filterCategory !== 'all' && cat !== filterCategory) return;
+      total += 1;
+      if (item.curriculumChapterId) {
+        counts[item.curriculumChapterId] = (counts[item.curriculumChapterId] || 0) + 1;
+      }
+    };
+    if (filterType !== 'online_quiz') {
+      assignments.forEach(countItem);
+    }
+    if (filterType !== 'file') {
+      examinations
+        .filter(e => e.isHomeworkQuiz || e.type === 'homework')
+        .forEach(countItem);
+    }
+    return { counts, total };
+  }, [assignments, examinations, filterClass, filterSubject, filterCategory, filterType]);
 
   const formChapters = useMemo(
     () => getChaptersForSubject(topics, subjectId),
@@ -976,23 +1010,19 @@ export const HomeworkManagement: React.FC<HomeworkManagementProps> = ({
                 </option>
               ))}
             </select>
-
-            {filterCategory !== 'thptqg' && filterChapters.length > 0 && (
-              <select
-                value={filterChapter}
-                onChange={e => setFilterChapter(e.target.value)}
-                className="px-3 py-1.5 rounded-xl border border-teal-200 bg-teal-50/40 text-teal-900 font-medium max-w-[220px]"
-              >
-                <option value="all">Tất cả chương học</option>
-                {filterChapters.map(ch => (
-                  <option key={ch.id} value={ch.id}>
-                    {ch.name}
-                  </option>
-                ))}
-              </select>
-            )}
           </div>
         </div>
+
+        {filterCategory !== 'thptqg' && filterChapters.length > 0 && (
+          <ChapterFilterBar
+            chapters={filterChapters}
+            value={filterChapter}
+            onChange={setFilterChapter}
+            chapterCounts={chapterItemCounts.counts}
+            totalCount={chapterItemCounts.total}
+            className="pt-3 border-t border-slate-100"
+          />
+        )}
       </div>
 
       {/* List of Assignments (File-based + Online Quiz) */}

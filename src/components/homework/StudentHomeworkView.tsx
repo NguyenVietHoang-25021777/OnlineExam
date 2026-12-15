@@ -52,6 +52,7 @@ import {
   summarizeStudentExamAttempts,
   formatMaxAttemptsLabel
 } from '../../utils/examAttempts';
+import { ChapterFilterBar } from '../common/ChapterFilterBar';
 
 interface StudentHomeworkViewProps {
   assignments: Assignment[];
@@ -388,6 +389,23 @@ const StudentHomeworkView: React.FC<StudentHomeworkViewProps> = ({
     return baseChapters.filter(ch => usedIds.has(ch.id));
   }, [topics, subjectFilter, allUnifiedItems]);
 
+  const chapterItemCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    let total = 0;
+    for (const item of allUnifiedItems) {
+      if (categoryTab !== 'all' && item.practiceCategory !== categoryTab) continue;
+      if (subjectFilter !== 'all' && item.subjectId !== subjectFilter) continue;
+      if (typeFilter !== 'all' && item.type !== typeFilter) continue;
+      if (classFilter !== 'all' && !item.classIds.includes(classFilter)) continue;
+      if (statusFilter !== 'all' && item.status !== statusFilter) continue;
+      total += 1;
+      if (item.chapterId) {
+        counts[item.chapterId] = (counts[item.chapterId] || 0) + 1;
+      }
+    }
+    return { counts, total };
+  }, [allUnifiedItems, categoryTab, subjectFilter, typeFilter, classFilter, statusFilter]);
+
   const unifiedLearningItems = useMemo(() => {
     return allUnifiedItems.filter(item => {
       if (categoryTab !== 'all' && item.practiceCategory !== categoryTab) return false;
@@ -577,77 +595,75 @@ const StudentHomeworkView: React.FC<StudentHomeworkViewProps> = ({
       </div>
 
       {/* Practice Category Navigation & Subject/Chapter Filters */}
-      <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2">
-          {(
-            [
-              { id: 'all', label: `Tất cả (${categoryCounts.all})` },
-              {
-                id: 'classroom_topic',
-                label: `${PRACTICE_CATEGORY_META.classroom_topic.label} (${categoryCounts.classroom_topic})`
-              },
-              {
-                id: 'thptqg',
-                label: `${PRACTICE_CATEGORY_META.thptqg.label} (${categoryCounts.thptqg})`
-              }
-            ] as const
-          ).map(tab => (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => {
-                setCategoryTab(tab.id);
-                if (tab.id === 'thptqg') setChapterFilter('all');
-              }}
-              className={`px-3.5 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
-                categoryTab === tab.id
-                  ? tab.id === 'classroom_topic'
-                    ? 'bg-teal-600 text-white shadow-sm'
-                    : tab.id === 'thptqg'
-                    ? 'bg-purple-600 text-white shadow-sm'
-                    : 'bg-slate-900 text-white shadow-sm'
-                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
+      <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-xs space-y-3">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            {(
+              [
+                { id: 'all', label: `Tất cả (${categoryCounts.all})` },
+                {
+                  id: 'classroom_topic',
+                  label: `${PRACTICE_CATEGORY_META.classroom_topic.label} (${categoryCounts.classroom_topic})`
+                },
+                {
+                  id: 'thptqg',
+                  label: `${PRACTICE_CATEGORY_META.thptqg.label} (${categoryCounts.thptqg})`
+                }
+              ] as const
+            ).map(tab => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => {
+                  setCategoryTab(tab.id);
+                  if (tab.id === 'thptqg') setChapterFilter('all');
+                }}
+                className={`px-3.5 py-2 rounded-xl text-xs font-bold transition cursor-pointer whitespace-nowrap ${
+                  categoryTab === tab.id
+                    ? tab.id === 'classroom_topic'
+                      ? 'bg-teal-600 text-white shadow-sm'
+                      : tab.id === 'thptqg'
+                      ? 'bg-purple-600 text-white shadow-sm'
+                      : 'bg-slate-900 text-white shadow-sm'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
 
-        <div className="flex flex-wrap items-center gap-2">
           {availableSubjects.length > 0 && (
-            <select
-              value={subjectFilter}
-              onChange={e => {
-                setSubjectFilter(e.target.value);
-                setChapterFilter('all');
-              }}
-              className="px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 bg-slate-50"
-            >
-              <option value="all">Tất cả môn học</option>
-              {availableSubjects.map(s => (
-                <option key={s.id} value={s.id}>
-                  {s.name}
-                </option>
-              ))}
-            </select>
-          )}
-
-          {categoryTab !== 'thptqg' && availableChapters.length > 0 && (
-            <select
-              value={chapterFilter}
-              onChange={e => setChapterFilter(e.target.value)}
-              className="px-3 py-2 rounded-xl border border-teal-200 text-xs font-semibold text-teal-900 bg-teal-50/50 max-w-[240px]"
-            >
-              <option value="all">Tất cả chương học</option>
-              {availableChapters.map(ch => (
-                <option key={ch.id} value={ch.id}>
-                  {ch.name}
-                </option>
-              ))}
-            </select>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={subjectFilter}
+                onChange={e => {
+                  setSubjectFilter(e.target.value);
+                  setChapterFilter('all');
+                }}
+                className="px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 bg-slate-50"
+              >
+                <option value="all">Tất cả môn học</option>
+                {availableSubjects.map(s => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            </div>
           )}
         </div>
+
+        {categoryTab !== 'thptqg' && availableChapters.length > 0 && (
+          <ChapterFilterBar
+            chapters={availableChapters}
+            value={chapterFilter}
+            onChange={setChapterFilter}
+            chapterCounts={chapterItemCounts.counts}
+            totalCount={chapterItemCounts.total}
+            className="pt-3 border-t border-slate-100"
+          />
+        )}
       </div>
 
       {/* Items List */}
