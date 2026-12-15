@@ -92,6 +92,7 @@ import {
   sanitizeTeacherDisplayName
 } from '../utils/teacherResolver';
 import {
+  balanceCustomExamQuestionPoints,
   buildProtectedAnswerKeyDocument,
   getQuestionType,
   gradeExaminationSubmission,
@@ -2693,12 +2694,12 @@ export async function generateExamFromBank(
     combined = [...combined, ...extra];
   }
 
-  // Re-scale points if needed so total matches criteria.totalPoints
-  const pointsPerQuestion = Number((criteria.totalPoints / Math.max(1, combined.length)).toFixed(2));
-  const finalQuestions = combined.map(q => ({
-    ...q,
-    points: pointsPerQuestion
-  }));
+  // Re-scale points by question type weight (MCQ: 1, True/False: 4, Short Answer: 1) so total matches criteria.totalPoints
+  const targetTotalPoints =
+    Number.isFinite(criteria.totalPoints) && criteria.totalPoints > 0
+      ? criteria.totalPoints
+      : 10;
+  const finalQuestions = balanceCustomExamQuestionPoints(combined, targetTotalPoints);
 
   const practiceCategory = criteria.practiceCategory || (criteria.curriculumChapterId || criteria.topicId ? 'classroom_topic' : 'thptqg');
   const chapterId = practiceCategory === 'classroom_topic' ? (criteria.curriculumChapterId || criteria.topicId || '') : '';
@@ -2708,6 +2709,8 @@ export async function generateExamFromBank(
   return await createExamination(teacherId, {
     title: criteria.title,
     description: `Đề thi tự động từ Ngân hàng câu hỏi (${criteria.easyPercent}% Dễ, ${criteria.mediumPercent}% Vừa, ${criteria.hardPercent}% Khó)`,
+    examTemplateType: 'custom',
+    templateType: 'custom',
     practiceCategory,
     gradeLevel: criteria.gradeLevel || undefined,
     curriculumChapterId: chapterId,
@@ -2717,7 +2720,7 @@ export async function generateExamFromBank(
     subjectName,
     durationMinutes: criteria.durationMinutes,
     totalQuestions: finalQuestions.length,
-    totalPoints: criteria.totalPoints,
+    totalPoints: targetTotalPoints,
     status: 'draft',
     shuffleQuestions: criteria.shuffleQuestions,
     shuffleOptions: criteria.shuffleOptions,

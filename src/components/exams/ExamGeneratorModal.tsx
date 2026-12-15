@@ -327,6 +327,9 @@ export const ExamGeneratorModal: React.FC<ExamGeneratorModalProps> = ({
                   />
                   <span className="absolute right-3 top-2.5 text-xs text-slate-400">điểm</span>
                 </div>
+                <p className="text-[11px] text-slate-500 mt-1">
+                  Tự cân bằng điểm theo hệ số: Trắc nghiệm (×1), Đúng/Sai (×4), Trả lời ngắn (×1).
+                </p>
               </div>
             </div>
 

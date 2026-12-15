@@ -12,6 +12,7 @@ import {
   Plus,
   Trash2,
   ShieldCheck,
+  Scale,
 } from 'lucide-react';
 import {
   Examination,
@@ -36,14 +37,20 @@ import {
   resolvePracticeCategory,
 } from '../../utils/practiceClassification';
 import {
+  balanceCustomExamQuestionPoints,
+  calculateCustomExamPointDistribution,
+  calculateTrueFalse4StatementScore,
   createBlankStandard10PtQuestions,
+  CUSTOM_EXAM_DEFAULT_MAX_POINTS,
   ensureFourStatements,
   extractStatementAnswersMap,
+  formatExamPoints,
   getOptionLabel,
   getOptionText,
   getQuestionStem,
   getQuestionType,
   inferStandardSectionId,
+  isCustomExamPointsAutoBalanced,
   STANDARD_10PT_SECTIONS,
   TRUE_FALSE_STATEMENT_KEYS,
   validateExaminationForPublish,
@@ -161,6 +168,12 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
       ? 10
       : exam?.totalPoints || 10
   );
+  const [autoBalanceCustomPoints, setAutoBalanceCustomPoints] = useState<boolean>(() => {
+    if (!exam || !exam.questions || exam.questions.length === 0) return true;
+    const tpl = exam.examTemplateType || exam.templateType || 'custom';
+    if (tpl !== 'custom') return true;
+    return isCustomExamPointsAutoBalanced(exam.questions, CUSTOM_EXAM_DEFAULT_MAX_POINTS);
+  });
   const [status, setStatus] = useState<'draft' | 'active' | 'scheduled' | 'published'>(
     exam?.status === 'archived' || exam?.status === 'completed' || exam?.status === 'closed'
       ? 'active'
@@ -234,6 +247,13 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
     setSelectedClassIds(exam?.classIds || (classes.length > 0 ? [classes[0].id] : []));
     setDurationMinutes(exam?.durationMinutes || 90);
     setTotalPoints(nextTemplate === 'standard_10pt' ? 10 : exam?.totalPoints || 10);
+    setAutoBalanceCustomPoints(
+      !exam || !exam.questions || exam.questions.length === 0
+        ? true
+        : nextTemplate !== 'custom'
+        ? true
+        : isCustomExamPointsAutoBalanced(exam.questions, CUSTOM_EXAM_DEFAULT_MAX_POINTS)
+    );
     setStatus(
       exam?.status === 'archived' || exam?.status === 'completed' || exam?.status === 'closed'
         ? 'active'
@@ -264,14 +284,14 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
     [subjects, subjectId]
   );
 
-  // Normalize points & sectionIds when in standard_10pt mode
+  // Normalize points & sectionIds (standard_10pt fixed weights or custom weighted 10pt auto-balance)
   const normalizedExamQuestions = useMemo(() => {
     const orderMap: Record<StandardExamSectionId, number> = {
       part_1_mcq: 1,
       part_2_tf: 2,
       part_3_short: 3,
     };
-    const list = [...examQuestions].map((q) => {
+    let list = [...examQuestions].map((q) => {
       const secId = inferStandardSectionId(q);
       const pts =
         examTemplateType === 'standard_10pt'
@@ -292,23 +312,68 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
         const sb = orderMap[b.sectionId || 'part_1_mcq'];
         return sa - sb;
       });
+    } else if (autoBalanceCustomPoints && list.length > 0) {
+      list = balanceCustomExamQuestionPoints(list, CUSTOM_EXAM_DEFAULT_MAX_POINTS);
     }
 
     return list.map((q, idx) => ({
       ...q,
       order: idx + 1,
     }));
-  }, [examQuestions, examTemplateType]);
+  }, [examQuestions, examTemplateType, autoBalanceCustomPoints]);
+
+  const customPointDistribution = useMemo(
+    () =>
+      calculateCustomExamPointDistribution(
+        normalizedExamQuestions,
+        CUSTOM_EXAM_DEFAULT_MAX_POINTS
+      ),
+    [normalizedExamQuestions]
+  );
+
+  const handleToggleAutoBalance = (enabled: boolean) => {
+    if (enabled) {
+      setAutoBalanceCustomPoints(true);
+      setTotalPoints(CUSTOM_EXAM_DEFAULT_MAX_POINTS);
+      setExamQuestions((prev) =>
+        prev.length > 0
+          ? balanceCustomExamQuestionPoints(prev, CUSTOM_EXAM_DEFAULT_MAX_POINTS)
+          : prev
+      );
+    } else {
+      // Materialize currently balanced points onto question objects so manual edits start cleanly
+      setExamQuestions((prev) =>
+        prev.length > 0
+          ? balanceCustomExamQuestionPoints(prev, CUSTOM_EXAM_DEFAULT_MAX_POINTS)
+          : prev
+      );
+      setAutoBalanceCustomPoints(false);
+    }
+  };
+
+  const handleRebalanceNow = () => {
+    setAutoBalanceCustomPoints(true);
+    setTotalPoints(CUSTOM_EXAM_DEFAULT_MAX_POINTS);
+    setExamQuestions((prev) =>
+      prev.length > 0
+        ? balanceCustomExamQuestionPoints(prev, CUSTOM_EXAM_DEFAULT_MAX_POINTS)
+        : prev
+    );
+  };
 
   // Real-time publish validation
   const publishValidation = useMemo(() => {
+    const expectedTotal =
+      examTemplateType === 'standard_10pt' || autoBalanceCustomPoints
+        ? CUSTOM_EXAM_DEFAULT_MAX_POINTS
+        : totalPoints;
     return validateExaminationForPublish({
       examTemplateType,
       templateType: examTemplateType,
-      totalPoints: examTemplateType === 'standard_10pt' ? 10 : totalPoints,
+      totalPoints: expectedTotal,
       questions: normalizedExamQuestions,
     });
-  }, [examTemplateType, totalPoints, normalizedExamQuestions]);
+  }, [examTemplateType, autoBalanceCustomPoints, totalPoints, normalizedExamQuestions]);
 
   // Filter bank questions
   const availableBankQuestions = useMemo(() => {
@@ -603,10 +668,7 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
       (cid) => classes.find((c) => c.id === cid)?.name || 'Lớp học'
     );
 
-    const finalTotalPoints =
-      examTemplateType === 'standard_10pt' ? 10 : Number(totalPoints || 10);
-
-    const finalQuestionsSnapshot: Question[] = normalizedExamQuestions.map((q, idx) => {
+    const rawQuestionsSnapshot: Question[] = normalizedExamQuestions.map((q, idx) => {
       const stem = getQuestionStem(q);
       const qType = getQuestionType(q);
       const secId = inferStandardSectionId(q);
@@ -615,7 +677,7 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
           ? secId === 'part_2_tf'
             ? 1.0
             : 0.25
-          : Number(q.points || Number((finalTotalPoints / normalizedExamQuestions.length).toFixed(2)));
+          : Number(q.points || 1);
 
       return {
         ...q,
@@ -628,6 +690,25 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
         points: pts,
       };
     });
+
+    const finalQuestionsSnapshot: Question[] =
+      examTemplateType === 'custom' && autoBalanceCustomPoints
+        ? balanceCustomExamQuestionPoints(rawQuestionsSnapshot, CUSTOM_EXAM_DEFAULT_MAX_POINTS)
+        : rawQuestionsSnapshot;
+
+    const computedSnapshotTotal =
+      Math.round(
+        finalQuestionsSnapshot.reduce((sum, q) => sum + Number(q.points || 0), 0) * 100
+      ) / 100;
+
+    const finalTotalPoints =
+      examTemplateType === 'standard_10pt'
+        ? 10
+        : autoBalanceCustomPoints
+        ? CUSTOM_EXAM_DEFAULT_MAX_POINTS
+        : computedSnapshotTotal > 0
+        ? computedSnapshotTotal
+        : Number(totalPoints || 10);
 
     const syncedForSave = syncQuestionsAndStimulusGroups(stimulusGroups, finalQuestionsSnapshot);
 
@@ -804,7 +885,11 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
             <span className="font-semibold text-slate-600">
               Tổng điểm:{' '}
               <strong className="text-indigo-700">
-                {publishValidation.totalPoints}/{examTemplateType === 'standard_10pt' ? '10' : totalPoints}đ
+                {formatExamPoints(publishValidation.totalPoints)}/
+                {examTemplateType === 'standard_10pt' || autoBalanceCustomPoints
+                  ? '10'
+                  : formatExamPoints(publishValidation.totalPoints || totalPoints)}
+                đ
               </strong>
             </span>
           </div>
@@ -860,7 +945,13 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                 </div>
 
                 <div
-                  onClick={() => setExamTemplateType('custom')}
+                  onClick={() => {
+                    setExamTemplateType('custom');
+                    if (examTemplateType !== 'custom') {
+                      setAutoBalanceCustomPoints(true);
+                      setTotalPoints(CUSTOM_EXAM_DEFAULT_MAX_POINTS);
+                    }
+                  }}
                   className={`p-4 rounded-2xl border-2 cursor-pointer transition-all ${
                     examTemplateType === 'custom'
                       ? 'border-indigo-600 bg-indigo-50/40 shadow-xs'
@@ -871,15 +962,147 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                     <span className="text-sm font-bold text-slate-900">
                       Đề thi tùy chỉnh (Custom Structure)
                     </span>
-                    <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-700">
-                      Linh hoạt
+                    <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-100 text-emerald-800">
+                      Tự cân bằng 10đ
                     </span>
                   </div>
                   <p className="text-xs text-slate-600 leading-relaxed">
-                    Tự do chọn số lượng câu hỏi, thang điểm và các dạng câu hỏi bất kỳ từ Ngân hàng câu hỏi.
+                    Tự do chọn số lượng và dạng câu hỏi. Tự động cân bằng điểm về tối đa <strong>10 điểm</strong> theo hệ số:{' '}
+                    <strong>Trắc nghiệm (×1)</strong>, <strong>Đúng/Sai (×4)</strong>, <strong>Trả lời ngắn (×1)</strong>.
                   </p>
                 </div>
               </div>
+
+              {/* Custom Exam Weighted 10-Point Auto-Balancing Panel */}
+              {examTemplateType === 'custom' && (
+                <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-start gap-2.5">
+                      <div className="w-8 h-8 rounded-xl bg-indigo-100 text-indigo-700 flex items-center justify-center shrink-0 mt-0.5">
+                        <Scale className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <h3 className="text-sm font-bold text-slate-900">
+                          Tự động cân bằng điểm tối đa = 10 điểm
+                        </h3>
+                        <p className="text-xs text-slate-600 mt-0.5">
+                          Hệ số chuẩn: <strong>Trắc nghiệm = 1</strong> · <strong>Đúng/Sai 4 ý = 4</strong> (giữ nguyên thang 10%/25%/50%/100%) · <strong>Trả lời ngắn = 1</strong>.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-800 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={autoBalanceCustomPoints}
+                          onChange={(e) => handleToggleAutoBalance(e.target.checked)}
+                          className="rounded text-indigo-600"
+                        />
+                        <span>Tự cân bằng về 10đ</span>
+                      </label>
+                      {!autoBalanceCustomPoints && normalizedExamQuestions.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={handleRebalanceNow}
+                          className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition-colors"
+                        >
+                          Cân bằng lại về 10đ
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {normalizedExamQuestions.length === 0 ? (
+                    <div className="text-xs text-slate-500 bg-white rounded-xl border border-dashed border-slate-200 px-3.5 py-2.5">
+                      Chưa có câu hỏi nào. Khi bạn thêm câu hỏi ở tab <strong>2. Biên soạn Câu hỏi</strong>, hệ thống sẽ tự chia điểm sao cho tổng điểm luôn bằng <strong>10</strong> (VD: 4 câu Trắc nghiệm → mỗi câu <strong>2.5 điểm</strong>).
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      <div className="p-3 rounded-xl bg-white border border-slate-200">
+                        <div className="flex items-center justify-between text-xs font-bold text-indigo-900">
+                          <span>Trắc nghiệm (Hệ số 1)</span>
+                          <span className="text-indigo-600">
+                            {customPointDistribution.counts.part_1_mcq} câu
+                          </span>
+                        </div>
+                        <div className="text-xs text-slate-600 mt-1">
+                          {customPointDistribution.counts.part_1_mcq > 0 ? (
+                            autoBalanceCustomPoints ? (
+                              <>
+                                Mỗi câu:{' '}
+                                <strong className="text-slate-900">
+                                  {formatExamPoints(customPointDistribution.pointsPerType.part_1_mcq)}đ
+                                </strong>
+                              </>
+                            ) : (
+                              <span>Đang chỉnh điểm thủ công từng câu</span>
+                            )
+                          ) : (
+                            <span className="text-slate-400">Chưa có câu nào</span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="p-3 rounded-xl bg-white border border-slate-200">
+                        <div className="flex items-center justify-between text-xs font-bold text-emerald-900">
+                          <span>Đúng / Sai 4 ý (Hệ số 4)</span>
+                          <span className="text-emerald-600">
+                            {customPointDistribution.counts.part_2_tf} câu
+                          </span>
+                        </div>
+                        <div className="text-xs text-slate-600 mt-1">
+                          {customPointDistribution.counts.part_2_tf > 0 ? (
+                            autoBalanceCustomPoints ? (
+                              <>
+                                Mỗi câu:{' '}
+                                <strong className="text-slate-900">
+                                  {formatExamPoints(customPointDistribution.pointsPerType.part_2_tf)}đ
+                                </strong>
+                                <div className="text-[10px] text-slate-500 mt-0.5">
+                                  1ý: {formatExamPoints(calculateTrueFalse4StatementScore(1, customPointDistribution.pointsPerType.part_2_tf))}đ ·
+                                  2ý: {formatExamPoints(calculateTrueFalse4StatementScore(2, customPointDistribution.pointsPerType.part_2_tf))}đ ·
+                                  3ý: {formatExamPoints(calculateTrueFalse4StatementScore(3, customPointDistribution.pointsPerType.part_2_tf))}đ ·
+                                  4ý: {formatExamPoints(customPointDistribution.pointsPerType.part_2_tf)}đ
+                                </div>
+                              </>
+                            ) : (
+                              <span>Đang chỉnh điểm thủ công từng câu</span>
+                            )
+                          ) : (
+                            <span className="text-slate-400">Chưa có câu nào</span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="p-3 rounded-xl bg-white border border-slate-200">
+                        <div className="flex items-center justify-between text-xs font-bold text-amber-900">
+                          <span>Trả lời ngắn (Hệ số 1)</span>
+                          <span className="text-amber-600">
+                            {customPointDistribution.counts.part_3_short} câu
+                          </span>
+                        </div>
+                        <div className="text-xs text-slate-600 mt-1">
+                          {customPointDistribution.counts.part_3_short > 0 ? (
+                            autoBalanceCustomPoints ? (
+                              <>
+                                Mỗi câu:{' '}
+                                <strong className="text-slate-900">
+                                  {formatExamPoints(customPointDistribution.pointsPerType.part_3_short)}đ
+                                </strong>
+                              </>
+                            ) : (
+                              <span>Đang chỉnh điểm thủ công từng câu</span>
+                            )
+                          ) : (
+                            <span className="text-slate-400">Chưa có câu nào</span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Standardized 10-Point Section Progress & Quick Initialize */}
               {examTemplateType === 'standard_10pt' && (
@@ -1415,7 +1638,7 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                               )}
                             </div>
                             <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-600 font-semibold">
-                              {getQuestionType(q)} · {q.points || 1}đ
+                              {getQuestionType(q)} · {formatExamPoints(q.points || 1)}đ
                             </span>
                           </div>
                           <div className="text-sm text-slate-800">
@@ -1469,6 +1692,63 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                   setExamQuestions(nextQuestions);
                 }}
               />
+              {/* Custom Exam Live Auto-Balance Bar */}
+              {examTemplateType === 'custom' && (
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-indigo-50/70 border border-indigo-200 text-xs">
+                  <div className="flex flex-wrap items-center gap-2 text-indigo-950">
+                    <Scale className="w-4 h-4 text-indigo-600 shrink-0" />
+                    <span className="font-bold">
+                      {autoBalanceCustomPoints
+                        ? 'Tự cân bằng về 10 điểm (TN ×1 · Đ/S ×4 · TLN ×1):'
+                        : 'Chế độ chỉnh điểm thủ công:'}
+                    </span>
+                    {normalizedExamQuestions.length > 0 && autoBalanceCustomPoints && (
+                      <span className="text-indigo-800">
+                        {[
+                          customPointDistribution.counts.part_1_mcq > 0
+                            ? `${customPointDistribution.counts.part_1_mcq} TN × ${formatExamPoints(customPointDistribution.pointsPerType.part_1_mcq)}đ`
+                            : null,
+                          customPointDistribution.counts.part_2_tf > 0
+                            ? `${customPointDistribution.counts.part_2_tf} Đ/S × ${formatExamPoints(customPointDistribution.pointsPerType.part_2_tf)}đ`
+                            : null,
+                          customPointDistribution.counts.part_3_short > 0
+                            ? `${customPointDistribution.counts.part_3_short} TLN × ${formatExamPoints(customPointDistribution.pointsPerType.part_3_short)}đ`
+                            : null,
+                        ]
+                          .filter(Boolean)
+                          .join(' + ')}{' '}
+                        = <strong>{formatExamPoints(publishValidation.totalPoints)}đ</strong>
+                      </span>
+                    )}
+                    {!autoBalanceCustomPoints && (
+                      <span className="text-slate-700">
+                        Tổng hiện tại: <strong>{formatExamPoints(publishValidation.totalPoints)}đ</strong>
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <label className="inline-flex items-center gap-1.5 font-semibold text-indigo-900 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={autoBalanceCustomPoints}
+                        onChange={(e) => handleToggleAutoBalance(e.target.checked)}
+                        className="rounded text-indigo-600"
+                      />
+                      <span>Tự cân bằng 10đ</span>
+                    </label>
+                    {!autoBalanceCustomPoints && normalizedExamQuestions.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleRebalanceNow}
+                        className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[11px]"
+                      >
+                        Cân bằng về 10đ
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
               {/* Section Filter & Quick Add Bar */}
               <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200">
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -1492,7 +1772,8 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                         : 'bg-white text-slate-700 border border-slate-200'
                     }`}
                   >
-                    Phần I: Trắc nghiệm ({publishValidation.sectionCounts.part_1_mcq}/18)
+                    Phần I: Trắc nghiệm ({publishValidation.sectionCounts.part_1_mcq}
+                    {examTemplateType === 'standard_10pt' ? '/18' : ''})
                   </button>
                   <button
                     type="button"
@@ -1503,7 +1784,8 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                         : 'bg-white text-slate-700 border border-slate-200'
                     }`}
                   >
-                    Phần II: Đúng/Sai ({publishValidation.sectionCounts.part_2_tf}/4)
+                    Phần II: Đúng/Sai ({publishValidation.sectionCounts.part_2_tf}
+                    {examTemplateType === 'standard_10pt' ? '/4' : ''})
                   </button>
                   <button
                     type="button"
@@ -1514,7 +1796,8 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                         : 'bg-white text-slate-700 border border-slate-200'
                     }`}
                   >
-                    Phần III: Trả lời ngắn ({publishValidation.sectionCounts.part_3_short}/6)
+                    Phần III: Trả lời ngắn ({publishValidation.sectionCounts.part_3_short}
+                    {examTemplateType === 'standard_10pt' ? '/6' : ''})
                   </button>
                 </div>
 
@@ -1679,11 +1962,32 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                               </span>
                               <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[11px] font-semibold">
                                 {secId === 'part_1_mcq'
-                                  ? 'Phần I — Trắc nghiệm (0.25đ)'
+                                  ? `Phần I — Trắc nghiệm (${formatExamPoints(q.points)}đ)`
                                   : secId === 'part_2_tf'
-                                  ? 'Phần II — Đúng/Sai 4 ý (1.0đ)'
-                                  : 'Phần III — Trả lời ngắn (0.25đ)'}
+                                  ? `Phần II — Đúng/Sai 4 ý (${formatExamPoints(q.points)}đ)`
+                                  : `Phần III — Trả lời ngắn (${formatExamPoints(q.points)}đ)`}
                               </span>
+                              {examTemplateType === 'custom' && !autoBalanceCustomPoints && (
+                                <label className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600">
+                                  <span>Điểm:</span>
+                                  <input
+                                    type="number"
+                                    min={0.05}
+                                    max={100}
+                                    step={0.25}
+                                    value={q.points}
+                                    onChange={(e) => {
+                                      const val = Number(e.target.value);
+                                      if (!Number.isFinite(val) || val < 0) return;
+                                      updateExamQuestion(q.id, (prev) => ({
+                                        ...prev,
+                                        points: val,
+                                      }));
+                                    }}
+                                    className="w-16 px-1.5 py-0.5 rounded border border-slate-300 bg-white text-xs font-bold text-slate-800"
+                                  />
+                                </label>
+                              )}
                               {stimulusGroups.length > 0 && (
                                 <select
                                   value={q.stimulusGroupId || ''}
@@ -2079,7 +2383,11 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                     )}
                   </span>
                   <span className="text-xs font-bold">
-                    Tổng điểm: {publishValidation.totalPoints}/10.0 điểm
+                    Tổng điểm: {formatExamPoints(publishValidation.totalPoints)}/
+                    {examTemplateType === 'standard_10pt' || autoBalanceCustomPoints
+                      ? '10'
+                      : formatExamPoints(publishValidation.totalPoints || totalPoints)}{' '}
+                    điểm
                   </span>
                 </div>
                 {!publishValidation.valid && (
@@ -2097,7 +2405,13 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
               {/* PART I Answer Key Matrix */}
               <div className="space-y-3">
                 <h4 className="text-xs font-bold uppercase tracking-wider text-indigo-900">
-                  Phần I — Bảng Đáp Án Trắc Nghiệm 1 Lựa Chọn (0.25 điểm / câu)
+                  Phần I — Bảng Đáp Án Trắc Nghiệm 1 Lựa Chọn (
+                  {examTemplateType === 'standard_10pt'
+                    ? '0.25 điểm / câu'
+                    : autoBalanceCustomPoints && customPointDistribution.counts.part_1_mcq > 0
+                    ? `${formatExamPoints(customPointDistribution.pointsPerType.part_1_mcq)} điểm / câu — hệ số 1`
+                    : 'theo điểm từng câu'}
+                  )
                 </h4>
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2.5">
                   {normalizedExamQuestions
@@ -2163,7 +2477,18 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
               {/* PART II Answer Key Matrix (4 Statements a, b, c, d) */}
               <div className="space-y-3">
                 <h4 className="text-xs font-bold uppercase tracking-wider text-emerald-900">
-                  Phần II — Bảng Đáp Án Đúng / Sai 4 Mệnh Đề a, b, c, d (1.0 điểm / câu: 1 ý=0.1đ, 2 ý=0.25đ, 3 ý=0.5đ, 4 ý=1.0đ)
+                  {(() => {
+                    const tfPts =
+                      examTemplateType === 'standard_10pt'
+                        ? 1.0
+                        : autoBalanceCustomPoints && customPointDistribution.counts.part_2_tf > 0
+                        ? customPointDistribution.pointsPerType.part_2_tf
+                        : null;
+                    if (tfPts !== null) {
+                      return `Phần II — Bảng Đáp Án Đúng / Sai 4 Mệnh Đề a, b, c, d (${formatExamPoints(tfPts)} điểm / câu: 1 ý=${formatExamPoints(calculateTrueFalse4StatementScore(1, tfPts))}đ, 2 ý=${formatExamPoints(calculateTrueFalse4StatementScore(2, tfPts))}đ, 3 ý=${formatExamPoints(calculateTrueFalse4StatementScore(3, tfPts))}đ, 4 ý=${formatExamPoints(tfPts)}đ)`;
+                    }
+                    return 'Phần II — Bảng Đáp Án Đúng / Sai 4 Mệnh Đề a, b, c, d (tỷ lệ 1 ý=10%, 2 ý=25%, 3 ý=50%, 4 ý=100% điểm câu)';
+                  })()}
                 </h4>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                   {normalizedExamQuestions
@@ -2176,7 +2501,7 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                           className="p-3.5 rounded-xl border border-slate-200 bg-slate-50 space-y-2"
                         >
                           <div className="text-xs font-bold text-slate-900">
-                            Câu {idx + 1} (Phần II — Tối đa 1.0 điểm)
+                            Câu {idx + 1} (Phần II — Tối đa {formatExamPoints(q.points)} điểm)
                           </div>
                           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                             {TRUE_FALSE_STATEMENT_KEYS.map((stmtKey) => {
@@ -2258,7 +2583,13 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
               {/* PART III Answer Key Matrix (1–4 character Short Answer) */}
               <div className="space-y-3">
                 <h4 className="text-xs font-bold uppercase tracking-wider text-amber-900">
-                  Phần III — Bảng Đáp Án Trả Lời Ngắn 1–4 Ký Tự (0.25 điểm / câu)
+                  Phần III — Bảng Đáp Án Trả Lời Ngắn 1–4 Ký Tự (
+                  {examTemplateType === 'standard_10pt'
+                    ? '0.25 điểm / câu'
+                    : autoBalanceCustomPoints && customPointDistribution.counts.part_3_short > 0
+                    ? `${formatExamPoints(customPointDistribution.pointsPerType.part_3_short)} điểm / câu — hệ số 1`
+                    : 'theo điểm từng câu'}
+                  )
                 </h4>
                 <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
                   {normalizedExamQuestions
@@ -2350,7 +2681,9 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                     {status === 'draft'
                       ? `Lưu Bản Nháp (${normalizedExamQuestions.length} câu)`
                       : `Xuất Bản Đề Thi (${normalizedExamQuestions.length} câu — ${
-                          examTemplateType === 'standard_10pt' ? '10.0' : totalPoints
+                          examTemplateType === 'standard_10pt' || autoBalanceCustomPoints
+                            ? '10'
+                            : formatExamPoints(publishValidation.totalPoints || totalPoints)
                         } điểm)`}
                   </span>
                 </>

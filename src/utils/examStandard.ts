@@ -288,6 +288,147 @@ export function inferStandardSectionId(
   return 'part_1_mcq';
 }
 
+export const CUSTOM_EXAM_TYPE_WEIGHTS: Record<StandardExamSectionId, number> = {
+  part_1_mcq: 1,
+  part_2_tf: 4,
+  part_3_short: 1,
+};
+
+export const CUSTOM_EXAM_DEFAULT_MAX_POINTS = 10;
+
+export function getCustomExamQuestionWeight(
+  question: Partial<Question | ExamQuestion>
+): number {
+  const secId = inferStandardSectionId(question);
+  return CUSTOM_EXAM_TYPE_WEIGHTS[secId] ?? 1;
+}
+
+export interface CustomExamPointDistribution {
+  targetTotalPoints: number;
+  totalWeight: number;
+  unitPoint: number;
+  counts: Record<StandardExamSectionId, number>;
+  pointsPerType: Record<StandardExamSectionId, number>;
+  pointsByIndex: number[];
+  actualTotalPoints: number;
+}
+
+/**
+ * Formats a point value cleanly for display without trailing zeros (e.g. 2.5, 0.25, 3.33).
+ */
+export function formatExamPoints(points: number, maxDecimals: number = 2): string {
+  if (!Number.isFinite(points)) return '0';
+  const factor = Math.pow(10, maxDecimals);
+  const rounded = Math.round(points * factor) / factor;
+  return Number(rounded.toFixed(maxDecimals)).toString();
+}
+
+/**
+ * Computes weighted auto-balanced points for custom exams so total max points equals targetTotalPoints (default 10).
+ * Type weights:
+ * - Multiple choice (part_1_mcq): 1
+ * - True/False 4 statements (part_2_tf): 4 (retains 10% / 25% / 50% / 100% partial-credit rule)
+ * - Short answer (part_3_short): 1
+ */
+export function calculateCustomExamPointDistribution(
+  questions: Array<Partial<Question | ExamQuestion>>,
+  targetTotalPoints: number = CUSTOM_EXAM_DEFAULT_MAX_POINTS
+): CustomExamPointDistribution {
+  const safeTarget =
+    Number.isFinite(targetTotalPoints) && targetTotalPoints > 0
+      ? Math.round(targetTotalPoints * 10000) / 10000
+      : CUSTOM_EXAM_DEFAULT_MAX_POINTS;
+
+  const counts: Record<StandardExamSectionId, number> = {
+    part_1_mcq: 0,
+    part_2_tf: 0,
+    part_3_short: 0,
+  };
+
+  if (!Array.isArray(questions) || questions.length === 0) {
+    return {
+      targetTotalPoints: safeTarget,
+      totalWeight: 0,
+      unitPoint: 0,
+      counts,
+      pointsPerType: { part_1_mcq: 0, part_2_tf: 0, part_3_short: 0 },
+      pointsByIndex: [],
+      actualTotalPoints: 0,
+    };
+  }
+
+  const weights = questions.map((q) => {
+    const secId = inferStandardSectionId(q);
+    counts[secId] = (counts[secId] || 0) + 1;
+    return CUSTOM_EXAM_TYPE_WEIGHTS[secId] ?? 1;
+  });
+
+  const totalWeight = weights.reduce((acc, w) => acc + w, 0);
+  const exactUnitPoint = totalWeight > 0 ? safeTarget / totalWeight : 0;
+
+  // Use 4-decimal precision (0.0001) so repeating decimals stay fair per question
+  // while absorbing any sub-0.001 rounding residual on the final question so sum === safeTarget.
+  const SCALE = 10000;
+  const targetUnits = Math.round(safeTarget * SCALE);
+  const rawUnits = weights.map((w) => Math.round(((safeTarget * w) / totalWeight) * SCALE));
+  const sumUnits = rawUnits.reduce((acc, u) => acc + u, 0);
+  const residualUnits = targetUnits - sumUnits;
+  if (residualUnits !== 0 && rawUnits.length > 0) {
+    rawUnits[rawUnits.length - 1] += residualUnits;
+  }
+
+  const pointsByIndex = rawUnits.map((u) => u / SCALE);
+  const actualTotalPoints = Math.round(pointsByIndex.reduce((acc, p) => acc + p, 0) * 100) / 100;
+  const round4 = (n: number) => Math.round(n * SCALE) / SCALE;
+
+  return {
+    targetTotalPoints: safeTarget,
+    totalWeight,
+    unitPoint: round4(exactUnitPoint),
+    counts,
+    pointsPerType: {
+      part_1_mcq: counts.part_1_mcq > 0 ? round4(exactUnitPoint * CUSTOM_EXAM_TYPE_WEIGHTS.part_1_mcq) : 0,
+      part_2_tf: counts.part_2_tf > 0 ? round4(exactUnitPoint * CUSTOM_EXAM_TYPE_WEIGHTS.part_2_tf) : 0,
+      part_3_short: counts.part_3_short > 0 ? round4(exactUnitPoint * CUSTOM_EXAM_TYPE_WEIGHTS.part_3_short) : 0,
+    },
+    pointsByIndex,
+    actualTotalPoints,
+  };
+}
+
+/**
+ * Returns a new array of questions with `points` auto-balanced by type weight
+ * (MCQ = 1, True/False = 4, Short Answer = 1) so total points equals targetTotalPoints (default 10).
+ */
+export function balanceCustomExamQuestionPoints<T extends Partial<Question | ExamQuestion>>(
+  questions: T[],
+  targetTotalPoints: number = CUSTOM_EXAM_DEFAULT_MAX_POINTS
+): T[] {
+  if (!Array.isArray(questions) || questions.length === 0) return [];
+  const distribution = calculateCustomExamPointDistribution(questions, targetTotalPoints);
+  return questions.map((q, idx) => ({
+    ...q,
+    points: distribution.pointsByIndex[idx],
+  }));
+}
+
+/**
+ * Checks whether an existing list of custom exam questions already matches the weighted
+ * balanced distribution for targetTotalPoints (within 0.005 tolerance).
+ */
+export function isCustomExamPointsAutoBalanced(
+  questions: Array<Partial<Question | ExamQuestion>>,
+  targetTotalPoints: number = CUSTOM_EXAM_DEFAULT_MAX_POINTS
+): boolean {
+  if (!Array.isArray(questions) || questions.length === 0) return true;
+  const dist = calculateCustomExamPointDistribution(questions, targetTotalPoints);
+  return questions.every((q, idx) => {
+    const pts = Number(q.points);
+    if (!Number.isFinite(pts)) return false;
+    return Math.abs(pts - dist.pointsByIndex[idx]) <= 0.005;
+  });
+}
+
 export interface ExamValidationIssue {
   sectionId?: StandardExamSectionId;
   questionId?: string;
