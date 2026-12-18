@@ -1,0 +1,79 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  lint-test-build:
+    name: Typecheck, Tests & Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: TypeScript check
+        run: npm run lint
+
+      - name: Run unit & regression tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t test_files < <(find src -name '*.test.ts' | sort)
+          echo "Running ${#test_files[@]} unit/regression test suites..."
+          for file in "${test_files[@]}"; do
+            echo ">>> $file"
+            npx tsx "$file"
+          done
+
+      - name: Run Firestore migration offline tests
+        run: node --test scripts/firestore-migration/import-v1.test.mjs scripts/firestore-migration/verify-v1.test.mjs
+
+      - name: Production build
+        run: npm run build
+
+  firestore-rules:
+    name: Firestore Security Rules Emulator
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Java 21 (for Firestore Emulator)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Run Firestore Rules Emulator suite
+        run: npx firebase-tools@latest emulators:exec --only firestore "npx tsx scripts/firestore-rules-emulator.test.ts"
