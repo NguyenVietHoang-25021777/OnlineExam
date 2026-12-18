@@ -76,4 +76,4 @@ jobs:
         run: npm install --no-audit --no-fund
 
       - name: Run Firestore Rules Emulator suite
-        run: npx firebase-tools@latest emulators:exec --only firestore "npx tsx scripts/firestore-rules-emulator.test.ts"
+        run: npx -y firebase-tools@latest emulators:exec --project smart-exam-84736 --only firestore "npx tsx scripts/firestore-rules-emulator.test.ts"

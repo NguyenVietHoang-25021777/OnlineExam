@@ -48,7 +48,7 @@ jobs:
           printf '%s' "$FIREBASE_SERVICE_ACCOUNT" > "$SA_FILE"
           chmod 600 "$SA_FILE"
           GOOGLE_APPLICATION_CREDENTIALS="$SA_FILE" \
-            npx firebase-tools@latest deploy \
+            npx -y firebase-tools@latest deploy \
             --only firestore:rules,firestore:indexes \
             --project "$FIREBASE_PROJECT_ID" \
             --non-interactive
@@ -82,9 +82,9 @@ jobs:
             echo "::notice::Skipping Vercel CLI deploy — set VERCEL_TOKEN, VERCEL_ORG_ID, and VERCEL_PROJECT_ID secrets (or rely on Vercel Git Integration)."
             exit 0
           fi
-          npx vercel@latest pull --yes --environment=production --token="$VERCEL_TOKEN"
-          npx vercel@latest build --prod --token="$VERCEL_TOKEN"
-          npx vercel@latest deploy --prebuilt --prod --token="$VERCEL_TOKEN"
+          npx -y vercel@latest pull --yes --environment=production --token="$VERCEL_TOKEN"
+          npx -y vercel@latest build --prod --token="$VERCEL_TOKEN"
+          npx -y vercel@latest deploy --prebuilt --prod --token="$VERCEL_TOKEN"
 
   verify-production:
     name: Read-Only Production Security Probe
