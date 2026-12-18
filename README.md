@@ -3,6 +3,7 @@
 # SmartExam — Online Examination, Homework, Exam Correction & Virtual Physics Lab Platform
 
 [![Live Demo](https://img.shields.io/badge/Live%20Demo-online--exam--olive.vercel.app-6366f1?style=for-the-badge&logo=vercel&logoColor=white)](https://online-exam-olive.vercel.app/)
+[![CI](https://img.shields.io/github/actions/workflow/status/NguyenVietHoang-25021777/OnlineExam/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI)](https://github.com/NguyenVietHoang-25021777/OnlineExam/actions/workflows/ci.yml)
 [![React](https://img.shields.io/badge/React-19-61DAFB?style=for-the-badge&logo=react&logoColor=black)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-7.0-3178C6?style=for-the-badge&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![Firebase](https://img.shields.io/badge/Firebase-Auth%20%26%20Firestore-FFCA28?style=for-the-badge&logo=firebase&logoColor=black)](https://firebase.google.com/)
@@ -11,7 +12,7 @@
 
 **A full-stack, security-hardened online learning, examination, handwriting correction, and virtual physics laboratory platform tailored for Vietnamese high school classrooms and THPTQG (National High School Graduation Exam) preparation.**
 
-[Live App](https://online-exam-olive.vercel.app/) • [Features](#key-features) • [Architecture](#architecture) • [Security](#security-architecture) • [Getting Started](#getting-started) • [Testing](#testing--verification)
+[Live App](https://online-exam-olive.vercel.app/) • [Features](#key-features) • [Architecture](#architecture) • [Security](#security-architecture) • [Getting Started](#getting-started) • [Testing](#testing--verification) • [CI/CD & Deployment](#cicd--deployment)
 
 </div>
 
@@ -38,7 +39,9 @@
 - **Deadline Hard-Close & Multi-Attempt Governance**:
   - Enforces exam closing deadlines across UI and backend (`POST /api/exams/attempts/start` and `finalize-attempt`), caps active attempt timers at the exam deadline when `allowLateSubmission` is disabled, displays real-time status (`active` / `expired` / `scheduled` / `closed`), and automatically closes live proctoring after deadline.
   - Supports configurable `maxAttempts` (`1`, `N`, or unlimited), resume-in-progress recovery, and official score policies (`highest` / `latest` with completion-time tie-breaker).
-- **Structured Practice Classification**: Organizes both Homework and Online Examinations into **Classroom Topic Practice** (linked to curriculum chapters & lessons) and **THPTQG Exam Practice**, with post-creation metadata editing.
+- **Custom Weighted Point Auto-Balancing**: In addition to the standard THPTQG 10-point structure, teachers can define custom exam point scales with automatic weighted point balancing across sections and questions.
+- **Exam Paper Review & Export**: Role-aware exam paper preview and print/PDF export (`examPaperExport`) for teachers, admins, and eligible students who have completed their exam (with strict answer-key sanitization for student views).
+- **Structured Practice Classification & Chapter Filtering**: Organizes both Homework and Online Examinations into **Classroom Topic Practice** (linked to curriculum chapters & lessons) and **THPTQG Exam Practice**, with `ChapterFilterBar` item counts and post-creation metadata editing.
 - **Real-Time Autosave & Proctoring Telemetry**: Debounced answer autosave, countdown timer with automatic timeout submission, and tab-switch / focus-loss monitoring logs scoped by role.
 
 ### Interactive Exam Correction Workspace ("Chữa đề")
@@ -110,11 +113,12 @@ SmartExam follows defense-in-depth and least-privilege principles across fronten
 
 | Layer | Technologies |
 | --- | --- |
-| **Frontend** | React 19, TypeScript 7, Vite 8, Tailwind CSS 4, Lucide Icons, Motion, Recharts, KaTeX |
+| **Frontend** | React 19, TypeScript 7, Vite 8, Tailwind CSS 4, Three.js, Lucide Icons, Motion, Recharts, KaTeX |
 | **Backend API** | Express 4 (Node.js ESM), Vercel Serverless Functions (`api/index.ts`), Zod 4 |
 | **Auth & Database** | Firebase 13 (Authentication + Cloud Firestore), `firestore.rules`, `firestore.indexes.json` |
 | **Object Storage** | Supabase Storage (`@supabase/supabase-js`, Private bucket) |
 | **AI & Document Parsing** | Google GenAI SDK (`@google/genai`), `pdfjs-dist`, `mammoth`, `xlsx`, `jszip` |
+| **CI/CD** | GitHub Actions (`.github/workflows/ci.yml`, `cd.yml`), Vercel |
 
 ---
 
@@ -122,10 +126,11 @@ SmartExam follows defense-in-depth and least-privilege principles across fronten
 
 ```text
 OnlineExam/
+├── .github/workflows/             # GitHub Actions CI (lint/tests/build/emulator) & CD pipelines
 ├── api/                           # Vercel Serverless entrypoint (exports Express app)
 ├── scripts/                       # Security verification, admin provisioning & migration CLIs
 │   ├── firestore-migration/       # Wave-based, create-only ADC Firestore importer & verifier
-│   ├── firestore-rules-emulator.test.ts  # 203-assertion Firestore Rules Emulator suite
+│   ├── firestore-rules-emulator.test.ts  # 215-assertion Firestore Rules Emulator suite
 │   ├── provision-admin.ts         # Initial admin provisioning utility (`npm run provision-admin`)
 │   ├── verify-admin-preflight.ts  # Admin preflight verification CLI
 │   └── verify-production-security.ts     # Read-only production security probe
@@ -140,6 +145,7 @@ OnlineExam/
 │   │   ├── documents/             # Source document upload & AI extraction review
 │   │   ├── exams/                 # Exam creator, OnlineExamEngine, monitor, leaderboard
 │   │   ├── homework/              # File & quiz homework management and student view
+│   │   ├── landing/               # Interactive Three.js 3D hero canvas (`SmartExam3DCanvas`)
 │   │   ├── physicsLab/            # Virtual Physics Lab, KNTT 116-lesson knowledge & THPTQG lab
 │   │   ├── questions/             # Canonical question bank & LaTeX/image editors
 │   │   ├── students/              # Student roster & detail modals
@@ -219,14 +225,16 @@ npm run provision-admin -- --email=admin@example.com   # Provision initial admin
 
 ## Testing & Verification
 
-### Unit & Regression Test Suites (26 Suites)
+### Unit & Regression Test Suites (28 Suites)
 Run individual suites with `npx tsx`:
 ```bash
-# Core grading, exam deadlines, attempts & answer privacy
+# Core grading, custom scoring, exam deadlines, paper export, attempts & answer privacy
 npx tsx src/utils/gradingConsistency.test.ts
+npx tsx src/utils/customExamScoring.test.ts
 npx tsx src/utils/singleChoiceSelection.test.ts
 npx tsx src/utils/examAttempts.test.ts
 npx tsx src/utils/examDeadline.test.ts
+npx tsx src/utils/examPaperExport.test.ts
 npx tsx src/utils/examAnswerDisplay.test.ts
 npx tsx src/utils/studentAnswerPrivacy.test.ts
 npx tsx src/utils/practiceClassification.test.ts
@@ -262,7 +270,7 @@ npx tsx src/utils/physicsCurriculumSync.test.ts
 ### Firestore Security Rules Emulator Suite (215 Assertions)
 Validates `firestore.rules` end-to-end against the live local Firebase Firestore Emulator (RBAC, score forgery prevention, adversarial bypasses, and Exam Correction Workspace rules):
 ```bash
-npx firebase-tools@latest emulators:exec --only firestore "npx tsx scripts/firestore-rules-emulator.test.ts"
+npx -y firebase-tools@latest emulators:exec --project smart-exam-84736 --only firestore "npx tsx scripts/firestore-rules-emulator.test.ts"
 ```
 
 ### Firestore Migration Offline Test Suite
@@ -278,8 +286,18 @@ APP_URL="https://online-exam-olive.vercel.app" npx tsx scripts/verify-production
 
 ---
 
-## Deployment
+## CI/CD & Deployment
 
+### GitHub Actions Workflows
+- **CI (`.github/workflows/ci.yml`)** — runs on `push` / `pull_request` to `main` and `workflow_dispatch`:
+  - `lint-test-build`: TypeScript check (`npm run lint`), all 28 `src/**/*.test.ts` suites, 44 Firestore migration offline tests, and Vite production build (`npm run build`).
+  - `firestore-rules`: Runs the 215-assertion Firestore Security Rules Emulator suite on Node 22 + Java 25.
+- **CD (`.github/workflows/cd.yml`)** — runs after CI succeeds on `main` (or via `workflow_dispatch`):
+  - Deploys `firestore.rules` & `firestore.indexes.json` when `FIREBASE_SERVICE_ACCOUNT` secret is configured.
+  - Deploys Vercel production when `VERCEL_TOKEN`, `VERCEL_ORG_ID`, and `VERCEL_PROJECT_ID` secrets are configured (optional if using Vercel Git Integration).
+  - Runs the read-only production security probe (`scripts/verify-production-security.ts`) when `FIREBASE_API_KEY` secret is configured.
+
+### Manual Deployment
 1. **Vercel**: Connect the repository, configure all required client (`VITE_FIREBASE_*`) and server-only (`GEMINI_API_KEY`, `SUPABASE_URL`, `SUPABASE_SECRET_KEY`, `FIREBASE_PROJECT_ID`, `FIREBASE_FIRESTORE_DATABASE_ID`, `FIREBASE_API_KEY`, and optionally `SUPABASE_BUCKET=smartexam-files` and `FIREBASE_SERVICE_ACCOUNT_JSON`) environment variables, and deploy `main`.
 2. **Supabase**: Ensure bucket `smartexam-files` is set to **Private** with no public read/write policies.
 3. **Firebase**: Deploy Firestore security rules and composite indexes via Firebase CLI:
