@@ -806,22 +806,46 @@ async function main() {
     )
   );
 
-  // Strict privacy: Unauthenticated, Student, and other Teacher B cannot read/update/delete Teacher A's workspace
+  // Privacy & student read-only access (commit 0895cd6):
+  // - Published exams: signed-in students/users get read-only GET; all writes/deletes & anonymous reads denied.
+  // - Draft exams: strictly owner teacher or admin; Student and other Teacher B GET denied.
   await expectDeny(
     'Unauthenticated GET Teacher A correction workspace',
     reqDoc('GET', `exam_correction_workspaces/${validWorkspaceId}`, null)
   );
-  await expectDeny(
-    'Student GET Teacher A correction workspace',
+  await expectAllow(
+    'Student GET Teacher A correction workspace (published exam read-only)',
     reqDoc('GET', `exam_correction_workspaces/${validWorkspaceId}`, studentAToken)
   );
   await expectDeny(
     'Student DELETE Teacher A correction workspace',
     reqDoc('DELETE', `exam_correction_workspaces/${validWorkspaceId}`, studentAToken)
   );
-  await expectDeny(
-    'Other Teacher B GET Teacher A correction workspace',
+  await expectAllow(
+    'Other Teacher B GET Teacher A correction workspace (published exam read-only)',
     reqDoc('GET', `exam_correction_workspaces/${validWorkspaceId}`, teacherBToken)
+  );
+  await seedDoc('examinations/exam_draft_a', {
+    id: 'exam_draft_a',
+    teacherId: 'teacher_a',
+    title: 'Đề nháp chưa xuất bản',
+    status: 'draft',
+    createdAt: now,
+    updatedAt: now,
+  });
+  const draftWorkspaceId = 'cw_teacher_a_exam_draft_0123456789abcdef';
+  await seedDoc(`exam_correction_workspaces/${draftWorkspaceId}`, {
+    ...validWorkspaceDoc,
+    id: draftWorkspaceId,
+    examId: 'exam_draft_a',
+  });
+  await expectDeny(
+    'Student GET Teacher A draft-exam correction workspace denied',
+    reqDoc('GET', `exam_correction_workspaces/${draftWorkspaceId}`, studentAToken)
+  );
+  await expectDeny(
+    'Other Teacher B GET Teacher A draft-exam correction workspace denied',
+    reqDoc('GET', `exam_correction_workspaces/${draftWorkspaceId}`, teacherBToken)
   );
   await expectDeny(
     'Other Teacher B UPDATE Teacher A correction workspace',
@@ -1048,16 +1072,16 @@ async function main() {
     'Matrix #4: Anonymous GET Teacher A question_annotation denied',
     reqDoc('GET', validAnnPath, null)
   );
-  await expectDeny(
-    'Matrix #3: Student GET Teacher A question_annotation denied',
+  await expectAllow(
+    'Matrix #3: Student GET Teacher A question_annotation (published exam read-only)',
     reqDoc('GET', validAnnPath, studentAToken)
   );
-  await expectDeny(
-    'Matrix #2: Other Teacher B GET Teacher A question_annotation denied',
+  await expectAllow(
+    'Matrix #2: Other Teacher B GET Teacher A question_annotation (published exam read-only)',
     reqDoc('GET', validAnnPath, teacherBToken)
   );
-  await expectDeny(
-    'Matrix #2: Other Teacher B LIST Teacher A question_annotations denied',
+  await expectAllow(
+    'Matrix #2: Other Teacher B LIST Teacher A question_annotations (published exam read-only)',
     listCollection(`exam_correction_workspaces/${validWorkspaceId}/question_annotations`, teacherBToken)
   );
 
@@ -1370,12 +1394,12 @@ async function main() {
     'Matrix #4: Anonymous LIST stroke_chunks denied',
     listCollection(`${validAnnPath}/stroke_chunks`, null)
   );
-  await expectDeny(
-    'Matrix #3: Student LIST stroke_chunks denied',
+  await expectAllow(
+    'Matrix #3: Student LIST stroke_chunks (published exam read-only)',
     listCollection(`${validAnnPath}/stroke_chunks`, studentAToken)
   );
-  await expectDeny(
-    'Matrix #2: Other Teacher B LIST stroke_chunks denied',
+  await expectAllow(
+    'Matrix #2: Other Teacher B LIST stroke_chunks (published exam read-only)',
     listCollection(`${validAnnPath}/stroke_chunks`, teacherBToken)
   );
 
