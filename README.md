@@ -166,7 +166,7 @@ OnlineExam/
 
 ### Prerequisites
 - **Node.js** `>= 20` (tested on Node 24)
-- **Java JDK** `>= 21` *(only required if running the local Firebase Firestore Emulator)*
+- **Java JDK** `>= 25` *(only required if running the local Firebase Firestore Emulator)*
 - A **Firebase** project (Authentication + Firestore `(default)` database) and a **Supabase** project with a **Private** Storage bucket named `smartexam-files`
 
 ### 1. Install Dependencies
@@ -259,7 +259,7 @@ npx tsx src/components/physicsLab/knttLessonKnowledge.test.ts
 npx tsx src/utils/physicsCurriculumSync.test.ts
 ```
 
-### Firestore Security Rules Emulator Suite (203 Assertions)
+### Firestore Security Rules Emulator Suite (215 Assertions)
 Validates `firestore.rules` end-to-end against the live local Firebase Firestore Emulator (RBAC, score forgery prevention, adversarial bypasses, and Exam Correction Workspace rules):
 ```bash
 npx firebase-tools@latest emulators:exec --only firestore "npx tsx scripts/firestore-rules-emulator.test.ts"
