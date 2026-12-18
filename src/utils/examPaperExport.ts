@@ -626,7 +626,7 @@ export function buildSanitizedExamPaperData(
     examId: exam.id,
     title: exam.title || 'Đề thi trực tuyến',
     subjectName: exam.subjectName || 'Tổng hợp',
-    grade: exam.gradeLevel,
+    grade: formatExamGradeLabel(exam.gradeLevel),
     description: exam.description,
     durationMinutes: Number(exam.durationMinutes || 45),
     totalQuestions: paperQuestions.length,
@@ -676,4 +676,20 @@ export function buildExamPdfDocumentTitle(
 
   const combined = `${baseTitle}${suffix}`.trim();
   return combined.length > 90 ? combined.slice(0, 90).trim() : combined;
+}
+
+/**
+ * Formats an exam's grade level without ever duplicating the "Khối" or "Lớp" prefix
+ * (e.g. "Khối 12" -> "Khối 12", "12" -> "Khối 12", "Khối Khối 12" -> "Khối 12").
+ */
+export function formatExamGradeLabel(rawGrade?: string): string | undefined {
+  if (!rawGrade || typeof rawGrade !== 'string') return undefined;
+  let cleaned = rawGrade.trim().replace(/\s+/g, ' ');
+  if (!cleaned) return undefined;
+  // Collapse any accidentally repeated "Khối" prefix
+  cleaned = cleaned.replace(/^(khối\s+){2,}/i, 'Khối ');
+  if (/^(khối|lớp)\b/i.test(cleaned)) {
+    return cleaned;
+  }
+  return `Khối ${cleaned}`;
 }

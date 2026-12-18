@@ -1421,7 +1421,7 @@ const RAW_KNTT_LESSONS: readonly RawLessonSeed[] = [
     status: 'PARTIAL',
     linked: ['exp_1_linear_motion'],
     cat: 'mechanics_gravitation',
-    notes: 'Mô phỏng #1 đã tính s và Δx khi vật đổi chiều; sẽ bổ sung preset riêng cho Bài 4 trong Phase 3.5.',
+    notes: 'Mô phỏng #1 đã tính s và Δx khi vật đổi chiều; sẽ bổ sung preset riêng cho Bài 4 trong bản cập nhật tiếp theo.',
   },
   {
     id: 'kntt_g10_main_b05',
@@ -1436,7 +1436,7 @@ const RAW_KNTT_LESSONS: readonly RawLessonSeed[] = [
     status: 'PARTIAL',
     linked: ['exp_1_linear_motion'],
     cat: 'mechanics_gravitation',
-    notes: 'Mô phỏng #1 đã có vận tốc tức thời và trung bình; cần bổ sung chế độ tổng hợp vận tốc v_13 = v_12 + v_23 ở Phase 3.5.',
+    notes: 'Mô phỏng #1 đã có vận tốc tức thời và trung bình; cần bổ sung chế độ tổng hợp vận tốc v_13 = v_12 + v_23.',
   },
   {
     id: 'kntt_g10_main_b06',
@@ -1616,7 +1616,7 @@ const RAW_KNTT_LESSONS: readonly RawLessonSeed[] = [
     status: 'PARTIAL',
     linked: ['exp_5_newton_laws', 'exp_2_inclined_plane'],
     cat: 'mechanics_gravitation',
-    notes: 'Mô phỏng #2 và #5 đã biểu diễn trọng lực P = m·g và phản lực N; cần bổ sung hiển thị tường minh lực căng dây T ở Phase 3.5.',
+    notes: 'Mô phỏng #2 và #5 đã biểu diễn trọng lực P = m·g và phản lực N; cần bổ sung hiển thị tường minh lực căng dây T.',
   },
   {
     id: 'kntt_g10_main_b18',
@@ -2064,7 +2064,7 @@ const RAW_KNTT_LESSONS: readonly RawLessonSeed[] = [
     status: 'PARTIAL',
     linked: ['exp_planned_g11_harmonic_oscillations'],
     cat: 'oscillations_waves_telecom',
-    notes: 'Thí nghiệm #27 đã tính A, T, f, ω, φ₀; cần bổ sung đồ thị so sánh độ lệch pha Δφ giữa hai dao động cùng chu kì ở Phase 3.6.',
+    notes: 'Thí nghiệm #27 đã tính A, T, f, ω, φ₀; cần bổ sung đồ thị so sánh độ lệch pha Δφ giữa hai dao động cùng chu kì.',
   },
   {
     id: 'kntt_g11_main_b03',
@@ -3012,7 +3012,7 @@ const RAW_KNTT_LESSONS: readonly RawLessonSeed[] = [
     status: 'MISSING',
     linked: ['spec_12_1_ac_applications', 'spec_11_3_intro_electronics'],
     cat: 'circuits_electronics_ac',
-    notes: 'Sẽ bổ sung phân hệ tương tác 12.1B (Chỉnh lưu nửa chu kì, chỉnh lưu cầu 4 diode và tụ lọc nguồn RC) vào Chuyên đề 12.1 ở Phase 3.7.',
+    notes: 'Sẽ bổ sung phân hệ tương tác 12.1B (Chỉnh lưu nửa chu kì, chỉnh lưu cầu 4 diode và tụ lọc nguồn RC) vào Chuyên đề 12.1.',
   },
   {
     id: 'kntt_g12_spec_b05',
@@ -3132,7 +3132,7 @@ const RAW_KNTT_LESSONS: readonly RawLessonSeed[] = [
     status: 'MISSING',
     linked: ['spec_12_3_intro_quantum'],
     cat: 'quantum_solid_state',
-    notes: 'Sẽ bổ sung phân hệ tương tác 12.3B (Giản đồ vùng hóa trị, vùng dẫn và độ rộng vùng cấm E_g của kim loại, bán dẫn Si/Ge và điện môi) vào Chuyên đề 12.3 ở Phase 3.7.',
+    notes: 'Sẽ bổ sung phân hệ tương tác 12.3B (Giản đồ vùng hóa trị, vùng dẫn và độ rộng vùng cấm E_g của kim loại, bán dẫn Si/Ge và điện môi) vào Chuyên đề 12.3.',
   },
 ] as const;
 

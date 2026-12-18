@@ -373,7 +373,7 @@ export const ExamPaperPdfPrintPortal: React.FC<ExamPaperPdfPrintPortalProps> = (
               </div>
               <div className="text-[12px] font-bold text-slate-900">
                 Môn: {paperData.subjectName}
-                {paperData.grade ? ` · Khối ${paperData.grade}` : ''}
+                {paperData.grade ? ` · ${paperData.grade}` : ''}
               </div>
               <div className="text-[10.5px] text-slate-500">
                 Ngày xuất bản: {exportDateLabel}

@@ -36,9 +36,6 @@ export const Navbar: React.FC<NavbarProps> = ({ onRefreshData, isRefreshing }) =
               <div>
                 <div className="flex items-center space-x-2">
                   <span className="text-xl font-bold tracking-tight text-slate-900">SmartExam</span>
-                  <span className="text-xs px-2 py-0.5 rounded-full font-semibold bg-blue-50 text-blue-700 border border-blue-200">
-                    Phase 1
-                  </span>
                 </div>
                 <p className="text-xs text-slate-500 hidden sm:block">
                   Nền tảng Quản lý & Thi trực tuyến thông minh

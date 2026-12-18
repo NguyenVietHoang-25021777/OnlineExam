@@ -4,6 +4,7 @@ import {
   buildExamPdfDocumentTitle,
   buildSanitizedExamPaperData,
   canStudentReviewOrExportExam,
+  formatExamGradeLabel,
   stripAnswerKeysFromQuestionForStudent,
 } from './examPaperExport';
 
@@ -354,6 +355,15 @@ test('buildExamPdfDocumentTitle sanitizes forbidden filename characters and appe
     { includeStudentAnswers: false }
   );
   assert.ok(title2.endsWith('- De thi'));
+});
+
+test('formatExamGradeLabel avoids duplicating "Khối" prefix', () => {
+  assert.equal(formatExamGradeLabel('Khối 12'), 'Khối 12');
+  assert.equal(formatExamGradeLabel('Khối Khối 12'), 'Khối 12');
+  assert.equal(formatExamGradeLabel('12'), 'Khối 12');
+  assert.equal(formatExamGradeLabel('Lớp 11'), 'Lớp 11');
+  assert.equal(formatExamGradeLabel('THCS'), 'Khối THCS');
+  assert.equal(formatExamGradeLabel('  '), undefined);
 });
 
 console.log(`All ${passed} examPaperExport tests passed!`);

@@ -359,7 +359,7 @@ export const ExamPaperReviewModal: React.FC<ExamPaperReviewModalProps> = ({
                   </div>
                   <div className="text-sm font-bold text-slate-900">
                     Môn: {paperData.subjectName}
-                    {paperData.grade ? ` · Khối ${paperData.grade}` : ''}
+                    {paperData.grade ? ` · ${paperData.grade}` : ''}
                   </div>
                 </div>
                 <div className="sm:text-right">

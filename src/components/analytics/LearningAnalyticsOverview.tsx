@@ -106,7 +106,7 @@ export const LearningAnalyticsOverview: React.FC<LearningAnalyticsOverviewProps>
           <div className="space-y-1">
             <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-bold bg-indigo-500/20 text-indigo-300 border border-indigo-400/30">
               <Brain className="w-3.5 h-3.5 text-indigo-400" />
-              <span>SmartExam Phase 4: Phân Tích Năng Lực & Phát Hiện Lỗ Hổng Bằng AI</span>
+              <span>Phân Tích Năng Lực & Phát Hiện Lỗ Hổng Bằng AI</span>
             </div>
             <h2 className="text-xl md:text-2xl font-black text-white">
               Báo cáo năng lực học tập: {studentName}
