@@ -52,11 +52,6 @@ jobs:
       - name: Production build
         run: npm run build
 
-      - name: 'notify vercel'
-        uses: 'vercel/repository-dispatch/actions/status@v1'
-        with:
-          name: Vercel - online-exam: lint
-
   firestore-rules:
     name: Firestore Security Rules Emulator
     runs-on: ubuntu-latest
