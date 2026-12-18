@@ -36,7 +36,7 @@ export function buildUploadedQuestionDiagram(
     fileId: uploaded.fileId,
     storagePath: uploaded.storagePath,
     referencedPath: file.name,
-    caption: isClipboard ? 'Ảnh dán từ clipboard' : `Hình minh họa (${file.name})`,
+    ...(isClipboard ? {} : { caption: `Hình minh họa (${file.name})` }),
     status: 'rendered',
     displaySize: 'md',
   };

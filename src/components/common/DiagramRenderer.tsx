@@ -88,6 +88,13 @@ export function computeImageUrlsFromDiagrams(diagrams: QuestionDiagram[]): strin
   return urls;
 }
 
+function getDisplayCaption(caption?: string): string | undefined {
+  const trimmed = typeof caption === 'string' ? caption.trim() : '';
+  if (!trimmed) return undefined;
+  if (trimmed.toLowerCase() === 'ảnh dán từ clipboard') return undefined;
+  return trimmed;
+}
+
 function getSourceBadge(sourceType: QuestionDiagram['sourceType']): {
   label: string;
   badgeClass: string;
@@ -192,7 +199,7 @@ const SafeDiagramImage: React.FC<SafeDiagramImageProps> = ({
         <ImageIcon className="w-4 h-4 shrink-0 text-slate-400" />
         <span>
           {printMode
-            ? `Không thể tải hình ảnh minh họa${diagram.caption ? ` (${diagram.caption})` : ''}.`
+            ? `Không thể tải hình ảnh minh họa${getDisplayCaption(diagram.caption) ? ` (${getDisplayCaption(diagram.caption)})` : ''}.`
             : 'Không thể hiển thị hình ảnh. Vui lòng tải lại hoặc thay ảnh khác.'}
         </span>
       </div>
@@ -534,6 +541,7 @@ export const DiagramRenderer: React.FC<DiagramRendererProps> = ({
         >
           {effectiveDiagrams.map((diag, idx) => {
             const badge = getSourceBadge(diag.sourceType);
+            const displayCaption = getDisplayCaption(diag.caption);
             const isEditingThisTikz = editingTikzId === diag.id;
             const isShowingRaw = showRawSourceId === diag.id;
             const isUploadingThis = uploadingTargetId === diag.id;
@@ -554,9 +562,9 @@ export const DiagramRenderer: React.FC<DiagramRendererProps> = ({
               >
                 {/* Header bar (simplified in option variant when read-only; caption-only in printMode) */}
                 {printMode
-                  ? diag.caption && (
+                  ? displayCaption && (
                       <div className="px-3 py-1 bg-slate-50/70 border-b border-slate-100 text-[11px] font-medium text-slate-600">
-                        {diag.caption}
+                        {displayCaption}
                       </div>
                     )
                   : (!isOptionVariant || effectiveEditable) && (
@@ -569,9 +577,9 @@ export const DiagramRenderer: React.FC<DiagramRendererProps> = ({
                               {badge.label}
                             </span>
                           )}
-                          {diag.caption && (
+                          {displayCaption && (
                             <span className="text-[11px] font-medium text-slate-600 truncate">
-                              {diag.caption}
+                              {displayCaption}
                             </span>
                           )}
                           {diag.referencedPath && diag.sourceType === 'includegraphics' && (
@@ -736,7 +744,7 @@ export const DiagramRenderer: React.FC<DiagramRendererProps> = ({
                           (diag.imageUrl && resolvedUrlOverrides?.[diag.imageUrl]) ||
                           undefined
                         }
-                        alt={diag.caption || 'Hình minh họa câu hỏi'}
+                        alt={displayCaption || 'Hình minh họa câu hỏi'}
                         className={`object-contain rounded-lg border border-slate-100 ${heightCls} max-w-full w-auto mx-auto ${
                           printMode ? '' : 'transition-transform group-hover:scale-[1.01]'
                         }`}
@@ -956,7 +964,7 @@ export const DiagramRenderer: React.FC<DiagramRendererProps> = ({
               <div className="flex items-center gap-2.5 min-w-0">
                 <Eye className="w-4 h-4 text-indigo-600 shrink-0" />
                 <span className="font-bold text-sm text-slate-800 truncate">
-                  {zoomedDiagram.caption || 'Xem chi tiết hình vẽ toán học'}
+                  {getDisplayCaption(zoomedDiagram.caption) || 'Xem chi tiết hình vẽ'}
                 </span>
               </div>
 
@@ -1006,7 +1014,7 @@ export const DiagramRenderer: React.FC<DiagramRendererProps> = ({
                 {zoomedDiagram.imageUrl ? (
                   <SafeDiagramImage
                     diagram={zoomedDiagram}
-                    alt={zoomedDiagram.caption || 'Hình phóng to'}
+                    alt={getDisplayCaption(zoomedDiagram.caption) || 'Hình phóng to'}
                     className="max-w-full max-h-[65vh] object-contain"
                   />
                 ) : zoomedDiagram.svgContent ? (
