@@ -20,7 +20,9 @@ import {
   Users,
   History,
   RefreshCw,
-  Eye
+  Eye,
+  FileText,
+  FileDown
 } from 'lucide-react';
 import {
   Examination,
@@ -67,6 +69,8 @@ import {
 } from '../../utils/examAttempts';
 import { parseExamDeadlineMs } from '../../utils/examDeadline';
 import { ExamLeaderboardModal } from './ExamLeaderboardModal';
+import { ExamPaperReviewModal } from './ExamPaperReviewModal';
+import { canStudentReviewOrExportExam } from '../../utils/examPaperExport';
 
 interface OnlineExamEngineProps {
   exam: Examination;
@@ -172,6 +176,10 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
   const [retakeErrorMsg, setRetakeErrorMsg] = useState<string | null>(null);
   const [loadingHistoryAttemptId, setLoadingHistoryAttemptId] = useState<string | null>(null);
   const [resultQuestionFilter, setResultQuestionFilter] = useState<'all' | 'wrong' | 'correct'>('all');
+  const [reviewPaperModalState, setReviewPaperModalState] = useState<{
+    open: boolean;
+    autoPrint: boolean;
+  }>({ open: false, autoPrint: false });
 
   const isStandard10Pt =
     exam.examTemplateType === 'standard_10pt' || exam.templateType === 'standard_10pt';
@@ -971,6 +979,26 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
                 ? new Date(completedAttempt.submitTime).toLocaleString('vi-VN')
                 : 'Vừa xong'}
             </p>
+            {canStudentReviewOrExportExam(exam, [safeCompletedAttempt, ...studentAttemptsHistory]).allowed && (
+              <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setReviewPaperModalState({ open: true, autoPrint: false })}
+                  className="px-4 py-2 rounded-xl text-xs sm:text-sm font-bold bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 inline-flex items-center gap-2 transition-colors cursor-pointer"
+                >
+                  <FileText className="w-4 h-4" />
+                  <span>Xem lại đề thi đầy đủ</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setReviewPaperModalState({ open: true, autoPrint: true })}
+                  className="px-4 py-2 rounded-xl text-xs sm:text-sm font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm inline-flex items-center gap-2 transition-colors cursor-pointer"
+                >
+                  <FileDown className="w-4 h-4" />
+                  <span>Xuất đề ra file PDF</span>
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Primary Score & Rank Card */}
@@ -1502,6 +1530,16 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
                 </span>
               </button>
             )}
+            {canStudentReviewOrExportExam(exam, [safeCompletedAttempt, ...studentAttemptsHistory]).allowed && (
+              <button
+                type="button"
+                onClick={() => setReviewPaperModalState({ open: true, autoPrint: false })}
+                className="px-5 py-2.5 rounded-xl text-sm font-bold bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 flex items-center gap-2 transition-colors cursor-pointer"
+              >
+                <FileDown className="w-4 h-4" />
+                <span>Xem lại đề / Xuất PDF</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setIsLeaderboardModalOpen(true)}
@@ -1532,6 +1570,21 @@ export const OnlineExamEngine: React.FC<OnlineExamEngineProps> = ({
             initialAttempts={mergedAttemptsForLeaderboard}
           />
         )}
+
+        {reviewPaperModalState.open &&
+          canStudentReviewOrExportExam(exam, [safeCompletedAttempt, ...studentAttemptsHistory]).allowed && (
+            <ExamPaperReviewModal
+              isOpen={reviewPaperModalState.open}
+              onClose={() => setReviewPaperModalState({ open: false, autoPrint: false })}
+              exam={exam}
+              viewerRole="student"
+              attempt={safeCompletedAttempt}
+              studentName={student.fullName}
+              studentClassName={safeCompletedAttempt.className}
+              callerUid={student.userId || student.id}
+              autoStartPrint={reviewPaperModalState.autoPrint}
+            />
+          )}
       </div>
     );
   }

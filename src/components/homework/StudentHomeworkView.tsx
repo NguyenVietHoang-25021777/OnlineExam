@@ -18,7 +18,8 @@ import {
   School,
   RefreshCw,
   History,
-  Eye
+  Eye,
+  FileDown
 } from 'lucide-react';
 import {
   Assignment,
@@ -53,6 +54,8 @@ import {
   formatMaxAttemptsLabel
 } from '../../utils/examAttempts';
 import { ChapterFilterBar } from '../common/ChapterFilterBar';
+import { ExamPaperReviewModal } from '../exams/ExamPaperReviewModal';
+import { canStudentReviewOrExportExam } from '../../utils/examPaperExport';
 
 interface StudentHomeworkViewProps {
   assignments: Assignment[];
@@ -123,6 +126,10 @@ const StudentHomeworkView: React.FC<StudentHomeworkViewProps> = ({
   const [isUploadingFile, setIsUploadingFile] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<number>(0);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [reviewPaperTarget, setReviewPaperTarget] = useState<{
+    exam: Examination;
+    attempt: ExamAttempt;
+  } | null>(null);
 
   // Unified filters
   const [categoryTab, setCategoryTab] = useState<'all' | PracticeCategory>('all');
@@ -1096,19 +1103,36 @@ const StudentHomeworkView: React.FC<StudentHomeworkViewProps> = ({
                         </span>
                       )}
                       {item.attemptSummary.completedCount > 0 && item.attemptSummary.officialAttempt && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onStartExam(item.rawExam!, {
-                              mode: 'view_result',
-                              attemptId: item.attemptSummary!.officialAttempt!.id
-                            })
-                          }
-                          className="px-3 py-2 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 transition cursor-pointer flex items-center gap-1.5"
-                        >
-                          <Eye className="w-3.5 h-3.5" />
-                          <span>Xem kết quả</span>
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onStartExam(item.rawExam!, {
+                                mode: 'view_result',
+                                attemptId: item.attemptSummary!.officialAttempt!.id
+                              })
+                            }
+                            className="px-3 py-2 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 transition cursor-pointer flex items-center gap-1.5"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>Xem kết quả</span>
+                          </button>
+                          {canStudentReviewOrExportExam(item.rawExam, examAttempts).allowed && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setReviewPaperTarget({
+                                  exam: item.rawExam!,
+                                  attempt: item.attemptSummary!.officialAttempt!
+                                })
+                              }
+                              className="px-3 py-2 rounded-xl text-xs font-bold bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 transition cursor-pointer flex items-center gap-1.5"
+                            >
+                              <FileDown className="w-3.5 h-3.5" />
+                              <span>Xem đề / PDF</span>
+                            </button>
+                          )}
+                        </>
                       )}
                       <button
                         type="button"
@@ -1284,6 +1308,19 @@ const StudentHomeworkView: React.FC<StudentHomeworkViewProps> = ({
             </form>
           </div>
         </div>
+      )}
+
+      {reviewPaperTarget && (
+        <ExamPaperReviewModal
+          isOpen={true}
+          onClose={() => setReviewPaperTarget(null)}
+          exam={reviewPaperTarget.exam}
+          viewerRole="student"
+          attempt={reviewPaperTarget.attempt}
+          studentName={student.fullName}
+          studentClassName={reviewPaperTarget.attempt.className}
+          callerUid={student.userId || student.id}
+        />
       )}
     </div>
   );

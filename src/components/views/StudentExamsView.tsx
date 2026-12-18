@@ -14,7 +14,8 @@ import {
   RefreshCw,
   History,
   Eye,
-  PenTool
+  PenTool,
+  FileDown
 } from 'lucide-react';
 import {
   Examination,
@@ -46,6 +47,8 @@ import {
   formatMaxAttemptsLabel
 } from '../../utils/examAttempts';
 import { ChapterFilterBar } from '../common/ChapterFilterBar';
+import { ExamPaperReviewModal } from '../exams/ExamPaperReviewModal';
+import { canStudentReviewOrExportExam } from '../../utils/examPaperExport';
 
 interface StudentExamsViewProps {
   examinations: Examination[];
@@ -75,6 +78,10 @@ const StudentExamsView: React.FC<StudentExamsViewProps> = ({
   onOpenCorrection
 }) => {
   const [selectedLeaderboardExam, setSelectedLeaderboardExam] = useState<Examination | null>(null);
+  const [reviewPaperTarget, setReviewPaperTarget] = useState<{
+    exam: Examination;
+    attempt: ExamAttempt;
+  } | null>(null);
   const [categoryTab, setCategoryTab] = useState<'all' | PracticeCategory>('all');
   const [subjectFilter, setSubjectFilter] = useState<string>('all');
   const [chapterFilter, setChapterFilter] = useState<string>('all');
@@ -706,6 +713,18 @@ const StudentExamsView: React.FC<StudentExamsViewProps> = ({
                           >
                             Xem chi tiết
                           </button>
+                          {canStudentReviewOrExportExam(exam, myAttempts).allowed && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setReviewPaperTarget({ exam, attempt: officialAttempt })
+                              }
+                              className="py-2 px-3 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer"
+                            >
+                              <FileDown className="w-3.5 h-3.5" />
+                              <span>Xem lại đề / PDF</span>
+                            </button>
+                          )}
                           {onOpenCorrection && (
                             <button
                               type="button"
@@ -772,6 +791,20 @@ const StudentExamsView: React.FC<StudentExamsViewProps> = ({
           approvedClassIds={Array.from(effectiveClassIds)}
           students={[student]}
           initialAttempts={attempts.filter(a => a.examId === selectedLeaderboardExam.id)}
+        />
+      )}
+
+      {/* Post-Exam Paper Review & PDF Export Modal (Completed Exams Only) */}
+      {reviewPaperTarget && (
+        <ExamPaperReviewModal
+          isOpen={true}
+          onClose={() => setReviewPaperTarget(null)}
+          exam={reviewPaperTarget.exam}
+          viewerRole="student"
+          attempt={reviewPaperTarget.attempt}
+          studentName={student.fullName}
+          studentClassName={reviewPaperTarget.attempt.className}
+          callerUid={student.userId || student.id}
         />
       )}
     </div>

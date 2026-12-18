@@ -25,7 +25,8 @@ import {
   ArrowLeft,
   Calendar,
   BarChart3,
-  Activity
+  Activity,
+  FileDown
 } from 'lucide-react';
 import {
   Examination,
@@ -53,6 +54,7 @@ import { ExamEditorModal } from './ExamEditorModal';
 import { ExamMonitorDashboard } from './ExamMonitorDashboard';
 import { ExamDocumentUploadModal } from './ExamDocumentUploadModal';
 import { ExamLeaderboardModal } from './ExamLeaderboardModal';
+import { ExamPaperReviewModal } from './ExamPaperReviewModal';
 import { ClassificationEditorModal } from '../common/ClassificationEditorModal';
 import { PracticeCategoryFilterBar } from '../common/PracticeCategoryFilterBar';
 import { ChapterFilterBar } from '../common/ChapterFilterBar';
@@ -133,6 +135,7 @@ export const ExamManagement: React.FC<ExamManagementProps> = ({
   const [isMonitoringPickerOpen, setIsMonitoringPickerOpen] = useState(false);
   const [monitoringSearch, setMonitoringSearch] = useState('');
   const [leaderboardExam, setLeaderboardExam] = useState<Examination | null>(null);
+  const [reviewPaperExam, setReviewPaperExam] = useState<Examination | null>(null);
   const [classifyingExam, setClassifyingExam] = useState<Examination | null>(null);
   const [confirmDeleteExam, setConfirmDeleteExam] = useState<Examination | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
@@ -844,6 +847,16 @@ export const ExamManagement: React.FC<ExamManagementProps> = ({
                       </button>
 
                       <button
+                        type="button"
+                        onClick={() => setReviewPaperExam(exam)}
+                        className="px-2 py-1 text-[11px] font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-lg transition-colors flex items-center gap-1 cursor-pointer"
+                        title="Xem lại toàn bộ đề thi và xuất file PDF"
+                      >
+                        <FileDown className="w-3.5 h-3.5" />
+                        <span>Xuất PDF</span>
+                      </button>
+
+                      <button
                         onClick={() => handleOpenEdit(exam)}
                         className="p-1.5 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors"
                         title="Chỉnh sửa kỳ thi"
@@ -1014,6 +1027,16 @@ export const ExamManagement: React.FC<ExamManagementProps> = ({
               showToast('Đã cập nhật phân loại và chương học cho kỳ thi!');
             }
           }}
+        />
+      )}
+      {/* Teacher Exam Paper Review & PDF Export Modal */}
+      {reviewPaperExam && (
+        <ExamPaperReviewModal
+          isOpen={true}
+          onClose={() => setReviewPaperExam(null)}
+          exam={examinations.find(e => e.id === reviewPaperExam.id) || reviewPaperExam}
+          viewerRole="teacher"
+          callerUid={teacherId}
         />
       )}
     </div>

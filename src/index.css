@@ -153,4 +153,28 @@
   #smartexam-pdf-print-root .math-renderer .katex {
     color: #0f172a !important;
   }
+
+  #smartexam-pdf-print-root .smartexam-exam-paper-sheet {
+    display: block !important;
+    width: 100% !important;
+    max-width: none !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+    overflow: visible !important;
+  }
+
+  #smartexam-pdf-print-root .smartexam-exam-section-heading {
+    break-after: avoid !important;
+    page-break-after: avoid !important;
+  }
+
+  #smartexam-pdf-print-root .smartexam-exam-question-block {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+
+  #smartexam-pdf-print-root .smartexam-exam-answer-key-page {
+    break-before: page !important;
+    page-break-before: always !important;
+  }
 }
