@@ -31,7 +31,8 @@ import {
   Download,
   Send,
   MessageSquare,
-  Trophy
+  Trophy,
+  Megaphone
 } from 'lucide-react';
 import {
   ClassRoom,
@@ -48,6 +49,7 @@ import { ClassModal } from './ClassModal';
 import { StudentModal } from '../students/StudentModal';
 import { downloadFileWithAuth } from '../../services/dbService';
 import { ClassChatPanel } from './ClassChatPanel';
+import { ClassAnnouncementsBoard } from './ClassAnnouncementsBoard';
 import { openFloatingClassChat } from './FloatingClassChatWidget';
 import { ExamLeaderboardModal } from '../exams/ExamLeaderboardModal';
 import { getCanonicalClassStudents } from '../../utils/dashboardMetrics';
@@ -154,6 +156,8 @@ const ClassManagement: React.FC<ClassManagementProps> = ({
   const [rosterSearch, setRosterSearch] = useState('');
   const [selectedAddExistingStudentId, setSelectedAddExistingStudentId] = useState('');
   const [leaderboardExam, setLeaderboardExam] = useState<Examination | null>(null);
+  const [announcementTriggerKey, setAnnouncementTriggerKey] = useState(0);
+  const [preselectedAnnouncementStudentId, setPreselectedAnnouncementStudentId] = useState<string | null>(null);
 
   // Selected student inside Class Details for Student Performance & Submissions Drawer/Modal
   const [inspectingStudentId, setInspectingStudentId] = useState<string | null>(null);
@@ -491,6 +495,8 @@ const ClassManagement: React.FC<ClassManagementProps> = ({
                 onClick={() => {
                   setSelectedClassId(null);
                   setInspectingStudentId(null);
+                  setAnnouncementTriggerKey(0);
+                  setPreselectedAnnouncementStudentId(null);
                 }}
                 className="p-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 transition flex items-center gap-1.5 text-sm font-bold shrink-0"
               >
@@ -529,6 +535,17 @@ const ClassManagement: React.FC<ClassManagementProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setPreselectedAnnouncementStudentId(null);
+                  setAnnouncementTriggerKey(k => k + 1);
+                }}
+                className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold shadow-sm transition cursor-pointer"
+              >
+                <Megaphone className="w-4 h-4" />
+                <span>Thông báo / Nhắc làm bài</span>
+              </button>
               {onNavigateToAssignments && (
                 <button
                   onClick={() => onNavigateToAssignments(selectedClass.id)}
@@ -619,6 +636,22 @@ const ClassManagement: React.FC<ClassManagementProps> = ({
             </div>
           </div>
         </div>
+
+        {/* Always-Visible Class Announcements & Homework/Exam Reminders Board */}
+        <ClassAnnouncementsBoard
+          mode="teacher"
+          classRoom={selectedClass}
+          authorName={
+            creatorTeacherName || resolveClassTeacherDisplayName(selectedClass, teacherProfiles)
+          }
+          classStudents={selectedClassData.enrolledStudents}
+          classJoinRequests={selectedClassData.classJoinRequests}
+          classAssignments={selectedClassData.classAssignments}
+          classExaminations={selectedClassData.classExams}
+          showToast={showToast}
+          composerTriggerKey={announcementTriggerKey}
+          preselectedStudentId={preselectedAnnouncementStudentId}
+        />
 
         {/* Sub-navigation Tabs inside Class Details */}
         <div className="flex flex-wrap items-center gap-2 bg-white p-2 rounded-2xl border border-slate-200 shadow-sm">
@@ -930,6 +963,17 @@ const ClassManagement: React.FC<ClassManagementProps> = ({
                             onClick={e => e.stopPropagation()}
                           >
                             <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPreselectedAnnouncementStudentId(student.id);
+                                  setAnnouncementTriggerKey(k => k + 1);
+                                }}
+                                className="p-1.5 rounded-lg text-amber-600 hover:text-amber-700 hover:bg-amber-50 transition cursor-pointer"
+                                title={`Gửi thông báo nhắc riêng cho ${student.fullName}`}
+                              >
+                                <Megaphone className="w-3.5 h-3.5" />
+                              </button>
                               <button
                                 onClick={() => setInspectingStudentId(student.id)}
                                 className="px-2.5 py-1.5 rounded-lg text-xs font-bold text-blue-600 hover:bg-blue-50 transition inline-flex items-center gap-1"
@@ -2051,6 +2095,8 @@ const ClassManagement: React.FC<ClassManagementProps> = ({
                 onClick={() => {
                   setSelectedClassId(cls.id);
                   setDetailTab('roster');
+                  setAnnouncementTriggerKey(0);
+                  setPreselectedAnnouncementStudentId(null);
                 }}
                 className={`bg-white rounded-2xl border transition-all duration-200 flex flex-col justify-between overflow-hidden shadow-sm hover:shadow-md cursor-pointer ${
                   cls.status === 'archived'
@@ -2188,7 +2234,22 @@ const ClassManagement: React.FC<ClassManagementProps> = ({
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={e => {
+                        e.stopPropagation();
+                        setSelectedClassId(cls.id);
+                        setDetailTab('roster');
+                        setPreselectedAnnouncementStudentId(null);
+                        setAnnouncementTriggerKey(k => k + 1);
+                      }}
+                      title="Đăng thông báo nhắc làm bài cho lớp này"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-700 text-xs font-bold transition cursor-pointer"
+                    >
+                      <Megaphone className="w-3.5 h-3.5" />
+                      <span>Thông báo</span>
+                    </button>
                     <button
                       type="button"
                       onClick={e => {
@@ -2198,9 +2259,9 @@ const ClassManagement: React.FC<ClassManagementProps> = ({
                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold transition cursor-pointer"
                     >
                       <MessageSquare className="w-3.5 h-3.5" />
-                      <span>Trò chuyện</span>
+                      <span>Chat</span>
                     </button>
-                    <span className="inline-flex items-center gap-0.5 text-xs font-bold text-blue-600">
+                    <span className="inline-flex items-center gap-0.5 text-xs font-bold text-blue-600 ml-0.5">
                       <span>Quản lý</span>
                       <ChevronRight className="w-4 h-4" />
                     </span>

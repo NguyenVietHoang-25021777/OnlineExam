@@ -82,10 +82,21 @@ import {
   ExtractionJob,
   ExtractionJobMode,
   ClassMessage,
+  ClassAnnouncement,
+  ClassAnnouncementPriority,
+  ClassAnnouncementLinkedType,
+  ClassAnnouncementAudienceType,
   LeaderboardVisibilityMode,
   UserRole,
   UserProfile
 } from '../types';
+import {
+  CLASS_ANNOUNCEMENT_LIMITS,
+  sanitizeTargetIdList,
+  sanitizeTargetNameList,
+  sortClassAnnouncements,
+  validateAndSanitizeAnnouncementInput,
+} from '../utils/classAnnouncements';
 import {
   extractTeacherNameFromProfile,
   isGenericOrInvalidTeacherName,
@@ -118,6 +129,7 @@ export const CLASSES_COLLECTION = 'classes';
 export const CLASS_JOIN_REQUESTS_COLLECTION = 'class_join_requests';
 export const CLASS_ENROLLMENTS_COLLECTION = 'class_enrollments';
 export const CLASS_MESSAGES_COLLECTION = 'class_messages';
+export const CLASS_ANNOUNCEMENTS_COLLECTION = 'class_announcements';
 export const SUBJECTS_COLLECTION = 'subjects';
 export const TOPICS_COLLECTION = 'topics';
 export const SKILLS_COLLECTION = 'skills';
@@ -3700,6 +3712,387 @@ export async function deleteClassMessage(
   } catch (error: any) {
     if (error?.code === 'permission-denied') {
       throw new Error('Từ chối truy cập: Chỉ Giáo viên phụ trách lớp hoặc Quản trị viên mới có quyền xóa tin nhắn.');
+    }
+    handleFirestoreError(error, OperationType.DELETE, docPath);
+    throw error;
+  }
+}
+
+// ============================================================================
+// CLASS ANNOUNCEMENTS & HOMEWORK/EXAM REMINDERS
+// ============================================================================
+
+export const MAX_CLASS_ANNOUNCEMENTS_QUERY = 50;
+
+function mapAnnouncementDoc(docSnap: { id: string; data: () => Record<string, any> }): ClassAnnouncement {
+  const data = docSnap.data();
+  const createdAtStr = data.createdAt || new Date().toISOString();
+  const createdAtMs =
+    typeof data.createdAtMs === 'number'
+      ? data.createdAtMs
+      : new Date(createdAtStr).getTime() || 0;
+  const audienceType: ClassAnnouncementAudienceType =
+    data.audienceType === 'specific' ? 'specific' : 'all';
+
+  return {
+    id: docSnap.id,
+    classId: data.classId,
+    className: data.className,
+    teacherId: data.teacherId,
+    authorName: data.authorName || 'Giáo viên',
+    title: data.title || '',
+    content: data.content || '',
+    priority:
+      data.priority === 'important' || data.priority === 'general'
+        ? data.priority
+        : 'reminder',
+    isPinned: Boolean(data.isPinned),
+    audienceType,
+    ...(Array.isArray(data.targetStudentIds) && data.targetStudentIds.length > 0
+      ? { targetStudentIds: data.targetStudentIds }
+      : {}),
+    ...(Array.isArray(data.targetStudentNames) && data.targetStudentNames.length > 0
+      ? { targetStudentNames: data.targetStudentNames }
+      : {}),
+    ...(data.linkedItemType === 'assignment' || data.linkedItemType === 'examination'
+      ? { linkedItemType: data.linkedItemType }
+      : {}),
+    ...(data.linkedItemId ? { linkedItemId: data.linkedItemId } : {}),
+    ...(data.linkedItemTitle ? { linkedItemTitle: data.linkedItemTitle } : {}),
+    ...(data.dueAt ? { dueAt: data.dueAt } : {}),
+    createdAt: createdAtStr,
+    createdAtMs,
+    updatedAt: data.updatedAt || createdAtStr,
+  };
+}
+
+/**
+ * Subscribes in real time to announcements/reminders posted for a specific class.
+ * - For teachers/admins: listens to all announcements in the class (both class-wide and per-student).
+ * - For students: runs two zero-composite-index queries aligned with Firestore security rules:
+ *   1) Class-wide announcements (`classId == X && audienceType == 'all'`)
+ *   2) Private announcements targeted directly to this student (`targetStudentIds array-contains auth.uid`),
+ *      filtered to `classId == X`.
+ */
+export function subscribeToClassAnnouncements(
+  classId: string,
+  onUpdate: (announcements: ClassAnnouncement[]) => void,
+  onError?: (error: Error) => void,
+  options?: { role?: 'teacher' | 'student' }
+): () => void {
+  if (!classId || !isClientAuthorized()) {
+    onUpdate([]);
+    return () => {};
+  }
+
+  const role = options?.role || 'teacher';
+
+  if (role === 'student') {
+    const authUid = auth.currentUser?.uid || '';
+    const broadcastMap = new Map<string, ClassAnnouncement>();
+    const directMap = new Map<string, ClassAnnouncement>();
+    let broadcastReady = false;
+    let directReady = !authUid;
+
+    const emitMerged = () => {
+      if (!broadcastReady && !directReady) return;
+      const merged = new Map<string, ClassAnnouncement>();
+      broadcastMap.forEach((v, k) => merged.set(k, v));
+      directMap.forEach((v, k) => merged.set(k, v));
+      onUpdate(sortClassAnnouncements(Array.from(merged.values())));
+    };
+
+    const qBroadcast = query(
+      collection(db, CLASS_ANNOUNCEMENTS_COLLECTION),
+      where('classId', '==', classId),
+      where('audienceType', '==', 'all'),
+      limit(MAX_CLASS_ANNOUNCEMENTS_QUERY)
+    );
+
+    const unsubBroadcast = onSnapshot(
+      qBroadcast,
+      snapshot => {
+        broadcastMap.clear();
+        snapshot.forEach(docSnap => {
+          broadcastMap.set(docSnap.id, mapAnnouncementDoc(docSnap));
+        });
+        broadcastReady = true;
+        emitMerged();
+      },
+      err => {
+        console.warn('[subscribeToClassAnnouncements Broadcast Error]', err);
+        broadcastReady = true;
+        emitMerged();
+        if (onError) onError(err as Error);
+      }
+    );
+
+    let unsubDirect = () => {};
+    if (authUid) {
+      const qDirect = query(
+        collection(db, CLASS_ANNOUNCEMENTS_COLLECTION),
+        where('targetStudentIds', 'array-contains', authUid),
+        limit(MAX_CLASS_ANNOUNCEMENTS_QUERY)
+      );
+
+      unsubDirect = onSnapshot(
+        qDirect,
+        snapshot => {
+          directMap.clear();
+          snapshot.forEach(docSnap => {
+            const mapped = mapAnnouncementDoc(docSnap);
+            if (mapped.classId === classId) {
+              directMap.set(docSnap.id, mapped);
+            }
+          });
+          directReady = true;
+          emitMerged();
+        },
+        err => {
+          console.warn('[subscribeToClassAnnouncements Direct Error]', err);
+          directReady = true;
+          emitMerged();
+        }
+      );
+    }
+
+    return () => {
+      unsubBroadcast();
+      unsubDirect();
+    };
+  }
+
+  const q = query(
+    collection(db, CLASS_ANNOUNCEMENTS_COLLECTION),
+    where('classId', '==', classId),
+    limit(MAX_CLASS_ANNOUNCEMENTS_QUERY)
+  );
+
+  const unsubscribe = onSnapshot(
+    q,
+    snapshot => {
+      const items: ClassAnnouncement[] = [];
+      snapshot.forEach(docSnap => {
+        items.push(mapAnnouncementDoc(docSnap));
+      });
+      onUpdate(sortClassAnnouncements(items));
+    },
+    err => {
+      console.warn('[subscribeToClassAnnouncements Error]', err);
+      if (onError) onError(err as Error);
+    }
+  );
+
+  return unsubscribe;
+}
+
+/**
+ * Creates a new teacher announcement / reminder for a class (class-wide or targeted to specific students).
+ */
+export async function createClassAnnouncement(params: {
+  classId: string;
+  className?: string;
+  authorName?: string;
+  title: string;
+  content: string;
+  priority?: ClassAnnouncementPriority;
+  isPinned?: boolean;
+  audienceType?: ClassAnnouncementAudienceType;
+  targetStudentIds?: string[] | null;
+  targetStudentNames?: string[] | null;
+  linkedItemType?: ClassAnnouncementLinkedType | null;
+  linkedItemId?: string | null;
+  linkedItemTitle?: string | null;
+  dueAt?: string | null;
+}): Promise<ClassAnnouncement> {
+  if (!isClientAuthorized() || !auth.currentUser?.uid) {
+    throw new Error('Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.');
+  }
+  if (!params.classId) {
+    throw new Error('Không xác định được lớp học cần đăng thông báo.');
+  }
+
+  const validated = validateAndSanitizeAnnouncementInput(params);
+  if (!validated.ok) {
+    throw new Error(validated.error);
+  }
+
+  const now = new Date();
+  const createdAt = now.toISOString();
+  const createdAtMs = now.getTime();
+  const id = `ann_${createdAtMs}_${Math.random().toString(36).substring(2, 8)}`;
+
+  const announcement: ClassAnnouncement = {
+    id,
+    classId: params.classId,
+    ...(params.className
+      ? { className: params.className.trim().slice(0, CLASS_ANNOUNCEMENT_LIMITS.classNameMax) }
+      : {}),
+    teacherId: auth.currentUser.uid,
+    authorName: (params.authorName || auth.currentUser.displayName || 'Giáo viên')
+      .trim()
+      .slice(0, CLASS_ANNOUNCEMENT_LIMITS.authorNameMax),
+    title: validated.data.title,
+    content: validated.data.content,
+    priority: validated.data.priority,
+    isPinned: validated.data.isPinned,
+    audienceType: validated.data.audienceType,
+    ...(validated.data.targetStudentIds ? { targetStudentIds: validated.data.targetStudentIds } : {}),
+    ...(validated.data.targetStudentNames ? { targetStudentNames: validated.data.targetStudentNames } : {}),
+    ...(validated.data.linkedItemType ? { linkedItemType: validated.data.linkedItemType } : {}),
+    ...(validated.data.linkedItemId ? { linkedItemId: validated.data.linkedItemId } : {}),
+    ...(validated.data.linkedItemTitle ? { linkedItemTitle: validated.data.linkedItemTitle } : {}),
+    ...(validated.data.dueAt ? { dueAt: validated.data.dueAt } : {}),
+    createdAt,
+    createdAtMs,
+    updatedAt: createdAt,
+  };
+
+  const docPath = `${CLASS_ANNOUNCEMENTS_COLLECTION}/${id}`;
+  try {
+    await setDoc(doc(db, CLASS_ANNOUNCEMENTS_COLLECTION, id), stripUndefinedFields(announcement));
+    return announcement;
+  } catch (error: any) {
+    if (error?.code === 'permission-denied') {
+      throw new Error('Chỉ giáo viên phụ trách lớp hoặc quản trị viên mới có quyền đăng thông báo.');
+    }
+    handleFirestoreError(error, OperationType.CREATE, docPath);
+    throw error;
+  }
+}
+
+/**
+ * Updates an existing class announcement (content, priority, pin state, audience targeting, or linked assignment/exam).
+ */
+export async function updateClassAnnouncement(
+  announcementId: string,
+  updates: {
+    title?: string;
+    content?: string;
+    priority?: ClassAnnouncementPriority;
+    isPinned?: boolean;
+    audienceType?: ClassAnnouncementAudienceType;
+    targetStudentIds?: string[] | null;
+    targetStudentNames?: string[] | null;
+    linkedItemType?: ClassAnnouncementLinkedType | null;
+    linkedItemId?: string | null;
+    linkedItemTitle?: string | null;
+    dueAt?: string | null;
+  }
+): Promise<void> {
+  if (!isClientAuthorized() || !auth.currentUser?.uid) {
+    throw new Error('Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.');
+  }
+  if (!announcementId) {
+    throw new Error('Thiếu mã thông báo cần cập nhật.');
+  }
+
+  const patch: Record<string, any> = {
+    updatedAt: new Date().toISOString(),
+  };
+
+  if (typeof updates.title === 'string') {
+    const cleanTitle = updates.title.trim();
+    if (!cleanTitle) throw new Error('Tiêu đề thông báo không được để trống.');
+    if (cleanTitle.length > CLASS_ANNOUNCEMENT_LIMITS.titleMax) {
+      throw new Error(`Tiêu đề thông báo tối đa ${CLASS_ANNOUNCEMENT_LIMITS.titleMax} ký tự.`);
+    }
+    patch.title = cleanTitle;
+  }
+
+  if (typeof updates.content === 'string') {
+    const cleanContent = updates.content.trim();
+    if (!cleanContent) throw new Error('Nội dung thông báo không được để trống.');
+    if (cleanContent.length > CLASS_ANNOUNCEMENT_LIMITS.contentMax) {
+      throw new Error(`Nội dung thông báo tối đa ${CLASS_ANNOUNCEMENT_LIMITS.contentMax} ký tự.`);
+    }
+    patch.content = cleanContent;
+  }
+
+  if (updates.priority) {
+    patch.priority = updates.priority;
+  }
+
+  if (typeof updates.isPinned === 'boolean') {
+    patch.isPinned = updates.isPinned;
+  }
+
+  if (updates.audienceType) {
+    if (updates.audienceType === 'specific') {
+      const cleanIds = sanitizeTargetIdList(updates.targetStudentIds);
+      if (cleanIds.length === 0) {
+        throw new Error('Vui lòng chọn ít nhất 1 học sinh nhận thông báo riêng.');
+      }
+      patch.audienceType = 'specific';
+      patch.targetStudentIds = cleanIds;
+      const cleanNames = sanitizeTargetNameList(updates.targetStudentNames);
+      patch.targetStudentNames = cleanNames.length > 0 ? cleanNames : deleteField();
+    } else {
+      patch.audienceType = 'all';
+      patch.targetStudentIds = deleteField();
+      patch.targetStudentNames = deleteField();
+    }
+  }
+
+  if ('linkedItemId' in updates || 'linkedItemType' in updates) {
+    const rawId = (updates.linkedItemId || '').trim();
+    const rawType = updates.linkedItemType || null;
+    const rawTitle = (updates.linkedItemTitle || '').trim();
+    if (rawId && rawType) {
+      patch.linkedItemType = rawType;
+      patch.linkedItemId = rawId.slice(0, CLASS_ANNOUNCEMENT_LIMITS.linkedItemIdMax);
+      if (rawTitle) {
+        patch.linkedItemTitle = rawTitle.slice(0, CLASS_ANNOUNCEMENT_LIMITS.linkedItemTitleMax);
+      } else {
+        patch.linkedItemTitle = deleteField();
+      }
+    } else {
+      patch.linkedItemType = deleteField();
+      patch.linkedItemId = deleteField();
+      patch.linkedItemTitle = deleteField();
+    }
+  }
+
+  if ('dueAt' in updates) {
+    const rawDue = (updates.dueAt || '').trim();
+    if (rawDue) {
+      const parsedMs = new Date(rawDue).getTime();
+      patch.dueAt = Number.isNaN(parsedMs)
+        ? deleteField()
+        : new Date(parsedMs).toISOString().slice(0, CLASS_ANNOUNCEMENT_LIMITS.dueAtMax);
+    } else {
+      patch.dueAt = deleteField();
+    }
+  }
+
+  const docPath = `${CLASS_ANNOUNCEMENTS_COLLECTION}/${announcementId}`;
+  try {
+    await updateDoc(doc(db, CLASS_ANNOUNCEMENTS_COLLECTION, announcementId), patch);
+  } catch (error: any) {
+    if (error?.code === 'permission-denied') {
+      throw new Error('Bạn không có quyền chỉnh sửa thông báo này.');
+    }
+    handleFirestoreError(error, OperationType.UPDATE, docPath);
+    throw error;
+  }
+}
+
+/**
+ * Deletes a class announcement (authorized only for class owner teacher or admin).
+ */
+export async function deleteClassAnnouncement(announcementId: string): Promise<void> {
+  if (!isClientAuthorized()) {
+    throw new Error('Vui lòng đăng nhập để thực hiện thao tác này.');
+  }
+  if (!announcementId) {
+    throw new Error('Thiếu mã thông báo cần xóa.');
+  }
+  const docPath = `${CLASS_ANNOUNCEMENTS_COLLECTION}/${announcementId}`;
+  try {
+    await deleteDoc(doc(db, CLASS_ANNOUNCEMENTS_COLLECTION, announcementId));
+  } catch (error: any) {
+    if (error?.code === 'permission-denied') {
+      throw new Error('Chỉ giáo viên phụ trách lớp hoặc quản trị viên mới có quyền xóa thông báo.');
     }
     handleFirestoreError(error, OperationType.DELETE, docPath);
     throw error;

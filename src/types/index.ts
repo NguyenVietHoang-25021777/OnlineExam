@@ -981,5 +981,32 @@ export interface ClassEnrollment {
   status: 'pending' | 'approved' | 'rejected' | 'active' | 'dropped';
 }
 
+export type ClassAnnouncementPriority = 'reminder' | 'important' | 'general';
+export type ClassAnnouncementLinkedType = 'assignment' | 'examination';
+export type ClassAnnouncementAudienceType = 'all' | 'specific';
+
+export interface ClassAnnouncement {
+  id: string;
+  classId: string;
+  className?: string;
+  teacherId: string;
+  authorName?: string;
+  title: string;
+  content: string;
+  priority: ClassAnnouncementPriority;
+  isPinned: boolean;
+  audienceType: ClassAnnouncementAudienceType;
+  targetStudentIds?: string[];
+  targetStudentNames?: string[];
+  linkedItemType?: ClassAnnouncementLinkedType;
+  linkedItemId?: string;
+  linkedItemTitle?: string;
+  dueAt?: string;
+  createdAt: string;
+  createdAtMs: number;
+  updatedAt: string;
+}
+
+
 
 

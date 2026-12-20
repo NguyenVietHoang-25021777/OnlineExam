@@ -49,6 +49,7 @@ import {
   validateUploadFile
 } from '../../services/dbService';
 import { ClassChatPanel } from '../classes/ClassChatPanel';
+import { ClassAnnouncementsBoard } from '../classes/ClassAnnouncementsBoard';
 import { openFloatingClassChat } from '../classes/FloatingClassChatWidget';
 import { ExamLeaderboardModal } from '../exams/ExamLeaderboardModal';
 import { getCanonicalClassStudents } from '../../utils/dashboardMetrics';
@@ -427,6 +428,8 @@ const StudentClassesView: React.FC<StudentClassesViewProps> = ({
 
     return {
       unifiedItems,
+      classHomework,
+      classExaminations,
       classmates,
       classSubjects
     };
@@ -574,6 +577,20 @@ const StudentClassesView: React.FC<StudentClassesViewProps> = ({
             )}
           </div>
         </div>
+
+        {/* ALWAYS-VISIBLE CLASS ANNOUNCEMENTS & HOMEWORK/EXAM REMINDERS */}
+        <ClassAnnouncementsBoard
+          mode="student"
+          classRoom={selectedClass}
+          classAssignments={selectedClassWorkspace.classHomework}
+          classExaminations={selectedClassWorkspace.classExaminations}
+          homeworkSubmissions={homeworkSubmissions}
+          examAttempts={examAttempts}
+          studentUid={studentUid}
+          onOpenAssignment={handleOpenHomeworkModal}
+          onStartExam={onStartExam ? exam => onStartExam(exam) : undefined}
+          showToast={showToast}
+        />
 
         {/* WORKSPACE TAB 1: HOMEWORK & EXAMINATIONS ASSIGNED TO THIS CLASS */}
         {workspaceTab === 'items' && (

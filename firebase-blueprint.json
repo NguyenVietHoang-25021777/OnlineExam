@@ -512,6 +512,44 @@
         "id", "workspaceId", "teacherId", "examId", "questionDocId", "generation", "chunkIndex",
         "strokes", "strokeCount", "byteSizeEstimate", "schemaVersion", "updatedAt"
       ]
+    },
+    "ClassAnnouncement": {
+      "title": "ClassAnnouncement",
+      "description": "Teacher-authored class announcement and homework/exam reminder always displayed inside the classroom",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "classId": { "type": "string", "maxLength": 128 },
+        "className": { "type": "string", "maxLength": 200 },
+        "teacherId": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "maxLength": 200 },
+        "title": { "type": "string", "maxLength": 200 },
+        "content": { "type": "string", "maxLength": 3000 },
+        "priority": { "type": "string", "enum": ["reminder", "important", "general"] },
+        "isPinned": { "type": "boolean" },
+        "audienceType": { "type": "string", "enum": ["all", "specific"] },
+        "targetStudentIds": {
+          "type": "array",
+          "items": { "type": "string" },
+          "maxItems": 200
+        },
+        "targetStudentNames": {
+          "type": "array",
+          "items": { "type": "string" },
+          "maxItems": 200
+        },
+        "linkedItemType": { "type": "string", "enum": ["assignment", "examination"] },
+        "linkedItemId": { "type": "string", "maxLength": 128 },
+        "linkedItemTitle": { "type": "string", "maxLength": 300 },
+        "dueAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "createdAtMs": { "type": "number" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": [
+        "id", "classId", "teacherId", "title", "content", "priority", "isPinned",
+        "audienceType", "createdAt", "createdAtMs", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -608,6 +646,10 @@
     "/class_messages/{messageId}": {
       "schema": "ClassMessage",
       "description": "Real-time class chat messages scoped to class members and teachers"
+    },
+    "/class_announcements/{announcementId}": {
+      "schema": "ClassAnnouncement",
+      "description": "Teacher-authored class announcements and homework/exam reminders always visible to class members"
     },
     "/exam_correction_workspaces/{workspaceId}": {
       "schema": "ExamCorrectionWorkspace",

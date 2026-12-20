@@ -622,6 +622,37 @@ service cloud.firestore {
         isValidOptionalNumber(data, 'createdAtMs', 0, 9999999999999);
     }
 
+    function isValidClassAnnouncement(data) {
+      return data.keys().size() <= 20 &&
+        data.keys().hasOnly([
+          'id', 'classId', 'className', 'teacherId', 'authorName',
+          'title', 'content', 'priority', 'isPinned',
+          'audienceType', 'targetStudentIds', 'targetStudentNames',
+          'linkedItemType', 'linkedItemId', 'linkedItemTitle', 'dueAt',
+          'createdAt', 'createdAtMs', 'updatedAt'
+        ]) &&
+        isNonEmptyString(data, 'id', 128) &&
+        isNonEmptyString(data, 'classId', 128) &&
+        isValidOptionalString(data, 'className', 200) &&
+        isNonEmptyString(data, 'teacherId', 128) &&
+        isValidOptionalString(data, 'authorName', 200) &&
+        isNonEmptyString(data, 'title', 200) &&
+        isNonEmptyString(data, 'content', 3000) &&
+        ('priority' in data && data.priority in ['reminder', 'important', 'general']) &&
+        ('isPinned' in data && data.isPinned is bool) &&
+        ('audienceType' in data && data.audienceType in ['all', 'specific']) &&
+        isValidOptionalList(data, 'targetStudentIds', 200) &&
+        isValidOptionalList(data, 'targetStudentNames', 200) &&
+        (data.audienceType == 'all' || ('targetStudentIds' in data && data.targetStudentIds.size() >= 1)) &&
+        (!('linkedItemType' in data) || data.linkedItemType in ['assignment', 'examination']) &&
+        isValidOptionalString(data, 'linkedItemId', 128) &&
+        isValidOptionalString(data, 'linkedItemTitle', 300) &&
+        isValidOptionalString(data, 'dueAt', 64) &&
+        isNonEmptyString(data, 'createdAt', 64) &&
+        ('createdAtMs' in data && data.createdAtMs is number && data.createdAtMs >= 0 && data.createdAtMs <= 9999999999999) &&
+        isNonEmptyString(data, 'updatedAt', 64);
+    }
+
     function isValidMonitoringLog(data) {
       return data.keys().size() <= 16 &&
         isNonEmptyString(data, 'id', 128) &&
@@ -1605,6 +1636,45 @@ service cloud.firestore {
         isClassMember(request.resource.data.classId);
       allow update: if false;
       allow delete: if isAdmin() || isClassTeacher(resource.data.classId);
+    }
+
+    // 17b. Class Announcements & Reminders:
+    // - Class-wide ('all') announcements readable by verified class members.
+    // - Private ('specific') announcements readable ONLY by targeted student UIDs, class owner teacher, or admin.
+    // - Write/edit/delete strictly limited to class owner teacher or admin.
+    match /class_announcements/{announcementId} {
+      allow get, list: if isSignedIn() && (
+        isAdmin() ||
+        isClassTeacher(resource.data.classId) ||
+        (
+          resource.data.audienceType == 'all' &&
+          isClassMember(resource.data.classId)
+        ) ||
+        (
+          'targetStudentIds' in resource.data &&
+          request.auth.uid in resource.data.targetStudentIds
+        )
+      );
+      allow create: if isSignedIn() &&
+        isValidId(announcementId) &&
+        request.resource.data.id == announcementId &&
+        isValidClassAnnouncement(request.resource.data) &&
+        (
+          isAdmin() ||
+          (
+            request.resource.data.teacherId == request.auth.uid &&
+            isClassTeacher(request.resource.data.classId)
+          )
+        );
+      allow update: if isSignedIn() &&
+        isValidId(announcementId) &&
+        resource.data.id == announcementId &&
+        areImmutableFieldsUnchanged(['id', 'classId', 'teacherId', 'createdAt', 'createdAtMs']) &&
+        isValidClassAnnouncement(request.resource.data) &&
+        (isAdmin() || isClassTeacher(resource.data.classId));
+      allow delete: if isValidId(announcementId) && (
+        isAdmin() || isClassTeacher(resource.data.classId)
+      );
     }
 
     // 18. Monitoring Logs: student appends own telemetry; owner teacher/admin reads and manages
