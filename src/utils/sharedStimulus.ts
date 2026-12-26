@@ -22,6 +22,7 @@ export interface DocumentPageSlice {
 export interface ParsedDirectiveInfo {
   matched: boolean;
   directiveLine: string;
+  inlineContent?: string;
   questionNumbers: number[];
   isAmbiguous: boolean;
   referencesFigureOrTable: boolean;
@@ -213,18 +214,21 @@ export function cleanMultiPageNoise(pages: DocumentPageSlice[]): DocumentPageSli
 // ============================================================================
 
 const EXPLICIT_DIRECTIVE_PATTERNS: RegExp[] = [
+  // "Nội dung câu 5 và 6: ..." / "Nội dung dùng chung cho câu 5 và câu 6:" / "Dữ kiện câu 5, 6:"
+  /^(?:Nội\s+dung|Dữ\s+kiện|Thông\s+tin|Giả\s+thiết|Đoạn\s+thông\s+tin|Đoạn\s+văn|Bài\s+đọc)\s+(?:(?:dùng\s+chung\s+|chung\s+)?(?:cho\s+|của\s+|về\s+)?)?(?:(?:các\s+|từ\s+)?câu(?:\s+hỏi)?\s+\d+\s*(?:đến|tới|-|–|—|,|;|và|&)\s*(?:câu(?:\s+hỏi)?\s+)?\d+|(?:dùng\s+chung|sau|dưới\s+đây)\b)/i,
   // "Dùng thông tin sau cho câu 1 và câu 2." / "Dùng dữ kiện sau để trả lời câu 1, 2"
-  /^(?:Sử\s+dụng|Dùng)\s+(?:các\s+)?(?:thông\s+tin|dữ\s+kiện|đoạn\s+thông\s+tin|đoạn\s+văn|bảng\s+số\s+liệu|bảng|đồ\s+thị|hình\s+vẽ|hình|thí\s+nghiệm|giả\s+thiết)\s+(?:sau|dưới\s+đây|trên|bên\s+dưới|sau\s+đây)\b/i,
+  /^(?:Sử\s+dụng|Dùng)\s+(?:các\s+)?(?:thông\s+tin|dữ\s+kiện|đoạn\s+thông\s+tin|đoạn\s+văn|bảng\s+số\s+liệu|bảng|đồ\s+thị|hình\s+vẽ|hình|thí\s+nghiệm|giả\s+thiết|nội\s+dung)\s+(?:sau|dưới\s+đây|trên|bên\s+dưới|sau\s+đây)\b/i,
   // "Dựa vào hình vẽ dưới đây, trả lời câu 4 và câu 5." / "Dựa vào thông tin sau."
-  /^Dựa\s+(?:vào|trên)\s+(?:các\s+)?(?:thông\s+tin|dữ\s+kiện|hình\s+vẽ|hình|đồ\s+thị|sơ\s+đồ|bảng\s+số\s+liệu|bảng|đoạn\s+thông\s+tin|đoạn\s+văn|thí\s+nghiệm)\s*(?:sau|dưới\s+đây|bên\s+dưới|sau\s+đây|trên)?\b/i,
+  /^Dựa\s+(?:vào|trên)\s+(?:các\s+)?(?:thông\s+tin|dữ\s+kiện|hình\s+vẽ|hình|đồ\s+thị|sơ\s+đồ|bảng\s+số\s+liệu|bảng|đoạn\s+thông\s+tin|đoạn\s+văn|thí\s+nghiệm|nội\s+dung)\s*(?:sau|dưới\s+đây|bên\s+dưới|sau\s+đây|trên)?\b/i,
   // "Cho thí nghiệm sau." / "Cho đoạn thông tin sau." / "Cho bảng số liệu sau."
-  /^(?:Cho|Đọc|Quan\s+sát|Xét)\s+(?:đoạn\s+)?(?:thí\s+nghiệm|bảng\s+số\s+liệu|bảng|thông\s+tin|dữ\s+kiện|đoạn\s+văn|đồ\s+thị|hình\s+vẽ|sơ\s+đồ)\s+(?:sau|dưới\s+đây|sau\s+đây|bên\s+dưới)\b/i,
+  /^(?:Cho|Đọc|Quan\s+sát|Xét)\s+(?:đoạn\s+)?(?:thí\s+nghiệm|bảng\s+số\s+liệu|bảng|thông\s+tin|dữ\s+kiện|đoạn\s+văn|đồ\s+thị|hình\s+vẽ|sơ\s+đồ|nội\s+dung)\s+(?:sau|dưới\s+đây|sau\s+đây|bên\s+dưới)\b/i,
   // "Các câu 6 đến 8 sử dụng dữ kiện sau." / "Từ câu 6 đến câu 8 dùng thông tin sau."
-  /^(?:Các\s+câu|Từ\s+câu|Câu)\s+\d+\s*(?:đến|tới|-|–|—|,|và|&)\s*(?:câu\s+)?\d+.*(?:sử\s+dụng|dùng|dựa\s+vào|trả\s+lời|thông\s+tin|dữ\s+kiện|đoạn|hình|bảng)/i,
+  /^(?:Các\s+câu|Từ\s+câu|Câu)\s+\d+\s*(?:đến|tới|-|–|—|,|và|&)\s*(?:câu\s+)?\d+.*(?:sử\s+dụng|dùng|dựa\s+vào|trả\s+lời|thông\s+tin|dữ\s+kiện|đoạn|hình|bảng|nội\s+dung)/i,
   // "Đọc kỹ đoạn văn/thông tin sau và trả lời các câu hỏi..."
-  /^Đọc\s+(?:kỹ\s+)?(?:đoạn\s+văn|đoạn\s+thông\s+tin|bài\s+đọc|bảng\s+số\s+liệu|thông\s+tin|dữ\s+kiện)\s+(?:sau|dưới\s+đây)\b/i,
+  /^Đọc\s+(?:kỹ\s+)?(?:đoạn\s+văn|đoạn\s+thông\s+tin|bài\s+đọc|bảng\s+số\s+liệu|thông\s+tin|dữ\s+kiện|nội\s+dung)\s+(?:sau|dưới\s+đây)\b/i,
   // English patterns
   /^(?:Use|Read|Refer\s+to|Based\s+on)\s+the\s+following\s+(?:information|passage|data|experiment|table|diagram|graph|figure)\b/i,
+  /^(?:Context|Passage|Information)\s+for\s+Questions?\s+\d+\s*(?:to|-|–|and|,)\s*\d+/i,
   /^Questions?\s+\d+\s*(?:to|-|–|and|,)\s*\d+\s+(?:refer\s+to|use|are\s+based\s+on)\b/i,
 ];
 
@@ -288,11 +292,54 @@ export function parseQuestionNumbersFromDirective(directiveLine: string): number
 }
 
 /**
+ * Strips leading LaTeX inline emphasis commands like \textbf{...}, \textit{...}, \emph{...}
+ * around a directive prefix (e.g. "\textbf{Nội dung câu 5 và 6:} Trong kĩ thuật...")
+ * so directive matching works cleanly on both plain text and LaTeX source.
+ */
+function unwrapLeadingLatexFormatting(line: string): string {
+  let out = line.trim();
+  // Unwrap leading \textbf{prefix} or \textit{prefix} at the start of a line
+  let prev = '';
+  while (out !== prev) {
+    prev = out;
+    out = out.replace(/^\\(?:textbf|textit|emph|underline|bfseries)\s*\{([^{}]+)\}/i, '$1').trim();
+  }
+  return out;
+}
+
+/**
  * Detects whether a line is an explicit shared-stimulus directive and parses its target range.
+ * Also supports single-paragraph directives where the passage starts on the same line after `:`
+ * (e.g. "Nội dung câu 5 và 6: Trong kĩ thuật định tuổi địa chất...").
  */
 export function parseSharedStimulusDirective(line: string): ParsedDirectiveInfo {
-  const trimmed = String(line || '').trim();
-  if (!trimmed || trimmed.length > 260) {
+  const rawTrimmed = String(line || '').trim();
+  if (!rawTrimmed) {
+    return {
+      matched: false,
+      directiveLine: '',
+      questionNumbers: [],
+      isAmbiguous: false,
+      referencesFigureOrTable: false,
+    };
+  }
+
+  const trimmed = unwrapLeadingLatexFormatting(rawTrimmed);
+
+  // Split leading directive prefix before ":" if the line is long or carries inline passage text
+  let candidateHead = trimmed;
+  let inlineContent: string | undefined;
+  const colonIdx = trimmed.indexOf(':');
+  if (colonIdx > 0 && colonIdx <= 180) {
+    const beforeColon = trimmed.slice(0, colonIdx + 1).trim();
+    const afterColon = trimmed.slice(colonIdx + 1).trim();
+    if (afterColon.length > 0 && EXPLICIT_DIRECTIVE_PATTERNS.some((rx) => rx.test(beforeColon))) {
+      candidateHead = beforeColon;
+      inlineContent = afterColon;
+    }
+  }
+
+  if (!inlineContent && trimmed.length > 260) {
     return {
       matched: false,
       directiveLine: '',
@@ -303,8 +350,8 @@ export function parseSharedStimulusDirective(line: string): ParsedDirectiveInfo 
   }
 
   // Avoid mistaking a regular "Câu 1. ..." stem for a directive unless it explicitly references multiple questions
-  if (/^(?:Câu|Question)\s+\d+\s*[:.)]/i.test(trimmed)) {
-    const multiCue = /^(?:Câu|Question)\s+\d+\s*(?:đến|tới|-|–|,|và|&)\s*(?:câu\s+)?\d+/i.test(trimmed);
+  if (/^(?:Câu|Question)\s+\d+\s*[:.)]/i.test(candidateHead)) {
+    const multiCue = /^(?:Câu|Question)\s+\d+\s*(?:đến|tới|-|–|,|và|&)\s*(?:câu\s+)?\d+/i.test(candidateHead);
     if (!multiCue) {
       return {
         matched: false,
@@ -316,7 +363,7 @@ export function parseSharedStimulusDirective(line: string): ParsedDirectiveInfo 
     }
   }
 
-  const matched = EXPLICIT_DIRECTIVE_PATTERNS.some((rx) => rx.test(trimmed));
+  const matched = EXPLICIT_DIRECTIVE_PATTERNS.some((rx) => rx.test(candidateHead));
   if (!matched) {
     return {
       matched: false,
@@ -327,14 +374,15 @@ export function parseSharedStimulusDirective(line: string): ParsedDirectiveInfo 
     };
   }
 
-  const questionNumbers = parseQuestionNumbersFromDirective(trimmed);
+  const questionNumbers = parseQuestionNumbersFromDirective(candidateHead);
   const referencesFigureOrTable = /(?:hình\s+vẽ|hình|đồ\s+thị|sơ\s+đồ|bảng\s+số\s+liệu|bảng|diagram|figure|graph|table)/i.test(
-    trimmed
+    candidateHead
   );
 
   return {
     matched: true,
-    directiveLine: trimmed,
+    directiveLine: candidateHead,
+    ...(inlineContent ? { inlineContent } : {}),
     questionNumbers,
     isAmbiguous: questionNumbers.length === 0,
     referencesFigureOrTable,
@@ -745,13 +793,21 @@ export function analyzeDocumentForSharedStimuli(rawText: string): DocumentStimul
       (a, b) => a - b
     );
 
-    // Separate intro directive line (if explicit) from body text
+    // Separate intro directive line (if explicit) from body text, preserving inline passage text after ":"
     const introDirective = span.directiveInfo.matched ? span.directiveInfo.directiveLine : undefined;
-    const bodyLines = span.directiveInfo.matched ? nonEmptyLines.slice(1) : nonEmptyLines;
-    const fullBodyRaw = (bodyLines.length > 0 ? bodyLines : nonEmptyLines)
-      .map((l) => l.text)
-      .join('\n')
-      .trim();
+    const trailingLines = span.directiveInfo.matched ? nonEmptyLines.slice(1) : nonEmptyLines;
+    const bodyTextParts: string[] = [];
+    if (span.directiveInfo.matched && span.directiveInfo.inlineContent) {
+      bodyTextParts.push(span.directiveInfo.inlineContent);
+    }
+    if (trailingLines.length > 0) {
+      bodyTextParts.push(trailingLines.map((l) => l.text).join('\n').trim());
+    }
+    const fullBodyRaw = (
+      bodyTextParts.length > 0
+        ? bodyTextParts.join('\n')
+        : nonEmptyLines.map((l) => l.text).join('\n')
+    ).trim();
 
     const { tables, textWithoutTables } = extractTablesFromText(
       fullBodyRaw,

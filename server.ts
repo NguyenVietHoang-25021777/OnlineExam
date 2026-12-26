@@ -6250,6 +6250,7 @@ app.post('/api/ai/parse-latex', async (req, res) => {
       return res.json({
         success: true,
         questions: det.questions,
+        stimulusGroups: det.stimulusGroups,
         warnings: [...warnings, 'Sử dụng bộ phân tích LaTeX chuẩn (chưa cấu hình GEMINI_API_KEY).'],
       });
     }
@@ -6317,6 +6318,7 @@ ${latexSource.slice(0, 28000)}`;
       return res.json({
         success: true,
         questions: det.questions,
+        stimulusGroups: det.stimulusGroups,
         warnings,
       });
     }
@@ -6382,6 +6384,17 @@ ${latexSource.slice(0, 28000)}`;
       return {
         tempId: `latex_ai_${Date.now()}_${idx}`,
         number: q.number || idx + 1,
+        ...(detMatch?.sourceQuestionNumber
+          ? { sourceQuestionNumber: detMatch.sourceQuestionNumber }
+          : typeof q.number === 'number' && q.number > 0
+          ? { sourceQuestionNumber: q.number }
+          : {}),
+        ...(detMatch?.stimulusGroupId
+          ? {
+              stimulusGroupId: detMatch.stimulusGroupId,
+              hasSharedStimulus: true,
+            }
+          : {}),
         type: qType,
         questionType: qType === 'multiple_choice' ? 'single_choice' : qType,
         sectionId,
@@ -6407,9 +6420,17 @@ ${latexSource.slice(0, 28000)}`;
       };
     });
 
+    const reconciled = reconcileExtractedStimuli({
+      questions: mappedQuestions,
+      aiStimulusGroups: det.stimulusGroups,
+      rawDocumentText: latexSource,
+      idSeed: `latex_ai_stim_${Date.now()}`,
+    });
+
     return res.json({
       success: true,
-      questions: mappedQuestions,
+      questions: reconciled.questions,
+      stimulusGroups: reconciled.stimulusGroups,
       warnings,
     });
   } catch (error: any) {
@@ -6421,6 +6442,7 @@ ${latexSource.slice(0, 28000)}`;
     return res.json({
       success: true,
       questions: fallbackDet.questions,
+      stimulusGroups: fallbackDet.stimulusGroups,
       warnings: [
         ...fallbackDet.warnings.map((w) => w.message),
         'Đã sử dụng bộ phân tích LaTeX chuẩn do dịch vụ AI bận.',

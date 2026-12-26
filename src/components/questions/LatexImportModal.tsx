@@ -6,6 +6,7 @@ import {
   Archive,
   ArrowDown,
   ArrowUp,
+  BookOpen,
   CheckCircle2,
   Code2,
   Eye,
@@ -25,6 +26,7 @@ import {
   Question,
   QuestionDiagram,
   QuestionType,
+  SharedStimulusGroup,
   StandardExamSectionId,
   Subject,
   TrueFalseStatementKey,
@@ -45,6 +47,11 @@ import {
   TRUE_FALSE_STATEMENT_KEYS,
   validateShortAnswerInput,
 } from '../../utils/examStandard';
+import {
+  deleteStimulusGroupKeepQuestions,
+  syncQuestionsAndStimulusGroups,
+  updateStimulusGroup,
+} from '../../utils/sharedStimulus';
 import { uploadDocumentFile } from '../../services/dbService';
 import { MathRenderer } from '../common/MathRenderer';
 import { DiagramRenderer } from '../common/DiagramRenderer';
@@ -72,7 +79,8 @@ interface LatexImportModalProps {
   mode?: 'question_bank' | 'exam_editor';
   onImportQuestions: (
     questions: Partial<Question>[],
-    action?: 'save_bank' | 'create_exam'
+    action?: 'save_bank' | 'create_exam',
+    stimulusGroups?: SharedStimulusGroup[]
   ) => Promise<void> | void;
 }
 
@@ -155,6 +163,7 @@ export const LatexImportModal: React.FC<LatexImportModalProps> = ({
   const [globalWarnings, setGlobalWarnings] = useState<string[]>([]);
 
   const [drafts, setDrafts] = useState<ExtractedQuestionDraft[]>([]);
+  const [stimulusGroups, setStimulusGroups] = useState<SharedStimulusGroup[]>([]);
   const [activeFilterSection, setActiveFilterSection] = useState<
     'all' | StandardExamSectionId
   >('all');
@@ -563,6 +572,7 @@ export const LatexImportModal: React.FC<LatexImportModalProps> = ({
       }
 
       setDrafts(extractedDrafts);
+      setStimulusGroups([]);
       setGlobalWarnings(docWarnings);
       setUploadedFileName(file.name);
       setStep('review');
@@ -661,7 +671,12 @@ export const LatexImportModal: React.FC<LatexImportModalProps> = ({
         const normalized = detResult.questions.map((q, i) =>
           applySectionDefaults(q, i)
         );
-        setDrafts(normalized);
+        const synced = syncQuestionsAndStimulusGroups(
+          detResult.stimulusGroups || [],
+          normalized
+        );
+        setDrafts(synced.questions);
+        setStimulusGroups(synced.stimulusGroups);
         setGlobalWarnings([
           ...syntaxWarnings,
           ...detResult.warnings.map((w) => w.message),
@@ -693,7 +708,12 @@ export const LatexImportModal: React.FC<LatexImportModalProps> = ({
           const normalized = detResult.questions.map((q, i) =>
             applySectionDefaults(q, i)
           );
-          setDrafts(normalized);
+          const synced = syncQuestionsAndStimulusGroups(
+            detResult.stimulusGroups || [],
+            normalized
+          );
+          setDrafts(synced.questions);
+          setStimulusGroups(synced.stimulusGroups);
           setGlobalWarnings([
             ...syntaxWarnings,
             ...detResult.warnings.map((w) => w.message),
@@ -720,10 +740,21 @@ export const LatexImportModal: React.FC<LatexImportModalProps> = ({
         return;
       }
 
+      const returnedStimulusGroups: SharedStimulusGroup[] = Array.isArray(
+        data.stimulusGroups
+      )
+        ? data.stimulusGroups
+        : detResult.stimulusGroups || [];
+
       const normalized = returnedQuestions.map((q, i) =>
         applySectionDefaults(q, i)
       );
-      setDrafts(normalized);
+      const synced = syncQuestionsAndStimulusGroups(
+        returnedStimulusGroups,
+        normalized
+      );
+      setDrafts(synced.questions);
+      setStimulusGroups(synced.stimulusGroups);
       setGlobalWarnings([
         ...syntaxWarnings,
         ...(Array.isArray(data.warnings) ? data.warnings : []),
@@ -814,11 +845,12 @@ export const LatexImportModal: React.FC<LatexImportModalProps> = ({
   };
 
   const handleDeleteDraft = (tempId: string) => {
-    setDrafts((prev) =>
-      prev
-        .filter((d) => d.tempId !== tempId)
-        .map((item, idx) => ({ ...item, number: idx + 1 }))
-    );
+    const remaining = drafts
+      .filter((d) => d.tempId !== tempId)
+      .map((item, idx) => ({ ...item, number: idx + 1 }));
+    const synced = syncQuestionsAndStimulusGroups(stimulusGroups, remaining);
+    setDrafts(synced.questions);
+    setStimulusGroups(synced.stimulusGroups);
   };
 
   const handleAddBlankDraft = (type: QuestionType = 'multiple_choice') => {
@@ -1039,12 +1071,34 @@ export const LatexImportModal: React.FC<LatexImportModalProps> = ({
           ],
           diagrams: diagrams.length > 0 ? diagrams : undefined,
           images: resolvedImages,
+          ...(d.stimulusGroupId
+            ? {
+                stimulusGroupId: d.stimulusGroupId,
+                hasSharedStimulus: true,
+                ...(typeof d.stimulusQuestionIndex === 'number'
+                  ? { stimulusQuestionIndex: d.stimulusQuestionIndex }
+                  : {}),
+              }
+            : {}),
           status: 'approved',
           source: 'imported',
         };
       });
 
-      await onImportQuestions(formattedQuestions, action);
+      const referencedGroupIds = new Set(
+        formattedQuestions
+          .map((q) => q.stimulusGroupId)
+          .filter((id): id is string => Boolean(id))
+      );
+      const activeStimulusGroups = stimulusGroups.filter((g) =>
+        referencedGroupIds.has(g.id)
+      );
+
+      await onImportQuestions(
+        formattedQuestions,
+        action,
+        activeStimulusGroups.length > 0 ? activeStimulusGroups : undefined
+      );
       onClose();
     } catch (err: any) {
       setErrorBanner(err?.message || 'Lỗi khi lưu câu hỏi từ LaTeX.');
@@ -1123,6 +1177,7 @@ export const LatexImportModal: React.FC<LatexImportModalProps> = ({
               <Eye className="w-4 h-4" />
               <span>
                 2. Duyệt Câu hỏi, Hình vẽ & Đáp án ({drafts.length} câu
+                {stimulusGroups.length > 0 ? ` • ${stimulusGroups.length} nội dung chung` : ''}
                 {totalDiagramsCount > 0 ? ` • ${totalDiagramsCount} hình` : ''})
               </span>
             </button>
@@ -1276,13 +1331,13 @@ export const LatexImportModal: React.FC<LatexImportModalProps> = ({
                     type="button"
                     onClick={() => {
                       setLatexSource(SAMPLE_STANDARD_LATEX_SOURCE);
-                      setUploadedFileName('de_mau_tikz_pgfplots_10_diem.tex');
+                      setUploadedFileName('de_mau_latex_chuan_10_diem.tex');
                       setErrorBanner(null);
                     }}
                     className="px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 flex items-center gap-1.5 ml-auto"
                   >
                     <Sparkles className="w-3.5 h-3.5" />
-                    <span>Chèn mẫu TikZ & PGFPlots</span>
+                    <span>Chèn mẫu LaTeX chuẩn</span>
                   </button>
                 </div>
 
@@ -1321,7 +1376,7 @@ export const LatexImportModal: React.FC<LatexImportModalProps> = ({
                 <textarea
                   value={latexSource}
                   onChange={(e) => setLatexSource(e.target.value)}
-                  placeholder={`Dán mã nguồn LaTeX vào đây...\nHỗ trợ:\n- \\begin{tikzpicture} ... \\end{tikzpicture} (Hình học phẳng/không gian TikZ)\n- \\begin{axis} ... \\addplot ... \\end{axis} (Đồ thị hàm số PGFPlots)\n- \\includegraphics[width=0.5\\linewidth]{diagram.png}\n- \\begin{ex} ... \\choice{\\True A}{B}{C}{D} ... \\end{ex}\n- \\choiceTF{\\True Mệnh đề a}{Mệnh đề b}{...}{...}\n- \\shortans{1,5}`}
+                  placeholder={`Dán mã nguồn LaTeX vào đây...\nHỗ trợ:\n- \\begin{stimulus}[Nội dung câu 5 và 6] ... \\begin{ex}...\\end{ex} \\end{stimulus} (Nhóm câu hỏi dùng chung nội dung)\n- Hoặc viết trực tiếp: Nội dung câu 5 và 6: ... rồi đến Câu 5: ... Câu 6: ...\n- \\begin{tikzpicture} ... \\end{tikzpicture} & \\begin{axis} ... \\end{axis}\n- \\begin{ex} ... \\choice{\\True A}{B}{C}{D} ... \\end{ex}\n- \\choiceTF{\\True Mệnh đề a}{Mệnh đề b}{...}{...} | \\shortans{1,98}`}
                   rows={15}
                   className="w-full flex-1 font-mono text-xs leading-relaxed p-4 rounded-xl border border-slate-300 bg-slate-950 text-emerald-300 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 />
@@ -1396,9 +1451,14 @@ export const LatexImportModal: React.FC<LatexImportModalProps> = ({
 
                 <div className="p-3.5 rounded-xl bg-indigo-50/70 border border-indigo-100 text-xs text-slate-700 space-y-1">
                   <div className="font-bold text-indigo-950">
-                    Hỗ trợ đầy đủ 3 nguồn hình vẽ Toán học:
+                    Hỗ trợ đầy đủ cấu trúc đề thi & hình vẽ Toán/KHTN:
                   </div>
                   <ul className="list-disc list-inside space-y-0.5 text-slate-600">
+                    <li>
+                      <strong>Nhóm câu hỏi chung nội dung:</strong> Dùng{' '}
+                      <code className="bg-white px-1 py-0.5 rounded border">\begin&#123;stimulus&#125;[Nội dung câu 5 và 6]...\end&#123;stimulus&#125;</code>{' '}
+                      hoặc viết trực tiếp <code className="bg-white px-1 py-0.5 rounded border">Nội dung câu 5 và 6: ...</code> ngay phía trên các câu hỏi con để tự động tách và liên kết.
+                    </li>
                     <li>
                       <strong>TikZ & PGFPlots:</strong> Tự động nhận diện{' '}
                       <code className="bg-white px-1 py-0.5 rounded border">\begin&#123;tikzpicture&#125;</code>,{' '}
@@ -1406,11 +1466,8 @@ export const LatexImportModal: React.FC<LatexImportModalProps> = ({
                       <code className="bg-white px-1 py-0.5 rounded border">\tkzTabInit</code> và chuyển thành SVG sắc nét.
                     </li>
                     <li>
-                      <strong>Ảnh ngoài (\includegraphics):</strong> Tải kèm các tệp ảnh hoặc gói nén{' '}
-                      <code className="bg-white px-1 py-0.5 rounded border">.zip</code> để tự động khớp đường dẫn tương đối.
-                    </li>
-                    <li>
-                      <strong>PDF & Ảnh đề thi:</strong> AI nhận diện công thức và cắt nguyên vẹn vùng hình vẽ gốc (không tự vẽ lại làm sai lệch đề).
+                      <strong>Ảnh ngoài (\includegraphics) & PDF/Ảnh đề thi:</strong> Hỗ trợ gói{' '}
+                      <code className="bg-white px-1 py-0.5 rounded border">.zip</code> hoặc cắt nguyên vẹn vùng hình vẽ gốc từ PDF/Ảnh.
                     </li>
                   </ul>
                 </div>
@@ -1510,12 +1567,127 @@ export const LatexImportModal: React.FC<LatexImportModalProps> = ({
                 </div>
               )}
 
+              {/* Detected Shared-Stimulus Groups */}
+              {stimulusGroups.length > 0 && (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2 text-xs font-bold text-indigo-900">
+                      <BookOpen className="w-4 h-4 text-indigo-600" />
+                      <span>
+                        Nhóm nội dung / dữ kiện dùng chung đã tự động nhận diện ({stimulusGroups.length})
+                      </span>
+                    </div>
+                    <span className="text-[11px] text-slate-500">
+                      Tự động hiển thị gắn liền với các câu hỏi con khi đưa vào đề thi
+                    </span>
+                  </div>
+
+                  {stimulusGroups.map((group) => {
+                    const linkedDrafts = drafts.filter(
+                      (d) => d.stimulusGroupId === group.id
+                    );
+                    return (
+                      <div
+                        key={group.id}
+                        className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-4 space-y-3"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-indigo-100">
+                          <div className="flex flex-wrap items-center gap-2 flex-1 min-w-0">
+                            <span className="px-2 py-0.5 rounded-md bg-indigo-600 text-white text-[10px] font-bold uppercase tracking-wide shrink-0">
+                              Dữ kiện chung
+                            </span>
+                            <input
+                              type="text"
+                              value={group.title}
+                              onChange={(e) =>
+                                setStimulusGroups((prev) =>
+                                  updateStimulusGroup(prev, group.id, {
+                                    title: e.target.value,
+                                  })
+                                )
+                              }
+                              className="flex-1 min-w-[200px] px-2.5 py-1 text-xs font-bold text-slate-800 bg-white border border-indigo-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                              placeholder="Tiêu đề nhóm nội dung chung..."
+                            />
+                            {linkedDrafts.length > 0 && (
+                              <span className="px-2.5 py-1 rounded-md bg-white border border-indigo-200 text-indigo-800 text-xs font-semibold shrink-0">
+                                Liên kết:{' '}
+                                {linkedDrafts
+                                  .map((d) => `Câu ${d.number}`)
+                                  .join(', ')}
+                              </span>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const next = deleteStimulusGroupKeepQuestions(
+                                stimulusGroups,
+                                drafts,
+                                group.id
+                              );
+                              setStimulusGroups(next.stimulusGroups);
+                              setDrafts(next.questions);
+                            }}
+                            className="px-2.5 py-1 rounded-lg border border-rose-200 bg-white text-rose-600 hover:bg-rose-50 text-xs font-semibold flex items-center gap-1"
+                            title="Bỏ nhóm dữ kiện chung (vẫn giữ nguyên các câu hỏi con)"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Bỏ nhóm</span>
+                          </button>
+                        </div>
+
+                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                          <div>
+                            <label className="block text-[11px] font-bold text-indigo-900 mb-1">
+                              Nội dung dữ kiện dùng chung (LaTeX):
+                            </label>
+                            <textarea
+                              rows={4}
+                              value={group.content}
+                              onChange={(e) =>
+                                setStimulusGroups((prev) =>
+                                  updateStimulusGroup(prev, group.id, {
+                                    content: e.target.value,
+                                  })
+                                )
+                              }
+                              className="w-full p-2.5 text-xs font-mono rounded-lg border border-indigo-200 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-bold text-indigo-900 mb-1">
+                              Xem trước hiển thị (KaTeX):
+                            </label>
+                            <div className="p-3 rounded-lg bg-white border border-indigo-100 min-h-[96px] text-xs sm:text-sm text-slate-800 leading-relaxed whitespace-pre-line">
+                              <MathRenderer content={group.content} showWarnings />
+                            </div>
+                          </div>
+                        </div>
+
+                        {((group.diagrams && group.diagrams.length > 0) ||
+                          (group.images && group.images.length > 0)) && (
+                          <DiagramRenderer
+                            diagrams={group.diagrams}
+                            images={group.images}
+                            compact
+                          />
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
               {/* Question Cards */}
               <div className="space-y-4">
                 {visibleDrafts.map((draft) => {
                   const fullIndex = drafts.findIndex(
                     (d) => d.tempId === draft.tempId
                   );
+                  const linkedGroup = draft.stimulusGroupId
+                    ? stimulusGroups.find((g) => g.id === draft.stimulusGroupId)
+                    : undefined;
                   const shortValidation =
                     draft.type === 'short_answer'
                       ? validateShortAnswerInput(draft.correctAnswer, true)
@@ -1532,7 +1704,7 @@ export const LatexImportModal: React.FC<LatexImportModalProps> = ({
                     >
                       {/* Card Top Bar */}
                       <div className="flex flex-wrap items-center justify-between gap-3 pb-3 mb-4 border-b border-slate-100">
-                        <div className="flex items-center gap-3">
+                        <div className="flex flex-wrap items-center gap-3">
                           <input
                             type="checkbox"
                             checked={draft.selected}
@@ -1547,6 +1719,18 @@ export const LatexImportModal: React.FC<LatexImportModalProps> = ({
                           <span className="px-2.5 py-1 rounded-md bg-slate-900 text-white text-xs font-bold">
                             Câu {draft.number}
                           </span>
+                          {linkedGroup && (
+                            <span className="px-2.5 py-1 rounded-md bg-indigo-50 text-indigo-800 border border-indigo-200 text-xs font-semibold flex items-center gap-1">
+                              <BookOpen className="w-3.5 h-3.5 text-indigo-600" />
+                              <span>
+                                {linkedGroup.title}
+                                {draft.stimulusQuestionIndex &&
+                                linkedGroup.linkedQuestionIds.length > 0
+                                  ? ` (${draft.stimulusQuestionIndex}/${linkedGroup.linkedQuestionIds.length})`
+                                  : ''}
+                              </span>
+                            </span>
+                          )}
                           <select
                             value={draft.type}
                             onChange={(e) =>

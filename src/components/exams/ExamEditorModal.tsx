@@ -570,12 +570,30 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
     setExamQuestions((prev) => prev.filter((q) => q.id !== qId));
   };
 
-  const handleImportFromLatex = (importedList: Partial<Question>[]) => {
+  const handleImportFromLatex = (
+    importedList: Partial<Question>[],
+    importedStimulusGroups?: SharedStimulusGroup[]
+  ) => {
+    const nowTs = Date.now();
     const now = new Date().toISOString();
     const subName = selectedSubject?.name || 'Toán học';
 
+    const groupIdRemap = new Map<string, string>();
+    const remappedImportedGroups: SharedStimulusGroup[] = (
+      importedStimulusGroups || []
+    ).map((g, gIdx) => {
+      const freshId = `stim_latex_${nowTs}_${gIdx}`;
+      groupIdRemap.set(g.id, freshId);
+      return {
+        ...g,
+        id: freshId,
+        linkedQuestionIds: [],
+        updatedAt: now,
+      };
+    });
+
     const converted: Question[] = importedList.map((item, idx) => {
-      const uid = `latex_exm_${Date.now()}_${idx}`;
+      const uid = `latex_exm_${nowTs}_${idx}`;
       const secId =
         item.sectionId ||
         (item.type === 'true_false' || item.questionType === 'true_false'
@@ -584,6 +602,10 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
           ? 'part_3_short'
           : 'part_1_mcq');
       const stem = (item.content || item.questionText || '').trim();
+      const remappedStimulusId = item.stimulusGroupId
+        ? groupIdRemap.get(item.stimulusGroupId) || item.stimulusGroupId
+        : undefined;
+
       return {
         id: uid,
         questionId: uid,
@@ -613,22 +635,32 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
         explanation: item.explanation || '',
         diagrams: item.diagrams,
         images: item.images,
+        ...(remappedStimulusId
+          ? {
+              stimulusGroupId: remappedStimulusId,
+              hasSharedStimulus: true,
+              ...(typeof item.stimulusQuestionIndex === 'number'
+                ? { stimulusQuestionIndex: item.stimulusQuestionIndex }
+                : {}),
+            }
+          : {}),
         points: secId === 'part_2_tf' ? 1.0 : 0.25,
         createdAt: now,
         updatedAt: now,
       };
     });
 
-    setExamQuestions((prev) => {
-      // Replace any blank slots in matching sections first, then append
-      const existingNonBlank = prev.filter(
-        (q) =>
-          getQuestionStem(q).length > 0 ||
-          (Array.isArray(q.diagrams) && q.diagrams.length > 0) ||
-          (Array.isArray(q.images) && q.images.length > 0)
-      );
-      return [...existingNonBlank, ...converted];
-    });
+    const existingNonBlank = examQuestions.filter(
+      (q) =>
+        getQuestionStem(q).length > 0 ||
+        (Array.isArray(q.diagrams) && q.diagrams.length > 0) ||
+        (Array.isArray(q.images) && q.images.length > 0)
+    );
+    const mergedQuestions = [...existingNonBlank, ...converted];
+    const mergedGroups = [...stimulusGroups, ...remappedImportedGroups];
+    const synced = syncQuestionsAndStimulusGroups(mergedGroups, mergedQuestions);
+    setExamQuestions(synced.questions);
+    setStimulusGroups(synced.stimulusGroups);
     setActiveTab('questions');
   };
 
@@ -2700,8 +2732,8 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
           subjects={subjects}
           defaultSubjectId={subjectId}
           mode="exam_editor"
-          onImportQuestions={(imported) => {
-            handleImportFromLatex(imported);
+          onImportQuestions={(imported, _action, importedGroups) => {
+            handleImportFromLatex(imported, importedGroups);
             setIsLatexModalOpen(false);
           }}
         />

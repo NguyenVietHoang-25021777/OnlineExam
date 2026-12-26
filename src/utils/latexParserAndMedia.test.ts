@@ -169,9 +169,11 @@ D. 8
     assert.ok(mismatchedEnv.length > 0);
   });
 
-  await test('latexParser: SAMPLE_STANDARD_LATEX_SOURCE renders all diagrams including vertex labels', () => {
+  await test('latexParser: SAMPLE_STANDARD_LATEX_SOURCE renders all diagrams and extracts shared stimulus group', () => {
     const res = parseLatexDeterministic(SAMPLE_STANDARD_LATEX_SOURCE);
-    assert.equal(res.questions.length, 4);
+    assert.equal(res.questions.length, 6);
+    assert.equal(res.stimulusGroups.length, 1);
+
     const q1Svg = res.questions[0].diagrams?.[0]?.svgContent || '';
     assert.ok(q1Svg.includes('A(0;2)'), 'PGFPlots diagram must include A(0;2) label from \\fill ... node');
     assert.ok(q1Svg.includes('B(2;-2)'), 'PGFPlots diagram must include B(2;-2) label from \\fill ... node');
@@ -180,6 +182,113 @@ D. 8
     assert.ok(q2Svg.includes('>A<'), 'TikZ diagram must include vertex label A from \\fill (A) circle (2pt) node');
     assert.ok(q2Svg.includes('>B<'), 'TikZ diagram must include vertex label B');
     assert.ok(q2Svg.includes('>C<'), 'TikZ diagram must include vertex label C');
+
+    // Verify shared stimulus group for Q5 & Q6 (K-Ar radioactive dating)
+    const stim = res.stimulusGroups[0];
+    assert.equal(stim.title, 'Nội dung câu 5 và 6');
+    assert.ok(stim.content.includes('Kali--Argon'));
+    assert.equal(stim.linkedQuestionIds.length, 2);
+    assert.deepEqual(stim.linkedQuestionNumbers, [5, 6]);
+
+    const q5 = res.questions[4];
+    const q6 = res.questions[5];
+    assert.equal(q5.stimulusGroupId, stim.id);
+    assert.equal(q5.hasSharedStimulus, true);
+    assert.equal(q5.stimulusQuestionIndex, 1);
+    assert.equal(q5.correctAnswer, '1,98');
+    assert.equal(q6.stimulusGroupId, stim.id);
+    assert.equal(q6.hasSharedStimulus, true);
+    assert.equal(q6.stimulusQuestionIndex, 2);
+    assert.equal(q6.correctAnswer, '0,13');
+    // Independent questions must not be attached to the stimulus group
+    assert.equal(res.questions[3].hasSharedStimulus, false);
+  });
+
+  await test('latexParser: auto-detects single-line "Nội dung câu 5 và 6: ..." mid-exam and splits Câu 5 & Câu 6', () => {
+    const src = `PHẦN III. Trả lời ngắn
+Câu 4: Tính $2 + 2$.
+Đáp án: 4
+
+Nội dung câu 5 và 6: Trong kĩ thuật định tuổi địa chất bằng phương pháp Kali–Argon (K–Ar), đồng vị phóng xạ $^{40}_{19}\\text{K}$ có chu kì bán rã là $T = 1,25\\cdot 10^9$ năm. Khi phân rã, mỗi hạt nhân $^{40}_{19}\\text{K}$ có hai nhánh phân rã độc lập: xác suất $89,3\\%$ biến đổi thành hạt nhân $^{40}_{20}\\text{Ca}$ và xác suất $10,7\\%$ biến đổi thành hạt nhân khí hiếm $^{40}_{18}\\text{Ar}$. Hiện nay, tỉ số nguyên tử là $\\frac{N_{\\text{Ar}}}{N_{\\text{K}}} = 0,214$.
+Câu 5: Tính tuổi $t$ của mẫu đá cổ trên theo đơn vị tỉ năm ($10^9$ năm).
+Đáp án: 1,98
+Câu 6: Biết hiện nay $m_{\\text{K}} = 1,00\\text{ mg}$. Tính thể tích khí $^{40}_{18}\\text{Ar}$ theo đơn vị $\\text{cm}^3$.
+Đáp án: 0,13
+`;
+    const res = parseLatexDeterministic(src);
+    assert.equal(res.questions.length, 3);
+    assert.equal(res.stimulusGroups.length, 1);
+
+    // Câu 4 must remain independent and NOT swallow the shared passage
+    const q4 = res.questions[0];
+    assert.equal(q4.sourceQuestionNumber, 4);
+    assert.equal(q4.hasSharedStimulus, false);
+    assert.ok(!(q4.content || '').includes('Kali–Argon'), 'Câu 4 must not swallow shared stimulus passage');
+
+    // Stimulus group must contain full passage without the directive prefix
+    const stim = res.stimulusGroups[0];
+    assert.ok(stim.content.startsWith('Trong kĩ thuật định tuổi địa chất'));
+    assert.equal(stim.linkedQuestionIds.length, 2);
+    assert.deepEqual(stim.linkedQuestionNumbers, [5, 6]);
+
+    // Câu 5 & Câu 6 must be cleanly split and linked
+    assert.equal(res.questions[1].sourceQuestionNumber, 5);
+    assert.equal(res.questions[1].stimulusGroupId, stim.id);
+    assert.equal(res.questions[1].stimulusQuestionIndex, 1);
+    assert.equal(res.questions[1].correctAnswer, '1,98');
+
+    assert.equal(res.questions[2].sourceQuestionNumber, 6);
+    assert.equal(res.questions[2].stimulusGroupId, stim.id);
+    assert.equal(res.questions[2].stimulusQuestionIndex, 2);
+    assert.equal(res.questions[2].correctAnswer, '0,13');
+  });
+
+  await test('latexParser: supports \\textbf{Nội dung câu 5 và 6:} before unnumbered \\begin{ex} blocks and TikZ inside \\begin{stimulus}', () => {
+    const src = `
+\\textbf{Nội dung câu 5 và 6:} Một vật dao động điều hòa với phương trình $x = 4\\cos(2\\pi t)$ (cm).
+
+\\begin{ex}
+Biên độ dao động của vật bằng bao nhiêu cm?
+\\shortans{4}
+\\end{ex}
+
+\\begin{ex}
+Chu kì dao động của vật bằng bao nhiêu giây?
+\\shortans{1}
+\\end{ex}
+
+\\begin{stimulus}[Dữ kiện câu 7 và 8]
+Cho tam giác vuông $ABC$ có hình vẽ sau:
+\\begin{tikzpicture}
+\\draw (0,0) -- (3,0) -- (0,4) -- cycle;
+\\end{tikzpicture}
+\\begin{ex}
+Độ dài cạnh huyền $BC$ bằng bao nhiêu?
+\\shortans{5}
+\\end{ex}
+\\begin{ex}
+Diện tích tam giác $ABC$ bằng bao nhiêu?
+\\shortans{6}
+\\end{ex}
+\\end{stimulus}
+`;
+    const res = parseLatexDeterministic(src);
+    assert.equal(res.questions.length, 4);
+    assert.equal(res.stimulusGroups.length, 2);
+
+    // First group linked to first 2 unnumbered \begin{ex} blocks
+    assert.equal(res.stimulusGroups[0].linkedQuestionIds.length, 2);
+    assert.equal(res.questions[0].stimulusGroupId, res.stimulusGroups[0].id);
+    assert.equal(res.questions[1].stimulusGroupId, res.stimulusGroups[0].id);
+
+    // Second group renders its TikZ diagram and links Q3 & Q4
+    const g2 = res.stimulusGroups[1];
+    assert.equal(g2.title, 'Dữ kiện câu 7 và 8');
+    assert.equal(g2.diagrams?.length, 1);
+    assert.equal(g2.diagrams?.[0]?.status, 'rendered');
+    assert.equal(g2.linkedQuestionIds.length, 2);
+    assert.equal(res.questions[2].stimulusGroupId, g2.id);
+    assert.equal(res.questions[3].stimulusGroupId, g2.id);
   });
 
   // 2. TikZ & PGFPlots Renderer tests
